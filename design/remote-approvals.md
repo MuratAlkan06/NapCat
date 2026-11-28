@@ -942,7 +942,8 @@ arms anything.
     through a symlink, written to a fresh file and renamed over the old one;
     the folder is made 0700 when missing, and a folder that is not a real
     directory of this user's takes no write. Every read of the slot reads
-    it: while it holds what the slot holds, the slot reads
+    it before the item, and that one reading decides: while it holds what
+    the slot holds, the slot reads
     `unpairOutstanding`, which counts as no pairing. Fail-closed: a record
     that names no item, that cannot be read, or that reads in any other
     form holds whatever item is stored (an empty slot is held by none). It
@@ -1007,9 +1008,9 @@ arms anything.
     Again), and the gear carries the badge. The pane's buttons are Try
     Again — already confirmed, so no second alert; nothing unless the pane
     shows the refusal; the kill switch first; and (#247) bound to the item
-    that Unpair recorded: it deletes that item only while the slot still
-    holds it, so a pairing made since is never deleted by it (and the pane,
-    which then shows that pairing, offers no Try Again) — and Pair iPhone….
+    that Unpair recorded: Try Again removes only the item the refused
+    Unpair named, and only while the slot still holds it (a pane that
+    shows a pairing offers no Try Again) — and Pair iPhone….
     Until a deletion or a new pairing goes through, the Remote approvals
     switch counts no pairing: switched back on, it says to pair first. Since
     #247 the refusal is the slot's outstanding-Unpair record, so it survives

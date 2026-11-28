@@ -109,9 +109,10 @@ or a new pairing goes through. The record (a file in
 stored item, no secret) keeps that state across relaunches: while it names
 the stored item, NapCat counts no pairing and verifies no answer signed by
 that key. It fails closed: a record NapCat cannot read holds whatever key
-is stored. **Try Again** deletes only the item that Unpair was asked to
-remove, never one paired since. A stored item NapCat cannot read has its
-own warning in Settings › Claude, and **Unpair…** removes it.
+is stored. Still owed before arming (#268): a refused Unpair holds across
+relaunches in every case. **Try Again** removes only the item the refused
+Unpair named. A stored item NapCat cannot read has its own warning in
+Settings › Claude, and **Unpair…** removes it.
 `scripts/uninstall.sh` deletes it too, as
 you and without printing it. The keychain's access prompt guards reading
 this item, not replacing it: software already running as you can replace

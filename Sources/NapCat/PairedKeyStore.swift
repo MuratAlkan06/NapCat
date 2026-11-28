@@ -28,8 +28,8 @@ import NapCatWire
 // record: while it holds what the slot holds, the slot reads
 // `.unpairOutstanding`, no pairing, during this run and after a relaunch.
 // The record goes once the deletion went through or a new key was written.
-// Try Again deletes only the item the record names, never one written since,
-// and drops a record that holds nothing stored.
+// Try Again removes only the item the refused Unpair named, and drops a
+// record that holds nothing stored.
 //
 // NOTHING ARMS here. Since S-PAIR-C2 (#181) the decision verifier reads this
 // slot at each verification, its one reader on the decision path (`read()`
