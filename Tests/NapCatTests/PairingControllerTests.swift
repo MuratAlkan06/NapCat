@@ -525,35 +525,32 @@ struct PairingControllerTests {
         }
     }
 
-    /// A deletion that hangs cannot hold the kill switch back: while the
-    /// keychain's deletion is still under way, the kill switch has already
-    /// run.
+    /// A deletion that hangs cannot hold the kill switch back: what the
+    /// keychain's deletion finds the moment it is asked — all that a
+    /// deletion which then hangs, or is refused, ever sees — is the kill
+    /// switch already run and the record already written. The deletion
+    /// itself takes that note, then answers its refusal.
     @Test func aDeletionThatHangsFindsTheKillSwitchAlreadyRun() throws {
         for retry in [false, true] {
             let world = PairingWorld()
             _ = try Self.paired(world)
-            if retry {
-                world.items.setFailDeletes(true)
-                world.controller.unpair()
-                world.items.setFailDeletes(false)
-            }
-            let entered = DispatchSemaphore(value: 0)
-            let release = DispatchSemaphore(value: 0)
+            world.items.setFailDeletes(true)
+            if retry { world.controller.unpair() }
             let order = world.order
             let start = order.all.count
-            let seen = OrderLog()
+            let record = world.unpairMedium
+            let atDeletion = OrderLog()
             world.watchOrder {
-                entered.signal()
-                _ = release.wait(timeout: .now() + 10)
-            }
-            DispatchQueue.global().async {
-                _ = entered.wait(timeout: .now() + 10)
-                for entry in order.all.dropFirst(start) { seen.append(entry) }
-                release.signal()
+                for entry in order.all.dropFirst(start) { atDeletion.append(entry) }
+                atDeletion.append(record.storedValue == nil ? "no record" : "record stored")
             }
             if retry { world.controller.retryUnpair() } else { world.controller.unpair() }
-            #expect(seen.all.first == "killSwitch" && seen.all.last == "keychain.delete",
-                    "retry \(retry): while the deletion hung, \(seen.all)")
+            let expected: [String] = retry
+                ? ["killSwitch", "keychain.read", "record.read", "keychain.delete", "record stored"]
+                : ["killSwitch", "keychain.read", "record.write", "keychain.delete", "record stored"]
+            #expect(atDeletion.all == expected, "retry \(retry): as the deletion was asked, \(atDeletion.all)")
+            #expect(world.items.deleteCount == (retry ? 2 : 1) && world.controller.paneState == .unpairFailed,
+                    "vacuity: the deletion was asked, and refused")
         }
     }
 
