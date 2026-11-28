@@ -1627,6 +1627,6 @@ files; and secrets. Its names are the gate's own command names,
 locations and substrings, read in every copy the floor's name scan
 reads. Fail closed: a string that names a command, a path, a URL or a
 tool and is not printable ASCII counts as every risky kind. On every
-catalogue row and every prompt of the seeded corpus it finds at least
-the kinds the gate's own checks find. Nothing calls it yet, and a
-structure lock pins that.
+catalogue row and every prompt of the seeded corpus it finds every kind
+the gate's own checks find in the prompt's strings. Nothing calls it
+yet, and a structure lock pins that.

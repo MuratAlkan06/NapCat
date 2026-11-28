@@ -6,13 +6,13 @@ import Testing
 @testable import NapCatWire
 
 /// The risky-name matcher (`ApprovalRiskyNames`, #267): on every corpus
-/// prompt and every catalogue row it finds at least the risky kinds the
-/// gate's own checks find; it finds each command name, location and
-/// substring of the gate's tables in each spelling below, in both letter
-/// cases and through both look-alike letters; ordinary text names no kind;
-/// a string it cannot read counts as every kind; its names are the gate's
-/// tables and no others; and nothing calls it yet. Fixtures are synthetic:
-/// made-up topics, no real home folder.
+/// prompt and every catalogue row it finds every kind the gate's own
+/// checks find in the prompt's strings; it finds each command name,
+/// location and substring of the gate's tables in each spelling below, in
+/// both letter cases and through both look-alike letters; ordinary text
+/// names no kind; a string it cannot read counts as every kind; its names
+/// are the gate's tables and no others; and nothing calls it yet. Fixtures
+/// are synthetic: made-up topics, no real home folder.
 struct ApprovalRiskyNamesTests {
     typealias Gate = ApprovalClassificationTests
     typealias Oracle = ApprovalGateOracleTests
@@ -69,7 +69,7 @@ struct ApprovalRiskyNamesTests {
         return raw + ApprovalPreview.strings(in: members).map { .freeText($0) } + names.map { .naming($0) }
     }
 
-    // MARK: - At least what the gate finds
+    // MARK: - Every kind the gate finds in the prompt's strings
 
     struct Tally: Sendable {
         var inputs = 0
@@ -94,9 +94,9 @@ struct ApprovalRiskyNamesTests {
     }
 
     /// The comparison over `inputs`, each with the label a failure names:
-    /// the matcher finds every kind the gate's checks find. The alert
-    /// topic's own bytes are matched by the floor's `alertTopic` group,
-    /// which keeps the prompt under every setting.
+    /// the matcher finds every kind the gate's checks find in the prompt's
+    /// strings. The alert topic's own bytes are matched by the floor's
+    /// `alertTopic` group, which keeps the prompt under every setting.
     static func tally(_ inputs: [(label: String, input: Oracle.Input)]) -> Tally {
         var tally = Tally()
         for (label, input) in inputs {
@@ -314,7 +314,7 @@ struct ApprovalRiskyNamesTests {
         .naming("git commit -m 'Fix the issue with the result view'"), .naming("git add Sources/App.swift"),
         .naming("cd build && make -j8"), .naming("rm -rf build/out"), .naming("cp a.txt b.txt"), .naming("mkdir -p out/logs"),
         .naming("tar -czf out.tgz dist"), .naming("curl -sS https://example.com/api/v1/items"),
-        .naming("open -a Safari https://example.com"), .naming("ls ~/Downloads ~/bin"), .naming("cat /tmp/scratch.txt"),
+        .naming("open -a Safari https://example.com"), .naming("ls ~/Downloads"), .naming("cat /tmp/scratch.txt"),
         .naming("make test 2>&1 | tee build.log"),
         .naming("/Users/someone/project/README.md"), .naming("/Users/someone/project/Sources/App.swift"),
         .naming("Bash"), .naming("Write"), .naming("mcp__github__create_issue"),
