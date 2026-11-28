@@ -5,10 +5,12 @@ normative, and revised in slice S-GATE (issue #145), for Read's arguments
 (issue #149), for the path alphabet (issue #159) and for Read prompts kept
 on the Mac (issue #231), each of which only made the gate stricter, for seam
 frame version 2 (issue #150), which made the seam stricter, for withheld
-verdicts (issue #221), which made the server stricter, and for the
+verdicts (issue #221), which made the server stricter, for the
 never-sent floor and the forwarding policy (issue #253), which made the gate
 stricter in one way: a listed command is kept on the Mac when the prompt
-Claude Code sends alongside it names something on the floor.
+Claude Code sends alongside it names something on the floor, and for the
+floor's pass over the gate's own copy (issue #266), which changed no code
+listed here.
 `Tests/NapCatTests/ApprovalClassificationTests.swift` pins every
 gate entry below (`ApprovalGateOracleTests` holds every entry whose code
 changed in #253, and `ApprovalRelayFixtureTests` the previews Claude Code
@@ -82,8 +84,11 @@ The gate checks a prompt in this order:
    NotebookEdit, `localOnly.read` for Read.
 10. The set of prompts the gate is handed: a listed command with no family
     noted (the only set NapCat hands it).
-11. Only then, and only for Bash, the gate's own copy of the preview and
-    the forward.
+11. Only then, and only for Bash, the gate's own copy of the preview.
+12. The never-sent floor once more, over that copy as it would leave the
+    Mac: the tool name, the copy's text and every string read back from
+    the copy, never the relayed text (`floor.<group>`, or
+    `floorUnreadable.<reason>`). Then, and only then, the forward.
 
 A floor outcome keeps the prompt at once, with its own code, under every
 setting. Every other prompt kept is logged with the first code, in this
@@ -115,8 +120,10 @@ unarmed (every build so far) each prompt the gate classified is logged
 
 The floor names what a prompt may never carry off the Mac, whatever any
 setting says. It reads the tool name and the raw preview first, before
-anything else but the tool name's shape and the preview's size, and every
-decoded key and string again once the preview is read (see "Precedence").
+anything else but the tool name's shape and the preview's size, every
+decoded key and string again once the preview is read, and, right before
+a forward, the gate's own copy as it would leave the Mac (see
+"Precedence").
 A match keeps the prompt with `floor.<group>`, for the first group, in this
 order, that matches:
 

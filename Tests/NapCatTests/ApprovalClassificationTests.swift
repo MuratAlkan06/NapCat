@@ -1719,11 +1719,12 @@ struct ApprovalClassificationTests {
     static func gateCode() throws -> String { try WireContractTests.wireCode("ApprovalClassification.swift") }
 
     /// THERE IS NO DEFAULT-FORWARD BRANCH: `.forward(` is constructed exactly
-    /// once, after the table lookup whose miss refuses and after the policy
-    /// and the gate's copy; no switch has a catch-all; no row forwards by
-    /// omission; the description never reaches the gate; the gate's steps
-    /// come in their order, each floor pass final; and the set the gate is
-    /// handed is read in its policy step and its codes alone.
+    /// once, after the table lookup whose miss refuses and after the policy,
+    /// the gate's copy and the floor over that copy; no switch has a
+    /// catch-all; no row forwards by omission; the description never reaches
+    /// the gate; the gate's steps come in their order, each floor pass final;
+    /// and the set the gate is handed is read in its policy step and its
+    /// codes alone.
     @Test func theGateHasNoDefaultForwardBranch() throws {
         let code = try Self.gateCode()
         #expect(Self.defaultForwardFailures(code).isEmpty, "\(Self.defaultForwardFailures(code))")
@@ -1734,13 +1735,23 @@ struct ApprovalClassificationTests {
     /// with a local-only code keeps its prompt with that code, read from the
     /// table (never a code fixed here); then the policy, which forwards only
     /// when the set admits the row's kind and every risky kind found; then
-    /// the gate's own copy.
+    /// the gate's own copy, read back with the strict reader; then the floor
+    /// over that copy (`copyStrings`, #266), final, directly before the
+    /// forward.
     static let localOnlyRefusal = "if let localOnly = row.localOnly {\n            return kept(localOnly)\n        }\n"
         + "        guard policy.admits(row.kind, carrying: found.riskyKinds) else {\n"
         + "            return kept(.unclassifiable(.commandNotInTable))\n        }\n"
-        + "        guard forwardedPreview(toolName: toolName, inputPreview: inputPreview) != nil else {\n"
+        + "        guard let copy = forwardedPreview(toolName: toolName, inputPreview: inputPreview),\n"
+        + "              let copyMembers = ApprovalPreview.parseObject(copy) else {\n"
         + "            return kept(.unclassifiable(.previewNotStrictJSON))\n        }\n"
+        + "        " + copyStrings + "\n"
+        + "        " + floorPass("sent") + "\n"
         + "        return .forward(row.tool)"
+    /// What the floor's pass over the copy reads (#266): the tool name, as a
+    /// name, the copy's text and every string the copy holds, keys included,
+    /// each read back from the copy itself, never from the relayed text.
+    static let copyStrings = "let sent: [ApprovalFloorString] = [.naming(toolName), .freeText(copy)] "
+        + "+ ApprovalPreview.strings(in: copyMembers).map { .freeText($0) }"
     /// The gate's signature: the tool name, the preview, the topic and the
     /// effective set, none with a default (the description is never an
     /// input).
@@ -1804,7 +1815,8 @@ struct ApprovalClassificationTests {
             failures.append("the table-miss refusal or the single forward is missing")
         }
         if !code.contains(localOnlyRefusal) {
-            failures.append("the single forward must follow the row's local-only guard directly")
+            failures.append("the single forward must follow the row's local-only guard, the policy, the gate's copy "
+                            + "and the floor over that copy directly")
         }
         for pin in omissionPins {
             let found = ApprovalRecordPathStructureTests.matches(pin.pattern, in: code).count
@@ -1870,6 +1882,23 @@ struct ApprovalClassificationTests {
                                       with: "policy: ApprovalForwardingSet = .listedOnly) -> ApprovalClassification {"),
             code.replacingOccurrences(of: Self.signature,
                                       with: "public static func classify(toolName: String, inputPreview: String, secrets: [String] = []) -> ApprovalClassification {"),
+            // #266: the floor's pass over the copy removed; moved after the
+            // forward; not final; fed the relayed text, the relayed strings
+            // or a copy read back from the relayed text; without the copy's
+            // strings or the tool name; and handed no topic.
+            code.replacingOccurrences(of: "        " + Self.floorPass("sent") + "\n", with: ""),
+            code.replacingOccurrences(of: "        " + Self.floorPass("sent") + "\n        return .forward(row.tool)\n",
+                                      with: "        return .forward(row.tool)\n        " + Self.floorPass("sent") + "\n"),
+            code.replacingOccurrences(of: Self.floorPass("sent"),
+                                      with: "if let floor = floorRefusal(ApprovalFloor.outcome(of: sent, topic: topic)) {\n            _ = floor\n        }"),
+            code.replacingOccurrences(of: ".freeText(copy)] + ApprovalPreview.strings(in: copyMembers)",
+                                      with: ".freeText(inputPreview)] + ApprovalPreview.strings(in: copyMembers)"),
+            code.replacingOccurrences(of: "ApprovalPreview.strings(in: copyMembers).map", with: "ApprovalPreview.strings(in: members).map"),
+            code.replacingOccurrences(of: "let copyMembers = ApprovalPreview.parseObject(copy) else {",
+                                      with: "let copyMembers = ApprovalPreview.parseObject(inputPreview) else {"),
+            code.replacingOccurrences(of: " + ApprovalPreview.strings(in: copyMembers).map { .freeText($0) }", with: ""),
+            code.replacingOccurrences(of: "[.naming(toolName), .freeText(copy)]", with: "[.freeText(copy)]"),
+            code.replacingOccurrences(of: "ApprovalFloor.outcome(of: sent, topic: topic)", with: "ApprovalFloor.outcome(of: sent, topic: .absent)"),
             // A row that forwards by omission (#231): a second row written
             // with no code, spaced or not; the member made a `var`, given a
             // default, or both with the Bash row leaving its code out; an

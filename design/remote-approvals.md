@@ -1530,8 +1530,25 @@ once.
   key and string, at every depth; the tool's row (an MCP tool and a tool
   the table does not list have none) and its arguments; the floor's rule
   that a command or a path is printable ASCII; the row's local-only code;
-  the set the gate is handed; the gate's own copy. The catalogue's
+  the set the gate is handed; the gate's own copy; and, right before the
+  one forward, the floor over that copy (#266). The catalogue's
   "Precedence" gives each step's codes.
+- **The floor over the copy (#266).** Before its single forward, the gate
+  runs the floor once more, over its own copy as it would leave the Mac:
+  the tool name, the copy's text and every string read back from the copy,
+  with the same topic; never the relayed text. A forward the floor names
+  is kept with the floor's code, under every setting, so whatever is
+  forwarded is a copy the floor finds nothing in. The gate makes four
+  floor passes in all, and a structure lock counts them. A second frozen
+  copy of the gate (`FrozenApprovalGateB`, the gate before this pass,
+  pinned by its digest) is its oracle. Under the listed commands alone
+  the gate gives the oracle's answer and copy on every catalogue row, the
+  seeded corpus of 50,000 prompts and the 23 captured prompts; under each
+  of the nine effective sets it does so on the catalogue, the captures and
+  the corpus's first thousand. A prompt whose own copy the floor names is
+  kept with the floor's code for that copy; every other answer and copy
+  is the oracle's. No catalogue code changes. The prompt record's project
+  label stays the empty literal, pinned by a test.
 - **The floor's codes.** `floor.<group>` for a match (the first group, in
   the floor's order) and `floorUnreadable.<reason>` when the floor cannot
   judge the prompt (`topic`: the gate is told an alert topic exists but is
