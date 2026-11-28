@@ -613,6 +613,12 @@ struct ApprovalForwardingPolicyTests {
             "func firstUnadmitted(by policy: ApprovalForwardingSet) -> ApprovalSuppression? {": 1,
             "let kind: ApprovalPromptKind": 1,
         ],
+        // The risky-name matcher (#267) gives the risky kinds it finds, and
+        // reads nothing else of the model.
+        ApprovalRiskyNamesTests.matcherPath: [
+            "static func kinds(in strings: [ApprovalFloorString]) -> Set<ApprovalRiskyKind> {": 1,
+            "return Set(ApprovalRiskyKind.allCases)": 1,
+        ],
     ]
 
     /// The one set a source hands the gate, outside the model's file: the

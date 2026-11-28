@@ -941,7 +941,7 @@ public enum ApprovalGate {
 
     /// Whether `bytes` holds one of `secrets` (exactly) or one of the
     /// `secretNames` or `maskMarkers` (case-insensitively).
-    private static func revealsSecret(_ bytes: [UInt8], _ secrets: [[UInt8]]) -> Bool {
+    static func revealsSecret(_ bytes: [UInt8], _ secrets: [[UInt8]]) -> Bool {
         let lower = lowercased(bytes)
         return secrets.contains { contains(bytes, $0) } || (secretNames + maskMarkers).contains { contains(lower, Array($0.utf8)) }
     }
