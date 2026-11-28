@@ -1819,6 +1819,85 @@ struct ApprovalRecordPathStructureTests {
         }
     }
 
+    // MARK: - 7a. The prompt record's project label is the empty literal (#266)
+
+    /// No project label crosses the seam: the one conformer of the gate's
+    /// answer declares its label as the empty literal, a `let` with its
+    /// value (so no construction can hand it another), and the record's
+    /// field and the store's own copy read that label alone. In the record
+    /// path's file `projectLabel` is named on exactly these lines, and the
+    /// conformer's own body holds the declaration. Read by path
+    /// (`ApprovalChannelStructureTests.pathSources`, #244), on every scan
+    /// copy; a line is counted once per name it holds.
+    static let projectLabelSites: [String: Int] = [
+        "var projectLabel: String { get }": 1,
+        "case .projectLabel: return prompt.projectLabel as NSString": 2,
+        "projectLabel: prompt.projectLabel)": 2,
+        "let projectLabel = \"\"": 1,
+    ]
+    static let forwardedPromptHead = "private struct ForwardedPrompt: GateApprovedPrompt {"
+    static let emptyLabel = "let projectLabel = \"\""
+
+    static func projectLabelFailures(_ sources: Sources) -> [String] {
+        let file = text(recordPathFile, in: sources)
+        guard !file.isEmpty else { return ["\(recordPathFile) is not read — the label lock would be vacuous"] }
+        var failures: [String] = []
+        for copy in LidGuardStructureTests.constructorScanCopies(file) {
+            failures += siteFailures(#"\bprojectLabel\b"#, in: copy, file: recordPathFile, allowed: projectLabelSites,
+                                     rule: "the prompt record's project label is the empty literal")
+            guard let head = copy.range(of: forwardedPromptHead), let end = copy[head.upperBound...].range(of: "\n}") else {
+                failures.append("the gate's answer's conformer is missing from \(recordPathFile)")
+                continue
+            }
+            let body = copy[head.upperBound..<end.lowerBound].split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            if body.filter({ $0 == emptyLabel }).count != 1 {
+                failures.append("the conformer of the gate's answer must declare `\(emptyLabel)` in its own body")
+            }
+        }
+        return unique(failures)
+    }
+
+    @Test func thePromptRecordsProjectLabelIsTheEmptyLiteral() throws {
+        let sources = try ApprovalChannelStructureTests.pathSources()
+        #expect(Self.projectLabelFailures(sources).isEmpty, "\(Self.projectLabelFailures(sources))")
+        let file = Self.recordPathFile
+        let declared = "    " + Self.emptyLabel + "\n"
+        #expect(ApprovalChannelStructureTests.count(declared, in: Self.text(file, in: sources)) == 1, "vacuity: the declaration is read")
+        let construction = "let prompt = ForwardedPrompt(promptID: id, "
+        let mutants: [(String, Sources)] = [
+            ("another literal", Self.mutate(sources, file) { $0.replacingOccurrences(of: declared, with: "    let projectLabel = \"x\"\n") }),
+            ("a label that can change", Self.mutate(sources, file) { $0.replacingOccurrences(of: declared, with: "    var projectLabel = \"\"\n") }),
+            ("a label handed in", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: declared, with: "    let projectLabel: String\n")
+                    .replacingOccurrences(of: construction, with: construction + "projectLabel: label, ") }),
+            ("a label read from the copy", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: declared, with: "    var projectLabel: String { inputPreview }\n") }),
+            ("the record's field reads another", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "case .projectLabel: return prompt.projectLabel as NSString",
+                                        with: "case .projectLabel: return prompt.toolName as NSString") }),
+            ("the store's copy holds another", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "projectLabel: prompt.projectLabel)", with: "projectLabel: prompt.inputPreview)") }),
+            ("the declaration in another type", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: declared, with: "")
+                    .replacingOccurrences(of: "    private let expected: Int\n", with: "    private let expected: Int\n" + declared) }),
+            ("a backticked label", Self.mutate(sources, file) { $0.replacingOccurrences(of: declared, with: "    let `projectLabel` = \"x\"\n") }),
+            ("the file read under another target's name", ApprovalChannelStructureTests.inserting(
+                sources.filter { $0.name != file }, "Sources/NapCatWire/" + file, Self.text(file, in: sources))),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text } || mutant.map { $0.name } != sources.map { $0.name },
+                    "canary '\(name)' did not apply")
+            #expect(!Self.projectLabelFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
+        }
+        // Over-match controls: names that only contain the label's, and a
+        // comment naming it.
+        let controls = Self.mutate(sources, file) {
+            $0 + "\nlet zzProjectLabels = 1, projectLabelNote = 2\n"
+                + LidGuardStructureTests.codeOnly("// The projectLabel stays \"\" until a later slice.\n")
+        }
+        #expect(Self.projectLabelFailures(controls).isEmpty, "over-match: \(Self.projectLabelFailures(controls))")
+    }
+
     // MARK: - 8. One record, one operation, and every operation goes to the seam (#153)
 
     /// Whether `pattern` matches in `text`. Every #153 check and its probes
