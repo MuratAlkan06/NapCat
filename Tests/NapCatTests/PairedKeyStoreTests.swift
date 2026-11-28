@@ -7,6 +7,54 @@ import NapCatWire
 import Testing
 @testable import NapCat
 
+/// #247: a text item over a fake that runs a step, once, right after a read
+/// through any store sharing that step has returned — what lands between the
+/// slot's two reads (the record's and the item's), whichever comes first.
+final class InterleavingTopicStore: TopicStore, @unchecked Sendable {
+    /// The step, shared by the stores it is handed to.
+    final class Step: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pending: (() -> Void)?
+        private var done = false
+
+        /// `body` runs once, right after the next read returns.
+        func arm(_ body: @escaping () -> Void) { locked { pending = body } }
+        var ran: Bool { locked { done } }
+
+        fileprivate func afterRead() {
+            let body: (() -> Void)? = locked {
+                defer { pending = nil }
+                if pending != nil { done = true }
+                return pending
+            }
+            body?()
+        }
+
+        private func locked<T>(_ body: () -> T) -> T {
+            lock.lock()
+            defer { lock.unlock() }
+            return body()
+        }
+    }
+
+    private let inner: FakeTopicStore
+    private let step: Step
+
+    init(_ inner: FakeTopicStore, step: Step) {
+        self.inner = inner
+        self.step = step
+    }
+
+    func read() -> TopicStoreRead {
+        let answer = inner.read()
+        step.afterRead()
+        return answer
+    }
+
+    func write(_ topic: String) -> Bool { inner.write(topic) }
+    func delete() -> Bool { inner.delete() }
+}
+
 /// F4 slice S-PAIR-C1 (#168): the one paired-phone slot. The real keychain
 /// store's logic runs against `RecordingKeychainCalls` (never the keychain);
 /// the slot's own logic against `FakeTopicStore`. One item, this Mac only,
@@ -73,7 +121,7 @@ struct PairedKeyStoreTests {
 
     @Test func theSlotReadsCommitsAndUnpairs() throws {
         let items = FakeTopicStore()
-        let store = PairedKeyStore(items: items)
+        let store = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: FakeTopicStore()))
         #expect(store.read() == .notPaired)
         let first = try Self.phone()
         #expect(store.commit(first))
@@ -89,7 +137,7 @@ struct PairedKeyStoreTests {
 
     @Test func aFailedCommitLeavesTheSlotAsItWas() throws {
         let items = FakeTopicStore()
-        let store = PairedKeyStore(items: items)
+        let store = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: FakeTopicStore()))
         let first = try Self.phone()
         #expect(store.commit(first))
         items.setFailWrites(true)
@@ -99,12 +147,133 @@ struct PairedKeyStoreTests {
 
     @Test func aKeychainThatRefusesOrHoldsJunkReadsUnreadable() {
         let items = FakeTopicStore("not a pairing")
-        let store = PairedKeyStore(items: items)
+        let store = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: FakeTopicStore()))
         #expect(store.read() == .unreadable)
         items.setReadAnswer(.failed(status: errSecUserCanceled))
         #expect(store.read() == .unreadable)
         items.setReadAnswer(.notFound)
         #expect(store.read() == .notPaired)
+    }
+
+    // MARK: - #247: an Unpair that has not gone through
+
+    /// Unpair records the item it is asked to remove BEFORE the keychain is
+    /// asked to delete it; a refused deletion leaves the record, and the slot
+    /// reads the Unpair as outstanding whatever the item holds; the record
+    /// goes only after a deletion that went through.
+    @Test func unpairRecordsTheItemBeforeTheDeletionAndKeepsItWhileRefused() throws {
+        let items = FakeTopicStore()
+        let medium = FakeTopicStore()
+        let store = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: medium))
+        let phone = try Self.phone()
+        #expect(store.commit(phone))
+        var calls: [String] = []
+        items.setObserver { calls.append("keychain." + $0) }
+        medium.setObserver { calls.append("record." + $0) }
+        items.setFailDeletes(true)
+        #expect(!store.unpair())
+        #expect(calls == ["keychain.read", "record.write", "keychain.delete"], "\(calls)")
+        let digest = ApprovalSigning.lowercaseHex(Array(SHA256.hash(data: Data(PairedKeyStore.text(of: phone).utf8))))
+        #expect(medium.storedValue == "napcat-unpair-v1\nitem:" + digest + "\n", "the record names the item by its digest")
+        #expect(store.read() == .unpairOutstanding && items.storedValue == PairedKeyStore.text(of: phone))
+
+        calls.removeAll()
+        items.setFailDeletes(false)
+        #expect(store.unpair())
+        #expect(calls.filter { $0.hasSuffix(".delete") } == ["keychain.delete", "record.delete"], "\(calls)")
+        #expect(medium.storedValue == nil && store.read() == .notPaired)
+    }
+
+    /// A key written replaces whatever the record named, so the record goes
+    /// after it — never before, and not when the write is refused.
+    @Test func aNewKeyWrittenEndsAnOutstandingUnpair() throws {
+        let items = FakeTopicStore()
+        let medium = FakeTopicStore()
+        let store = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: medium))
+        #expect(store.commit(try Self.phone()))
+        items.setFailDeletes(true)
+        #expect(!store.unpair())
+        items.setFailWrites(true)
+        #expect(!store.commit(try Self.phone(Self.otherKey)))
+        #expect(medium.storedValue != nil && store.read() == .unpairOutstanding, "a refused write ends nothing")
+        items.setFailWrites(false)
+        let second = try Self.phone(Self.otherKey)
+        #expect(store.commit(second))
+        #expect(medium.storedValue == nil && store.read() == .paired(second))
+    }
+
+    /// The record names the item it was asked to remove: an item written
+    /// since — the record's own removal refused, so it still names the old
+    /// one — reads as the pairing, and Try Again leaves it alone (and drops
+    /// the record, which holds nothing stored).
+    @Test func tryAgainDeletesOnlyTheItemTheRecordNames() throws {
+        let items = FakeTopicStore()
+        let medium = FakeTopicStore()
+        let store = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: medium))
+        #expect(store.commit(try Self.phone()))
+        items.setFailDeletes(true)
+        #expect(!store.unpair())
+        medium.setFailDeletes(true)
+        let second = try Self.phone(Self.otherKey)
+        #expect(store.commit(second))
+        #expect(medium.storedValue != nil, "vacuity: the record still names the first key")
+        #expect(store.read() == .paired(second), "the item written since is the pairing")
+        items.setFailDeletes(false)
+        medium.setFailDeletes(false)
+        #expect(store.retryUnpair())
+        #expect(items.deleteCount == 1 && store.read() == .paired(second) && medium.storedValue == nil)
+    }
+
+    /// An Unpair run while the keychain refused the read cannot name the
+    /// item: its record names none, so it holds whatever is stored, until a
+    /// deletion goes through. An empty slot is held by no record.
+    @Test func aRecordNamingNoItemHoldsWhateverIsStored() throws {
+        let items = FakeTopicStore()
+        let medium = FakeTopicStore()
+        let store = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: medium))
+        let phone = try Self.phone()
+        #expect(store.commit(phone))
+        items.setReadAnswer(.failed(status: errSecInteractionNotAllowed))
+        items.setFailDeletes(true)
+        #expect(!store.unpair())
+        #expect(medium.storedValue == "napcat-unpair-v1\nitem:unknown\n")
+        items.setReadAnswer(nil)
+        #expect(store.read() == .unpairOutstanding, "the item reads again, and the record holds it")
+        items.replaceValue(PairedKeyStore.text(of: try Self.phone(Self.otherKey)))
+        #expect(store.read() == .unpairOutstanding, "whatever the item holds")
+        items.replaceValue(nil)
+        #expect(store.read() == .notPaired, "an empty slot is held by none")
+    }
+
+    /// The slot reads the record before the stored key, and that one
+    /// reading decides: a new key committed in full between the two reads
+    /// (written, and the record removed) reads as itself, and the key the
+    /// outstanding Unpair named never reads as paired — in this run, and
+    /// after a relaunch (the disk's record alone).
+    @Test func aKeyCommittedBetweenTheTwoReadsNeverPairsTheOldItem() throws {
+        for relaunch in [false, true] {
+            let stored = FakeTopicStore()
+            let disk = FakeTopicStore()
+            let step = InterleavingTopicStore.Step()
+            let items = InterleavingTopicStore(stored, step: step)
+            let medium = InterleavingTopicStore(disk, step: step)
+            let record = UnpairRecord(medium: medium)
+            let old = try Self.phone()
+            #expect(PairedKeyStore(items: items, unpairs: record).commit(old))
+            stored.setFailDeletes(true)
+            #expect(!PairedKeyStore(items: items, unpairs: record).unpair())
+            let slot = PairedKeyStore(items: items, unpairs: relaunch ? UnpairRecord(medium: medium) : record)
+            #expect(slot.read() == .unpairOutstanding, "relaunch \(relaunch): vacuity: the Unpair is outstanding")
+
+            let new = try Self.phone(Self.otherKey)
+            var committed = false
+            step.arm { committed = slot.commit(new) }
+            let reading = slot.read()
+            #expect(step.ran && committed && stored.storedValue == PairedKeyStore.text(of: new) && disk.storedValue == nil,
+                    "relaunch \(relaunch): vacuity: a commit went through in full between the two reads")
+            #expect(reading != .paired(old), "relaunch \(relaunch): the key Unpair was asked to remove read as paired")
+            #expect(slot.read() == .paired(new), "relaunch \(relaunch)")
+        }
     }
 
     // MARK: - The real store's item (recording fake keychain)
@@ -124,7 +293,7 @@ struct PairedKeyStoreTests {
                 == KeychainTopicStore.itemLabel, "the topic's label is unchanged")
 
         // A pairing is one add, then an update in place: one item, swapped whole.
-        let store = PairedKeyStore(items: items)
+        let store = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: FakeTopicStore()))
         #expect(store.commit(try Self.phone()))
         #expect(store.commit(try Self.phone(Self.otherKey)))
         #expect(fake.calls.map(\.name) == ["update", "add", "update"])
