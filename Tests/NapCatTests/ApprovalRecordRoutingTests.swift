@@ -25,7 +25,7 @@ final class RoutedIntake {
     /// S-PAIR-C2: the paired-phone slot over an in-memory item (never the
     /// keychain), the record reader's lines and the verifier's refusals.
     let items = FakeTopicStore()
-    lazy var keys = PairedKeyStore(items: items)
+    lazy var keys = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: FakeTopicStore()))
     var readings: [String] = []
     var refusals: [String] = []
 
@@ -150,7 +150,7 @@ struct ApprovalRecordRoutingTests {
         let unreadable = RoutedIntake()
         unreadable.secrets = nil
         unreadable.receive("abcde")
-        #expect(unreadable.codes == ["prompt=\(RoutedIntake.id(1).hex) suppressed.gate.forbidden.secretAccess"])
+        #expect(unreadable.codes == ["prompt=\(RoutedIntake.id(1).hex) suppressed.gate.floorUnreadable.topic"])
 
         let topic = "napcat-TESTONLYz9y8x7w6v5"
         let holding = RoutedIntake()
