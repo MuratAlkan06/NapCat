@@ -18,8 +18,10 @@
 // string; the tool's row, whose forbidden families are collected as the
 // risky kinds the prompt carries; the policy (`ApprovalForwardingSet`): a
 // prompt is forwarded only when the set admits its kind and every risky
-// kind it carries; and the gate's own copy. A floor outcome is final under
-// every set.
+// kind it carries; the gate's own copy; and, right before the one forward,
+// the floor over that copy (the tool name, the copy's text and every string
+// in it), never over the relayed text. A floor outcome is final under every
+// set.
 
 /// The tools the gate classifies (one row each in the tool table). Only the
 /// rows marked `forwards` may leave the Mac, and that is Bash alone: the
@@ -158,12 +160,15 @@ public enum ApprovalGate {
     /// key and string; the tool's row (an MCP tool and a tool the table does
     /// not list have none) and its arguments; the floor's ASCII rule over
     /// the strings the row read as names; the row's local-only code; the
-    /// policy; the gate's own copy. A floor outcome is final, whatever was
-    /// found before it. Every other check either keeps the prompt for good
-    /// or, for a forbidden family (and the relay's credential mask), notes a
-    /// risky kind the prompt carries. A prompt kept for any reason is logged
-    /// with the first reason, in that order, that `policy` does not admit;
-    /// the families a row finds come before its other refusals.
+    /// policy; the gate's own copy; and, right before the one forward, the
+    /// floor over that copy as it would leave the Mac (the tool name, the
+    /// copy's text and every string in it). A floor outcome is final,
+    /// whatever was found before it. Every other check either keeps the
+    /// prompt for good or, for a forbidden family (and the relay's credential
+    /// mask), notes a risky kind the prompt carries. A prompt kept for any
+    /// reason is logged with the first reason, in that order, that `policy`
+    /// does not admit; the families a row finds come before its other
+    /// refusals.
     public static func classify(toolName: String, inputPreview: String, topic: ApprovalFloorTopic,
                                 policy: ApprovalForwardingSet) -> ApprovalClassification {
         let name = Array(toolName.utf8)
@@ -223,8 +228,13 @@ public enum ApprovalGate {
         guard policy.admits(row.kind, carrying: found.riskyKinds) else {
             return kept(.unclassifiable(.commandNotInTable))
         }
-        guard forwardedPreview(toolName: toolName, inputPreview: inputPreview) != nil else {
+        guard let copy = forwardedPreview(toolName: toolName, inputPreview: inputPreview),
+              let copyMembers = ApprovalPreview.parseObject(copy) else {
             return kept(.unclassifiable(.previewNotStrictJSON))
+        }
+        let sent: [ApprovalFloorString] = [.naming(toolName), .freeText(copy)] + ApprovalPreview.strings(in: copyMembers).map { .freeText($0) }
+        if let floor = floorRefusal(ApprovalFloor.outcome(of: sent, topic: topic)) {
+            return .suppress(floor)
         }
         return .forward(row.tool)
     }

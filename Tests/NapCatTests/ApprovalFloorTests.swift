@@ -1035,10 +1035,11 @@ struct ApprovalFloorTests {
 
     /// Where a source of the four Mac targets other than the floor's own
     /// names the floor, line by line: the gate's file, which holds the
-    /// floor's codes, calls the floor three times in `classify` (the raw
-    /// text, the decoded strings, the strings its row reads as names) and
-    /// reads its outcome and its topic; and the intake, which maps the lid
-    /// guard's answer to a topic. No phone source names it.
+    /// floor's codes, calls the floor four times in `classify` (the raw
+    /// text, the decoded strings, the strings its row reads as names, and
+    /// the gate's own copy right before its forward, #266) and reads its
+    /// outcome and its topic; and the intake, which maps the lid guard's
+    /// answer to a topic. No phone source names it.
     static let callSites: [String: [String: Int]] = [
         "ApprovalClassification.swift": [
             "case floor(ApprovalFloorGroup)": 1,
@@ -1048,6 +1049,8 @@ struct ApprovalFloorTests {
             "if let floor = floorRefusal(ApprovalFloor.outcome(of: strings.map { .freeText($0) }, topic: topic)) {": 1,
             "let names: [ApprovalFloorString] = ([toolName] + namingStrings(members, row)).map { .naming($0) }": 1,
             "if let floor = floorRefusal(ApprovalFloor.outcome(of: names, topic: topic)) {": 1,
+            ApprovalClassificationTests.copyStrings: 1,
+            "if let floor = floorRefusal(ApprovalFloor.outcome(of: sent, topic: topic)) {": 1,
             "static func floorRefusal(_ outcome: ApprovalFloorOutcome) -> ApprovalSuppression? {": 1,
             "static func topicBytes(_ topic: ApprovalFloorTopic) -> [[UInt8]] {": 1,
         ],
@@ -1057,7 +1060,7 @@ struct ApprovalFloorTests {
 
     static func callerFailures(_ sources: ApprovalChannelStructureTests.Sources) -> [String] {
         PairingStructureTests.appSiteFailures(floorPattern, in: sources.filter { $0.name != floorFile }, allowed: callSites,
-                                              rule: "the gate alone calls the floor, at its three passes, and the intake maps the topic")
+                                              rule: "the gate alone calls the floor, at its four passes, and the intake maps the topic")
     }
 
     @Test func theGateAloneCallsTheFloor() throws {
@@ -1066,7 +1069,7 @@ struct ApprovalFloorTests {
         #expect(sources.contains { $0.name == "ApprovalClassification.swift" }, "vacuity: the scan reads the gate's file")
         #expect(Self.callerFailures(sources).isEmpty, "\(Self.callerFailures(sources))")
         let gate = ApprovalChannelStructureTests.text("ApprovalClassification.swift", in: sources)
-        #expect(ApprovalChannelStructureTests.count("ApprovalFloor.outcome(", in: gate) == 3, "vacuity: the three passes")
+        #expect(ApprovalChannelStructureTests.count("ApprovalFloor.outcome(", in: gate) == 4, "vacuity: the four passes")
         let phone = LidGuardStructureTests.repoRoot().appendingPathComponent("ios/NapCatPhone/NapCatPhone")
         var phoneFiles = 0
         if let walker = FileManager.default.enumerator(at: phone, includingPropertiesForKeys: nil) {
@@ -1077,12 +1080,15 @@ struct ApprovalFloorTests {
             }
         }
         #expect(phoneFiles > 0, "vacuity: the phone's sources were read")
-        // The lock can fail: a fourth pass in the gate, a call elsewhere in
+        // The lock can fail: a fifth pass in the gate, a call elsewhere in
         // the wire, a call in the app, a pass dropped, and the topic built in
         // another file are each seen.
         let mutants: [(String, ApprovalChannelStructureTests.Sources)] = [
-            ("a fourth pass", ApprovalChannelStructureTests.mutate(sources, "ApprovalClassification.swift") {
+            ("a fifth pass", ApprovalChannelStructureTests.mutate(sources, "ApprovalClassification.swift") {
                 $0 + "\nlet zz = ApprovalFloor.outcome(of: [], topic: .absent)" }),
+            ("the pass over the copy dropped", ApprovalChannelStructureTests.mutate(sources, "ApprovalClassification.swift") {
+                $0.replacingOccurrences(of: "if let floor = floorRefusal(ApprovalFloor.outcome(of: sent, topic: topic)) {",
+                                        with: "if let floor = floorRefusal(.noMatch) {") }),
             ("a call in the wire", ApprovalChannelStructureTests.mutate(sources, "ApprovalChannel.swift") {
                 $0 + "\nlet zz = ApprovalFloor.outcome(of: [], topic: .absent)" }),
             ("a call in the app", ApprovalChannelStructureTests.mutate(sources, "ApprovalIntake.swift") {
@@ -1097,5 +1103,96 @@ struct ApprovalFloorTests {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.callerFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
         }
+    }
+
+    // MARK: - The gate's floor passes (#266)
+
+    /// The floor passes the gate makes: exactly `floorPasses`, each once, in
+    /// this order, each final — the tool name and the raw preview, every
+    /// decoded string, the row's names, and the gate's own copy directly
+    /// before its forward. Counted on every scan copy of the gate's file,
+    /// flattened (a call over lines, behind a block comment or backticked is
+    /// counted too), by the floor's name and by the call's shape; the file is
+    /// read by path (`ApprovalChannelStructureTests.pathSources`, #244).
+    static let floorPasses = 4
+    static let passStrings = ["[.naming(toolName), .freeText(inputPreview)]", "strings.map { .freeText($0) }", "names", "sent"]
+    static let floorNamePattern = #"\bApprovalFloor\s*\.\s*outcome\b"#
+    static let callShapePattern = #"\boutcome\s*\(\s*of\s*:"#
+
+    static func floorPassFailures(_ sources: ApprovalChannelStructureTests.Sources) -> [String] {
+        let path = ApprovalChannelStructureTests.classificationPath
+        let gate = ApprovalChannelStructureTests.text(path, in: sources)
+        guard !gate.isEmpty else { return ["\(path) is not read — the pass count would be vacuous"] }
+        var failures: [String] = []
+        for copy in LidGuardStructureTests.constructorScanCopies(gate) {
+            let flat = MenuPanelStructureTests.flat(copy)
+            for pattern in [Self.floorNamePattern, Self.callShapePattern] {
+                let found = ApprovalRecordPathStructureTests.matches(pattern, in: flat).count
+                if found != Self.floorPasses { failures.append("\(found) floor passes in \(path), expected \(Self.floorPasses) ('\(pattern)')") }
+            }
+            var cursor = flat.startIndex
+            for strings in Self.passStrings {
+                let pass = MenuPanelStructureTests.flat(ApprovalClassificationTests.floorPass(strings))
+                guard ApprovalChannelStructureTests.count(pass, in: flat) == 1, let found = flat.range(of: pass), found.lowerBound >= cursor else {
+                    failures.append("the floor pass over '\(strings)' must come once, final, after the pass before it, in \(path)")
+                    continue
+                }
+                cursor = found.upperBound
+            }
+            let last = MenuPanelStructureTests.flat(ApprovalClassificationTests.floorPass(passStrings[floorPasses - 1]) + " return .forward(row.tool)")
+            if ApprovalChannelStructureTests.count(last, in: flat) != 1 {
+                failures.append("the floor pass over the copy must come directly before the one forward, in \(path)")
+            }
+        }
+        return ApprovalRecordPathStructureTests.unique(failures)
+    }
+
+    @Test func theGateMakesExactlyFourFloorPasses() throws {
+        let sources = try ApprovalChannelStructureTests.pathSources()
+        let path = ApprovalChannelStructureTests.classificationPath
+        #expect(Self.passStrings.count == Self.floorPasses, "vacuity: one pass string per pass")
+        #expect(Self.floorPassFailures(sources).isEmpty, "\(Self.floorPassFailures(sources))")
+        let mutate: ((String) -> String) -> ApprovalChannelStructureTests.Sources = { transform in
+            ApprovalChannelStructureTests.mutate(sources, path, transform)
+        }
+        let copyPass = "        " + ApprovalClassificationTests.floorPass("sent") + "\n"
+        let forward = "        return .forward(row.tool)\n"
+        let extra = "let zz = ApprovalFloor.outcome(of: [], topic: .absent)\n"
+        // The lock can fail: a fifth pass (the copy's twice, one appended,
+        // over lines, behind a block comment, backticked, through an alias),
+        // a sixth, the copy's pass dropped, made not final or moved after
+        // the forward, and the gate's file read only under another target's
+        // name.
+        let mutants: [(String, ApprovalChannelStructureTests.Sources)] = [
+            ("a fifth pass: the copy's twice", mutate { $0.replacingOccurrences(of: copyPass + forward, with: copyPass + copyPass + forward) }),
+            ("a fifth pass appended", mutate { $0 + "\n" + extra }),
+            ("a fifth pass over lines", mutate { $0 + "\nlet zz = ApprovalFloor\n    .outcome(\n        of: [], topic: .absent)\n" }),
+            ("a fifth pass behind a block comment", mutate { $0 + "\nlet zz = ApprovalFloor./* x */outcome(of: [], topic: .absent)\n" }),
+            ("a fifth pass backticked", mutate { $0 + "\nlet zz = ApprovalFloor.`outcome`(of: [], topic: .absent)\n" }),
+            ("a fifth pass through an alias", mutate { $0 + "\ntypealias ZZ = ApprovalFloor\nlet zz = ZZ.outcome(of: [], topic: .absent)\n" }),
+            ("a sixth pass", mutate { $0 + "\n" + extra + "let zy = ApprovalFloor.outcome(of: [], topic: .absent)\n" }),
+            ("the copy's pass dropped", mutate { $0.replacingOccurrences(of: copyPass, with: "") }),
+            ("the copy's pass not final", mutate {
+                $0.replacingOccurrences(of: copyPass, with: "        if let floor = floorRefusal(ApprovalFloor.outcome(of: sent, topic: topic)) {\n"
+                                            + "            _ = floor\n        }\n") }),
+            ("the copy's pass after the forward", mutate { $0.replacingOccurrences(of: copyPass + forward, with: forward + copyPass) }),
+            ("the passes out of order", mutate {
+                $0.replacingOccurrences(of: copyPass, with: "").replacingOccurrences(of: "        var found = Findings()\n",
+                                                                                     with: copyPass + "        var found = Findings()\n") }),
+            ("the gate's file under another target's name", ApprovalChannelStructureTests.inserting(
+                sources.filter { $0.name != path }, "ApprovalClassification.swift", ApprovalChannelStructureTests.text(path, in: sources))),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text } || mutant.map { $0.name } != sources.map { $0.name },
+                    "canary '\(name)' did not apply")
+            #expect(!Self.floorPassFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
+        }
+        // Over-match controls: names that only contain the floor's or the
+        // call's, an outcome of another shape, and a comment naming a pass.
+        let controls = mutate {
+            $0 + "\nlet zzOutcome = 1, zz_outcome = 2\nfunc zzFloorOutcome(of x: Int) -> Int { x }\nlet zz = ApprovalFloorOutcome.noMatch\n"
+                + LidGuardStructureTests.codeOnly("// A fifth pass would be ApprovalFloor.outcome(of: copy, topic: topic).\n")
+        }
+        #expect(Self.floorPassFailures(controls).isEmpty, "over-match: \(Self.floorPassFailures(controls))")
     }
 }
