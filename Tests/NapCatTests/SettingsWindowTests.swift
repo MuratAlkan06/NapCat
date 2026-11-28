@@ -1456,18 +1456,24 @@ struct SettingsWindowTests {
         #expect(flat.contains(pairingButtons), "Try Again, Pair iPhone… / Pair a New iPhone… and Unpair… press on the bezel")
         // #252: the Advanced section's button opens and closes it, on the
         // bezel too — AMENDED: an eighth button, a fifth style site.
-        #expect(flat.contains("Button { expanded.toggle() } label: {"
-                              + " HStack(spacing: PanelMetrics.tight) {"
-                              + " Image(systemName: expanded ? Self.expandedSymbol : Self.collapsedSymbol)"
-                              + " .font(.caption.weight(.semibold)) .accessibilityHidden(true) Text(title) } }"
-                              + " .buttonStyle(SettingsPressButtonStyle(look: .bezel))"),
-                "the Advanced section's button presses on the bezel")
-        #expect(Self.occurrences(of: "Button(\"", in: views) == 3 && Self.occurrences(of: "SendFeedbackButton(", in: views) == 1
-                && Self.occurrences(of: "Button(paired ? ", in: views) == 1
-                && Self.occurrences(of: "Button(MenuStateModel.unpairButtonTitle)", in: views) == 1
-                && Self.occurrences(of: "Button(MenuStateModel.unpairRetryButtonTitle)", in: views) == 1
-                && Self.occurrences(of: "Button(", in: views) == 7
-                && Self.occurrences(of: "Button {", in: views) == 1, "the Settings buttons are exactly these eight")
+        // Typed lets keep these two quick to type-check: inside #expect, the
+        // five literals joined with + took the compiler over a second.
+        let advancedButton: String = "Button { expanded.toggle() } label: {"
+            + " HStack(spacing: PanelMetrics.tight) {"
+            + " Image(systemName: expanded ? Self.expandedSymbol : Self.collapsedSymbol)"
+            + " .font(.caption.weight(.semibold)) .accessibilityHidden(true) Text(title) } }"
+            + " .buttonStyle(SettingsPressButtonStyle(look: .bezel))"
+        #expect(flat.contains(advancedButton), "the Advanced section's button presses on the bezel")
+        let buttonCounts: [Int] = [
+            Self.occurrences(of: "Button(\"", in: views),
+            Self.occurrences(of: "SendFeedbackButton(", in: views),
+            Self.occurrences(of: "Button(paired ? ", in: views),
+            Self.occurrences(of: "Button(MenuStateModel.unpairButtonTitle)", in: views),
+            Self.occurrences(of: "Button(MenuStateModel.unpairRetryButtonTitle)", in: views),
+            Self.occurrences(of: "Button(", in: views),
+            Self.occurrences(of: "Button {", in: views),
+        ]
+        #expect(buttonCounts == [3, 1, 1, 1, 1, 7, 1], "the Settings buttons are exactly these eight")
         #expect(Self.occurrences(of: ".buttonStyle(", in: views) == 5, "every button under the one style")
         for token in [".buttonStyle(.", "PanelPressFadeButtonStyle", "BorderedButtonStyle", "LinkButtonStyle",
                       "PlainButtonStyle", "onLongPressGesture", "DragGesture", ".gesture(", "NSTrackingArea"] {
