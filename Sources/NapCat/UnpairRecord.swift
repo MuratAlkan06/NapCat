@@ -59,16 +59,37 @@ final class UnpairRecord: @unchecked Sendable {
     }
 
     /// Whether an outstanding Unpair holds the item the slot read as
-    /// `held`: an empty slot is held by none; any other read is held by a
-    /// record that names its item, that names none, or that cannot be read.
-    /// A refused read is held by every record (its item cannot be told).
+    /// `held`, by a reading of the record taken now (`Reading.holds`); an
+    /// empty slot is held by none, so the record is not read for it.
     func holds(_ held: TopicStoreRead) -> Bool {
         if case .notFound = held { return false }
-        let item = Self.digest(of: held)
-        return [locked { kept }, disk()].contains { named in
-            guard let named else { return false }
-            guard let recorded = named.item, let item else { return true }
-            return recorded == item
+        return reading().holds(held)
+    }
+
+    /// The record as it stands now — this run's copy and the disk's — for
+    /// the slot's read, which takes it BEFORE it reads the item and decides
+    /// by it alone: a key written, and the record removed, between the two
+    /// reads then reads as itself, never as the item the record named.
+    func reading() -> Reading {
+        Reading(records: [locked { kept }, disk()])
+    }
+
+    /// One reading of the record.
+    struct Reading: Sendable {
+        fileprivate let records: [Named?]
+
+        /// Whether it holds the item the slot read as `held`: an empty slot
+        /// is held by none; any other read is held by a record that names
+        /// its item, that names none, or that cannot be read. A refused read
+        /// is held by every record (its item cannot be told).
+        func holds(_ held: TopicStoreRead) -> Bool {
+            if case .notFound = held { return false }
+            let item = UnpairRecord.digest(of: held)
+            return records.contains { named in
+                guard let named else { return false }
+                guard let recorded = named.item, let item else { return true }
+                return recorded == item
+            }
         }
     }
 

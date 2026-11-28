@@ -7,6 +7,54 @@ import NapCatWire
 import Testing
 @testable import NapCat
 
+/// #247: a text item over a fake that runs a step, once, right after a read
+/// through any store sharing that step has returned — what lands between the
+/// slot's two reads (the record's and the item's), whichever comes first.
+final class InterleavingTopicStore: TopicStore, @unchecked Sendable {
+    /// The step, shared by the stores it is handed to.
+    final class Step: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pending: (() -> Void)?
+        private var done = false
+
+        /// `body` runs once, right after the next read returns.
+        func arm(_ body: @escaping () -> Void) { locked { pending = body } }
+        var ran: Bool { locked { done } }
+
+        fileprivate func afterRead() {
+            let body: (() -> Void)? = locked {
+                defer { pending = nil }
+                if pending != nil { done = true }
+                return pending
+            }
+            body?()
+        }
+
+        private func locked<T>(_ body: () -> T) -> T {
+            lock.lock()
+            defer { lock.unlock() }
+            return body()
+        }
+    }
+
+    private let inner: FakeTopicStore
+    private let step: Step
+
+    init(_ inner: FakeTopicStore, step: Step) {
+        self.inner = inner
+        self.step = step
+    }
+
+    func read() -> TopicStoreRead {
+        let answer = inner.read()
+        step.afterRead()
+        return answer
+    }
+
+    func write(_ topic: String) -> Bool { inner.write(topic) }
+    func delete() -> Bool { inner.delete() }
+}
+
 /// F4 slice S-PAIR-C1 (#168): the one paired-phone slot. The real keychain
 /// store's logic runs against `RecordingKeychainCalls` (never the keychain);
 /// the slot's own logic against `FakeTopicStore`. One item, this Mac only,
@@ -195,6 +243,37 @@ struct PairedKeyStoreTests {
         #expect(store.read() == .unpairOutstanding, "whatever the item holds")
         items.replaceValue(nil)
         #expect(store.read() == .notPaired, "an empty slot is held by none")
+    }
+
+    /// The slot reads the record before the stored key, and that one
+    /// reading decides: a new key committed in full between the two reads
+    /// (written, and the record removed) reads as itself, and the key the
+    /// outstanding Unpair named never reads as paired — in this run, and
+    /// after a relaunch (the disk's record alone).
+    @Test func aKeyCommittedBetweenTheTwoReadsNeverPairsTheOldItem() throws {
+        for relaunch in [false, true] {
+            let stored = FakeTopicStore()
+            let disk = FakeTopicStore()
+            let step = InterleavingTopicStore.Step()
+            let items = InterleavingTopicStore(stored, step: step)
+            let medium = InterleavingTopicStore(disk, step: step)
+            let record = UnpairRecord(medium: medium)
+            let old = try Self.phone()
+            #expect(PairedKeyStore(items: items, unpairs: record).commit(old))
+            stored.setFailDeletes(true)
+            #expect(!PairedKeyStore(items: items, unpairs: record).unpair())
+            let slot = PairedKeyStore(items: items, unpairs: relaunch ? UnpairRecord(medium: medium) : record)
+            #expect(slot.read() == .unpairOutstanding, "relaunch \(relaunch): vacuity: the Unpair is outstanding")
+
+            let new = try Self.phone(Self.otherKey)
+            var committed = false
+            step.arm { committed = slot.commit(new) }
+            let reading = slot.read()
+            #expect(step.ran && committed && stored.storedValue == PairedKeyStore.text(of: new) && disk.storedValue == nil,
+                    "relaunch \(relaunch): vacuity: a commit went through in full between the two reads")
+            #expect(reading != .paired(old), "relaunch \(relaunch): the key Unpair was asked to remove read as paired")
+            #expect(slot.read() == .paired(new), "relaunch \(relaunch)")
+        }
     }
 
     // MARK: - The real store's item (recording fake keychain)

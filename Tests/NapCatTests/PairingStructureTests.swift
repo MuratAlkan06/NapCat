@@ -1601,12 +1601,13 @@ struct PairingStructureTests {
         controllerFile: ["case .unpairOutstanding: return .unpairFailed": 1, "audit(gone ? .unpaired : .unpairFailed)": 2],
     ]
     /// #247: every mention of the record, in every file — the slot's member
-    /// and init, its read's check, Unpair's record, Try Again's check, its
-    /// removals (after a key written, after Try Again found the item gone,
-    /// after a deletion) — and the app's wiring, which hands the real one in.
+    /// and init, its read's reading (taken before the item is read), Unpair's
+    /// record, Try Again's check, its removals (after a key written, after
+    /// Try Again found the item gone, after a deletion) — and the app's
+    /// wiring, which hands the real one in.
     static let recordSites: [String: [String: Int]] = [
         slotFile: ["private let unpairs: UnpairRecord": 1, "init(items: any TopicStore, unpairs: UnpairRecord) {": 1,
-                   "self.unpairs = unpairs": 2, "if unpairs.holds(held) { return .unpairOutstanding }": 1,
+                   "self.unpairs = unpairs": 2, "let outstanding = unpairs.reading()": 1,
                    "unpairs.record(items.read())": 1, "guard unpairs.holds(items.read()) else {": 1, "unpairs.clear()": 3],
         "NapCatApp.swift": [wiringLine: 1],
     ]

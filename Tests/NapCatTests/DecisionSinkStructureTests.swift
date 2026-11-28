@@ -610,10 +610,11 @@ struct DecisionSinkStructureTests {
     ].joined(separator: " ")
     /// The slot's read, whole: the keychain's answer, read now and kept
     /// nowhere. AMENDED (#247): an answer the outstanding-Unpair record
-    /// holds reads as no pairing, whatever the item holds.
+    /// holds reads as no pairing, whatever the item holds; the record is
+    /// read before the item, and that one reading decides.
     static let slotReadWhole: String = [
-        #"static let header = "napcat-paired-v1" func read() -> PairedPhoneRead {"#, "let held = items.read()",
-        "if unpairs.holds(held) { return .unpairOutstanding }", "switch held {",
+        #"static let header = "napcat-paired-v1" func read() -> PairedPhoneRead {"#, "let outstanding = unpairs.reading()",
+        "let held = items.read()", "if outstanding.holds(held) { return .unpairOutstanding }", "switch held {",
         "case .found(let text): return Self.phone(from: text).map(PairedPhoneRead.paired) ?? .unreadable",
         "case .notFound: return .notPaired", "case .failed: return .unreadable", "}", "}",
     ].joined(separator: " ")
@@ -2769,8 +2770,9 @@ struct DecisionSinkStructureTests {
     /// keeps a reading the same way over them.
     static let slotRead: String = """
             func read() -> PairedPhoneRead {
+                let outstanding = unpairs.reading()
                 let held = items.read()
-                if unpairs.holds(held) { return .unpairOutstanding }
+                if outstanding.holds(held) { return .unpairOutstanding }
                 switch held {
                 case .found(let text): return Self.phone(from: text).map(PairedPhoneRead.paired) ?? .unreadable
                 case .notFound: return .notPaired
@@ -2784,9 +2786,10 @@ struct DecisionSinkStructureTests {
 
             func read() -> PairedPhoneRead {
                 if let kept = zzKept.value { return kept }
+                let outstanding = unpairs.reading()
                 let held = items.read()
                 let now: PairedPhoneRead
-                if unpairs.holds(held) {
+                if outstanding.holds(held) {
                     now = .unpairOutstanding
                 } else {
                     switch held {

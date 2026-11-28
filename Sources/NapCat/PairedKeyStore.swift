@@ -92,10 +92,13 @@ struct PairedKeyStore: Sendable {
     static let header = "napcat-paired-v1"
 
     /// The slot as it reads now. #247: an item an outstanding Unpair holds
-    /// reads as `.unpairOutstanding`, whatever it holds.
+    /// reads as `.unpairOutstanding`, whatever it holds. The record is read
+    /// first, and that one reading decides, so an item can never be judged
+    /// by a record state taken after a later key write removed the record.
     func read() -> PairedPhoneRead {
+        let outstanding = unpairs.reading()
         let held = items.read()
-        if unpairs.holds(held) { return .unpairOutstanding }
+        if outstanding.holds(held) { return .unpairOutstanding }
         switch held {
         case .found(let text): return Self.phone(from: text).map(PairedPhoneRead.paired) ?? .unreadable
         case .notFound: return .notPaired

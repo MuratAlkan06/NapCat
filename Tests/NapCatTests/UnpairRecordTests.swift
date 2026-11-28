@@ -91,6 +91,21 @@ struct UnpairRecordTests {
         #expect(medium.storedValue == nil && !record.holds(.found(Self.item)))
     }
 
+    /// A reading is the record as it stood when it was taken (the slot's
+    /// read takes one before it reads the item): a removal after it ends
+    /// nothing for that reading; a reading taken after sees the removal.
+    @Test func aReadingIsTheRecordAsItStoodWhenTaken() {
+        let medium = FakeTopicStore()
+        let record = UnpairRecord(medium: medium)
+        record.record(.found(Self.item))
+        let before = record.reading()
+        record.clear()
+        #expect(medium.storedValue == nil && !record.holds(.found(Self.item)), "vacuity: the record is gone")
+        #expect(before.holds(.found(Self.item)) && before.holds(.failed(status: -25308)))
+        #expect(!before.holds(.found(Self.other)) && !before.holds(.notFound))
+        #expect(!record.reading().holds(.found(Self.item)) && !record.reading().holds(.failed(status: -25308)))
+    }
+
     // MARK: - The file (in a scratch folder)
 
     /// A scratch home for one test: `<scratch>/approvals/unpair-outstanding`,
