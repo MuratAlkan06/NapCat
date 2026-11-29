@@ -8,7 +8,8 @@
 #   1. copies claude-busy-hook.sh to the STABLE path
 #      ~/.claude/hooks/napcat-busy-hook.sh (NOT under dist/, so `make clean`
 #      never removes it) and chmods it 755 — written under a temporary name,
-#      checked with `bash -n`, then renamed into place in one step;
+#      checked with `bash -n` and for its final `exit 0` line, then renamed
+#      into place in one step;
 #   2. creates the marker directory 700 if absent;
 #   3. PRINTS the exact EXEC-FORM registration JSON to paste into
 #      ~/.claude/settings.json BY HAND. This installer NEVER edits settings.json.
@@ -40,6 +41,18 @@ json_string() {
     printf '"%s"' "$value"
 }
 
+# The test the hook's own damaged-file guard makes (its line 4), byte for
+# byte: within the last 256 bytes of $1, the last non-blank line is exactly
+# the final `exit 0` (spaces, tabs and blank lines may follow it). A copy
+# cut short can still parse — at the end of a function, say — and the hook
+# would then do nothing at all, so the installer refuses it. LC_ALL is C
+# here, as it is for the hook under its `env -i` registration.
+GUARD_RE=$'\nexit 0[\t\n ]*$'
+ends_with_final_line() {
+    local LC_ALL=C
+    [[ $(/usr/bin/tail -c 256 "$1" 2>/dev/null) =~ $GUARD_RE ]]
+}
+
 if [ ! -f "$SRC" ]; then
     echo "error: $SRC not found — run this from the NapCat checkout." >&2
     exit 1
@@ -56,9 +69,10 @@ EXEC_CMD='{"type":"command","command":"/usr/bin/env","args":["-i",'"$HOME_ARG_JS
 
 mkdir -p "$HOOK_DIR" || { echo "error: could not create $HOOK_DIR" >&2; exit 1; }
 # The new copy is written under a temporary name in the same folder, checked
-# with `bash -n`, then renamed over the old copy in one step: a Claude session
-# never runs a half-written hook, and a copy that does not parse never
-# replaces the one already installed.
+# with `bash -n` and for its final line, then renamed over the old copy in
+# one step: a Claude session never runs a half-written hook, and a copy that
+# does not parse, or does not end with its final `exit 0`, never replaces
+# the one already installed.
 HOOK_TMP="$(/usr/bin/mktemp "$HOOK_DIR/.napcat-busy-hook.XXXXXX")" || {
     echo "error: could not create a temporary file in $HOOK_DIR" >&2
     exit 1
@@ -71,6 +85,12 @@ fi
 if ! /bin/bash -n "$HOOK_TMP" 2>/dev/null; then
     /bin/rm -f "$HOOK_TMP"
     echo "error: the copied hook does not parse as a bash script, so $HOOK_DEST was left as it was." >&2
+    echo "       Check $SRC (a fresh checkout has an intact copy) and run this again." >&2
+    exit 1
+fi
+if ! ends_with_final_line "$HOOK_TMP"; then
+    /bin/rm -f "$HOOK_TMP"
+    echo "error: the copied hook does not end with its final line, exit 0, so $HOOK_DEST was left as it was." >&2
     echo "       Check $SRC (a fresh checkout has an intact copy) and run this again." >&2
     exit 1
 fi

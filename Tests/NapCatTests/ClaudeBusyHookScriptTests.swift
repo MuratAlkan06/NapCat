@@ -1630,12 +1630,15 @@ struct ClaudeBusyHookScriptTests {
         #expect(lines.contains(#"echo "installed: $HOOK_DEST (755, hook version ${HOOK_VERSION:-unknown})""#),
                 "the installer must print the version it installed")
         let extract = try #require(lines.firstIndex(of: extraction))
-        // The copy goes to a temporary name, is checked with `bash -n`, and
-        // is then renamed into place; the stamp is read after the rename.
+        // The copy goes to a temporary name, is checked with `bash -n` and
+        // for its final line, and is then renamed into place; the stamp is
+        // read after the rename.
         let install = try #require(lines.firstIndex(of: #"if ! /usr/bin/install -m 755 "$SRC" "$HOOK_TMP"; then"#))
         let check = try #require(lines.firstIndex(of: #"if ! /bin/bash -n "$HOOK_TMP" 2>/dev/null; then"#))
+        let lastLine = try #require(lines.firstIndex(of: #"if ! ends_with_final_line "$HOOK_TMP"; then"#))
         let rename = try #require(lines.firstIndex(of: #"if ! /bin/mv -f "$HOOK_TMP" "$HOOK_DEST"; then"#))
-        #expect(install < check && check < rename && rename < extract, "the stamp is read from the copy just installed")
+        #expect(install < check && check < lastLine && lastLine < rename && rename < extract,
+                "the stamp is read from the copy just installed")
         #expect(!lines.contains { $0.contains("/usr/bin/install") && $0.contains("$HOOK_DEST") },
                 "the installed path is only ever written by the rename")
 
@@ -1700,11 +1703,19 @@ struct ClaudeBusyHookScriptTests {
         return Data(source.prefix(text.utf8.distance(from: text.utf8.startIndex, to: body.upperBound) + 40))
     }
 
+    /// The hook cut inside main() as above, with the final `exit 0` line
+    /// added back: a copy that does not parse but ends with its final line,
+    /// so only the parse check can refuse it.
+    private static func cutInsideMainKeepingTheFinalLine(_ source: Data) throws -> Data {
+        try cutInsideMain(source) + Data("\nexit 0\n".utf8)
+    }
+
     /// The installer, RUN (a copy, in a sandbox HOME): it installs the hook
     /// byte for byte with mode 755 and leaves no temporary file; given a
-    /// source that does not parse (the hook cut inside main()), it exits 1
-    /// with an error saying so, prints no registration, removes its
-    /// temporary copy and leaves the installed copy exactly as it was.
+    /// source that does not parse (the hook cut inside main(), with or
+    /// without its final line added back), it exits 1 with an error saying
+    /// so, prints no registration, removes its temporary copy and leaves the
+    /// installed copy exactly as it was.
     @Test func theInstallerRefusesACopyThatDoesNotParse() throws {
         let source = try Data(contentsOf: Self.hookScriptURL)
         try withThrowingHome { sandbox in
@@ -1719,21 +1730,25 @@ struct ClaudeBusyHookScriptTests {
             #expect(afterInstall == [dest.lastPathComponent], "no temporary file is left: \(afterInstall)")
             #expect(fresh.stdout.contains("installed: \(dest.path) (755, hook version \(ClaudeBusyConstants.hookVersion))"))
 
-            let cut = try Self.cutInsideMain(source)
-            let cutParses = try bashParses(cut, at: sandbox.appendingPathComponent("cut.sh"))
-            try #require(!cutParses, "setup: the cut copy does not parse")
-            let refused = try runInstallerCopy(sandbox: sandbox, hook: cut)
-            #expect(refused.status == 1, "status \(refused.status)")
-            #expect(refused.stderr.contains("error: the copied hook does not parse as a bash script, so \(dest.path) was left as it was."),
-                    "\(refused.stderr)")
-            #expect(refused.stdout.isEmpty, "nothing is printed, no registration: \(refused.stdout.prefix(200))")
-            #expect(FileManager.default.contents(atPath: dest.path) == source, "the installed copy is left as it was")
-            let afterRefusal = try FileManager.default.contentsOfDirectory(atPath: hooks.path)
-            #expect(afterRefusal == [dest.lastPathComponent], "the temporary copy is removed: \(afterRefusal)")
+            let copies = [("cut inside main()", try Self.cutInsideMain(source)),
+                          ("cut inside main(), final line kept", try Self.cutInsideMainKeepingTheFinalLine(source))]
+            for (name, cut) in copies {
+                let cutParses = try bashParses(cut, at: sandbox.appendingPathComponent("cut.sh"))
+                try #require(!cutParses, "setup '\(name)': the cut copy does not parse")
+                let refused = try runInstallerCopy(sandbox: sandbox, hook: cut)
+                #expect(refused.status == 1, "'\(name)': status \(refused.status)")
+                #expect(refused.stderr.contains("error: the copied hook does not parse as a bash script, so \(dest.path) was left as it was."),
+                        "'\(name)': \(refused.stderr)")
+                #expect(refused.stdout.isEmpty, "'\(name)': nothing is printed, no registration: \(refused.stdout.prefix(200))")
+                #expect(FileManager.default.contents(atPath: dest.path) == source, "'\(name)': the installed copy is left as it was")
+                let afterRefusal = try FileManager.default.contentsOfDirectory(atPath: hooks.path)
+                #expect(afterRefusal == [dest.lastPathComponent], "'\(name)': the temporary copy is removed: \(afterRefusal)")
+            }
         }
     }
 
-    /// Canary: without the parse check, the same cut copy replaces the
+    /// Canary: without the parse check, a cut copy that still ends with its
+    /// final line (so the final-line check lets it through) replaces the
     /// installed one — so the test above has teeth.
     @Test func withoutTheParseCheckTheInstallerInstallsABrokenCopy() throws {
         let source = try Data(contentsOf: Self.hookScriptURL)
@@ -1745,10 +1760,138 @@ struct ClaudeBusyHookScriptTests {
             let dest = sandbox.appendingPathComponent("home/" + ClaudeBusyConstants.installedHookRelativePath)
             let fresh = try runInstallerCopy(sandbox: sandbox, hook: source, installer: mutant)
             #expect(fresh.status == 0, "\(fresh.stderr)")
-            let cut = try Self.cutInsideMain(source)
+            let cut = try Self.cutInsideMainKeepingTheFinalLine(source)
             let broken = try runInstallerCopy(sandbox: sandbox, hook: cut, installer: mutant)
             #expect(broken.status == 0, "\(broken.stderr)")
             #expect(FileManager.default.contents(atPath: dest.path) == cut, "without the check the cut copy is installed")
+        }
+    }
+
+    /// The hook cut right after main()'s closing brace, a top-level `}`
+    /// line: a copy that parses but lacks its final line.
+    private static func cutAtATopLevelBrace(_ source: Data) throws -> Data {
+        let text = String(decoding: source, as: UTF8.self)
+        let brace = try #require(text.range(of: "\n}\n", options: .backwards), "the hook has a top-level `}` line")
+        return Data(source.prefix(text.utf8.distance(from: text.utf8.startIndex, to: brace.upperBound)))
+    }
+
+    static let finalLineRefusal = "error: the copied hook does not end with its final line, exit 0, so "
+
+    /// The installer, RUN (a copy, in a sandbox HOME), also makes the
+    /// guard's own test before the rename: a copy that parses but does not
+    /// end with its final `exit 0` (cut at a top-level `}`, the final line
+    /// missing, or a carriage return after it) is refused with an error
+    /// saying so, status 1, no registration printed, its temporary copy
+    /// removed, and the installed copy left exactly as it was.
+    @Test func theInstallerRefusesACopyWithoutItsFinalLine() throws {
+        let source = try Data(contentsOf: Self.hookScriptURL)
+        let text = String(decoding: source, as: UTF8.self)
+        let copies: [(String, Data)] = [
+            ("cut at a top-level }", try Self.cutAtATopLevelBrace(source)),
+            ("final line missing", Data(Self.endingVariant(text, "").utf8)),
+            ("a carriage return after the final line", Data(Self.endingVariant(text, "exit 0\r\n").utf8)),
+        ]
+        try withThrowingHome { sandbox in
+            let dest = sandbox.appendingPathComponent("home/" + ClaudeBusyConstants.installedHookRelativePath)
+            let hooks = dest.deletingLastPathComponent()
+            let fresh = try runInstallerCopy(sandbox: sandbox, hook: source)
+            try #require(fresh.status == 0, "\(fresh.stderr)")
+            for (name, copy) in copies {
+                let parses = try bashParses(copy, at: sandbox.appendingPathComponent("copy.sh"))
+                try #require(parses, "setup '\(name)': the copy parses, so only the final-line check can refuse it")
+                let refused = try runInstallerCopy(sandbox: sandbox, hook: copy)
+                #expect(refused.status == 1, "'\(name)': status \(refused.status)")
+                #expect(refused.stderr.contains(Self.finalLineRefusal + "\(dest.path) was left as it was."),
+                        "'\(name)': \(refused.stderr)")
+                #expect(refused.stdout.isEmpty, "'\(name)': no registration is printed: \(refused.stdout.prefix(200))")
+                #expect(FileManager.default.contents(atPath: dest.path) == source, "'\(name)': the installed copy is kept")
+                let after = try FileManager.default.contentsOfDirectory(atPath: hooks.path)
+                #expect(after == [dest.lastPathComponent], "'\(name)': the temporary copy is removed: \(after)")
+            }
+        }
+    }
+
+    /// Like the guard, the installer allows spaces, tabs and blank lines
+    /// after the final `exit 0`: such a copy is installed byte for byte.
+    @Test func theInstallerAcceptsBlankLinesAfterTheFinalLine() throws {
+        let source = try Self.read(Self.hookScriptURL)
+        let copy = Data(Self.endingVariant(source, "exit 0 \n\n\t\n  \n").utf8)
+        try withThrowingHome { sandbox in
+            let dest = sandbox.appendingPathComponent("home/" + ClaudeBusyConstants.installedHookRelativePath)
+            let run = try runInstallerCopy(sandbox: sandbox, hook: copy)
+            #expect(run.status == 0, "\(run.stderr)")
+            #expect(FileManager.default.contents(atPath: dest.path) == copy, "installed byte for byte")
+            #expect(run.stdout.contains("installed: \(dest.path) (755, hook version \(ClaudeBusyConstants.hookVersion))"))
+            let after = try FileManager.default.contentsOfDirectory(atPath: dest.deletingLastPathComponent().path)
+            #expect(after == [dest.lastPathComponent], "no temporary file is left: \(after)")
+        }
+    }
+
+    /// Canary: without the final-line check, a copy cut at a top-level `}`
+    /// replaces the installed one, so the refusal test above has teeth.
+    @Test func withoutTheFinalLineCheckTheInstallerInstallsACutCopy() throws {
+        let source = try Data(contentsOf: Self.hookScriptURL)
+        let installer = try Self.read(Self.installerURL)
+        let mutant = installer.replacingOccurrences(of: #"if ! ends_with_final_line "$HOOK_TMP"; then"#,
+                                                    with: "if false; then")
+        #expect(mutant != installer, "canary setup: the final-line check must exist")
+        try withThrowingHome { sandbox in
+            let dest = sandbox.appendingPathComponent("home/" + ClaudeBusyConstants.installedHookRelativePath)
+            let cut = try Self.cutAtATopLevelBrace(source)
+            let run = try runInstallerCopy(sandbox: sandbox, hook: cut, installer: mutant)
+            #expect(run.status == 0, "\(run.stderr)")
+            #expect(FileManager.default.contents(atPath: dest.path) == cut, "without the check the cut copy is installed")
+        }
+    }
+
+    /// Pure parity check (reusable for canaries): the installer's check is
+    /// the guard's own test — the same pattern, assigned once, and the same
+    /// read of the same window, in the C locale (the hook's locale under
+    /// its `env -i` registration) — and line 4 of the hook makes it.
+    static func finalLineParityFailures(hook: String, installer: String) -> [String] {
+        var failures: [String] = []
+        let read = #"[[ $(/usr/bin/tail -c \#(guardWindowBytes) "$0" 2>/dev/null) =~ $GUARD_RE ]]"#
+        let hookLines = hook.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let checkLine = hookLines.count > 3 ? hookLines[3] : ""
+        if !checkLine.contains(guardPatternAssignment + "; " + read + ";") {
+            failures.append("line 4 of the hook must assign the pattern and read the last \(guardWindowBytes) bytes")
+        }
+        let lines = installer.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        if lines.filter({ $0.hasPrefix("GUARD_RE=") }) != [guardPatternAssignment] {
+            failures.append("the installer must assign the guard's pattern exactly once, byte for byte")
+        }
+        let body = functionBody("ends_with_final_line", in: installer)
+        if body != ["local LC_ALL=C", read.replacingOccurrences(of: #""$0""#, with: #""$1""#)] {
+            failures.append("ends_with_final_line must make the guard's read and test in the C locale, got \(body)")
+        }
+        return failures
+    }
+
+    @Test func theInstallerMakesTheGuardsOwnTest() throws {
+        let hook = try Self.read(Self.hookScriptURL)
+        let installer = try Self.read(Self.installerURL)
+        #expect(Self.finalLineParityFailures(hook: hook, installer: installer).isEmpty,
+                "\(Self.finalLineParityFailures(hook: hook, installer: installer))")
+    }
+
+    /// Canaries: a drift on either side fails the parity check.
+    @Test func finalLineParityCatchesADriftOnEitherSide() throws {
+        let hook = try Self.read(Self.hookScriptURL)
+        let installer = try Self.read(Self.installerURL)
+        try #require(Self.finalLineParityFailures(hook: hook, installer: installer).isEmpty, "canary baseline must be clean")
+        let mutants: [(String, String, String)] = [
+            ("installer pattern drifts", hook, installer.replacingOccurrences(of: Self.guardPatternAssignment,
+                                                                              with: #"GUARD_RE=$'\nexit 0$'"#)),
+            ("installer window drifts", hook, installer.replacingOccurrences(of: "tail -c 256", with: "tail -c 64")),
+            ("installer locale dropped", hook, installer.replacingOccurrences(of: "local LC_ALL=C\n", with: "")),
+            ("hook pattern drifts", hook.replacingOccurrences(of: Self.guardPatternAssignment,
+                                                              with: #"GUARD_RE=$'\nexit 0$'"#), installer),
+            ("hook window drifts", hook.replacingOccurrences(of: "tail -c 256", with: "tail -c 64"), installer),
+        ]
+        for (name, hookMutant, installerMutant) in mutants {
+            #expect(hookMutant != hook || installerMutant != installer, "canary setup '\(name)'")
+            #expect(!Self.finalLineParityFailures(hook: hookMutant, installer: installerMutant).isEmpty,
+                    "canary '\(name)' was NOT caught")
         }
     }
 
@@ -1765,10 +1908,16 @@ struct ClaudeBusyHookScriptTests {
         #expect(!reminder.contains("$") && !reminder.contains("`"), "static text: nothing is expanded")
         let code = lines.filter { !$0.isEmpty && !$0.hasPrefix("#") }
         #expect(code.last == "exit 0", "the success path still ends in exit 0")
+        // Exits outside quoted text only: an `exit 0` inside a message or the
+        // final-line pattern ("…", '…' or $'…') is not a command.
+        let quoted = #"\$'(\\.|[^'\\])*'|'[^']*'|"(\\.|[^"\\])*""#
         let exits = code.compactMap { line -> String? in
-            guard let range = line.range(of: "exit [0-9]+", options: .regularExpression) else { return nil }
-            return String(line[range])
+            let unquoted = line.replacingOccurrences(of: quoted, with: "''", options: .regularExpression)
+            guard let range = unquoted.range(of: "exit [0-9]+", options: .regularExpression) else { return nil }
+            return String(unquoted[range])
         }
+        #expect(code.contains { $0.contains("exit 0, so") } && code.contains(Self.guardPatternAssignment),
+                "vacuity: the quoted text this skips is there")
         #expect(Set(exits) == ["exit 0", "exit 1"] && exits.filter { $0 == "exit 0" }.count == 1,
                 "exit codes unchanged, got \(exits)")
         let reminderIndex = try #require(code.firstIndex(of: reminder))
