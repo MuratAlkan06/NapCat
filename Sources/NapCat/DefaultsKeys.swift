@@ -137,7 +137,9 @@ enum RetiredDefaultsKey {
     /// but deliberately NOT in `all`: its value is the user's only copy of
     /// the topic until the move has succeeded, so an unconditional startup
     /// delete could lose it. `TopicKeychainMigration` is the one place that
-    /// deletes it, and only after a verified keychain write.
+    /// deletes it, and only once the keychain holds the user's latest
+    /// choice: after a verified move, or after a save or a clear the
+    /// keychain accepted.
     static let lidGuardNtfyTopic = "lidGuardNtfyTopic"
 
     /// Everything `DefaultsMigration.removeRetiredKeys` deletes outright.
@@ -178,8 +180,9 @@ enum DefaultsMigration {
 /// delete the defaults key. Any failure keeps the key, so the next launch
 /// retries and the topic is never lost. A value found under the key is
 /// always the newest one the user saved there (an older NapCat build writes
-/// nothing else), so it replaces whatever the keychain holds; an empty one —
-/// a topic the user cleared — deletes the item.
+/// nothing else, and a topic saved or cleared in this build retires the key:
+/// `retireLegacyKey`), so it replaces whatever the keychain holds; an empty
+/// one — a topic the user cleared — deletes the item.
 ///
 /// The value is never logged; outcomes carry it only so the caller can use
 /// it as this session's topic.
@@ -213,5 +216,25 @@ enum TopicKeychainMigration {
         // 3. … and only then delete the plaintext copy.
         defaults.removeObject(forKey: key)
         return .moved(legacy)
+    }
+
+    /// Issue #262: retires the plaintext copy a launch could not move, once
+    /// the user has saved or cleared a topic and the keychain accepted it
+    /// (`LidGuardController.commitTopic` calls it then, and only then: a
+    /// refused save keeps the key, as a refused move does). Without it the
+    /// next launch would move that older value over the user's choice.
+    ///
+    /// The value is never read — only whether the key is set. The answer is
+    /// whether the key is gone afterwards: with no key set (the usual case;
+    /// only an unfinished move leaves one) nothing is removed and it is
+    /// true. It is false only when another domain in the defaults search
+    /// list (a launch argument, a per-host setting, the global domain, a
+    /// managed setting) still sets the key: this session keeps the saved
+    /// topic, and the next launch moves that value again.
+    static func retireLegacyKey(defaults: UserDefaults) -> Bool {
+        let key = RetiredDefaultsKey.lidGuardNtfyTopic
+        guard defaults.object(forKey: key) != nil else { return true }
+        defaults.removeObject(forKey: key)
+        return defaults.object(forKey: key) == nil
     }
 }

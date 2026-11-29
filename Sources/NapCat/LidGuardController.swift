@@ -308,7 +308,11 @@ final class LidGuardController: @unchecked Sendable {
     }
 
     /// Saves first, then adopts: the in-memory topic changes only once the
-    /// keychain holds the new value (an empty topic deletes the item).
+    /// keychain holds the new value (an empty topic deletes the item). Only
+    /// then is a plaintext copy that a launch could not move retired
+    /// (`TopicKeychainMigration.retireLegacyKey`, #262), so the next launch
+    /// does not move that older value back over this one; a refused save
+    /// keeps it, for the next launch to retry the move.
     private func commitTopic(_ newTopic: String) {
         let saved = newTopic.isEmpty ? topicStore.delete() : topicStore.write(newTopic)
         lock.lock()
@@ -323,6 +327,9 @@ final class LidGuardController: @unchecked Sendable {
             return
         }
         defaults.set(0.0, forKey: DefaultsKey.lidGuardPrimedAt)
+        if !TopicKeychainMigration.retireLegacyKey(defaults: defaults) {
+            Self.logger.error("lid guard: saved the new ntfy setting, but its old plaintext copy is still set in another settings domain — the next launch moves that copy again")
+        }
     }
 
     /// Stores a validated server. Like the topic, a CHANGED server clears the

@@ -1166,3 +1166,298 @@ struct LidGuardApprovalSecretsTests {
         }
     }
 }
+
+// MARK: - #262: a topic saved or cleared after an unfinished move survives a relaunch
+
+/// Defaults that record the NAMES of the keys removed through them — never
+/// a value — so a test can tell a removal that never ran from one that
+/// found nothing to remove.
+final class RemovalRecordingDefaults: UserDefaults {
+    private let lock = NSLock()
+    private var removed: [String] = []
+
+    func removals(of key: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return removed.filter { $0 == key }.count
+    }
+
+    override func removeObject(forKey defaultName: String) {
+        lock.lock()
+        removed.append(defaultName)
+        lock.unlock()
+        super.removeObject(forKey: defaultName)
+    }
+}
+
+/// One Mac across launches: an isolated defaults suite and one fake
+/// keychain item, both kept from launch to launch. Each `launch()` builds
+/// what a launch does: fresh defaults over the suite — searching
+/// `alsoSearched` too, when set, standing in for another domain in the
+/// search list — and a fresh lid guard over them and the item.
+struct TopicRelaunches {
+    let suite: String
+    let store: FakeTopicStore
+    let alsoSearched: String?
+
+    func launch() -> (harness: LidGuardHarness, defaults: RemovalRecordingDefaults) {
+        let defaults = RemovalRecordingDefaults(suiteName: suite)!
+        if let alsoSearched { defaults.addSuite(named: alsoSearched) }
+        return (LidGuardHarness(defaults: defaults, sender: RecordingMessageSender(), topicStore: store), defaults)
+    }
+}
+
+/// `body` over one Mac whose defaults hold `legacy` under the retired key
+/// (nil: no key) and whose keychain item holds `item` (nil: no item).
+func withTopicRelaunches(legacy: String?, item: String?, alsoSearched: String? = nil,
+                         _ body: (TopicRelaunches) -> Void) {
+    let suite = "com.muratalkan.napcat.tests.lidguard.\(UUID().uuidString)"
+    let seed = UserDefaults(suiteName: suite)!
+    defer { seed.removePersistentDomain(forName: suite) }
+    if let legacy { seed.set(legacy, forKey: RetiredDefaultsKey.lidGuardNtfyTopic) }
+    body(TopicRelaunches(suite: suite, store: FakeTopicStore(item), alsoSearched: alsoSearched))
+}
+
+/// Issue #262: a launch that could not finish moving the topic into the
+/// keychain keeps the plaintext copy, for the next launch to retry. A topic
+/// the user then saves or clears, once the keychain accepts it, retires
+/// that copy, so the next launch reads the user's choice and moves nothing
+/// over it. A save the keychain refuses keeps the copy, and the next launch
+/// retries the move as before. Synthetic values; fakes only.
+struct TopicSavedAfterAnUnfinishedMoveTests {
+    static let kept = "alerts-kept-4k8q2z"
+    static let older = "alerts-older-2b7x5c"
+    static let rotated = "alerts-rotated-7q4w2e"
+    static let legacyKey = RetiredDefaultsKey.lidGuardNtfyTopic
+
+    typealias Launch = (harness: LidGuardHarness, defaults: RemovalRecordingDefaults)
+
+    /// How a launch's read-back of the topic it moved can fail to match.
+    enum ReadBack: CaseIterable {
+        case anotherValue, nothing, failure
+
+        var answer: TopicStoreRead {
+            switch self {
+            case .anotherValue: return .found(TopicSavedAfterAnUnfinishedMoveTests.older)
+            case .nothing: return .notFound
+            case .failure: return .failed(status: errSecInteractionNotAllowed)
+            }
+        }
+    }
+
+    /// A launch whose move `unfinish` leaves unfinished — by default the
+    /// keychain refuses the write — after which the keychain answers as
+    /// usual again: the alerts keep the plaintext `value`, the gate is told
+    /// unreadable, and the key stays.
+    private func keptLaunch(_ mac: TopicRelaunches, value: String = Self.kept,
+                            unfinish: (FakeTopicStore, Bool) -> Void = { $0.setFailWrites($1) }) -> Launch {
+        unfinish(mac.store, true)
+        let launch = mac.launch()
+        unfinish(mac.store, false)
+        #expect(launch.harness.controller.storedTopic == value, "kept: the alerts keep the plaintext value")
+        #expect(launch.harness.controller.approvalSecrets == nil, "kept: the gate is told unreadable")
+        #expect(launch.defaults.string(forKey: Self.legacyKey) == value, "kept: the key stays")
+        return launch
+    }
+
+    /// After a kept launch, a new topic saved and accepted, then a relaunch:
+    /// the save retired the plaintext key, and the relaunch reads `saved`
+    /// from the item, moves nothing over it and hands it to the gate.
+    private func expectTheSaveSurvivesARelaunch(_ mac: TopicRelaunches, _ first: Launch,
+                                                saving raw: String, saved: String) {
+        #expect(first.harness.controller.setTopic(raw) == .valid(saved))
+        #expect(!first.harness.controller.topicSaveFailed)
+        #expect(first.harness.controller.approvalSecrets == [saved], "as before: known once saved")
+        #expect(first.defaults.object(forKey: Self.legacyKey) == nil, "the save retired the plaintext copy")
+        #expect(first.defaults.removals(of: Self.legacyKey) == 1)
+
+        let writes = mac.store.writeCount
+        let deletes = mac.store.deleteCount
+        let next = mac.launch()
+        #expect(mac.store.storedValue == saved, "no retried move wrote or deleted over it")
+        #expect(mac.store.writeCount == writes && mac.store.deleteCount == deletes, "the relaunch moves nothing")
+        #expect(next.defaults.object(forKey: Self.legacyKey) == nil, "the plaintext key is gone")
+        #expect(next.defaults.removals(of: Self.legacyKey) == 0)
+        #expect(next.harness.controller.storedTopic == saved, "the relaunch reads the saved topic")
+        #expect(next.harness.controller.approvalSecrets == [saved], "the gate is handed the saved topic")
+    }
+
+    /// Where the lid alert goes on the next sleep with a Claude task in
+    /// flight: armed by hand (toggle + priming), never through `setTopic`,
+    /// then one sleep through the sleep path itself.
+    private func alertTopics(_ harness: LidGuardHarness) -> [String] {
+        harness.defaults.set(true, forKey: DefaultsKey.lidGuardEnabled)
+        harness.defaults.set(harness.clock.now, forKey: DefaultsKey.lidGuardPrimedAt)
+        harness.controller.refreshArming()
+        harness.source.deliver(.systemWillSleep)
+        let sender = harness.sender as! RecordingMessageSender
+        return sender.sends.map(\.destination.topic)
+    }
+
+    /// Kept launch, then a new topic saved and accepted, then a relaunch:
+    /// the item holds the new topic, the plaintext key is gone, the
+    /// relaunch moves nothing over it, the alerts go to it and the gate is
+    /// handed it.
+    @Test func aTopicSavedAfterAnUnfinishedMoveIsWhatTheNextLaunchReads() {
+        withTopicRelaunches(legacy: Self.kept, item: Self.older) { mac in
+            let first = keptLaunch(mac)
+            #expect(first.harness.controller.setTopic(Self.rotated) == .valid(Self.rotated))
+            #expect(!first.harness.controller.topicSaveFailed)
+            #expect(first.harness.controller.approvalSecrets == [Self.rotated], "as before: known once saved")
+            #expect(first.defaults.object(forKey: Self.legacyKey) == nil, "the save retired the plaintext copy")
+            #expect(first.defaults.removals(of: Self.legacyKey) == 1)
+
+            let writes = mac.store.writeCount
+            let next = mac.launch()
+            #expect(mac.store.storedValue == Self.rotated, "no retried move wrote the old value over it")
+            #expect(mac.store.writeCount == writes && mac.store.deleteCount == 0, "the relaunch moves nothing")
+            #expect(next.defaults.object(forKey: Self.legacyKey) == nil)
+            #expect(next.harness.controller.storedTopic == Self.rotated)
+            let secrets = next.harness.controller.approvalSecrets
+            #expect(secrets == [Self.rotated], "the gate is handed the saved topic")
+            #expect(TopicItemRow.reading(ApprovalIntake.floorTopic(secrets)) == .value(Self.rotated))
+            #expect(alertTopics(next.harness) == [Self.rotated], "the alerts go to it")
+        }
+    }
+
+    /// A launch that could not finish moving an EMPTY value (a topic cleared
+    /// in an older build: the keychain refused the delete), then a new topic
+    /// saved and accepted, then a relaunch: the relaunch reads the new
+    /// topic, and no retried move deletes it.
+    @Test func aTopicSavedAfterAnUnfinishedMoveOfAnEmptyValueIsWhatTheNextLaunchReads() {
+        withTopicRelaunches(legacy: "", item: Self.older) { mac in
+            let first = keptLaunch(mac, value: "", unfinish: { $0.setFailDeletes($1) })
+            expectTheSaveSurvivesARelaunch(mac, first, saving: Self.rotated, saved: Self.rotated)
+        }
+    }
+
+    /// A launch whose move the keychain accepted but whose read-back did not
+    /// match — it read another value, found nothing, or failed — then a new
+    /// topic saved and accepted, then a relaunch with the keychain answering
+    /// as usual: the relaunch reads the new topic.
+    @Test(arguments: ReadBack.allCases)
+    func aTopicSavedAfterAMoveWhoseReadBackDidNotMatchIsWhatTheNextLaunchReads(_ readBack: ReadBack) {
+        withTopicRelaunches(legacy: Self.kept, item: Self.older) { mac in
+            let first = keptLaunch(mac, unfinish: { store, on in store.setReadAnswer(on ? readBack.answer : nil) })
+            #expect(mac.store.storedValue == Self.kept, "the move's write was accepted")
+            expectTheSaveSurvivesARelaunch(mac, first, saving: Self.rotated, saved: Self.rotated)
+        }
+    }
+
+    /// A launch that could not finish moving a padded value (not in normal
+    /// form), then the editor's prefill saved unchanged — which saves it
+    /// trimmed — then a relaunch: the relaunch reads the trimmed topic, and
+    /// no retried move writes the padded value back.
+    @Test func aPaddedTopicSavedAfterAnUnfinishedMoveIsWhatTheNextLaunchReads() {
+        let padded = "  " + Self.kept + "  "
+        withTopicRelaunches(legacy: padded, item: Self.older) { mac in
+            let first = keptLaunch(mac, value: padded)
+            expectTheSaveSurvivesARelaunch(mac, first, saving: padded, saved: Self.kept)
+        }
+    }
+
+    /// Kept launch, then the topic cleared and accepted, then a relaunch:
+    /// no item, no plaintext key, no topic. The old value is not re-created.
+    @Test func aTopicClearedAfterAnUnfinishedMoveStaysClearedAfterARelaunch() {
+        withTopicRelaunches(legacy: Self.kept, item: Self.older) { mac in
+            let first = keptLaunch(mac)
+            #expect(first.harness.controller.setTopic("") == .empty)
+            #expect(!first.harness.controller.topicSaveFailed)
+            #expect(mac.store.storedValue == nil, "cleared: the item is deleted")
+            #expect(first.harness.controller.approvalSecrets == [], "as before: then there is none")
+            #expect(first.defaults.object(forKey: Self.legacyKey) == nil, "the clear retired the plaintext copy")
+
+            let next = mac.launch()
+            #expect(mac.store.storedValue == nil, "the old value is not re-created")
+            #expect(mac.store.writeCount == 1, "only the kept launch's refused write")
+            #expect(next.defaults.object(forKey: Self.legacyKey) == nil)
+            #expect(next.harness.controller.storedTopic == "")
+            #expect(next.harness.controller.approvalSecrets == [], "no topic, as before")
+            #expect(alertTopics(next.harness).isEmpty, "no topic, no alert")
+        }
+    }
+
+    /// Kept launch, then a save or a clear the keychain refuses, then a
+    /// relaunch: as before. The plaintext key is untouched (no removal is
+    /// even tried) and the session keeps the kept value; the relaunch
+    /// retries the move, and the kept value — not the refused one — is moved
+    /// into the item and is the topic again.
+    @Test func aRefusedSaveAfterAnUnfinishedMoveLeavesTheRetryAsBefore() {
+        withTopicRelaunches(legacy: Self.kept, item: Self.older) { mac in
+            let first = keptLaunch(mac)
+            mac.store.setFailWrites(true)
+            #expect(first.harness.controller.setTopic(Self.rotated) == .valid(Self.rotated))
+            #expect(first.harness.controller.topicSaveFailed)
+            #expect(first.harness.controller.storedTopic == Self.kept)
+            #expect(first.harness.controller.approvalSecrets == nil, "still unreadable")
+            #expect(first.defaults.string(forKey: Self.legacyKey) == Self.kept, "the plaintext copy is untouched")
+            #expect(first.defaults.removals(of: Self.legacyKey) == 0, "no removal is tried")
+            #expect(mac.store.storedValue == Self.older)
+
+            mac.store.setFailWrites(false)
+            let next = mac.launch()
+            #expect(next.harness.controller.storedTopic == Self.kept, "the retried move: the kept value again")
+            #expect(mac.store.storedValue == Self.kept)
+            #expect(next.defaults.object(forKey: Self.legacyKey) == nil, "moved, then deleted")
+            #expect(next.harness.controller.approvalSecrets == [Self.kept])
+        }
+        withTopicRelaunches(legacy: Self.kept, item: Self.older) { mac in
+            let first = keptLaunch(mac)
+            mac.store.setFailDeletes(true)
+            #expect(first.harness.controller.setTopic("") == .empty)
+            #expect(first.harness.controller.topicSaveFailed, "a refused clear")
+            #expect(first.defaults.string(forKey: Self.legacyKey) == Self.kept, "the plaintext copy is untouched")
+            #expect(first.defaults.removals(of: Self.legacyKey) == 0, "no removal is tried")
+
+            let next = mac.launch()
+            #expect(next.harness.controller.storedTopic == Self.kept, "the retried move: the kept value again")
+            #expect(mac.store.storedValue == Self.kept)
+        }
+    }
+
+    /// With no plaintext copy (every launch after the move), a save and a
+    /// clear behave as before and no removal of the retired key is even
+    /// tried: there is nothing to retire.
+    @Test func withNoPlaintextCopyASaveAndAClearTryNoRemoval() {
+        withTopicRelaunches(legacy: nil, item: Self.older) { mac in
+            let first = mac.launch()
+            #expect(first.harness.controller.approvalSecrets == [Self.older])
+            first.harness.controller.setTopic(Self.rotated)
+            #expect(mac.store.storedValue == Self.rotated)
+            #expect(first.harness.controller.approvalSecrets == [Self.rotated])
+            #expect(mac.launch().harness.controller.storedTopic == Self.rotated, "a relaunch reads it")
+
+            first.harness.controller.setTopic("")
+            #expect(mac.store.storedValue == nil)
+            #expect(first.harness.controller.approvalSecrets == [])
+            #expect(first.defaults.removals(of: Self.legacyKey) == 0, "nothing to retire: no removal is tried")
+            #expect(mac.launch().harness.controller.storedTopic == "")
+        }
+    }
+
+    /// A plaintext copy a removal cannot take away, because another domain
+    /// in the defaults search list (a launch argument, a per-host setting,
+    /// the global domain, a managed setting; here a second suite) sets the
+    /// key too: the save stands for the session — the alerts and the gate
+    /// have the new topic — and the next launch moves that copy again, as
+    /// every launch that finds the key set does.
+    @Test func aCopyInAnotherDomainKeepsTheSaveForThisSessionOnly() {
+        let other = "com.muratalkan.napcat.tests.lidguard.other.\(UUID().uuidString)"
+        let outside = UserDefaults(suiteName: other)!
+        defer { outside.removePersistentDomain(forName: other) }
+        outside.set(Self.kept, forKey: Self.legacyKey)
+        withTopicRelaunches(legacy: Self.kept, item: Self.older, alsoSearched: other) { mac in
+            let first = keptLaunch(mac)
+            #expect(first.harness.controller.setTopic(Self.rotated) == .valid(Self.rotated))
+            #expect(!first.harness.controller.topicSaveFailed, "the save stands")
+            #expect(first.harness.controller.approvalSecrets == [Self.rotated])
+            #expect(first.defaults.removals(of: Self.legacyKey) == 1, "the removal was tried")
+            #expect(first.defaults.object(forKey: Self.legacyKey) != nil, "the other domain still sets the key")
+            #expect(alertTopics(first.harness) == [Self.rotated], "this session's alerts go to the saved topic")
+
+            let next = mac.launch()
+            #expect(next.harness.controller.storedTopic == Self.kept, "the next launch moves that copy again")
+            #expect(mac.store.storedValue == Self.kept)
+        }
+    }
+}
