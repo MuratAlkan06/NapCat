@@ -17,8 +17,10 @@
 // The names are matched in every copy the floor's name scan reads
 // (`ApprovalFloor.nameCopies`, which reads a name written whole inside a
 // shell parameter expansion, `${X:-name}` or `${X+name}`, or right after
-// `$1`, as a piece of its own), split as the floor splits it
-// (`ApprovalFloor.pieces`):
+// `$1`, as a piece of its own), each distinct copy once
+// (`ApprovalFloor.distinctCopies`), split as the floor splits it
+// (`ApprovalFloor.pieces`), against each name's bytes, built once per
+// table (`commandSpellings`, `locationSpellings`, `substringNames`):
 // - A command name matches as a floor word does: a whole piece, or a piece
 //   made of `-`, one or more ASCII letters or digits, then the name. A
 //   name of two words matches as two pieces in a row, or with the
@@ -44,9 +46,8 @@ enum ApprovalRiskyNames {
         if strings.contains(where: isUnreadable) {
             return Set(ApprovalRiskyKind.allCases)
         }
-        var seen: Set<[UInt8]> = []
         var found: [ForbiddenFamily] = []
-        for copy in strings.flatMap(ApprovalFloor.nameCopies) where seen.insert(copy).inserted {
+        for copy in ApprovalFloor.distinctCopies(strings) {
             found += families(in: copy)
         }
         return Set(found.map(\.riskyKind))
@@ -67,18 +68,29 @@ enum ApprovalRiskyNames {
 
     // MARK: - Command names
 
+    /// One command rule as the matcher reads it: the bytes of its words.
+    struct CommandSpelling: Sendable {
+        let family: ForbiddenFamily
+        let words: [[UInt8]]
+    }
+
+    /// Every command rule of the gate, spelled once, in the rules' order.
+    static let commandSpellings: [CommandSpelling] = ApprovalGate.commandFamilies.map { rule in
+        CommandSpelling(family: rule.family, words: rule.words.map { Array($0.utf8) })
+    }
+
     /// The family of every command rule whose words `pieces` hold in a row,
     /// or after the command's own options.
     static func commandNames(in pieces: [ArraySlice<UInt8>]) -> [ForbiddenFamily] {
-        ApprovalGate.commandFamilies.filter { holdsInARow(pieces, $0.words) || holdsAfterOptions(pieces, $0.words) }.map(\.family)
+        commandSpellings.filter { holdsInARow(pieces, $0.words) || holdsAfterOptions(pieces, $0.words) }.map(\.family)
     }
 
     /// Whether `pieces` hold `words` in a row: the first as a floor word
     /// (`isWord`), each other one as the next whole piece.
-    static func holdsInARow(_ pieces: [ArraySlice<UInt8>], _ words: [String]) -> Bool {
+    static func holdsInARow(_ pieces: [ArraySlice<UInt8>], _ words: [[UInt8]]) -> Bool {
         guard let first = words.first, pieces.count >= words.count else { return false }
         return (0...(pieces.count - words.count)).contains { start in
-            isWord(pieces[start], first) && zip(pieces[(start + 1)...], words.dropFirst()).allSatisfy { $0.elementsEqual($1.utf8) }
+            isWord(pieces[start], first) && zip(pieces[(start + 1)...], words.dropFirst()).allSatisfy { $0.elementsEqual($1) }
         }
     }
 
@@ -89,22 +101,22 @@ enum ApprovalRiskyNames {
     /// in order, as a whole piece anywhere later in the copy. An option's
     /// value is any text, so once options follow the first word, the other
     /// words are looked for in all of the rest.
-    static func holdsAfterOptions(_ pieces: [ArraySlice<UInt8>], _ words: [String]) -> Bool {
+    static func holdsAfterOptions(_ pieces: [ArraySlice<UInt8>], _ words: [[UInt8]]) -> Bool {
         guard let first = words.first, words.count > 1,
               let anchor = pieces.indices.dropLast().first(where: { isWord(pieces[$0], first) && pieces[$0 + 1].first == hyphen })
         else { return false }
         var rest = words.dropFirst()
         for piece in pieces[(anchor + 2)...] {
             guard let word = rest.first else { break }
-            if piece.elementsEqual(word.utf8) { rest = rest.dropFirst() }
+            if piece.elementsEqual(word) { rest = rest.dropFirst() }
         }
         return rest.isEmpty
     }
 
     /// Whether `piece` is `word` as the floor matches a word name: whole,
     /// or glued to an option cluster.
-    static func isWord(_ piece: ArraySlice<UInt8>, _ word: String) -> Bool {
-        piece.elementsEqual(word.utf8) || ApprovalFloor.isGluedToOptions(piece, word)
+    static func isWord(_ piece: ArraySlice<UInt8>, _ word: [UInt8]) -> Bool {
+        piece.elementsEqual(word) || ApprovalFloor.isGluedToOptions(piece, word)
     }
 
     // MARK: - Locations

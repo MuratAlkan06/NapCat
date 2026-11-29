@@ -279,9 +279,10 @@ struct ApprovalRiskyNamesTests {
     /// Whether some copy of `text`, as a naming string, holds the command
     /// name `words`, in a row or after the command's own options.
     static func holdsCommand(_ text: String, _ words: [String]) -> Bool {
-        ApprovalFloor.nameCopies(.naming(text)).contains { copy in
+        let spelled: [[UInt8]] = words.map { Array($0.utf8) }
+        return ApprovalFloor.nameCopies(.naming(text)).contains { copy in
             let pieces: [ArraySlice<UInt8>] = ApprovalFloor.pieces(copy)
-            return ApprovalRiskyNames.holdsInARow(pieces, words) || ApprovalRiskyNames.holdsAfterOptions(pieces, words)
+            return ApprovalRiskyNames.holdsInARow(pieces, spelled) || ApprovalRiskyNames.holdsAfterOptions(pieces, spelled)
         }
     }
 
@@ -537,6 +538,10 @@ struct ApprovalRiskyNamesTests {
         let substrings = ApprovalRiskyNames.substringNames
         #expect(substrings.count == expected.count
                 && zip(substrings, expected).allSatisfy { $0.family == $1.0 && $0.bytes == Array($1.1.utf8) })
+        let commands: [ApprovalRiskyNames.CommandSpelling] = ApprovalRiskyNames.commandSpellings
+        #expect(commands.count == ApprovalGate.commandFamilies.count
+                && zip(commands, ApprovalGate.commandFamilies).allSatisfy { $0.family == $1.family && $0.words == $1.words.map { Array($0.utf8) } },
+                "the command names are the gate's rules' words, as bytes, in their order")
         let commandWords: [String] = ApprovalGate.commandFamilies.flatMap(\.words)
         let names: [String] = commandWords + expected.map(\.1) + spellings.map { String(decoding: $0.bytes, as: UTF8.self) }
         for name in names {

@@ -35,8 +35,9 @@
 //   U+212A KELVIN SIGN into `k`, U+017F LATIN SMALL LETTER LONG S into `s`,
 //   both sharp s letters (U+00DF, U+1E9E) into `ss`, and the ligatures
 //   U+FB01 and U+FB06 into `fi` and `st`. A reading that is all ASCII
-//   folds to its lowercase copy, so it is not folded apart; and a copy
-//   that several readings or strings give, byte for byte, is read once.
+//   folds to its lowercase copy, so it is not folded apart; a reading that
+//   several strings give, byte for byte, is folded once; and a copy that
+//   several readings or strings give, byte for byte, is read once.
 // The alert topic is matched as exact bytes: as written, without quotes,
 // backslashes and every `$` before a quote, and each of the two
 // percent-decoded. An empty topic is one that cannot be read. Its bytes are
@@ -149,6 +150,18 @@ public enum ApprovalFloor {
         let group: ApprovalFloorGroup
         let words: [String]
         let substrings: [String]
+        /// The bytes of `words` and of `substrings`, in their order: built
+        /// once with the table and read for every copy.
+        let wordBytes: [[UInt8]]
+        let substringBytes: [[UInt8]]
+
+        init(group: ApprovalFloorGroup, words: [String], substrings: [String]) {
+            self.group = group
+            self.words = words
+            self.substrings = substrings
+            wordBytes = words.map { Array($0.utf8) }
+            substringBytes = substrings.map { Array($0.utf8) }
+        }
     }
 
     /// Every name table, in group order. The alert topic has no table: its
@@ -321,24 +334,46 @@ public enum ApprovalFloor {
     /// string that is not printable ASCII, except a reading whose own bytes
     /// are all ASCII: its fold is its lowercase copy, read already.
     static func nameCopies(_ string: ApprovalFloorString) -> [[UInt8]] {
+        var folding = Folding()
+        return nameCopies(string, &folding)
+    }
+
+    /// What one scan has folded so far: each reading it folded, by its
+    /// bytes, and the fold of each scalar outside ASCII it read.
+    struct Folding {
+        var readings: Set<[UInt8]> = []
+        var scalars: [Unicode.Scalar: [UInt8]] = [:]
+    }
+
+    /// `nameCopies(_:)`, folding only the readings `folding` does not hold
+    /// yet, and adding those to it: the fold of a reading it holds is a
+    /// copy read already. Two readings are one when their bytes are.
+    static func nameCopies(_ string: ApprovalFloorString, _ folding: inout Folding) -> [[UInt8]] {
         let readings: [[UInt8]] = readings(Array(text(of: string).utf8))
-        let copies: [[UInt8]] = readings.map { ApprovalGate.lowercased($0) }
+        var copies: [[UInt8]] = readings.map { ApprovalGate.lowercased($0) }
         let toFold: [[UInt8]]
         switch string {
         case .naming: toFold = readings.filter { !$0.allSatisfy(isPrintableASCII) }
         case .freeText: toFold = readings
         }
-        return copies + toFold.filter { !$0.allSatisfy(isASCII) }.map { folded(String(decoding: $0, as: UTF8.self)) }
+        for reading in toFold where !reading.allSatisfy(isASCII) && folding.readings.insert(reading).inserted {
+            copies.append(folded(reading, &folding.scalars))
+        }
+        return copies
     }
 
     /// The copies the name scan reads of `strings`, each distinct copy
-    /// once, in the order first read. Two copies are one when their bytes
-    /// are, byte for byte: text that only compares equal (a precomposed
-    /// letter and its decomposed spelling) is two copies.
+    /// once, in the order first read, and each reading outside ASCII folded
+    /// once however many strings give it. Two copies (or readings) are one
+    /// when their bytes are, byte for byte: text that only compares equal (a
+    /// precomposed letter and its decomposed spelling) is two copies. The
+    /// set of copies seen holds room for every copy from the start.
     static func distinctCopies(_ strings: [ApprovalFloorString]) -> [[UInt8]] {
-        var seen: Set<[UInt8]> = []
+        var folding = Folding()
+        let copies: [[UInt8]] = strings.flatMap { nameCopies($0, &folding) }
+        var seen = Set<[UInt8]>(minimumCapacity: copies.count)
         var once: [[UInt8]] = []
-        for copy in strings.flatMap(nameCopies) where seen.insert(copy).inserted {
+        for copy in copies where seen.insert(copy).inserted {
             once.append(copy)
         }
         return once
@@ -350,11 +385,12 @@ public enum ApprovalFloor {
         matches(table, copy, pieces(copy))
     }
 
-    /// `matches(_:_:)` with the copy's `pieces`, split once for every table.
+    /// `matches(_:_:)` with the copy's `pieces`, split once for every table,
+    /// and the table's names as the bytes it was built with.
     static func matches(_ table: Table, _ copy: [UInt8], _ pieces: [ArraySlice<UInt8>]) -> Bool {
-        table.substrings.contains { ApprovalGate.contains(copy, Array($0.utf8)) }
+        table.substringBytes.contains { ApprovalGate.contains(copy, $0) }
             || pieces.contains { piece in
-                table.words.contains { piece.elementsEqual($0.utf8) || isGluedToOptions(piece, $0) }
+                table.wordBytes.contains { piece.elementsEqual($0) || isGluedToOptions(piece, $0) }
             }
     }
 
@@ -372,9 +408,9 @@ public enum ApprovalFloor {
     /// Whether `piece` is `-`, one or more ASCII letters or digits, then
     /// `word`: an option cluster with the word glued to it (`-aNapCat`,
     /// `-gjaNapCat`).
-    static func isGluedToOptions(_ piece: ArraySlice<UInt8>, _ word: String) -> Bool {
-        let length = word.utf8.count
-        return piece.count > length && piece.suffix(length).elementsEqual(word.utf8) && isOptionCluster(piece.dropLast(length))
+    static func isGluedToOptions(_ piece: ArraySlice<UInt8>, _ word: [UInt8]) -> Bool {
+        let length = word.count
+        return piece.count > length && piece.suffix(length).elementsEqual(word) && isOptionCluster(piece.dropLast(length))
     }
 
     /// Whether `bytes` is `-`, then one or more ASCII letters or digits: an
@@ -472,12 +508,55 @@ public enum ApprovalFloor {
         return decoded
     }
 
-    /// `text` case-folded by the standard library's Unicode case mappings,
-    /// lower, upper, then lower again: U+212A becomes `k`, U+017F `s`,
-    /// U+00DF and U+1E9E `ss`, U+FB01 `fi`, U+FB06 `st`, and ASCII letters
-    /// lowercase.
-    static func folded(_ text: String) -> [UInt8] {
-        Array(text.lowercased().uppercased().lowercased().utf8)
+    /// `reading` case-folded by the standard library's Unicode case
+    /// mappings, lower, upper, then lower again: the bytes of
+    /// `String(decoding: reading, as: UTF8.self)` lowercased, uppercased and
+    /// lowercased again. U+212A becomes `k`, U+017F `s`, U+00DF and U+1E9E
+    /// `ss`, U+FB01 `fi`, U+FB06 `st`, and ASCII letters lowercase.
+    static func folded(_ reading: [UInt8]) -> [UInt8] {
+        var scalars: [Unicode.Scalar: [UInt8]] = [:]
+        return folded(reading, &scalars)
+    }
+
+    /// `folded(_:)`, built scalar by scalar: the three mappings map text
+    /// one scalar at a time, each scalar to its own mapping, so the fold of
+    /// the decoded text is each scalar's fold in turn, with no text built
+    /// in between. An ASCII scalar folds to its lowercase byte; the fold of
+    /// each other scalar is looked up once and kept in `scalars`, by the
+    /// scalar.
+    static func folded(_ reading: [UInt8], _ scalars: inout [Unicode.Scalar: [UInt8]]) -> [UInt8] {
+        var fold: [UInt8] = []
+        fold.reserveCapacity(reading.count)
+        for scalar in String(decoding: reading, as: UTF8.self).unicodeScalars {
+            if scalar.isASCII {
+                fold.append(lowercase(UInt8(scalar.value)))
+            } else if let known = scalars[scalar] {
+                fold += known
+            } else {
+                let mapped: [UInt8] = foldedScalar(scalar)
+                scalars[scalar] = mapped
+                fold += mapped
+            }
+        }
+        return fold
+    }
+
+    /// One scalar case-folded: its lowercase mapping, each scalar of that
+    /// uppercased, and each of those lowercased again.
+    static func foldedScalar(_ scalar: Unicode.Scalar) -> [UInt8] {
+        var fold: [UInt8] = []
+        for lower in scalar.properties.lowercaseMapping.unicodeScalars {
+            for upper in lower.properties.uppercaseMapping.unicodeScalars {
+                fold += upper.properties.lowercaseMapping.utf8
+            }
+        }
+        return fold
+    }
+
+    /// `byte` with an ASCII capital letter lowercased, as
+    /// `ApprovalGate.lowercased` lowercases each byte.
+    private static func lowercase(_ byte: UInt8) -> UInt8 {
+        byte >= 0x41 && byte <= 0x5A ? byte + 0x20 : byte
     }
 
     static func text(of string: ApprovalFloorString) -> String {
