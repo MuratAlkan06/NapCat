@@ -8,7 +8,9 @@ import Testing
 /// Alert-channel healing (issue #23) — structural locks for the connectivity
 /// interface, each canary-proven in-suite (a mutated copy of the shipped
 /// source must trip the rule; a comment naming the token must not):
-/// - the Network framework is confined to ONE file, `ConnectivityMonitor.swift`;
+/// - the Network framework is confined to ONE file, `ConnectivityMonitor.swift`
+///   in Sources/NapCat, across all four Mac targets (#260);
+/// - every Swift file name of the four Mac targets is in one target only (#260);
 /// - that monitor watches EVERY interface (never Wi-Fi only), builds a fresh
 ///   monitor inside `start`, and delivers off the main queue;
 /// - the simulator is structurally isolated (zero imports, no I/O tokens);
@@ -43,12 +45,37 @@ struct ConnectivityStructureTests {
     static let networkTokens = ["import Network", "NWPath", "NWInterface", "NWConnection", "NWEndpoint",
                                 "NWParameters", "NWBrowser", "NWListener", "nw_path", "nw_connection"]
 
+    /// The Mac target of a file named as
+    /// `ApprovalChannelStructureTests.pathSources` names it: the folder of a
+    /// path, Sources/NapCat for a bare file name.
+    static func macTarget(of name: String) -> String {
+        name.contains("/") ? name.split(separator: "/").dropLast().joined(separator: "/") : "Sources/NapCat"
+    }
+
+    /// The four Mac targets (`ApprovalChannelStructureTests.directories`) of
+    /// which `sources` holds no file. A lock over the four targets fails for
+    /// each: it would be vacuous there.
+    static func unreadTargets(_ sources: [(name: String, text: String)]) -> [String] {
+        ApprovalChannelStructureTests.directories.filter { directory in
+            !sources.contains { macTarget(of: $0.name) == directory }
+        }
+    }
+
+    /// `sources`: `ApprovalChannelStructureTests.pathSources()` (#260). The
+    /// lock reads all four Mac targets as the URL-loading and CloudKit import
+    /// locks read them: Sources/NapCat by file name, the other three by path.
+    /// So `monitorFile` names the Sources/NapCat file alone, a file of that
+    /// name in another target is held to the ban and named by its path, and
+    /// a target with no file read fails the lock.
     static func networkConfinementFailures(_ sources: [(name: String, text: String)]) -> [String] {
         var failures: [String] = []
         for (name, text) in sources where name != monitorFile {
             for token in networkTokens where text.contains(token) {
-                failures.append("'\(token)' in \(name) — the Network framework stays in \(monitorFile)")
+                failures.append("'\(token)' in \(name) — the Network framework stays in \(monitorFile) in Sources/NapCat")
             }
+        }
+        for directory in unreadTargets(sources) {
+            failures.append("no file of \(directory) read — the confinement lint would be vacuous")
         }
         let monitor = sources.first { $0.name == monitorFile }?.text ?? ""
         for token in ["import Network", "NWPathMonitor()"] where !monitor.contains(token) {
@@ -58,8 +85,20 @@ struct ConnectivityStructureTests {
     }
 
     @Test func theNetworkFrameworkIsConfinedToTheMonitorFile() throws {
-        let sources = try Self.sources()
+        let sources = try ApprovalChannelStructureTests.pathSources()
         #expect(Self.networkConfinementFailures(sources).isEmpty, "\(Self.networkConfinementFailures(sources))")
+        // #260: the lock reads every file of the four Mac targets, the other
+        // three by path, and the monitor once, by its file name.
+        let fourTargets = try ApprovalChannelStructureTests.sources()
+        let fileNames: [String] = sources.map { String($0.name.split(separator: "/").last ?? "") }
+        let readNames: [String] = fourTargets.map { $0.name }
+        #expect(sources.count == fourTargets.count && fileNames == readNames,
+                "vacuity: the lock reads every file of the four targets")
+        let readTargets: Set<String> = Set(sources.map { Self.macTarget(of: $0.name) })
+        #expect(Self.unreadTargets(sources).isEmpty && readTargets == Set(ApprovalChannelStructureTests.directories),
+                "vacuity: each of the four Mac targets is read")
+        let monitorReads: Int = sources.filter { $0.name == Self.monitorFile }.count
+        #expect(monitorReads == 1, "vacuity: the monitor is read once, by its file name")
 
         let canaries: [(String, [(name: String, text: String)])] = [
             ("controller builds a monitor", Self.mutate(sources, "FinishAlertController.swift") {
@@ -71,6 +110,7 @@ struct ConnectivityStructureTests {
                 $0.replacingOccurrences(of: "import Network", with: "") }),
         ]
         for (name, mutant) in canaries {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.networkConfinementFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
         }
         // Negative control: a comment may name the framework.
@@ -78,6 +118,125 @@ struct ConnectivityStructureTests {
         #expect(Self.networkConfinementFailures(commented.map {
             ($0.name, LidGuardStructureTests.codeOnly($0.text))
         }).isEmpty)
+
+        // #260: the framework in a file of each other target, and in a new
+        // file there, is named by the file's path.
+        typealias Sources = ApprovalChannelStructureTests.Sources
+        func atTop(_ path: String, _ line: String) -> (String, Sources) { (path, Self.mutate(sources, path) { line + $0 }) }
+        func atEnd(_ path: String, _ line: String) -> (String, Sources) { (path, Self.mutate(sources, path) { $0 + "\n" + line }) }
+        let newFile: String = "Sources/NapCatWire/ZZPathWatch.swift"
+        let elsewhere: [(String, Sources)] = [
+            atTop("Sources/NapCatSeam/SeamSocket.swift", "import Network\n"),
+            atTop("Sources/NapCatChannel/ChannelServer.swift", "@preconcurrency import Network\n"),
+            atEnd("Sources/NapCatChannel/ChannelRelay.swift", "let zz: NWConnection? = nil"),
+            atEnd("Sources/NapCatWire/ApprovalWire.swift", "let zz = nw_path_monitor_create()"),
+            (newFile, ApprovalChannelStructureTests.inserting(sources, newFile, "import Network\nlet zz = NWPathMonitor()\n")),
+        ]
+        for (path, mutant) in elsewhere {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary at \(path) did not apply")
+            #expect(ApprovalChannelStructureTests.names(Self.networkConfinementFailures(mutant), path),
+                    "canary at \(path) was NOT named by the Network lock")
+        }
+        // A file under the monitor's name in each other target is not the
+        // monitor: one holding the framework, or the monitor's own text, is
+        // named by its path, alone, and the monitor stays the one file let
+        // through.
+        let monitorText: String = ApprovalChannelStructureTests.text(Self.monitorFile, in: sources)
+        let namesakes: [String] = ApprovalChannelStructureTests.namesakes(of: Self.monitorFile)
+        #expect(namesakes.count == 3 && namesakes.allSatisfy { $0.contains("/") }, "vacuity: a namesake in each other target, by path")
+        let plants: [(kind: String, text: String)] = [("the framework", "import Network\nlet zz = NWPathMonitor()\n"),
+                                                       ("the monitor's twin", monitorText)]
+        for path in namesakes {
+            for (kind, text) in plants {
+                let mutant: Sources = ApprovalChannelStructureTests.inserting(sources, path, text)
+                let failures: [String] = Self.networkConfinementFailures(mutant)
+                let named: String = " in " + path + " —"
+                #expect(mutant.count == sources.count + 1, "canary '\(kind)' at \(path) did not apply")
+                #expect(!failures.isEmpty && failures.allSatisfy { $0.contains(named) },
+                        "canary '\(kind)' at \(path) was NOT named alone: \(failures)")
+            }
+        }
+        // A read that leaves a target out fails, naming it: Sources/NapCat
+        // read alone, and each other target left out in turn.
+        let napCatOnly: [String] = Self.networkConfinementFailures(try LidGuardStructureTests.swiftSources())
+        let unread: [String] = LidGuardStructureTests.networkingOtherTargets.map {
+            "no file of \($0) read — the confinement lint would be vacuous"
+        }
+        #expect(unread.count == 3 && napCatOnly == unread, "the Sources/NapCat-only read was NOT caught: \(napCatOnly)")
+        for directory in LidGuardStructureTests.networkingOtherTargets {
+            let leftOut: [String] = Self.networkConfinementFailures(sources.filter { Self.macTarget(of: $0.name) != directory })
+            #expect(leftOut == ["no file of \(directory) read — the confinement lint would be vacuous"],
+                    "a read without \(directory) was NOT caught: \(leftOut)")
+        }
+    }
+
+    // MARK: - A Swift file name belongs to one Mac target
+
+    /// Every Swift file name of the four Mac targets is in one target only
+    /// (#260), so a file name names one file:
+    /// `ApprovalChannelStructureTests.sources()`, which names every file by
+    /// its file name, holds each name once, and a lock that finds a file in
+    /// it by name finds that one file. A second file under a name in use is
+    /// a deliberate amendment of this lock, never a quiet addition.
+    /// `sources`: `ApprovalChannelStructureTests.pathSources()`; a target with
+    /// no file read fails the lock.
+    static func fileNameCollisionFailures(_ sources: [(name: String, text: String)]) -> [String] {
+        var targets: [String: [String]] = [:]
+        var order: [String] = []
+        for (name, _) in sources {
+            let file = String(name.split(separator: "/").last ?? "")
+            if targets[file] == nil { order.append(file) }
+            targets[file, default: []].append(macTarget(of: name))
+        }
+        var failures: [String] = []
+        for file in order {
+            let holders: [String] = targets[file] ?? []
+            if holders.count > 1 {
+                failures.append("'\(file)' in \(holders.joined(separator: " and ")) — a Swift file name belongs to one Mac target")
+            }
+        }
+        for directory in unreadTargets(sources) {
+            failures.append("no file of \(directory) read — the file-name lint would be vacuous")
+        }
+        return failures
+    }
+
+    @Test func everySwiftFileNameIsInOneMacTargetOnly() throws {
+        let sources = try ApprovalChannelStructureTests.pathSources()
+        #expect(Self.fileNameCollisionFailures(sources).isEmpty, "\(Self.fileNameCollisionFailures(sources))")
+        let fourTargets = try ApprovalChannelStructureTests.sources()
+        #expect(sources.count == fourTargets.count && Self.unreadTargets(sources).isEmpty,
+                "vacuity: the lock reads every file of the four targets")
+        // A file under each name in use, in each target but its own, is
+        // named with the two targets that hold the name, and alone.
+        var planted: Int = 0
+        for (name, _) in sources {
+            let file = String(name.split(separator: "/").last ?? "")
+            for path in ApprovalChannelStructureTests.namesakes(of: name) {
+                let holders: [String] = ApprovalChannelStructureTests.directories.filter {
+                    $0 == Self.macTarget(of: name) || $0 == Self.macTarget(of: path)
+                }
+                let expected: String = "'\(file)' in \(holders.joined(separator: " and ")) — a Swift file name belongs to one Mac target"
+                let failures: [String] = Self.fileNameCollisionFailures(ApprovalChannelStructureTests.inserting(sources, path, ""))
+                #expect(holders.count == 2 && failures == [expected], "a second \(file) at \(path) was NOT named: \(failures)")
+                planted += 1
+            }
+        }
+        let wanted: Int = 3 * sources.count
+        #expect(planted == wanted, "vacuity: a namesake of every file in each other target")
+        // Over-match: a new name, in each of the four targets, is not a
+        // second file of any name.
+        for directory in ApprovalChannelStructureTests.directories {
+            let path: String = directory == "Sources/NapCat" ? "ZZFreshName.swift" : directory + "/ZZFreshName.swift"
+            let fresh: [String] = Self.fileNameCollisionFailures(ApprovalChannelStructureTests.inserting(sources, path, ""))
+            #expect(fresh.isEmpty, "over-match: a new name at \(path): \(fresh)")
+        }
+        // A read that leaves a target out fails, naming it.
+        let napCatOnly: [String] = Self.fileNameCollisionFailures(try LidGuardStructureTests.swiftSources())
+        let unread: [String] = LidGuardStructureTests.networkingOtherTargets.map {
+            "no file of \($0) read — the file-name lint would be vacuous"
+        }
+        #expect(unread.count == 3 && napCatOnly == unread, "the Sources/NapCat-only read was NOT caught: \(napCatOnly)")
     }
 
     // MARK: - All interfaces, fresh per start, off the main queue
