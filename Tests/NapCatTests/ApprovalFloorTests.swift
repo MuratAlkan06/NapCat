@@ -536,15 +536,133 @@ struct ApprovalFloorTests {
 
     /// The copies, each reading lowercased; then, case-folded, each reading
     /// of free text and each reading of a naming string that is not
-    /// printable ASCII.
-    @Test func theNameScanFoldsEachReadingOfFreeTextAndEachOutsideASCII() {
+    /// printable ASCII, except a reading whose own bytes are all ASCII: its
+    /// fold is its lowercase copy, read already.
+    @Test func theNameScanFoldsEachReadingOutsideASCII() {
         func copies(_ string: ApprovalFloorString) -> [String] {
             ApprovalFloor.nameCopies(string).map { String(decoding: $0, as: UTF8.self) }
         }
         #expect(copies(.naming("A%C3%9F")) == ["a%c3%9f", "a\u{DF}", "ass"])
         #expect(copies(.naming("A\u{DF}")) == ["a\u{DF}", "ass"])
         #expect(copies(.naming("A%41")) == ["a%41", "aa"])
-        #expect(copies(.freeText("A%41")) == ["a%41", "aa", "a%41", "aa"])
+        #expect(copies(.freeText("A%41")) == ["a%41", "aa"])
+        #expect(copies(.freeText("A%C3%9F")) == ["a%c3%9f", "a\u{DF}", "ass"])
+        #expect(copies(.freeText("A\u{DF}")) == ["a\u{DF}", "ass"])
+        #expect(copies(.naming("A\tB")) == ["a\tb"], "ASCII that is not printable folds to its lowercase copy too")
+    }
+
+    /// Why an ASCII reading is not folded apart: for every ASCII byte, alone
+    /// and in one text with all the others, the fold is the lowercase copy.
+    /// Outside ASCII the fold reads more letters.
+    @Test func theFoldOfAnASCIIReadingIsItsLowercaseCopy() {
+        let ascii: [UInt8] = (0...0x7F).map { UInt8($0) }
+        for byte in ascii {
+            #expect(ApprovalFloor.folded(String(decoding: [byte], as: UTF8.self)) == ApprovalGate.lowercased([byte]), "byte \(byte)")
+        }
+        #expect(ApprovalFloor.folded(String(decoding: ascii, as: UTF8.self)) == ApprovalGate.lowercased(ascii))
+        #expect(ApprovalFloor.folded("A\r\nB") == Array("a\r\nb".utf8))
+        let beyond: [String] = [Self.kelvin, Self.longS, "\u{DF}", "\u{1E9E}", "\u{FB01}", "\u{FB06}"]
+        for text in beyond {
+            #expect(ApprovalFloor.folded(text) != ApprovalGate.lowercased(Array(text.utf8)), "\(text)")
+        }
+    }
+
+    /// The ASCII test reads each reading's own bytes. A reading outside
+    /// ASCII is folded even when its lowercase is ASCII (U+212A lowercases
+    /// to `k`), and a percent-decoded reading outside ASCII is folded even
+    /// when the text as written is ASCII.
+    @Test func eachReadingOutsideASCIIIsFolded() {
+        let k = Self.kelvin
+        #expect(k.lowercased() == "k" && !ApprovalFloor.isPrintableASCII(k), "vacuity: its lowercase is ASCII, the letter is not")
+        let cases: [(ApprovalFloorString, ApprovalFloorGroup)] = [
+            (.freeText("\(k)eychain"), .keychain), (.naming("\(k)eychain"), .keychain),
+            (.freeText("%E2%84%AAeychain"), .keychain), (.naming("%E2%84%AAeychain"), .keychain),
+            (.naming("ls ~/Library/\(k)eychains"), .keychain), (.freeText("com.muratal\(k)an.napcat"), .ownNames),
+        ]
+        for (string, group) in cases {
+            #expect(Self.groups([string]) == [group], "\(string)")
+            #expect(Self.outcome([string]) == .floor(group), "\(string)")
+        }
+        func copies(_ string: ApprovalFloorString) -> [String] {
+            ApprovalFloor.nameCopies(string).map { String(decoding: $0, as: UTF8.self) }
+        }
+        #expect(copies(.naming("\(k)ey")) == ["\(k)ey", "key"])
+        #expect(copies(.freeText("\(k)ey")) == ["\(k)ey", "key"])
+        #expect(copies(.naming("%E2%84%AAey")) == ["%e2%84%aaey", "\(k)ey", "key"])
+        #expect(copies(.freeText("%E2%84%AAey")) == ["%e2%84%aaey", "\(k)ey", "key"])
+    }
+
+    /// The scan reads each distinct copy of a prompt's strings once, in the
+    /// order first read, and two copies are one only when their bytes are:
+    /// a precomposed letter and its decomposed spelling (one text, as Swift
+    /// compares strings) are two copies, and so are two copies of one
+    /// length. Checked against the plain list of every copy, with each
+    /// repeat after the first left out.
+    @Test func theNameScanReadsEachDistinctCopyOnceByItsBytes() {
+        func distinct(_ strings: [ApprovalFloorString]) -> [String] {
+            ApprovalFloor.distinctCopies(strings).map { String(decoding: $0, as: UTF8.self) }
+        }
+        let pairs: [(precomposed: String, decomposed: String, group: ApprovalFloorGroup)] = [
+            ("keychai\u{144}", "keychain\u{301}", .keychain), ("securit\u{FD} x", "security\u{301} x", .keychain),
+            ("napca\u{165}", "napcat\u{30C}", .ownNames), ("cktoo\u{13A}", "cktool\u{301}", .signingAndICloud),
+        ]
+        for pair in pairs {
+            #expect(pair.precomposed == pair.decomposed, "vacuity: one text as Swift compares strings")
+            #expect(Array(pair.precomposed.utf8) != Array(pair.decomposed.utf8), "vacuity: two byte strings")
+            #expect(Self.groups([.freeText(pair.precomposed)]).isEmpty, "vacuity: the precomposed spelling names nothing")
+            let precomposed: ApprovalFloorString = .freeText(pair.precomposed), decomposed: ApprovalFloorString = .freeText(pair.decomposed)
+            #expect(Self.groups([precomposed, decomposed]) == [pair.group], "\(pair.decomposed)")
+            #expect(Self.groups([decomposed, precomposed]) == [pair.group], "\(pair.decomposed)")
+            #expect(Self.outcome([precomposed, precomposed, decomposed]) == .floor(pair.group), "\(pair.decomposed)")
+            #expect(distinct([precomposed, decomposed]) == [ApprovalGate.lowercased(Array(pair.precomposed.utf8)),
+                                                           ApprovalGate.lowercased(Array(pair.decomposed.utf8))].map {
+                String(decoding: $0, as: UTF8.self)
+            })
+        }
+        #expect(Self.groups([.freeText("aaaaaaaa"), .freeText("keychain")]) == [.keychain], "two copies of one length")
+        #expect(distinct([.freeText("aaaaaaaa"), .freeText("keychain"), .freeText("AAAAAAAA")]) == ["aaaaaaaa", "keychain"])
+        #expect(distinct([.naming("B"), .naming("A"), .naming("b"), .naming("C"), .naming("a")]) == ["b", "a", "c"], "first read")
+        #expect(distinct([.freeText("A\u{DF}"), .naming("a\u{DF}")]) == ["a\u{DF}", "ass"])
+        #expect(distinct([.freeText(""), .naming("")]) == [""])
+        // Against the plain list: every catalogue spelling, every look-alike
+        // spelling, and the pairs, each list on its own and all at once.
+        var lists: [[ApprovalFloorString]] = Self.coveredSpellings.map(\.strings)
+        lists += [Self.coveredSpellings.flatMap(\.strings), Self.coveredSpellings.reversed().flatMap(\.strings)]
+        lists += pairs.map { pair -> [ApprovalFloorString] in
+            [.freeText(pair.precomposed), .naming(pair.decomposed), .freeText(pair.decomposed), .naming(pair.precomposed)]
+        }
+        lists.append(["\(Self.kelvin)eychain", "%E2%84%AAeychain", "\(Self.longS)ecurity", "pa\u{DF}word", "PA\u{1E9E}WORD"].flatMap(Self.lookAlikeStrings))
+        for list in lists {
+            var plain: [[UInt8]] = []
+            for copy in list.flatMap(ApprovalFloor.nameCopies) where !plain.contains(copy) {
+                plain.append(copy)
+            }
+            #expect(ApprovalFloor.distinctCopies(list) == plain, "\(list.count) strings")
+        }
+        #expect(lists.count > Self.coveredSpellings.count, "vacuity: \(lists.count) lists")
+    }
+
+    /// The outcome names the first group in group order, whichever string
+    /// names it and however often a copy repeats: strings that name the
+    /// groups in the reverse of that order, once and twice over, in the
+    /// floor and in the gate (a connector's tool name naming a later group
+    /// than its argument).
+    @Test func theFirstGroupIsInGroupOrderWhicheverStringNamesIt() {
+        let reversed: [ApprovalFloorString] = [
+            .freeText("cktool"), .naming(".mcp.json"), .freeText("keychain"), .naming("third_party/smc"), .freeText("disablesleep"),
+            .naming("napcat"), .freeText("AbCdEf12"),
+        ]
+        #expect(Self.groups(reversed) == ApprovalFloorGroup.allCases)
+        #expect(Self.groups(reversed + reversed) == ApprovalFloorGroup.allCases)
+        for count in 1...reversed.count {
+            let head: [ApprovalFloorString] = Array(reversed.prefix(count))
+            let first: ApprovalFloorGroup = ApprovalFloorGroup.allCases[reversed.count - count]
+            #expect(Self.outcome(head + head) == .floor(first), "\(count) strings")
+        }
+        let kept = ApprovalGate.classify(toolName: "mcp__cktool__save", inputPreview: "{\"text\":\"napcat\"}", topic: .absent, policy: .listedOnly)
+        #expect(kept == .suppress(.floor(.ownNames)))
+        #expect(ApprovalGate.classify(toolName: "mcp__cktool__save", inputPreview: "{\"text\":\"note\"}", topic: .absent, policy: .listedOnly)
+            == .suppress(.floor(.signingAndICloud)), "vacuity: the tool name alone names the later group")
     }
 
     /// The split: every byte that is not an ASCII letter, digit, `_`, `.`,
