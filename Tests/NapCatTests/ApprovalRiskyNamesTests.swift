@@ -408,6 +408,27 @@ struct ApprovalRiskyNamesTests {
         #expect(Self.kinds([]).isEmpty)
     }
 
+    /// The matcher reads every distinct copy of a prompt's strings, two
+    /// copies one only when their bytes are, and folds each reading outside
+    /// ASCII: a name before a combining mark is found beside its precomposed
+    /// spelling (one text, as Swift compares strings), in either order, and
+    /// a name spelled with U+212A is found in free text and percent-encoded.
+    @Test func everyDistinctCopyIsReadByItsBytes() {
+        let precomposed = "sud\u{F3} x", decomposed = "sudo\u{301} x"
+        #expect(precomposed == decomposed && Array(precomposed.utf8) != Array(decomposed.utf8), "vacuity: one text, two byte strings")
+        #expect(Self.kinds([.freeText(precomposed)]).isEmpty, "vacuity: the precomposed spelling names no kind")
+        #expect(Self.kinds([.freeText(precomposed), .freeText(decomposed)]) == [.privileged])
+        #expect(Self.kinds([.freeText(decomposed), .freeText(precomposed)]) == [.privileged])
+        #expect(Self.kinds([.freeText("keychai\u{144}"), .freeText("keychain\u{301}")]) == [.secrets])
+        let k = ApprovalFloorTests.kelvin
+        #expect(k.lowercased() == "k", "vacuity: its lowercase is ASCII")
+        for text in ["\(k)eychain", "%E2%84%AAeychain"] {
+            #expect(Self.kinds([.freeText(text)]) == [.secrets], "\(text)")
+        }
+        #expect(Self.kinds([.naming("%E2%84%AAeychain")]) == [.secrets])
+        #expect(Self.kinds([.freeText("aaaaaaaa"), .freeText("keychain")]) == [.secrets], "two copies of one length")
+    }
+
     // MARK: - Ordinary text
 
     /// Everyday commands and prose name no kind, with variables, positionals

@@ -34,7 +34,9 @@
 //   not printable ASCII (a percent-encoded letter, say). The fold turns
 //   U+212A KELVIN SIGN into `k`, U+017F LATIN SMALL LETTER LONG S into `s`,
 //   both sharp s letters (U+00DF, U+1E9E) into `ss`, and the ligatures
-//   U+FB01 and U+FB06 into `fi` and `st`.
+//   U+FB01 and U+FB06 into `fi` and `st`. A reading that is all ASCII
+//   folds to its lowercase copy, so it is not folded apart; and a copy
+//   that several readings or strings give, byte for byte, is read once.
 // The alert topic is matched as exact bytes: as written, without quotes,
 // backslashes and every `$` before a quote, and each of the two
 // percent-decoded. An empty topic is one that cannot be read. Its bytes are
@@ -239,7 +241,7 @@ public enum ApprovalFloor {
         if case .value(let bytes) = topic, strings.contains(where: { holdsTopic($0, bytes) }) {
             found.append(.alertTopic)
         }
-        let copies: [[UInt8]] = strings.flatMap(nameCopies)
+        let copies: [[UInt8]] = distinctCopies(strings)
         let split: [[ArraySlice<UInt8>]] = copies.map(pieces)
         for table in tables where copies.indices.contains(where: { matches(table, copies[$0], split[$0]) }) {
             found.append(table.group)
@@ -316,7 +318,8 @@ public enum ApprovalFloor {
 
     /// The copies the name scan reads: each reading lowercased, then,
     /// case-folded, each reading of free text and each reading of a naming
-    /// string that is not printable ASCII.
+    /// string that is not printable ASCII, except a reading whose own bytes
+    /// are all ASCII: its fold is its lowercase copy, read already.
     static func nameCopies(_ string: ApprovalFloorString) -> [[UInt8]] {
         let readings: [[UInt8]] = readings(Array(text(of: string).utf8))
         let copies: [[UInt8]] = readings.map { ApprovalGate.lowercased($0) }
@@ -325,7 +328,20 @@ public enum ApprovalFloor {
         case .naming: toFold = readings.filter { !$0.allSatisfy(isPrintableASCII) }
         case .freeText: toFold = readings
         }
-        return copies + toFold.map { folded(String(decoding: $0, as: UTF8.self)) }
+        return copies + toFold.filter { !$0.allSatisfy(isASCII) }.map { folded(String(decoding: $0, as: UTF8.self)) }
+    }
+
+    /// The copies the name scan reads of `strings`, each distinct copy
+    /// once, in the order first read. Two copies are one when their bytes
+    /// are, byte for byte: text that only compares equal (a precomposed
+    /// letter and its decomposed spelling) is two copies.
+    static func distinctCopies(_ strings: [ApprovalFloorString]) -> [[UInt8]] {
+        var seen: Set<[UInt8]> = []
+        var once: [[UInt8]] = []
+        for copy in strings.flatMap(nameCopies) where seen.insert(copy).inserted {
+            once.append(copy)
+        }
+        return once
     }
 
     /// Whether one copy holds a name of `table`: a substring anywhere, or a
@@ -419,6 +435,11 @@ public enum ApprovalFloor {
     /// Whether `byte` is printable ASCII (space to tilde).
     static func isPrintableASCII(_ byte: UInt8) -> Bool {
         byte >= 0x20 && byte <= 0x7E
+    }
+
+    /// Whether `byte` is ASCII (below 0x80).
+    private static func isASCII(_ byte: UInt8) -> Bool {
+        byte < 0x80
     }
 
     /// `bytes` without any `'`, `"` or `\`, and without every `$` before a
