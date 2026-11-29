@@ -1057,6 +1057,17 @@ struct ApprovalFloorTests {
             "static func topicBytes(_ topic: ApprovalFloorTopic) -> [[UInt8]] {": 1,
         ],
         "ApprovalIntake.swift": ["static func floorTopic(_ secrets: [String]?) -> ApprovalFloorTopic {": 1],
+        // The risky-name matcher (#267): it takes the floor's strings and
+        // reads the floor's copies and pieces, and never its outcome.
+        "ApprovalRiskyNames.swift": [
+            "static func kinds(in strings: [ApprovalFloorString]) -> Set<ApprovalRiskyKind> {": 1,
+            "for copy in strings.flatMap(ApprovalFloor.nameCopies) where seen.insert(copy).inserted {": 1,
+            "static func isUnreadable(_ string: ApprovalFloorString) -> Bool {": 1,
+            "return !ApprovalFloor.isPrintableASCII(text)": 1,
+            "commandNames(in: ApprovalFloor.pieces(copy)) + locations(in: copy) + substrings(in: copy)": 1,
+            "piece.elementsEqual(word.utf8) || ApprovalFloor.isGluedToOptions(piece, word)": 1,
+            "static func isPieceByte(_ byte: UInt8) -> Bool { ApprovalFloor.isPieceByte(byte) }": 1,
+        ],
     ]
     static let floorPattern = #"\bApprovalFloor\w*"#
 
