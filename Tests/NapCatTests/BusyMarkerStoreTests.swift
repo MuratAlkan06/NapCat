@@ -314,13 +314,33 @@ struct BusyMarkerStoreTests {
         }
     }
 
+    /// Belt and braces for the FIFO tests below, as in the hook's FIFO test:
+    /// from 4 s on, every 0.5 s, a background open of the FIFO's write end
+    /// (non-blocking) hands any read blocked on it an EOF. A regression that
+    /// blocks then fails the elapsed check within seconds instead of hanging
+    /// the run; a read that never blocks is untouched. Cancel it once the
+    /// reads return.
+    private nonisolated static func releaseReadsBlockedOn(_ fifo: URL) -> DispatchSourceTimer {
+        let path = fifo.path
+        let timer = DispatchSource.makeTimerSource(queue: .global())
+        timer.schedule(deadline: .now() + 4, repeating: 0.5)
+        timer.setEventHandler {
+            let writer = open(path, O_WRONLY | O_NONBLOCK)
+            if writer >= 0 { close(writer) }
+        }
+        timer.resume()
+        return timer
+    }
+
     /// A session-shaped FIFO — and a session-shaped symlink to it — must be
     /// skipped WITHOUT blocking: `O_NONBLOCK` keeps the open from waiting for
     /// a writer and `fstat` of the descriptor refuses a non-regular file. The
-    /// in-body elapsed check is the real bound; the time limit is only a hang
-    /// backstop (in this `@MainActor` suite it also counts main-actor queue
-    /// time, so a tight one fails on a slow run, not on a regression — #32).
-    @Test(.timeLimit(.minutes(10)))
+    /// in-body elapsed check is the real bound, and the releaser above makes
+    /// a read that does block fail it. The time limit is only a backstop: in
+    /// this `@MainActor` suite it also counts the wait for the main actor,
+    /// which on a slow hosted runner lasts almost the whole test run, so it
+    /// sits well above the slowest run seen on CI (#32, #287).
+    @Test(.timeLimit(.minutes(25)))
     func aSessionShapedFifoIsSkippedWithoutBlocking() throws {
         try withTempDir { root in
             let store = MarkerDirectoryStore(root: root)
@@ -331,9 +351,11 @@ struct BusyMarkerStoreTests {
             Self.write(root, Self.idA, "v1 ts=100 event=UserPromptSubmit pid=10 src=unknown\n")
 
             let started = Date()
+            let releaser = Self.releaseReadsBlockedOn(fifo)
             #expect(store.identifiedMarkers().map(\.sessionID) == [Self.idA],
                     "the FIFO and the link to it are skipped; the real marker still parses")
             #expect(store.markers().map(\.pid) == [10])
+            releaser.cancel()
             #expect(Date().timeIntervalSince(started) < 3, "the reads must not block on a FIFO")
         }
     }
@@ -458,8 +480,9 @@ struct BusyMarkerStoreTests {
 
     /// Same descriptor checks as a marker: a symlink (even to a valid hook),
     /// a directory and a FIFO are refused — the FIFO without blocking (the
-    /// elapsed check; the time limit is only a hang backstop, as above).
-    @Test(.timeLimit(.minutes(10)))
+    /// elapsed check, with the releaser; the time limit is only a backstop,
+    /// as above).
+    @Test(.timeLimit(.minutes(25)))
     func installedHookVersionRefusesNonRegularFiles() throws {
         try withTempDir { root in
             let real = root.appendingPathComponent("real-hook.sh")
@@ -477,7 +500,9 @@ struct BusyMarkerStoreTests {
             let fifo = root.appendingPathComponent("fifo-hook.sh")
             try #require(mkfifo(fifo.path, 0o600) == 0, "setup: mkfifo failed (errno \(errno))")
             let started = Date()
+            let releaser = Self.releaseReadsBlockedOn(fifo)
             #expect(MarkerDirectoryStore(root: root, installedHookURL: fifo).installedHookVersion() == nil)
+            releaser.cancel()
             #expect(Date().timeIntervalSince(started) < 3, "the read must not block on a FIFO")
         }
     }
