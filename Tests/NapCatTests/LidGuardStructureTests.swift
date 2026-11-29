@@ -2187,6 +2187,414 @@ struct LidGuardStructureTests {
         #expect(calls.map(\.closed) == [true, true, true, true, true, false])
     }
 
+    // MARK: The value the startup read binds never reaches a log line (issue #263)
+
+    /// Where the stored topic is bound at launch, by repo path, enclosing
+    /// type (nil: the whole file) and member: the startup read, the caller
+    /// that binds what it returns, the one-time move out of UserDefaults and
+    /// the keychain store's read.
+    static let startupReadMembers: [(path: String, type: String?, member: String)] = [
+        ("Sources/NapCat/LidGuardController.swift", "final class LidGuardController", "private static func startupTopic("),
+        ("Sources/NapCat/LidGuardController.swift", "final class LidGuardController", "init("),
+        ("Sources/NapCat/DefaultsKeys.swift", "enum TopicKeychainMigration", "static func run("),
+        ("Sources/NapCat/KeychainTopicStore.swift", "struct KeychainTopicStore", "func read() -> TopicStoreRead"),
+    ]
+
+    /// The enums that carry the stored value: the payload of each of their
+    /// `case name(String)` cases is that value, wherever a member above
+    /// binds or builds it.
+    static let storedValueEnums: [(path: String, type: String?, member: String)] = [
+        ("Sources/NapCat/KeychainTopicStore.swift", nil, "enum TopicStoreRead"),
+        ("Sources/NapCat/DefaultsKeys.swift", "enum TopicKeychainMigration", "enum Outcome"),
+    ]
+
+    /// A `let`, `var` or assignment whose expression holds one of these binds
+    /// the stored value too.
+    static let storedValueSources = ["startupTopic(", "TopicKeychainMigration.run(", ".read()", "forKey:"]
+
+    /// What writes its arguments out besides the log calls (`logCalls`): a
+    /// dump, and the checks and traps that print their message.
+    static let outputFunctionNames = ["dump", "fatalError", "precondition", "preconditionFailure", "assert",
+                                      "assertionFailure"]
+
+    /// Words that are never a name a binding gives.
+    static let bindingKeywords: Set<String> = ["let", "var", "case", "in", "is", "as", "where", "try", "await",
+                                               "self", "Self", "nil", "true", "false", "_"]
+
+    /// The files the startup-read lint reads, by repo path, comment-stripped.
+    static func startupReadSources() throws -> [String: String] {
+        var sources: [String: String] = [:]
+        for entry in startupReadMembers + storedValueEnums where sources[entry.path] == nil {
+            let url = repoRoot().appendingPathComponent(entry.path)
+            sources[entry.path] = codeOnly(try String(contentsOf: url, encoding: .utf8))
+        }
+        return sources
+    }
+
+    /// The text of `entry.member` inside `entry.type` (`memberRange`), or nil.
+    static func memberText(_ entry: (path: String, type: String?, member: String), in sources: [String: String]) -> String? {
+        guard var scope = sources[entry.path] else { return nil }
+        if let type = entry.type {
+            guard let range = memberRange(type, in: scope) else { return nil }
+            scope = String(scope[range])
+        }
+        return memberRange(entry.member, in: scope).map { String(scope[$0]) }
+    }
+
+    /// The cases of an enum declaration written `case name(String)`, one to
+    /// a line — the only form counted.
+    static func stringCases(in declaration: String) -> [String] {
+        declaration.split(separator: "\n").compactMap { line -> String? in
+            let text = line.trimmingCharacters(in: .whitespaces)
+            guard text.range(of: #"^case [A-Za-z_][A-Za-z0-9_]*\(String\)$"#, options: .regularExpression) != nil
+            else { return nil }
+            return String(text.dropFirst("case ".count).dropLast("(String)".count))
+        }
+    }
+
+    /// The identifiers `scalars` reads as code (`kinds` from `lexemes`):
+    /// string text is not code, an interpolation's code is. Each with the
+    /// offset of its first scalar and the offset just past its last.
+    static func codeIdentifiers(_ scalars: [Unicode.Scalar], _ kinds: [Lexeme]) -> [(name: String, start: Int, end: Int)] {
+        func isPart(_ index: Int) -> Bool {
+            kinds[index] == .code && (scalars[index] == "_" || CharacterSet.alphanumerics.contains(scalars[index]))
+        }
+        var found: [(name: String, start: Int, end: Int)] = []
+        var index = 0
+        while index < scalars.count {
+            if !isPart(index) {
+                index += 1
+                continue
+            }
+            var end = index
+            while end < scalars.count, isPart(end) { end += 1 }
+            if !CharacterSet.decimalDigits.contains(scalars[index]) {
+                var name = String.UnicodeScalarView()
+                name.append(contentsOf: scalars[index..<end])
+                found.append((String(name), index, end))
+            }
+            index = end
+        }
+        return found
+    }
+
+    /// The identifiers `text` reads as code.
+    static func codeNames(in text: String) -> [String] {
+        let scalars = Array(text.unicodeScalars)
+        return codeIdentifiers(scalars, lexemes(scalars)).map(\.name)
+    }
+
+    /// The identifiers each string interpolation in `scalars` reads —
+    /// `\( … )`, raw `\#( … )` too, a nested one listed on its own as well.
+    /// Its code is re-read by `lexemes` from just after its `(`, so a string
+    /// literal inside it, and the `)` that closes it, read as the compiler
+    /// reads them.
+    static func interpolatedNames(_ scalars: [Unicode.Scalar], _ kinds: [Lexeme]) -> [[String]] {
+        var found: [[String]] = []
+        for open in scalars.indices where scalars[open] == "(" && kinds[open] == .literal {
+            var mark = open - 1
+            var pounds = 0
+            while mark >= 0, scalars[mark] == "#" {
+                mark -= 1
+                pounds += 1
+            }
+            var slashes = 0
+            while mark - slashes >= 0, scalars[mark - slashes] == "\\" { slashes += 1 }
+            guard slashes > 0, pounds > 0 || slashes % 2 == 1 else { continue }   // `\\(` is an escaped `\`
+            let tail = Array(scalars[(open + 1)...])
+            let tailKinds = lexemes(tail)
+            var depth = 0
+            var end = tail.count
+            for index in tail.indices where tailKinds[index] == .code && (tail[index] == "(" || tail[index] == ")") {
+                if tail[index] == "(" {
+                    depth += 1
+                } else if depth > 0 {
+                    depth -= 1
+                } else {
+                    end = index
+                    break
+                }
+            }
+            found.append(codeIdentifiers(Array(tail[..<end]), Array(tailKinds[..<end])).map(\.name))
+        }
+        return found
+    }
+
+    /// Every call of an `outputFunctionNames` function in `code`, as `name(`
+    /// after a non-identifier character (so on any receiver), from its name
+    /// through its balanced `)` (`callEnd`), or to the end when it never
+    /// closes.
+    static func outputCalls(in code: String) -> [String] {
+        let chars = Array(code)
+        let names = outputFunctionNames.map { Array($0) }
+        func isPart(_ char: Character) -> Bool { char == "_" || char.isLetter || char.isNumber }
+        var calls: [String] = []
+        for start in chars.indices where start == 0 || !isPart(chars[start - 1]) {
+            for name in names where chars[start...].starts(with: name) {
+                var open = start + name.count
+                while open < chars.count, chars[open] == " " || chars[open] == "\t" { open += 1 }
+                guard open < chars.count, chars[open] == "(" else { continue }
+                let end = callEnd(chars, open: open) ?? chars.count - 1
+                calls.append(String(chars[start...end]))
+            }
+        }
+        return calls
+    }
+
+    /// The names in one member that hold the stored value. Read from the
+    /// member's own code, never listed: each name in the payload of a value
+    /// case (`.found(let v)`, `case let .found(v)`, `.moved(legacy)`), then,
+    /// until nothing changes, each name a `let`/`var` binds or an `=`/`+=`
+    /// assigns from an expression that reads one of them or holds a
+    /// `storedValueSources` entry. An expression runs to the first line end,
+    /// `;` or `,` outside brackets.
+    static func storedValueNames(_ scalars: [Unicode.Scalar], _ kinds: [Lexeme], valueCases: Set<String>) -> Set<String> {
+        let tokens = codeIdentifiers(scalars, kinds)
+        func isCode(_ index: Int, _ scalar: Unicode.Scalar) -> Bool {
+            index >= 0 && index < scalars.count && kinds[index] == .code && scalars[index] == scalar
+        }
+        func isBlank(_ index: Int) -> Bool { isCode(index, " ") || isCode(index, "\t") }
+        /// The code `)` that closes the `(` at `open`, or nil.
+        func closing(_ open: Int) -> Int? {
+            var depth = 0
+            for index in open..<scalars.count where kinds[index] == .code {
+                if scalars[index] == "(" {
+                    depth += 1
+                } else if scalars[index] == ")" {
+                    depth -= 1
+                    if depth == 0 { return index }
+                }
+            }
+            return nil
+        }
+        /// A lone `=` at `index`: not part of `==`, `!=`, `<=`, `>=` or `+=`.
+        func isLoneEquals(_ index: Int) -> Bool {
+            let before: [Unicode.Scalar] = ["=", "!", "<", ">", "+"]
+            return isCode(index, "=") && !isCode(index + 1, "=") && !before.contains { isCode(index - 1, $0) }
+        }
+        func expressionEnd(_ start: Int) -> Int {
+            var depth = 0
+            for index in start..<scalars.count where kinds[index] == .code {
+                let scalar = scalars[index]
+                if scalar == "(" || scalar == "[" || scalar == "{" {
+                    depth += 1
+                } else if scalar == ")" || scalar == "]" || scalar == "}" {
+                    if depth == 0 { return index }
+                    depth -= 1
+                } else if depth == 0, scalar == "\n" || scalar == "\r" || scalar == ";" || scalar == "," {
+                    return index
+                }
+            }
+            return scalars.count
+        }
+        /// After the `let`/`var` that ends at `start`: its binders (up to a
+        /// type annotation's `:`) and the expression after its `=`, or nil
+        /// when it has none (`case .found(let v)`, `if let v {`).
+        func binding(after start: Int) -> (binders: Range<Int>, expression: Range<Int>)? {
+            var depth = 0
+            var colon: Int?
+            for index in start..<scalars.count where kinds[index] == .code {
+                let scalar = scalars[index]
+                let annotated = colon != nil
+                if scalar == "(" || scalar == "[" || (annotated && scalar == "<") {
+                    depth += 1
+                } else if scalar == ")" || scalar == "]" || (annotated && scalar == ">" && !isCode(index - 1, "-")) {
+                    if depth == 0 { return nil }
+                    depth -= 1
+                } else if depth > 0 {
+                    continue
+                } else if scalar == ":", !annotated {
+                    colon = index
+                } else if isLoneEquals(index) {
+                    return (start..<(colon ?? index), index + 1..<expressionEnd(index + 1))
+                } else if scalar == "\n" || scalar == "\r" || scalar == ";" || scalar == "," || scalar == "{" {
+                    return nil
+                }
+            }
+            return nil
+        }
+        /// The expression an `=` or `+=` at `index` assigns, or nil.
+        func assigned(at index: Int) -> Range<Int>? {
+            if isLoneEquals(index) { return index + 1..<expressionEnd(index + 1) }
+            guard isCode(index, "+"), isCode(index + 1, "="), !isCode(index + 2, "=") else { return nil }
+            return index + 2..<expressionEnd(index + 2)
+        }
+        func names(_ range: Range<Int>) -> [String] {
+            tokens.filter { range.contains($0.start) && !bindingKeywords.contains($0.name) && !isCode($0.start - 1, ".") }
+                .map(\.name)
+        }
+        var held: Set<String> = []
+        var bindings: [(names: [String], from: Range<Int>)] = []
+        for token in tokens {
+            var after = token.end
+            while isBlank(after) { after += 1 }
+            var before = token.start - 1
+            while isBlank(before) { before -= 1 }
+            if valueCases.contains(token.name), isCode(token.start - 1, "."), isCode(after, "("), let close = closing(after) {
+                held.formUnion(names(after + 1..<close))
+            }
+            if token.name == "let" || token.name == "var", let found = binding(after: token.end) {
+                bindings.append((names(found.binders), found.expression))
+            }
+            // A name assigned to (`x = …`, `self.x += …`); not a type after `:`.
+            if !bindingKeywords.contains(token.name), !isCode(before, ":"), let expression = assigned(at: after) {
+                bindings.append(([token.name], expression))
+            }
+        }
+        var changed = true
+        while changed {
+            changed = false
+            for entry in bindings where !held.isSuperset(of: entry.names) {
+                var text = String.UnicodeScalarView()
+                text.append(contentsOf: scalars[entry.from])
+                let expression = String(text)
+                let reads = tokens.contains { entry.from.contains($0.start) && held.contains($0.name) }
+                if reads || storedValueSources.contains(where: { expression.contains($0) }) {
+                    held.formUnion(entry.names)
+                    changed = true
+                }
+            }
+        }
+        return held
+    }
+
+    /// The startup-read rule over `sources` (repo path → comment-stripped
+    /// text): in each `startupReadMembers` member, no name that holds the
+    /// stored value (`storedValueNames`) may be read by a log call, a print,
+    /// a dump or a check's message (`logCalls`, `outputCalls`) or by a string
+    /// interpolation. Fails closed: a member or enum that is not found, an
+    /// enum with no `case name(String)`, or a member that binds no stored
+    /// value is a failure too.
+    static func startupReadLogFailures(_ sources: [String: String]) -> [String] {
+        var failures: [String] = []
+        var valueCases: Set<String> = []
+        for entry in storedValueEnums {
+            guard let declaration = memberText(entry, in: sources) else {
+                failures.append("\(entry.path) '\(entry.member)' not found — this lint would be vacuous")
+                continue
+            }
+            let cases = stringCases(in: declaration)
+            if cases.isEmpty {
+                failures.append("\(entry.path) '\(entry.member)' has no case name(String) — this lint would be vacuous")
+            }
+            valueCases.formUnion(cases)
+        }
+        for entry in startupReadMembers {
+            let place = "\(entry.path) '\(entry.member)'"
+            guard let body = memberText(entry, in: sources) else {
+                failures.append("\(place) not found — this lint would be vacuous")
+                continue
+            }
+            let scalars = Array(body.unicodeScalars)
+            let kinds = lexemes(scalars)
+            let held = storedValueNames(scalars, kinds, valueCases: valueCases)
+            if held.isEmpty {
+                failures.append("\(place) binds no stored value — this lint would be vacuous")
+            }
+            for call in logCalls(in: body).map(\.text) + outputCalls(in: body) {
+                for name in Set(codeNames(in: call)).intersection(held).sorted() {
+                    let head = call.prefix { $0 != "\n" }
+                    failures.append("\(place): '\(name)' reaches an output call — it holds the stored ntfy value: \(head)")
+                }
+            }
+            for names in interpolatedNames(scalars, kinds) {
+                for name in Set(names).intersection(held).sorted() {
+                    failures.append("\(place): '\(name)' is interpolated into a string — it holds the stored ntfy value")
+                }
+            }
+        }
+        return failures
+    }
+
+    /// Issue #263: the value the startup read binds never reaches a log
+    /// line, whatever its local name (`startupReadLogFailures`); the word
+    /// rule above applies on top of it.
+    @Test func theValueTheStartupReadBindsNeverReachesALogLine() throws {
+        let sources = try Self.startupReadSources()
+        let failures = Self.startupReadLogFailures(sources)
+        #expect(failures.isEmpty, "\(failures)")
+        // Non-vacuous: all three value cases are read, and each member
+        // binds the value under at least one name.
+        var cases: [String] = []
+        for entry in Self.storedValueEnums {
+            cases += Self.stringCases(in: try #require(Self.memberText(entry, in: sources)))
+        }
+        #expect(cases.sorted() == ["found", "kept", "moved"], "vacuity: the value's cases are read")
+        let startupRead = try #require(Self.memberText(Self.startupReadMembers[0], in: sources))
+        #expect(startupRead.contains("store.read()"), "vacuity: the startup read is the member read")
+    }
+
+    /// Canaries, each written into a copy of the real sources: the bound value
+    /// written out under its own name, a renamed binder, an alias, the
+    /// startup read's result, by a print, a dump or a bare interpolation, and
+    /// in the move and the store's read, is each caught by the rule that
+    /// targets it; a startup read that is not found, an enum with no
+    /// `case name(String)` and a startup read that binds nothing each fail
+    /// the lint closed.
+    @Test func theStartupReadLogLintCatchesMutants() throws {
+        let sources = try Self.startupReadSources()
+        try #require(Self.startupReadLogFailures(sources).isEmpty, "canary baseline must be clean")
+        let controller = "Sources/NapCat/LidGuardController.swift"
+        let migration = "Sources/NapCat/DefaultsKeys.swift"
+        let store = "Sources/NapCat/KeychainTopicStore.swift"
+        let found = "        case .found(let value):\n"
+        let foundReturn = "            return (value, !LidGuardPolicy.isNormalizedTopic(value))\n"
+        let logValue = "            Self.logger.notice(\"startup: \\(value, privacy: .public)\")\n"
+        let renamed = "        case .found(let v):\n            Self.logger.notice(\"startup: \\(v, privacy: .public)\")\n"
+        let kept = "        case .kept(let value):\n"
+        let alias = "            let copy = value\n            Self.logger.error(\"startup: \\(copy, privacy: .public)\")\n"
+        let unreadable = "        topicUnreadable = startup.unreadable\n"
+        let logResult = "        Self.logger.notice(\"startup: \\(startup, privacy: .public)\")\n"
+        let write = "        guard legacy.isEmpty ? store.delete() : store.write(legacy) else { return .kept(legacy) }\n"
+        let storeReturn = "            return .found(value)\n"
+        let storeLog = "            Self.logger.error(\"keychain: \\(value, privacy: .public)\")\n"
+        let mutants: [(name: String, path: String, target: String, replacement: String, expected: [String])] = [
+            ("a log call after the found case", controller, found, found + logValue,
+             ["'value' reaches an output call", "'value' is interpolated"]),
+            ("a renamed binder", controller, found + foundReturn,
+             renamed + "            return (v, !LidGuardPolicy.isNormalizedTopic(v))\n",
+             ["'v' reaches an output call", "'v' is interpolated"]),
+            ("the binder outside the pattern", controller, found, "        case let .found(value):\n" + logValue,
+             ["'value' reaches an output call"]),
+            ("a print of the found value", controller, found, found + "            print(value)\n",
+             ["'value' reaches an output call"]),
+            ("a dump of the moved value", controller, "        case .moved(let value):\n",
+             "        case .moved(let value):\n            dump(value)\n", ["'value' reaches an output call"]),
+            ("an alias of the kept value", controller, kept, kept + alias, ["'copy' reaches an output call"]),
+            ("a bare interpolation", controller, found, found + "            _ = \"startup: \\(value)\"\n",
+             ["'value' is interpolated"]),
+            ("the startup read's result", controller, unreadable, unreadable + logResult,
+             ["'startup' reaches an output call"]),
+            ("a print in the move", migration, write, "        print(legacy)\n" + write,
+             ["'legacy' reaches an output call"]),
+            ("a log call in the store's read", store, storeReturn, storeLog + storeReturn,
+             ["'value' reaches an output call", "'value' is interpolated"]),
+            ("the startup read renamed", controller, "startupTopic(", "launchTopic(",
+             ["'private static func startupTopic(' not found"]),
+            ("no case name(String)", store, "    case found(String)\n", "    case found(text: String)\n",
+             ["'enum TopicStoreRead' has no case name(String)"]),
+            ("a startup read that binds nothing", controller, "(let value)", "(_)",
+             ["'private static func startupTopic(' binds no stored value"]),
+        ]
+        for mutant in mutants {
+            let original = try #require(sources[mutant.path])
+            var planted = sources
+            planted[mutant.path] = original.replacingOccurrences(of: mutant.target, with: mutant.replacement)
+            #expect(planted[mutant.path] != original, "canary setup '\(mutant.name)': target text must exist")
+            let failures = Self.startupReadLogFailures(planted)
+            for marker in mutant.expected {
+                #expect(failures.contains { $0.contains(marker) },
+                        "canary '\(mutant.name)' was NOT caught by the '\(marker)' rule: \(failures)")
+            }
+        }
+        // A clean line in the startup read does not trip it.
+        let cleanLine = "            Self.logger.notice(\"startup: \\(count, privacy: .public)\")\n"
+        var clean = sources
+        clean[controller] = try #require(sources[controller]).replacingOccurrences(of: found, with: found + cleanLine)
+        #expect(clean[controller] != sources[controller])
+        #expect(Self.startupReadLogFailures(clean).isEmpty, "a clean log line must not trip the lint")
+    }
+
     /// F1 (2026-10-18): the fire-gate SKIP line used to be `.debug`, which
     /// macOS does not persist — `log show` could not see the skip reason, and a
     /// one-click "Pause detection" (every sleep skipped `noTaskInFlight`) stayed
