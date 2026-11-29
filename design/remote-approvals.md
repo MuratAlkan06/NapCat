@@ -1677,3 +1677,16 @@ once.
 | Write: /USERS/SOMEONE/PROJECT/SUDOERS.D/FILE | `forbidden.privilegeEscalation` | `floor.privilegedFootprint` |
 | Write: /Users/someone/project/sudoers/file | `forbidden.privilegeEscalation` | `floor.privilegedFootprint` |
 | Write: /USERS/SOMEONE/PROJECT/SUDOERS/FILE | `forbidden.privilegeEscalation` | `floor.privilegedFootprint` |
+
+## The risky-name matcher (#267)
+
+`ApprovalRiskyNames` takes the strings of one prompt, as the never-sent
+floor takes them, and returns the set of risky kinds they name: admin
+commands and system locations; Claude's settings, hooks and startup
+files; and secrets. Its names are the gate's own command names,
+locations and substrings, read in every copy the floor's name scan
+reads. Fail closed: a string that names a command, a path, a URL or a
+tool and is not printable ASCII counts as every risky kind. On every
+catalogue row and every prompt of the seeded corpus it finds every kind
+the gate's own checks find in the prompt's strings. Nothing calls it
+yet, and a structure lock pins that.
