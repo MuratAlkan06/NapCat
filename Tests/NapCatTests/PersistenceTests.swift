@@ -589,8 +589,9 @@ struct PersistenceTests {
     /// The ordering, made structural: the retired topic key is NOT in the
     /// unconditional sweep (which runs first at launch), it is deleted only
     /// by the migration — after the verified write — and (#262) by its
-    /// retire step, which the save path calls only once the keychain has
-    /// accepted a save or a clear; and no live code can read it as a
+    /// retire step, which binds and writes out nothing it reads and which
+    /// the save path calls only once the keychain has accepted a save or a
+    /// clear; and no live code can read it as a
     /// setting, so a stray value under it can only ever be moved into the
     /// keychain, never used from the plist.
     @Test func theRetiredTopicKeyIsDeletedOnlyByTheVerifiedMoveOrAnAcceptedSave() throws {
@@ -619,14 +620,10 @@ struct PersistenceTests {
                 "write, then verify, then delete")
 
         // #262: the retire step removes the key once, only when it is set,
-        // then checks it is gone — three uses of the key, none a read of
-        // its value …
-        let retire = try #require(LidGuardStructureTests.memberRange(
-            "static func retireLegacyKey(defaults: UserDefaults) -> Bool", in: keys))
-        let retireBody: Substring = keys[retire]
-        #expect(retireBody.components(separatedBy: "defaults.removeObject(forKey: key)").count - 1 == 1)
-        #expect(retireBody.components(separatedBy: "forKey:").count - 1 == 3, "set? remove, gone? — no value read")
-        #expect(retireBody.contains("guard defaults.object(forKey: key) != nil else { return true }"))
+        // answers with a fresh check that it is gone, and binds and writes
+        // out nothing read from the store (`retireStepFailures`) …
+        let retireFailures = Self.retireStepFailures(try Self.retireStepSources())
+        #expect(retireFailures.isEmpty, "\(retireFailures)")
         // … and runs in one place: the save path, after the keychain
         // accepted the save (past the refused branch).
         for (name, text) in sources where text.contains("retireLegacyKey(") {
@@ -640,6 +637,105 @@ struct PersistenceTests {
         let refused = try #require(LidGuardStructureTests.memberRange("guard saved else {", in: commitBody))
         let call = try #require(commitBody.range(of: "TopicKeychainMigration.retireLegacyKey(defaults: defaults)"))
         #expect(refused.upperBound <= call.lowerBound, "retired only once the keychain accepted the save")
+    }
+
+    /// Where the retire step is (#262), by repo path, enclosing type and
+    /// member.
+    static let retireStep: (path: String, type: String?, member: String) =
+        ("Sources/NapCat/DefaultsKeys.swift", "enum TopicKeychainMigration",
+         "static func retireLegacyKey(defaults: UserDefaults) -> Bool")
+
+    /// The file the retire step is in, by repo path, comment-stripped.
+    static func retireStepSources() throws -> [String: String] {
+        let url = LidGuardStructureTests.repoRoot().appendingPathComponent(retireStep.path)
+        return [retireStep.path: LidGuardStructureTests.codeOnly(try String(contentsOf: url, encoding: .utf8))]
+    }
+
+    /// The retire step's rules over `sources` (repo path → comment-stripped
+    /// text): it checks only whether the key is set, removes it once, and
+    /// its last line answers with a fresh check that it is gone — three uses
+    /// of the key in all. It binds no name but the key's, so nothing read
+    /// from the store is ever held, and calls nothing that writes out (a log
+    /// call, a print, a dump, a check's message). Fails closed: a step that
+    /// is not found is a failure.
+    static func retireStepFailures(_ sources: [String: String]) -> [String] {
+        let place = "\(retireStep.path) '\(retireStep.member)'"
+        guard let body = LidGuardStructureTests.memberText(retireStep, in: sources) else {
+            return ["\(place) not found — this lock would be vacuous"]
+        }
+        let presence = "guard defaults.object(forKey: key) != nil else { return true }"
+        let answer = "return defaults.object(forKey: key) == nil"
+        let keyName = "let key = RetiredDefaultsKey.lidGuardNtfyTopic"
+        let scalars = Array(body.unicodeScalars)
+        var lines: [String] = [""]
+        for scalar in scalars {
+            if scalar == "\n" { lines.append("") } else { lines[lines.count - 1].unicodeScalars.append(scalar) }
+        }
+        lines = lines.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        var failures: [String] = []
+        if !lines.contains(presence) { failures.append("\(place): no presence guard '\(presence)'") }
+        if body.components(separatedBy: "defaults.removeObject(forKey: key)").count - 1 != 1 {
+            failures.append("\(place): the key is not removed exactly once")
+        }
+        if body.components(separatedBy: "forKey:").count - 1 != 3 {
+            failures.append("\(place): the key is used other than set? remove, gone?")
+        }
+        // The last line is the closing brace; the one before it the answer.
+        if lines.dropLast().last != answer { failures.append("\(place): the answer is not '\(answer)'") }
+        let kinds = LidGuardStructureTests.lexemes(scalars)
+        for binder in LidGuardStructureTests.codeIdentifiers(scalars, kinds) where binder.name == "let" || binder.name == "var" {
+            let line = lines[scalars[..<binder.start].filter { $0 == "\n" }.count]
+            if line != keyName {
+                failures.append("\(place): binds a value besides the key's name — nothing read from the store may be held: \(line)")
+            }
+        }
+        let calls: [String] = LidGuardStructureTests.logCalls(in: body).map(\.text) + LidGuardStructureTests.outputCalls(in: body)
+        for call in calls {
+            failures.append("\(place): writes out: \(call.prefix { $0 != "\n" })")
+        }
+        return failures
+    }
+
+    /// Canaries for the retire step's rules, each written into a copy of the
+    /// real source: the step binding what is left after the removal and
+    /// logging it, a print of a fresh read, a read of the whole domain bound,
+    /// a different answer, a second removal and a dropped presence guard are
+    /// each caught by the rule that targets them; a step that is not found
+    /// fails the lock closed.
+    @Test func theRetireStepLockCatchesMutants() throws {
+        let sources = try Self.retireStepSources()
+        try #require(Self.retireStepFailures(sources).isEmpty, "canary baseline must be clean")
+        let path = Self.retireStep.path
+        let answer = "        return defaults.object(forKey: key) == nil\n"
+        let presence = "        guard defaults.object(forKey: key) != nil else { return true }\n"
+        let leftoverLogged: String = "        let left = defaults.object(forKey: key)\n"
+            + "        Self.logger.error(\"retire: \\(String(describing: left), privacy: .public)\")\n"
+            + "        return left == nil\n"
+        let freshReadPrinted: String = "        print(defaults.string(forKey: key) ?? \"\")\n" + answer
+        let domainBound: String = "        let all = defaults.dictionaryRepresentation()\n        _ = all\n" + answer
+        let mutants: [(name: String, target: String, replacement: String, expected: [String])] = [
+            ("the leftover bound and logged", answer, leftoverLogged,
+             ["the answer is not", "binds a value", "writes out"]),
+            ("a print of a fresh read", answer, freshReadPrinted, ["writes out", "the key is used other than"]),
+            ("a read of the whole domain bound", answer, domainBound, ["binds a value"]),
+            ("a different answer", answer, "        return true\n", ["the answer is not"]),
+            ("a second removal", presence, presence + "        defaults.removeObject(forKey: key)\n",
+             ["not removed exactly once"]),
+            ("the presence guard dropped", presence, "", ["no presence guard"]),
+            ("the step renamed", "static func retireLegacyKey(", "static func retirePlaintextKey(", ["not found"]),
+        ]
+        for mutant in mutants {
+            let original = try #require(sources[path])
+            var planted = sources
+            planted[path] = original.replacingOccurrences(of: mutant.target, with: mutant.replacement)
+            #expect(planted[path] != original, "canary setup '\(mutant.name)': target text must exist")
+            let failures = Self.retireStepFailures(planted)
+            for marker in mutant.expected {
+                #expect(failures.contains { $0.contains(marker) },
+                        "canary '\(mutant.name)' was NOT caught by the '\(marker)' rule: \(failures)")
+            }
+        }
     }
 
     /// #262: the retire step. No key: nothing is removed (no removal is even
