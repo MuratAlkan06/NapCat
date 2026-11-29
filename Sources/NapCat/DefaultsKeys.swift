@@ -228,9 +228,9 @@ enum TopicKeychainMigration {
     /// whether the key is gone afterwards: with no key set (the usual case;
     /// only an unfinished move leaves one) nothing is removed and it is
     /// true. It is false only when another domain in the defaults search
-    /// list (a launch argument, the global domain, a managed setting) still
-    /// sets the key: this session keeps the saved topic, and the next
-    /// launch moves that value again.
+    /// list (a launch argument, a per-host setting, the global domain, a
+    /// managed setting) still sets the key: this session keeps the saved
+    /// topic, and the next launch moves that value again.
     static func retireLegacyKey(defaults: UserDefaults) -> Bool {
         let key = RetiredDefaultsKey.lidGuardNtfyTopic
         guard defaults.object(forKey: key) != nil else { return true }
