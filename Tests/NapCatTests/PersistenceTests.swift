@@ -587,11 +587,13 @@ struct PersistenceTests {
     }
 
     /// The ordering, made structural: the retired topic key is NOT in the
-    /// unconditional sweep (which runs first at launch), it is deleted in
-    /// exactly one place — the migration, after the verified write — and no
-    /// live code can read it as a setting, so a stray value under it can only
-    /// ever be moved into the keychain, never used from the plist.
-    @Test func theRetiredTopicKeyIsDeletedOnlyByTheVerifiedMove() throws {
+    /// unconditional sweep (which runs first at launch), it is deleted only
+    /// by the migration — after the verified write — and (#262) by its
+    /// retire step, which the save path calls only once the keychain has
+    /// accepted a save or a clear; and no live code can read it as a
+    /// setting, so a stray value under it can only ever be moved into the
+    /// keychain, never used from the plist.
+    @Test func theRetiredTopicKeyIsDeletedOnlyByTheVerifiedMoveOrAnAcceptedSave() throws {
         #expect(!RetiredDefaultsKey.all.contains(RetiredDefaultsKey.lidGuardNtfyTopic))
         withDefaults { defaults in
             for key in RetiredDefaultsKey.all { defaults.set("x", forKey: key) }
@@ -615,6 +617,64 @@ struct PersistenceTests {
         let delete = try #require(body.range(of: "defaults.removeObject(forKey: key)\n        return .moved(legacy)"))
         #expect(write.lowerBound < verify.lowerBound && verify.lowerBound < delete.lowerBound,
                 "write, then verify, then delete")
+
+        // #262: the retire step removes the key once, only when it is set,
+        // then checks it is gone — three uses of the key, none a read of
+        // its value …
+        let retire = try #require(LidGuardStructureTests.memberRange(
+            "static func retireLegacyKey(defaults: UserDefaults) -> Bool", in: keys))
+        let retireBody: Substring = keys[retire]
+        #expect(retireBody.components(separatedBy: "defaults.removeObject(forKey: key)").count - 1 == 1)
+        #expect(retireBody.components(separatedBy: "forKey:").count - 1 == 3, "set? remove, gone? — no value read")
+        #expect(retireBody.contains("guard defaults.object(forKey: key) != nil else { return true }"))
+        // … and runs in one place: the save path, after the keychain
+        // accepted the save (past the refused branch).
+        for (name, text) in sources where text.contains("retireLegacyKey(") {
+            #expect(name == "DefaultsKeys.swift" || name == "LidGuardController.swift",
+                    "\(name) retires the plaintext topic key")
+        }
+        let controller = try #require(sources.first { $0.name == "LidGuardController.swift" }).text
+        #expect(controller.components(separatedBy: "retireLegacyKey(").count - 1 == 1, "called once")
+        let commit = try #require(LidGuardStructureTests.memberRange("private func commitTopic(", in: controller))
+        let commitBody = String(controller[commit])
+        let refused = try #require(LidGuardStructureTests.memberRange("guard saved else {", in: commitBody))
+        let call = try #require(commitBody.range(of: "TopicKeychainMigration.retireLegacyKey(defaults: defaults)"))
+        #expect(refused.upperBound <= call.lowerBound, "retired only once the keychain accepted the save")
+    }
+
+    /// #262: the retire step. No key: nothing is removed (no removal is even
+    /// tried) and the key reads as gone. A set key — a string, an empty one,
+    /// or junk — is removed and reads as gone. A key another domain in the
+    /// search list sets too (here a second suite) is removed from the app's
+    /// own domain but does not read as gone. The value is never read.
+    @Test func retiringThePlaintextTopicRemovesOnlyASetKeyAndSaysWhetherItIsGone() {
+        let suite: String = "com.muratalkan.napcat.tests.\(UUID().uuidString)"
+        let other: String = "com.muratalkan.napcat.tests.other.\(UUID().uuidString)"
+        let defaults: RemovalRecordingDefaults = RemovalRecordingDefaults(suiteName: suite)!
+        let outside: UserDefaults = UserDefaults(suiteName: other)!
+        let key: String = RetiredDefaultsKey.lidGuardNtfyTopic
+        defer {
+            defaults.removeSuite(named: other)
+            outside.removePersistentDomain(forName: other)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        #expect(TopicKeychainMigration.retireLegacyKey(defaults: defaults))
+        #expect(defaults.removals(of: key) == 0, "no key: no removal is tried")
+
+        let values: [Any] = ["alerts-kept-4k8q2z", "", [1, 2]]
+        for value in values {
+            defaults.set(value, forKey: key)
+            #expect(TopicKeychainMigration.retireLegacyKey(defaults: defaults))
+            #expect(defaults.object(forKey: key) == nil)
+        }
+        #expect(defaults.removals(of: key) == 3)
+
+        outside.set("alerts-kept-4k8q2z", forKey: key)
+        defaults.addSuite(named: other)
+        defaults.set("alerts-kept-4k8q2z", forKey: key)
+        #expect(!TopicKeychainMigration.retireLegacyKey(defaults: defaults), "still set by the other domain")
+        #expect(defaults.persistentDomain(forName: suite)?[key] == nil, "removed from the app's own domain")
+        #expect(defaults.removals(of: key) == 4)
     }
 
     /// Launch order (NapCatApp): the unconditional retired-key sweep, then
