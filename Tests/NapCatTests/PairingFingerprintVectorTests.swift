@@ -107,8 +107,11 @@ import Testing
             let fingerprint = try #require(PairingFingerprint(digest: Array(SHA256.hash(data: row.key))))
             #expect(fingerprint.grouped.count == 14 && fingerprint.grouped.filter { $0 == " " }.count == 2)
             #expect(fingerprint.spoken.filter { $0 == "," }.count == 2)
-            #expect(fingerprint.spoken.replacingOccurrences(of: ", ", with: " ").split(separator: " ").map(String.init)
-                    == fingerprint.grouped.replacingOccurrences(of: " ", with: "").map(String.init), "every character on its own")
+            // Typed lets keep this quick to type-check.
+            let spokenCharacters: [String] = fingerprint.spoken.replacingOccurrences(of: ", ", with: " ").split(separator: " ")
+                .map(String.init)
+            let shownCharacters: [String] = fingerprint.grouped.replacingOccurrences(of: " ", with: "").map(String.init)
+            #expect(spokenCharacters == shownCharacters, "every character on its own")
         }
     }
 }

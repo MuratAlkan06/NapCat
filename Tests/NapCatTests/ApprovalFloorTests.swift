@@ -1095,7 +1095,9 @@ struct ApprovalFloorTests {
         let tree = Set(ApprovalFloor.tables.first { $0.group == .sourceTree }?.substrings ?? [])
         let parts: [Set<String>] = [mirrored, Self.namesTheGateMirrors, Set(Self.scriptNames), tree, Self.namesWithNoDefinitionHere]
         #expect(parts.reduce(Set<String>()) { $0.union($1) } == Self.allNames)
-        #expect(parts.map(\.count).reduce(0, +) == Self.allNames.count, "no name is in two parts")
+        // A typed let keeps this quick to type-check.
+        let partSizes: Int = parts.map(\.count).reduce(0, +)
+        #expect(partSizes == Self.allNames.count, "no name is in two parts")
         for name in Self.namesWithNoDefinitionHere {
             #expect(Self.listing(name) != nil, "\(name) is a floor name")
         }
