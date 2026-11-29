@@ -72,6 +72,11 @@ struct ApprovalFloorTests {
         ApprovalFloor.outcome(of: strings, topic: topic)
     }
 
+    /// The fold of `text`'s bytes (`ApprovalFloor.folded`).
+    static func folded(_ text: String) -> [UInt8] {
+        ApprovalFloor.folded(Array(text.utf8))
+    }
+
     // MARK: - The catalogue of covered spellings
 
     /// The keychain item calls, spelled split so no test file names one.
@@ -359,9 +364,9 @@ struct ApprovalFloorTests {
             }
         }
         // The fold reads the letters themselves, on their own.
-        #expect(ApprovalFloor.folded(k) == Array("k".utf8))
-        #expect(ApprovalFloor.folded(s) == Array("s".utf8))
-        #expect(ApprovalFloor.folded("KeyCHAIN") == Array("keychain".utf8))
+        #expect(Self.folded(k) == Array("k".utf8))
+        #expect(Self.folded(s) == Array("s".utf8))
+        #expect(Self.folded("KeyCHAIN") == Array("keychain".utf8))
         // The percent-encoded strings above are printable ASCII as written.
         #expect(Self.percentEncodedOutsideASCII("a\(k)\(s)") == "a%E2%84%AA%C5%BF")
     }
@@ -384,10 +389,10 @@ struct ApprovalFloorTests {
                 #expect(Self.outcome([string]) == .floor(group), "\(string)")
             }
         }
-        #expect(ApprovalFloor.folded("\u{DF}") == Array("ss".utf8))
-        #expect(ApprovalFloor.folded("\u{1E9E}") == Array("ss".utf8))
-        #expect(ApprovalFloor.folded("\u{FB01}") == Array("fi".utf8))
-        #expect(ApprovalFloor.folded("\u{FB06}") == Array("st".utf8))
+        #expect(Self.folded("\u{DF}") == Array("ss".utf8))
+        #expect(Self.folded("\u{1E9E}") == Array("ss".utf8))
+        #expect(Self.folded("\u{FB01}") == Array("fi".utf8))
+        #expect(Self.folded("\u{FB06}") == Array("st".utf8))
     }
 
     /// ASCII letters match in any case, in every copy.
@@ -557,13 +562,13 @@ struct ApprovalFloorTests {
     @Test func theFoldOfAnASCIIReadingIsItsLowercaseCopy() {
         let ascii: [UInt8] = (0...0x7F).map { UInt8($0) }
         for byte in ascii {
-            #expect(ApprovalFloor.folded(String(decoding: [byte], as: UTF8.self)) == ApprovalGate.lowercased([byte]), "byte \(byte)")
+            #expect(ApprovalFloor.folded([byte]) == ApprovalGate.lowercased([byte]), "byte \(byte)")
         }
-        #expect(ApprovalFloor.folded(String(decoding: ascii, as: UTF8.self)) == ApprovalGate.lowercased(ascii))
-        #expect(ApprovalFloor.folded("A\r\nB") == Array("a\r\nb".utf8))
+        #expect(ApprovalFloor.folded(ascii) == ApprovalGate.lowercased(ascii))
+        #expect(Self.folded("A\r\nB") == Array("a\r\nb".utf8))
         let beyond: [String] = [Self.kelvin, Self.longS, "\u{DF}", "\u{1E9E}", "\u{FB01}", "\u{FB06}"]
         for text in beyond {
-            #expect(ApprovalFloor.folded(text) != ApprovalGate.lowercased(Array(text.utf8)), "\(text)")
+            #expect(Self.folded(text) != ApprovalGate.lowercased(Array(text.utf8)), "\(text)")
         }
     }
 
@@ -632,6 +637,10 @@ struct ApprovalFloorTests {
             [.freeText(pair.precomposed), .naming(pair.decomposed), .freeText(pair.decomposed), .naming(pair.precomposed)]
         }
         lists.append(["\(Self.kelvin)eychain", "%E2%84%AAeychain", "\(Self.longS)ecurity", "pa\u{DF}word", "PA\u{1E9E}WORD"].flatMap(Self.lookAlikeStrings))
+        // The empty copy and every one-byte copy: the set of copies seen
+        // starts empty, whatever room it is given.
+        let oneByte: [ApprovalFloorString] = (0..<0x80).map { ApprovalFloorString.naming(String(Unicode.Scalar(UInt8($0)))) }
+        lists += [oneByte + [.freeText("")], [.freeText("")] + oneByte.reversed()]
         for list in lists {
             var plain: [[UInt8]] = []
             for copy in list.flatMap(ApprovalFloor.nameCopies) where !plain.contains(copy) {
@@ -846,6 +855,27 @@ struct ApprovalFloorTests {
             }
             for word in table.words {
                 #expect(word.utf8.allSatisfy(ApprovalFloor.isPieceByte), "\(word) can match a piece")
+            }
+        }
+    }
+
+    /// Each table's names are read as the bytes built with it, its own and
+    /// in its order; and each name, as a copy of its own, matches its own
+    /// table, and a table that holds no name of it matches nothing.
+    @Test func eachTableReadsTheBytesOfItsOwnNames() {
+        for table in ApprovalFloor.tables {
+            #expect(table.wordBytes == table.words.map { Array($0.utf8) }, "\(table.group)")
+            #expect(table.substringBytes == table.substrings.map { Array($0.utf8) }, "\(table.group)")
+        }
+        let tables: [ApprovalFloor.Table] = ApprovalFloor.tables
+        for table in tables {
+            for name in table.words + table.substrings {
+                let copy: [UInt8] = Array(name.utf8)
+                #expect(ApprovalFloor.matches(table, copy), "\(name) in \(table.group)")
+                for other in tables where other.group != table.group {
+                    let holds: Bool = (other.words + other.substrings).contains { name.contains($0) }
+                    if !holds { #expect(!ApprovalFloor.matches(other, copy), "\(name) in \(other.group)") }
+                }
             }
         }
     }
@@ -1277,11 +1307,11 @@ struct ApprovalFloorTests {
         // reads the floor's copies and pieces, and never its outcome.
         "ApprovalRiskyNames.swift": [
             "static func kinds(in strings: [ApprovalFloorString]) -> Set<ApprovalRiskyKind> {": 1,
-            "for copy in strings.flatMap(ApprovalFloor.nameCopies) where seen.insert(copy).inserted {": 1,
+            "for copy in ApprovalFloor.distinctCopies(strings) {": 1,
             "static func isUnreadable(_ string: ApprovalFloorString) -> Bool {": 1,
             "return !ApprovalFloor.isPrintableASCII(text)": 1,
             "commandNames(in: ApprovalFloor.pieces(copy)) + locations(in: copy) + substrings(in: copy)": 1,
-            "piece.elementsEqual(word.utf8) || ApprovalFloor.isGluedToOptions(piece, word)": 1,
+            "piece.elementsEqual(word) || ApprovalFloor.isGluedToOptions(piece, word)": 1,
             "return ApprovalFloor.followsOptionCluster(copy, start)": 1,
             "static func isPieceByte(_ byte: UInt8) -> Bool { ApprovalFloor.isPieceByte(byte) }": 1,
         ],
