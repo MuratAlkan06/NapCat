@@ -578,8 +578,9 @@ the question or the answer is kept, logged or sent.
 That copies the hook to the stable path `~/.claude/hooks/napcat-busy-hook.sh`
 (so `make clean` never removes it), creates the marker directory, and **prints**
 the exact registration to paste into `~/.claude/settings.json`. The new copy
-is written under a temporary name and checked with `bash -n`, then put in
-place of the old one in a single rename; a copy that does not parse is refused
+is written under a temporary name, checked with `bash -n` and checked to end
+with its final `exit 0` line, then put in place of the old one in a single
+rename; a copy that does not parse, or does not end with that line, is refused
 and the old one is kept. The installer
 never edits `settings.json` itself. Merge these eight entries into your existing
 `"hooks"` object (replace `<HOME>` with your home directory — the installer
@@ -631,7 +632,11 @@ The hook is written to stay out of your Claude Code session's way: every path
 through it ends in exit 0, it never prints to stdout, it does its marker write
 in the background, and it does nothing at all if a kill-switch flag is present.
 A copy of the hook that was cut short stops at once, without reading the event
-or writing anything.
+or writing anything. Before anything else, the hook looks at the last
+non-blank line of its own file and goes on only if that line is the final
+`exit 0`; a copy cut anywhere runs nothing beyond that check. Spaces, tabs and
+blank lines after that line are fine (the check reads the file's last 256
+bytes), so an editor adding a newline does not switch the hook off.
 
 ### Kill switch
 
