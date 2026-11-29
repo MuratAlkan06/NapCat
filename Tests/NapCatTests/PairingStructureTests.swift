@@ -836,6 +836,16 @@ struct PairingStructureTests {
         "RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsEnabled],"
     static let toggleReaderHead: String = "nonisolated static func storedToggle(_ defaults: UserDefaults, domain: String) -> Bool {"
     static let toggleReaderCall: String = "readStored: { Self.storedToggle(defaults, domain: Bundle.main.bundleIdentifier ?? \"\") },"
+    /// AMENDED (#285): the old plaintext topic key is moved and retired from
+    /// the app's own persistent domain only — its two reads in the move and
+    /// two in the retire step, each of the key alone.
+    static let topicMoveFile: String = "DefaultsKeys.swift"
+    static let topicMoveReadLines: [String: Int] = [
+        "guard let stored = defaults.persistentDomain(forName: domain)?[key] else { return .nothingToMove }": 1,
+        "guard defaults.persistentDomain(forName: domain)?[key] == nil else { return .kept(legacy) }": 1,
+        "guard defaults.persistentDomain(forName: domain)?[key] != nil else { return true }": 1,
+        "return defaults.persistentDomain(forName: domain)?[key] == nil": 1,
+    ]
 
     static let freshSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
         (#"\bsecureNonce\b"#, [controllerFile: [secureNonceHead: 1, nonceDefaultLine: 1]],
@@ -851,9 +861,12 @@ struct PairingStructureTests {
          "every call of the controller's init names readRemembered — makeIfEnabled's is the one"),
         // S-PAIR-C1.5 (#170): the app's own persistent domain is read once,
         // by the remembered name's one reader — and (#205) once more, by the
-        // remote-approvals toggle's one reader: exactly two sites.
-        (#"\bpersistentDomain\b"#, [controllerFile: [readRememberedLine: 1], ApprovalChannelStructureTests.toggleFile: [toggleReadLine: 1]],
-         "the app's own persistent domain is read by the remembered name's reader and the toggle's, nothing else"),
+        // remote-approvals toggle's one reader — and (#285) by the old topic
+        // key's move and retire step, at their four pinned lines.
+        (#"\bpersistentDomain\b"#, [controllerFile: [readRememberedLine: 1], ApprovalChannelStructureTests.toggleFile: [toggleReadLine: 1],
+                                    topicMoveFile: topicMoveReadLines],
+         "the app's own persistent domain is read by the remembered name's reader, the toggle's and the old topic key's "
+            + "move and retire step, nothing else"),
         (#"\brememberedName\b"#, [controllerFile: [readRememberedLine: 1,
                                                    "nonisolated static func rememberedName(in domain: [String: Any]?) -> String? {": 1]],
          "the remembered name has one reader, called by makeIfEnabled alone"),
@@ -972,6 +985,9 @@ struct PairingStructureTests {
                 $0 + "\nextension RemoteApprovalsController { static func zz(_ d: UserDefaults) -> Any? { d.persistentDomain(forName: \"x\") } }" }),
             ("a third reader of the persistent domain, in the model", Self.mutate(sources, "MenuStateModel.swift") {
                 $0 + "\nlet zz = UserDefaults.standard.persistentDomain(forName: \"com.muratalkan.napcat\")" }),
+            // #285: another reader beside the topic move's four lines.
+            ("another reader of the persistent domain, beside the topic move", Self.mutate(sources, Self.topicMoveFile) {
+                $0 + "\nextension TopicKeychainMigration { static func zz(_ d: UserDefaults) -> Any? { d.persistentDomain(forName: \"x\") } }" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")

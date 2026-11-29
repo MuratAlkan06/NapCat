@@ -30,6 +30,10 @@ final class LidGuardController: @unchecked Sendable {
     private static let logger = Logger(subsystem: "com.muratalkan.napcat", category: "lidguard")
 
     private let defaults: UserDefaults
+    /// The name of the app's own persistent defaults domain (the bundle
+    /// identifier; a test's suite name): the only domain the old plaintext
+    /// topic copy is moved from or retired in (#285).
+    private let domain: String
     /// Where the ntfy topic persists (the keychain, issue #103). Touched at
     /// construction — the ONE startup read — and when `setTopic` saves; the
     /// sleep path never reaches it (lint-locked in LidGuardStructureTests).
@@ -82,6 +86,7 @@ final class LidGuardController: @unchecked Sendable {
 
     init(
         defaults: UserDefaults,
+        domain: String,
         topicStore: TopicStore,
         sleepSource: SystemSleepSource,
         sender: MessageSender,
@@ -90,20 +95,22 @@ final class LidGuardController: @unchecked Sendable {
         now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }
     ) {
         self.defaults = defaults
+        self.domain = domain
         self.topicStore = topicStore
         self.sleepSource = sleepSource
         self.sender = sender
         self.stayAwakeMirror = stayAwakeMirror
         self.busyProvider = busyProvider
         self.now = now
-        let startup = Self.startupTopic(defaults: defaults, store: topicStore)
+        let startup = Self.startupTopic(defaults: defaults, domain: domain, store: topicStore)
         topic = startup.topic
         topicUnreadable = startup.unreadable
     }
 
     /// The ONE startup read of the topic (issue #103). First the one-time
     /// move out of plaintext UserDefaults (`TopicKeychainMigration`: write,
-    /// verify, then delete the old key); its verified read-back doubles as
+    /// verify, then delete the old key — only the copy in the app's own
+    /// domain, `domain`, #285); its verified read-back doubles as
     /// this read. Otherwise one keychain read — which, on the first launch
     /// of an ad-hoc rebuild, waits for the user's answer to the keychain's
     /// Allow dialog. An unreadable item starts the session with no topic —
@@ -114,18 +121,20 @@ final class LidGuardController: @unchecked Sendable {
     /// session's topic. So is a launch that could not finish the move,
     /// whatever value it kept. Only no item at all reads as no topic to
     /// remote approvals.
-    private static func startupTopic(defaults: UserDefaults, store: TopicStore) -> (topic: String, unreadable: Bool) {
-        switch TopicKeychainMigration.run(defaults: defaults, store: store) {
+    private static func startupTopic(defaults: UserDefaults, domain: String, store: TopicStore) -> (topic: String, unreadable: Bool) {
+        switch TopicKeychainMigration.run(defaults: defaults, domain: domain, store: store) {
         case .moved(let value):
+            // Only here: the plaintext copy was deleted and checked gone.
             Self.logger.notice("startup: moved the ntfy setting into the keychain and deleted the plaintext copy")
             // An empty value was moved as a delete, verified gone: no item.
             return (value, !value.isEmpty && !LidGuardPolicy.isNormalizedTopic(value))
         case .kept(let value):
             Self.logger.error("startup: could not move the ntfy setting into the keychain — kept in place, retrying next launch")
             // The move was left unfinished (a refused write or delete, a
-            // read-back that differed): the item may hold another value, or
-            // none, so remote approvals read it as unreadable, whatever this
-            // value is. It stays this session's topic for the alerts.
+            // read-back that differed, a plaintext copy still set after its
+            // delete): the item may hold another value, or none, so remote
+            // approvals read it as unreadable, whatever this value is. It
+            // stays this session's topic for the alerts.
             return (value, true)
         case .discardedJunk:
             Self.logger.notice("startup: deleted an unusable legacy ntfy value (not a string)")
@@ -160,7 +169,9 @@ final class LidGuardController: @unchecked Sendable {
     /// IOKit registration and no network request can exist (the predicate is
     /// checked FIRST, so even a supplied sender cannot bypass it). Also nil
     /// without the B1 detection stack (there would be nothing to notify about)
-    /// and without a sender (`makeSharedSender` returned nil).
+    /// and without a sender (`makeSharedSender` returned nil). The old
+    /// plaintext topic copy is moved and retired in the app's own domain
+    /// only, named by the bundle identifier (#285).
     static func makeIfEnabled(
         debugBattery: Bool,
         defaults: UserDefaults = .standard,
@@ -173,6 +184,7 @@ final class LidGuardController: @unchecked Sendable {
         guard let detection, let sender else { return nil }
         return LidGuardController(
             defaults: defaults,
+            domain: Bundle.main.bundleIdentifier ?? "",
             topicStore: topicStore,
             sleepSource: IOKitSystemSleepSource(),
             sender: sender,
@@ -309,10 +321,11 @@ final class LidGuardController: @unchecked Sendable {
 
     /// Saves first, then adopts: the in-memory topic changes only once the
     /// keychain holds the new value (an empty topic deletes the item). Only
-    /// then is a plaintext copy that a launch could not move retired
-    /// (`TopicKeychainMigration.retireLegacyKey`, #262), so the next launch
-    /// does not move that older value back over this one; a refused save
-    /// keeps it, for the next launch to retry the move.
+    /// then is a plaintext copy that a launch could not move retired from the
+    /// app's own domain (`TopicKeychainMigration.retireLegacyKey`, #262,
+    /// #285), so the next launch does not move that older value back over
+    /// this one; a refused save keeps it, for the next launch to retry the
+    /// move.
     private func commitTopic(_ newTopic: String) {
         let saved = newTopic.isEmpty ? topicStore.delete() : topicStore.write(newTopic)
         lock.lock()
@@ -327,8 +340,8 @@ final class LidGuardController: @unchecked Sendable {
             return
         }
         defaults.set(0.0, forKey: DefaultsKey.lidGuardPrimedAt)
-        if !TopicKeychainMigration.retireLegacyKey(defaults: defaults) {
-            Self.logger.error("lid guard: saved the new ntfy setting, but its old plaintext copy is still set in another settings domain — the next launch moves that copy again")
+        if !TopicKeychainMigration.retireLegacyKey(defaults: defaults, domain: domain) {
+            Self.logger.error("lid guard: saved the new ntfy setting, but could not delete its old plaintext copy — the next launch moves that copy again")
         }
     }
 
