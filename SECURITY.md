@@ -82,12 +82,14 @@ question is shown and normally takes well under a second; the registration's
 5-second timeout bounds it, and a hook that times out does not block the tool
 call. If the matcher is left off, the hook runs before and after every tool
 call: it still prints nothing, and for any other tool it changes nothing but
-adds a line to `hook.log`. Before it reads anything, the hook looks at the
-last non-blank line of its own file and does nothing unless that line is the
-final `exit 0` (spaces, tabs and blank lines after it are allowed), so a copy
-that was cut short runs nothing beyond that check and writes nothing. The
-installer checks a new copy the same way, and with `bash -n`, before it
-replaces the installed one. The README's
+adds a line to `hook.log`. Before it reads anything, the hook reads the last
+256 bytes of its own file, looks at the last non-blank line there and does
+nothing unless that line is the final `exit 0` (spaces, tabs and blank lines
+after it are allowed), so a copy that was cut short runs nothing beyond that
+check and writes nothing. The installer checks a new copy the same way, and
+with `bash -n`, before it replaces the installed one. A copy cut short inside
+its very first line of code can still end with a blocking status until the
+hook is reinstalled; the installer never installs such a copy. The README's
 [Claude busy detection](README.md#claude-busy-detection-track-b--optional-read-only)
 section has the details.
 

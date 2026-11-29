@@ -629,14 +629,17 @@ run attacker code before the hook's own safeguards ever execute. Paste it exactl
 Hooks load at session start, so **open a new Claude Code session** afterward.
 
 The hook is written to stay out of your Claude Code session's way: every path
-through it ends in exit 0, it never prints to stdout, it does its marker write
-in the background, and it does nothing at all if a kill-switch flag is present.
+through the complete script ends in exit 0, it never prints to stdout, it does
+its marker write in the background, and it does nothing at all if a
+kill-switch flag is present.
 A copy of the hook that was cut short stops at once, without reading the event
 or writing anything. Before anything else, the hook looks at the last
 non-blank line of its own file and goes on only if that line is the final
 `exit 0`; a copy cut anywhere runs nothing beyond that check. Spaces, tabs and
 blank lines after that line are fine (the check reads the file's last 256
-bytes), so an editor adding a newline does not switch the hook off.
+bytes), so an editor adding a newline does not switch the hook off. A copy cut
+short inside its very first line of code can still end with a blocking status
+until the hook is reinstalled; the installer never installs such a copy.
 
 ### Kill switch
 
