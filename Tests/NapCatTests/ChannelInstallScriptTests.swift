@@ -978,10 +978,12 @@ struct ChannelInstallScriptTests {
         try Self.script(sandbox, status: status, stdout: stdout, stderr: stderr)
         let run = try sandbox.uninstall()
         #expect(run.status == 1, "status \(run.status)")
-        #expect(run.errors.contains("  - cannot read the \"napcat\" entry: claude mcp get answered in a way this script does not "
-                                    + "recognise (a server that is not a stdio server, or a newer Claude Code's format); nothing "
-                                    + "was removed. Inspect it with: claude mcp get napcat; if it runs a NapCat helper you "
-                                    + "registered, remove it with: claude mcp remove napcat --scope user"), "\(run.errors)")
+        // A typed let keeps this quick to type-check.
+        let unreadableEntry: String = "  - cannot read the \"napcat\" entry: claude mcp get answered in a way this script does not "
+            + "recognise (a server that is not a stdio server, or a newer Claude Code's format); nothing "
+            + "was removed. Inspect it with: claude mcp get napcat; if it runs a NapCat helper you "
+            + "registered, remove it with: claude mcp remove napcat --scope user"
+        #expect(run.errors.contains(unreadableEntry), "\(run.errors)")
     }
 
     /// Claude Code 2.1.326's not-found line, whatever hint follows it (the
