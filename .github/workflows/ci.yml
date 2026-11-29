@@ -15,7 +15,9 @@ jobs:
     # branch ruleset requires that literal status-check context.
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # At least 30% headroom: the slowest leg seen so far needed about 21
+    # minutes (#287).
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -39,7 +41,9 @@ jobs:
     # unsigned and runs its unit tests on a simulator picked at run time.
     name: iOS tests
     runs-on: macos-26
-    timeout-minutes: 25
+    # At least 30% headroom: the slowest run seen so far took about 18
+    # minutes (#287).
+    timeout-minutes: 30
     steps:
       - name: Print runner inventory
         run: |
