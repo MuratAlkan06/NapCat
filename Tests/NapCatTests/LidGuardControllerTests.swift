@@ -171,8 +171,12 @@ final class BusySampleStub: @unchecked Sendable {
 /// registration, no network, no real publish — `make test` can never reach
 /// ntfy.sh or any other host — and no keychain: the topic lives in a
 /// `FakeTopicStore` (pass the same one to a second harness to "relaunch").
+/// `domain` is the name of the app's own persistent domain the controller
+/// moves the old topic key from: a test that plants that key passes its
+/// suite's name; nil is a fresh name no test writes (no old key at all).
 final class LidGuardHarness {
     let defaults: UserDefaults
+    let domain: String
     let topicStore: FakeTopicStore
     let source = RecordingSystemSleepSource()
     let mirror = ObservedStayAwakeMirror()
@@ -181,13 +185,16 @@ final class LidGuardHarness {
     let sender: MessageSender
     let controller: LidGuardController
 
-    init(defaults: UserDefaults, sender: MessageSender, topicStore: FakeTopicStore = FakeTopicStore()) {
+    init(defaults: UserDefaults, domain: String? = nil, sender: MessageSender,
+         topicStore: FakeTopicStore = FakeTopicStore()) {
         self.defaults = defaults
+        self.domain = domain ?? "com.muratalkan.napcat.tests.unwritten.\(UUID().uuidString)"
         self.sender = sender
         self.topicStore = topicStore
         mirror.set(false)
         controller = LidGuardController(
             defaults: defaults,
+            domain: self.domain,
             topicStore: topicStore,
             sleepSource: source,
             sender: sender,
@@ -216,7 +223,7 @@ func withLidGuardHarness(
     let suite = "com.muratalkan.napcat.tests.lidguard.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
-    body(LidGuardHarness(defaults: defaults, sender: sender, topicStore: topicStore))
+    body(LidGuardHarness(defaults: defaults, domain: suite, sender: sender, topicStore: topicStore))
 }
 
 // MARK: - Tests
@@ -1016,7 +1023,7 @@ struct TopicItemRow: Sendable, CustomTestStringConvertible {
         store.setFailWrites(failWrites)
         store.setFailDeletes(failDeletes)
         if let readAnswer { store.setReadAnswer(readAnswer) }
-        body(LidGuardHarness(defaults: defaults, sender: RecordingMessageSender(), topicStore: store))
+        body(LidGuardHarness(defaults: defaults, domain: suite, sender: RecordingMessageSender(), topicStore: store))
     }
 
     /// The floor's topic as a `Reading` (its bytes as text: the rows' values
@@ -1127,7 +1134,8 @@ struct LidGuardApprovalSecretsTests {
             #expect(store.storedValue == "napcat-older-2b7x5c")
             #expect(harness.controller.storedDestination?.topic == TopicItemRow.topic)
 
-            let relaunch = LidGuardHarness(defaults: harness.defaults, sender: RecordingMessageSender(), topicStore: store)
+            let relaunch = LidGuardHarness(defaults: harness.defaults, domain: harness.domain,
+                                           sender: RecordingMessageSender(), topicStore: store)
             #expect(relaunch.controller.approvalSecrets == [TopicItemRow.topic], "the relaunch finishes the move")
             #expect(store.storedValue == TopicItemRow.topic)
         }
@@ -1171,10 +1179,12 @@ struct LidGuardApprovalSecretsTests {
 
 /// Defaults that record the NAMES of the keys removed through them — never
 /// a value — so a test can tell a removal that never ran from one that
-/// found nothing to remove.
+/// found nothing to remove. `refuseRemovals(true)` makes each removal
+/// record its name and remove nothing: a delete that does not take.
 final class RemovalRecordingDefaults: UserDefaults {
     private let lock = NSLock()
     private var removed: [String] = []
+    private var refusing = false
 
     func removals(of key: String) -> Int {
         lock.lock()
@@ -1182,19 +1192,27 @@ final class RemovalRecordingDefaults: UserDefaults {
         return removed.filter { $0 == key }.count
     }
 
+    func refuseRemovals(_ on: Bool) {
+        lock.lock()
+        refusing = on
+        lock.unlock()
+    }
+
     override func removeObject(forKey defaultName: String) {
         lock.lock()
         removed.append(defaultName)
+        let refused = refusing
         lock.unlock()
-        super.removeObject(forKey: defaultName)
+        if !refused { super.removeObject(forKey: defaultName) }
     }
 }
 
 /// One Mac across launches: an isolated defaults suite and one fake
 /// keychain item, both kept from launch to launch. Each `launch()` builds
-/// what a launch does: fresh defaults over the suite — searching
-/// `alsoSearched` too, when set, standing in for another domain in the
-/// search list — and a fresh lid guard over them and the item.
+/// what a launch does: fresh defaults over the suite — the app's own
+/// domain — searching `alsoSearched` too, when set, standing in for
+/// another domain in the search list, and a fresh lid guard over them and
+/// the item.
 struct TopicRelaunches {
     let suite: String
     let store: FakeTopicStore
@@ -1203,8 +1221,20 @@ struct TopicRelaunches {
     func launch() -> (harness: LidGuardHarness, defaults: RemovalRecordingDefaults) {
         let defaults = RemovalRecordingDefaults(suiteName: suite)!
         if let alsoSearched { defaults.addSuite(named: alsoSearched) }
-        return (LidGuardHarness(defaults: defaults, sender: RecordingMessageSender(), topicStore: store), defaults)
+        return (LidGuardHarness(defaults: defaults, domain: suite, sender: RecordingMessageSender(), topicStore: store),
+                defaults)
     }
+}
+
+/// `body` over a second isolated suite holding `value` under the retired
+/// topic key: another domain for a `TopicRelaunches` to search. Its domain
+/// is removed again afterwards.
+func withAnotherDomain(holding value: String, _ body: (String) -> Void) {
+    let other = "com.muratalkan.napcat.tests.lidguard.other.\(UUID().uuidString)"
+    let outside = UserDefaults(suiteName: other)!
+    defer { outside.removePersistentDomain(forName: other) }
+    outside.set(value, forKey: RetiredDefaultsKey.lidGuardNtfyTopic)
+    body(other)
 }
 
 /// `body` over one Mac whose defaults hold `legacy` under the retired key
@@ -1435,29 +1465,145 @@ struct TopicSavedAfterAnUnfinishedMoveTests {
         }
     }
 
-    /// A plaintext copy a removal cannot take away, because another domain
-    /// in the defaults search list (a launch argument, a per-host setting,
-    /// the global domain, a managed setting; here a second suite) sets the
-    /// key too: the save stands for the session — the alerts and the gate
-    /// have the new topic — and the next launch moves that copy again, as
-    /// every launch that finds the key set does.
-    @Test func aCopyInAnotherDomainKeepsTheSaveForThisSessionOnly() {
-        let other = "com.muratalkan.napcat.tests.lidguard.other.\(UUID().uuidString)"
-        let outside = UserDefaults(suiteName: other)!
-        defer { outside.removePersistentDomain(forName: other) }
-        outside.set(Self.kept, forKey: Self.legacyKey)
-        withTopicRelaunches(legacy: Self.kept, item: Self.older, alsoSearched: other) { mac in
-            let first = keptLaunch(mac)
-            #expect(first.harness.controller.setTopic(Self.rotated) == .valid(Self.rotated))
-            #expect(!first.harness.controller.topicSaveFailed, "the save stands")
-            #expect(first.harness.controller.approvalSecrets == [Self.rotated])
-            #expect(first.defaults.removals(of: Self.legacyKey) == 1, "the removal was tried")
-            #expect(first.defaults.object(forKey: Self.legacyKey) != nil, "the other domain still sets the key")
-            #expect(alertTopics(first.harness) == [Self.rotated], "this session's alerts go to the saved topic")
+    /// #285: a copy of the old key that another domain in the defaults
+    /// search list sets too (here a second suite, standing in for a launch
+    /// argument, a per-host setting, the global domain or a managed one) is
+    /// not NapCat's. After a kept launch, a save retires the app's own copy
+    /// and leaves that one alone; the next launch moves nothing and reads
+    /// the saved topic, and so does the one after it.
+    @Test func aCopyInAnotherDomainIsIgnoredAndTheSaveSurvivesARelaunch() {
+        withAnotherDomain(holding: Self.kept) { other in
+            withTopicRelaunches(legacy: Self.kept, item: Self.older, alsoSearched: other) { mac in
+                let first = keptLaunch(mac)
+                #expect(first.harness.controller.setTopic(Self.rotated) == .valid(Self.rotated))
+                #expect(!first.harness.controller.topicSaveFailed, "the save stands")
+                #expect(first.harness.controller.approvalSecrets == [Self.rotated])
+                #expect(first.defaults.removals(of: Self.legacyKey) == 1, "the app's own copy was retired")
+                #expect(first.defaults.persistentDomain(forName: mac.suite)?[Self.legacyKey] == nil)
+                #expect(first.defaults.object(forKey: Self.legacyKey) != nil, "vacuity: the other domain still sets it")
+
+                for _ in 0..<2 {
+                    let writes = mac.store.writeCount
+                    let next = mac.launch()
+                    #expect(mac.store.storedValue == Self.rotated, "the other copy is not moved over the saved topic")
+                    #expect(mac.store.writeCount == writes && mac.store.deleteCount == 0, "the relaunch moves nothing")
+                    #expect(next.defaults.removals(of: Self.legacyKey) == 0)
+                    #expect(next.harness.controller.storedTopic == Self.rotated, "the relaunch reads the saved topic")
+                    #expect(next.harness.controller.approvalSecrets == [Self.rotated])
+                }
+            }
+        }
+    }
+}
+
+/// Issue #285: the launch's move and the save's retire step read and delete
+/// the old plaintext topic key only in the app's own persistent domain. A
+/// copy set anywhere else in the defaults search list (here a second suite)
+/// is never moved into the keychain, never retried and never deleted: the
+/// topic is whatever it would be with no old key at all. Synthetic values;
+/// fakes only.
+struct TopicCopyOutsideTheOwnDomainTests {
+    static let planted = "alerts-planted-5r8t1y"
+    static let older = "alerts-older-2b7x5c"
+    static let kept = "alerts-kept-4k8q2z"
+    static let rotated = "alerts-rotated-7q4w2e"
+    static let legacyKey = RetiredDefaultsKey.lidGuardNtfyTopic
+
+    /// What a launch reads with no old key at all, over a fresh suite and
+    /// item `item`: the topic, the gate's secrets and the store's counts.
+    private func controlLaunch(item: String?) -> (topic: String, secrets: [String]?, reads: Int) {
+        var result: (topic: String, secrets: [String]?, reads: Int) = ("", nil, 0)
+        withTopicRelaunches(legacy: nil, item: item) { mac in
+            let launch = mac.launch()
+            result = (launch.harness.controller.storedTopic, launch.harness.controller.approvalSecrets, mac.store.readCount)
+        }
+        return result
+    }
+
+    /// The old key only in another domain, with an item and without: no
+    /// launch moves it — no write, no delete, no removal — and the topic,
+    /// the gate's secrets and the one startup read are what a launch with
+    /// no old key gets. A save then tries no removal either.
+    @Test(arguments: [TopicCopyOutsideTheOwnDomainTests.older, nil])
+    func aCopyOnlyInAnotherDomainIsNeverMoved(_ item: String?) {
+        let control = controlLaunch(item: item)
+        withAnotherDomain(holding: Self.planted) { other in
+            withTopicRelaunches(legacy: nil, item: item, alsoSearched: other) { mac in
+                var reads = 0
+                for _ in 0..<2 {
+                    let launch = mac.launch()
+                    reads += control.reads
+                    #expect(launch.defaults.string(forKey: Self.legacyKey) == Self.planted,
+                            "vacuity: the search list sees the other copy")
+                    #expect(mac.store.writeCount == 0 && mac.store.deleteCount == 0, "nothing is moved")
+                    #expect(mac.store.storedValue == item, "the item is untouched")
+                    #expect(mac.store.readCount == reads, "one startup read, as with no old key")
+                    #expect(launch.defaults.removals(of: Self.legacyKey) == 0, "nothing is deleted")
+                    #expect(launch.harness.controller.storedTopic == control.topic)
+                    #expect(launch.harness.controller.approvalSecrets == control.secrets, "the gate: as with no old key")
+                }
+                let session = mac.launch()
+                #expect(session.harness.controller.setTopic(Self.rotated) == .valid(Self.rotated))
+                #expect(session.defaults.removals(of: Self.legacyKey) == 0, "the save retires nothing")
+                #expect(session.defaults.string(forKey: Self.legacyKey) == Self.planted, "the other copy is left alone")
+                #expect(mac.launch().harness.controller.storedTopic == Self.rotated, "the saved topic survives")
+            }
+        }
+    }
+
+    /// The old key in the app's own domain AND another one: the launch moves
+    /// the own copy (written, read back, deleted once) and hands it to the
+    /// gate; the other copy is ignored at this launch and the next, and a
+    /// save in a later session retires nothing.
+    @Test func theOwnCopyIsMovedOnceAndTheOtherIsIgnored() {
+        withAnotherDomain(holding: Self.planted) { other in
+            withTopicRelaunches(legacy: Self.kept, item: Self.older, alsoSearched: other) { mac in
+                let first = mac.launch()
+                #expect(mac.store.storedValue == Self.kept, "the own copy is moved")
+                #expect(mac.store.writeCount == 1)
+                #expect(first.defaults.removals(of: Self.legacyKey) == 1, "and deleted once")
+                #expect(first.defaults.persistentDomain(forName: mac.suite)?[Self.legacyKey] == nil)
+                #expect(first.harness.controller.storedTopic == Self.kept)
+                #expect(first.harness.controller.approvalSecrets == [Self.kept], "moved and checked gone: readable")
+                #expect(first.defaults.string(forKey: Self.legacyKey) == Self.planted,
+                        "vacuity: the search list still sees the other copy")
+
+                let next = mac.launch()
+                #expect(mac.store.storedValue == Self.kept && mac.store.writeCount == 1, "the next launch moves nothing")
+                #expect(next.defaults.removals(of: Self.legacyKey) == 0)
+                #expect(next.harness.controller.storedTopic == Self.kept)
+                #expect(next.harness.controller.approvalSecrets == [Self.kept])
+                #expect(next.harness.controller.setTopic(Self.rotated) == .valid(Self.rotated))
+                #expect(next.defaults.removals(of: Self.legacyKey) == 0, "the save retires nothing")
+                #expect(mac.launch().harness.controller.storedTopic == Self.rotated)
+                #expect(mac.store.storedValue == Self.rotated, "the other copy never reaches the item")
+            }
+        }
+    }
+
+    /// A delete of the app's own copy that does not take: the launch does
+    /// not count the move as done — the copy stays, the gate is told
+    /// unreadable, the alerts keep the value — and a save that cannot
+    /// retire the copy answers false. Once deletes take again, the next
+    /// launch moves the copy and it is gone.
+    @Test func aDeleteThatDoesNotTakeLeavesTheMoveUnfinished() {
+        withTopicRelaunches(legacy: Self.kept, item: Self.older) { mac in
+            let defaults = RemovalRecordingDefaults(suiteName: mac.suite)!
+            defaults.refuseRemovals(true)
+            #expect(TopicKeychainMigration.run(defaults: defaults, domain: mac.suite, store: mac.store) == .kept(Self.kept))
+            #expect(defaults.removals(of: Self.legacyKey) == 1, "the delete was tried")
+            #expect(mac.store.storedValue == Self.kept, "written and read back")
+            #expect(!TopicKeychainMigration.retireLegacyKey(defaults: defaults, domain: mac.suite), "still set")
+
+            let stuck = LidGuardHarness(defaults: defaults, domain: mac.suite, sender: RecordingMessageSender(),
+                                        topicStore: mac.store)
+            #expect(stuck.controller.storedTopic == Self.kept, "the alerts keep the value")
+            #expect(stuck.controller.approvalSecrets == nil, "an unfinished move: the gate is told unreadable")
 
             let next = mac.launch()
-            #expect(next.harness.controller.storedTopic == Self.kept, "the next launch moves that copy again")
-            #expect(mac.store.storedValue == Self.kept)
+            #expect(next.defaults.removals(of: Self.legacyKey) == 1)
+            #expect(next.defaults.persistentDomain(forName: mac.suite)?[Self.legacyKey] == nil, "moved, then gone")
+            #expect(next.harness.controller.approvalSecrets == [Self.kept])
         }
     }
 }

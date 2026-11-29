@@ -294,10 +294,16 @@ struct PersistenceTests {
 
     /// Fresh isolated defaults per test; the suite file is removed again.
     private func withDefaults(_ body: (UserDefaults) -> Void) {
+        withSuite { defaults, _ in body(defaults) }
+    }
+
+    /// `withDefaults`, also handing over the suite's name: the app's own
+    /// domain, for the topic's move (#285).
+    private func withSuite(_ body: (UserDefaults, String) -> Void) {
         let suite = "com.muratalkan.napcat.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        body(defaults)
+        body(defaults, suite)
     }
 
     /// Adapter disconnected → setLimit/setEnabled evaluations emit no writes;
@@ -454,9 +460,10 @@ struct PersistenceTests {
         }
     }
 
-    /// A lid guard built on `defaults` + `store` — what a launch does.
-    private func launch(_ defaults: UserDefaults, _ store: FakeTopicStore) -> LidGuardController {
-        LidGuardHarness(defaults: defaults, sender: RecordingMessageSender(), topicStore: store).controller
+    /// A lid guard built on `defaults` + `store`, whose own domain is
+    /// `domain` — what a launch does.
+    private func launch(_ defaults: UserDefaults, _ domain: String, _ store: FakeTopicStore) -> LidGuardController {
+        LidGuardHarness(defaults: defaults, domain: domain, sender: RecordingMessageSender(), topicStore: store).controller
     }
 
     /// The order is write → verified read-back → delete: the plaintext key is
@@ -464,7 +471,7 @@ struct PersistenceTests {
     /// and gone only afterwards. The verified value is the session's topic —
     /// no second read.
     @Test func aPlaintextTopicMovesToTheKeychainThenTheKeyIsDeleted() {
-        withDefaults { defaults in
+        withSuite { defaults, suite in
             defaults.set("napcat-legacy-4k8q2z", forKey: RetiredDefaultsKey.lidGuardNtfyTopic)
             defaults.set(1_700_000_000.0, forKey: DefaultsKey.lidGuardPrimedAt)
             let store = FakeTopicStore()
@@ -474,7 +481,7 @@ struct PersistenceTests {
                 seen.append("\(operation):\(present ? "key present" : "key gone")")
             }
 
-            let controller = launch(defaults, store)
+            let controller = launch(defaults, suite, store)
             #expect(seen.entries == ["write:key present", "read:key present"],
                     "the key must outlive the write AND the verifying read")
             #expect(defaults.object(forKey: RetiredDefaultsKey.lidGuardNtfyTopic) == nil, "then it is deleted")
@@ -485,7 +492,7 @@ struct PersistenceTests {
 
             // The next launch finds nothing to move and just reads.
             let next = FakeTopicStore("napcat-legacy-4k8q2z")
-            #expect(launch(defaults, next).storedTopic == "napcat-legacy-4k8q2z")
+            #expect(launch(defaults, suite, next).storedTopic == "napcat-legacy-4k8q2z")
             #expect(next.readCount == 1 && next.writeCount == 0 && next.deleteCount == 0)
         }
     }
@@ -494,16 +501,16 @@ struct PersistenceTests {
     /// still serves as this session's topic so the alerts keep working, and
     /// is retried at the next launch — where it then moves.
     @Test func aRefusedWriteKeepsTheKeyAndTheNextLaunchRetries() {
-        withDefaults { defaults in
+        withSuite { defaults, suite in
             defaults.set("napcat-legacy-4k8q2z", forKey: RetiredDefaultsKey.lidGuardNtfyTopic)
             let store = FakeTopicStore()
             store.setFailWrites(true)
 
-            #expect(TopicKeychainMigration.run(defaults: defaults, store: store) == .kept("napcat-legacy-4k8q2z"))
+            #expect(TopicKeychainMigration.run(defaults: defaults, domain: suite, store: store) == .kept("napcat-legacy-4k8q2z"))
             #expect(defaults.string(forKey: RetiredDefaultsKey.lidGuardNtfyTopic) == "napcat-legacy-4k8q2z")
             #expect(store.storedValue == nil)
             #expect(store.readCount == 0, "no read-back after a refused write")
-            #expect(launch(defaults, store).storedTopic == "napcat-legacy-4k8q2z", "this session still has its topic")
+            #expect(launch(defaults, suite, store).storedTopic == "napcat-legacy-4k8q2z", "this session still has its topic")
             #expect(defaults.string(forKey: RetiredDefaultsKey.lidGuardNtfyTopic) == "napcat-legacy-4k8q2z")
 
             // The unconditional retired-key sweep never takes it either.
@@ -511,7 +518,7 @@ struct PersistenceTests {
             #expect(defaults.string(forKey: RetiredDefaultsKey.lidGuardNtfyTopic) == "napcat-legacy-4k8q2z")
 
             store.setFailWrites(false)
-            #expect(launch(defaults, store).storedTopic == "napcat-legacy-4k8q2z")
+            #expect(launch(defaults, suite, store).storedTopic == "napcat-legacy-4k8q2z")
             #expect(store.storedValue == "napcat-legacy-4k8q2z")
             #expect(defaults.object(forKey: RetiredDefaultsKey.lidGuardNtfyTopic) == nil, "moved on the retry")
         }
@@ -521,11 +528,11 @@ struct PersistenceTests {
     /// at all — is not trusted: the key stays.
     @Test func anUnverifiedWriteKeepsTheKey() {
         for answer in [TopicStoreRead.found("napcat-something-else"), .notFound, .failed(status: errSecUserCanceled)] {
-            withDefaults { defaults in
+            withSuite { defaults, suite in
                 defaults.set("napcat-legacy-4k8q2z", forKey: RetiredDefaultsKey.lidGuardNtfyTopic)
                 let store = FakeTopicStore()
                 store.setReadAnswer(answer)
-                #expect(TopicKeychainMigration.run(defaults: defaults, store: store) == .kept("napcat-legacy-4k8q2z"),
+                #expect(TopicKeychainMigration.run(defaults: defaults, domain: suite, store: store) == .kept("napcat-legacy-4k8q2z"),
                         "read-back \(answer)")
                 #expect(defaults.string(forKey: RetiredDefaultsKey.lidGuardNtfyTopic) == "napcat-legacy-4k8q2z")
             }
@@ -536,23 +543,23 @@ struct PersistenceTests {
     /// NapCat writes it), so it replaces an older keychain item; an empty one
     /// — a cleared topic — deletes the item, verified gone before the key is.
     @Test func theLegacyValueWinsOverAnOlderKeychainItem() {
-        withDefaults { defaults in
+        withSuite { defaults, suite in
             defaults.set("napcat-newer-9d3k1m", forKey: RetiredDefaultsKey.lidGuardNtfyTopic)
             let store = FakeTopicStore("napcat-older-2b7x5c")
-            #expect(launch(defaults, store).storedTopic == "napcat-newer-9d3k1m")
+            #expect(launch(defaults, suite, store).storedTopic == "napcat-newer-9d3k1m")
             #expect(store.storedValue == "napcat-newer-9d3k1m")
         }
-        withDefaults { defaults in
+        withSuite { defaults, suite in
             defaults.set("", forKey: RetiredDefaultsKey.lidGuardNtfyTopic)
             let store = FakeTopicStore("napcat-older-2b7x5c")
-            #expect(TopicKeychainMigration.run(defaults: defaults, store: store) == .moved(""))
+            #expect(TopicKeychainMigration.run(defaults: defaults, domain: suite, store: store) == .moved(""))
             #expect(store.storedValue == nil && store.deleteCount == 1 && store.writeCount == 0)
             #expect(defaults.object(forKey: RetiredDefaultsKey.lidGuardNtfyTopic) == nil)
 
             defaults.set("", forKey: RetiredDefaultsKey.lidGuardNtfyTopic)
             store.replaceValue("napcat-older-2b7x5c")
             store.setFailDeletes(true)
-            #expect(TopicKeychainMigration.run(defaults: defaults, store: store) == .kept(""))
+            #expect(TopicKeychainMigration.run(defaults: defaults, domain: suite, store: store) == .kept(""))
             #expect(defaults.object(forKey: RetiredDefaultsKey.lidGuardNtfyTopic) != nil, "a refused delete keeps the key")
         }
     }
@@ -561,12 +568,62 @@ struct PersistenceTests {
     /// none): it is deleted without touching the keychain, and the session's
     /// topic is whatever the keychain holds.
     @Test func aNonStringLegacyValueIsDiscarded() {
-        withDefaults { defaults in
+        withSuite { defaults, suite in
             defaults.set([1, 2], forKey: RetiredDefaultsKey.lidGuardNtfyTopic)
             let store = FakeTopicStore("napcat-kept-6h1v8n")
-            #expect(launch(defaults, store).storedTopic == "napcat-kept-6h1v8n")
+            #expect(launch(defaults, suite, store).storedTopic == "napcat-kept-6h1v8n")
             #expect(defaults.object(forKey: RetiredDefaultsKey.lidGuardNtfyTopic) == nil)
             #expect(store.writeCount == 0 && store.deleteCount == 0 && store.readCount == 1)
+        }
+    }
+
+    /// #285: the move reads the app's own domain, not the search list, but
+    /// reads a value as the search list's text read did before: a number
+    /// (or a Bool, which is one) moves as its text, as it always has.
+    @Test func aNumberLegacyValueMovesAsTheTextItAlwaysReadAs() {
+        let values: [(stored: Any, text: String)] = [(4_217, "4217"), (true, "1")]
+        for value in values {
+            withSuite { defaults, suite in
+                defaults.set(value.stored, forKey: RetiredDefaultsKey.lidGuardNtfyTopic)
+                #expect(defaults.string(forKey: RetiredDefaultsKey.lidGuardNtfyTopic) == value.text, "vacuity")
+                let store = FakeTopicStore()
+                #expect(TopicKeychainMigration.run(defaults: defaults, domain: suite, store: store) == .moved(value.text))
+                #expect(store.storedValue == value.text)
+            }
+        }
+    }
+
+    /// #285: an old key set only as a per-host value of the app's domain
+    /// (`defaults -currentHost`; here written through CFPreferences for the
+    /// test's own suite) is in the search list but not the app's own
+    /// persistent domain: no launch moves it, the item is untouched, and the
+    /// topic is the item's, as with no old key. The per-host value is
+    /// removed again afterwards.
+    @Test func aPerHostCopyIsNeverMoved() {
+        withSuite { _, suite in
+            let key: CFString = RetiredDefaultsKey.lidGuardNtfyTopic as CFString
+            let host: CFString = suite as CFString
+            CFPreferencesSetValue(key, "alerts-planted-5r8t1y" as CFString, host,
+                                  kCFPreferencesCurrentUser, kCFPreferencesCurrentHost)
+            _ = CFPreferencesSynchronize(host, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost)
+            defer {
+                CFPreferencesSetValue(key, nil, host, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost)
+                _ = CFPreferencesSynchronize(host, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost)
+            }
+            for _ in 0..<2 {
+                let launched = UserDefaults(suiteName: suite)!
+                #expect(launched.string(forKey: RetiredDefaultsKey.lidGuardNtfyTopic) == "alerts-planted-5r8t1y",
+                        "vacuity: the search list sees the per-host copy")
+                let store = FakeTopicStore("alerts-older-2b7x5c")
+                let controller = launch(launched, suite, store)
+                #expect(store.writeCount == 0 && store.deleteCount == 0 && store.readCount == 1, "nothing is moved")
+                #expect(store.storedValue == "alerts-older-2b7x5c")
+                #expect(controller.storedTopic == "alerts-older-2b7x5c")
+                #expect(controller.approvalSecrets == ["alerts-older-2b7x5c"], "the gate: as with no old key")
+                #expect(TopicKeychainMigration.retireLegacyKey(defaults: launched, domain: suite), "not NapCat's copy")
+            }
+            #expect(CFPreferencesCopyValue(key, host, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost) != nil,
+                    "the per-host copy is never deleted")
         }
     }
 
@@ -575,10 +632,10 @@ struct PersistenceTests {
     /// it is rewritten: saving the editor's (empty) prefill unchanged must not
     /// delete the item the user could not read this time.
     @Test func anUnreadableItemIsNeverDeletedOrRewritten() {
-        withDefaults { defaults in
+        withSuite { defaults, suite in
             let store = FakeTopicStore("napcat-real-3n6p9w")
             store.setReadAnswer(.failed(status: errSecUserCanceled))
-            let controller = launch(defaults, store)
+            let controller = launch(defaults, suite, store)
             #expect(controller.storedTopic == "")
             #expect(controller.setTopic("") == .empty)
             #expect(store.storedValue == "napcat-real-3n6p9w")
@@ -593,7 +650,10 @@ struct PersistenceTests {
     /// the save path calls only once the keychain has accepted a save or a
     /// clear; and no live code can read it as a
     /// setting, so a stray value under it can only ever be moved into the
-    /// keychain, never used from the plist.
+    /// keychain, never used from the plist. (#285) Both read only the app's
+    /// own persistent domain, named by the bundle identifier, never the
+    /// search list; the move counts as done — and its log line says the
+    /// plaintext copy was deleted — only once that copy is checked gone.
     @Test func theRetiredTopicKeyIsDeletedOnlyByTheVerifiedMoveOrAnAcceptedSave() throws {
         #expect(!RetiredDefaultsKey.all.contains(RetiredDefaultsKey.lidGuardNtfyTopic))
         withDefaults { defaults in
@@ -609,15 +669,45 @@ struct PersistenceTests {
             #expect(name == "DefaultsKeys.swift", "\(name) reads the retired plaintext topic key")
         }
         let keys = try #require(sources.first { $0.name == "DefaultsKeys.swift" }).text
-        let migration = try #require(LidGuardStructureTests.memberRange("static func run(defaults: UserDefaults, store: TopicStore)", in: keys))
+        let migration = try #require(LidGuardStructureTests.memberRange(
+            "static func run(defaults: UserDefaults, domain: String, store: TopicStore)", in: keys))
         let body = keys[migration]
         #expect(body.components(separatedBy: "defaults.removeObject(forKey: key)").count - 1 == 2,
                 "the migration deletes the key in two places only: junk, and after the verified move")
         let write = try #require(body.range(of: "store.write(legacy)"))
         let verify = try #require(body.range(of: "store.read() =="))
-        let delete = try #require(body.range(of: "defaults.removeObject(forKey: key)\n        return .moved(legacy)"))
+        let delete = try #require(body.range(of: "defaults.removeObject(forKey: key)\n"
+            + "        guard defaults.persistentDomain(forName: domain)?[key] == nil else { return .kept(legacy) }\n"
+            + "        return .moved(legacy)"))
         #expect(write.lowerBound < verify.lowerBound && verify.lowerBound < delete.lowerBound,
-                "write, then verify, then delete")
+                "write, then verify, then delete — checked gone before it counts as moved")
+        // #285: the move reads the app's own domain, and only it.
+        #expect(body.components(separatedBy: "guard let stored = defaults.persistentDomain(forName: domain)?[key] "
+            + "else { return .nothingToMove }").count - 1 == 1, "the old key is read from the app's own domain")
+        #expect(body.components(separatedBy: "persistentDomain(forName:").count - 1 == 2
+                && body.components(separatedBy: "persistentDomain(forName: domain)?[key]").count - 1 == 2,
+                "every read is of the app's own domain")
+        for searched in ["object(forKey:", "string(forKey:", "dictionaryRepresentation(", "value(forKey:"] {
+            #expect(!body.contains(searched), "the move reads the search list: \(searched)")
+        }
+
+        // #285: the app hands the lid guard its own domain's name, once.
+        let lidGuard = try #require(sources.first { $0.name == "LidGuardController.swift" }).text
+        let factory = try #require(LidGuardStructureTests.memberRange("static func makeIfEnabled(", in: lidGuard))
+        let ownDomain = "domain: Bundle.main.bundleIdentifier ?? \"\","
+        #expect(lidGuard[factory].components(separatedBy: ownDomain).count - 1 == 1
+                && lidGuard.components(separatedBy: "Bundle.main").count - 1 == 1, "the factory names the app's own domain")
+        // … and the startup read logs the moved-and-deleted line once, in
+        // the moved case only: no code runs between the two.
+        let moved = "Self.logger.notice(\"startup: moved the ntfy setting into the keychain and deleted the plaintext copy\")"
+        #expect(lidGuard.components(separatedBy: moved).count - 1 == 1, "one moved-and-deleted line")
+        let startup = try #require(LidGuardStructureTests.memberRange("private static func startupTopic(", in: lidGuard))
+        let startupBody = String(lidGuard[startup])
+        let movedCase = try #require(startupBody.range(of: "case .moved(let value):"))
+        let movedLine = try #require(startupBody.range(of: moved))
+        #expect(movedCase.upperBound <= movedLine.lowerBound
+                && startupBody[movedCase.upperBound..<movedLine.lowerBound].allSatisfy(\.isWhitespace),
+                "the moved-and-deleted line is logged in the moved case alone")
 
         // #262: the retire step removes the key once, only when it is set,
         // answers with a fresh check that it is gone, and binds and writes
@@ -635,7 +725,7 @@ struct PersistenceTests {
         let commit = try #require(LidGuardStructureTests.memberRange("private func commitTopic(", in: controller))
         let commitBody = String(controller[commit])
         let refused = try #require(LidGuardStructureTests.memberRange("guard saved else {", in: commitBody))
-        let call = try #require(commitBody.range(of: "TopicKeychainMigration.retireLegacyKey(defaults: defaults)"))
+        let call = try #require(commitBody.range(of: "TopicKeychainMigration.retireLegacyKey(defaults: defaults, domain: domain)"))
         #expect(refused.upperBound <= call.lowerBound, "retired only once the keychain accepted the save")
     }
 
@@ -643,7 +733,7 @@ struct PersistenceTests {
     /// member.
     static let retireStep: (path: String, type: String?, member: String) =
         ("Sources/NapCat/DefaultsKeys.swift", "enum TopicKeychainMigration",
-         "static func retireLegacyKey(defaults: UserDefaults) -> Bool")
+         "static func retireLegacyKey(defaults: UserDefaults, domain: String) -> Bool")
 
     /// The file the retire step is in, by repo path, comment-stripped.
     static func retireStepSources() throws -> [String: String] {
@@ -652,19 +742,22 @@ struct PersistenceTests {
     }
 
     /// The retire step's rules over `sources` (repo path → comment-stripped
-    /// text): it checks only whether the key is set, removes it once, and
-    /// its last line answers with a fresh check that it is gone — three uses
-    /// of the key in all. It binds no name but the key's, so nothing read
-    /// from the store is ever held, and calls nothing that writes out (a log
-    /// call, a print, a dump, a check's message). Fails closed: a step that
-    /// is not found is a failure.
+    /// text): it checks only whether the key is set in the app's own
+    /// persistent domain (#285), removes it once, and its last line answers
+    /// with a fresh check of that domain that it is gone — three uses of the
+    /// key in all, and no read of the search list or of another domain. It
+    /// binds no name but the key's, so nothing read from the store is ever
+    /// held, and calls nothing that writes out (a log call, a print, a dump,
+    /// a check's message). Fails closed: a step that is not found is a
+    /// failure.
     static func retireStepFailures(_ sources: [String: String]) -> [String] {
         let place = "\(retireStep.path) '\(retireStep.member)'"
         guard let body = LidGuardStructureTests.memberText(retireStep, in: sources) else {
             return ["\(place) not found — this lock would be vacuous"]
         }
-        let presence = "guard defaults.object(forKey: key) != nil else { return true }"
-        let answer = "return defaults.object(forKey: key) == nil"
+        let ownCopy = "defaults.persistentDomain(forName: domain)?[key]"
+        let presence = "guard \(ownCopy) != nil else { return true }"
+        let answer = "return \(ownCopy) == nil"
         let keyName = "let key = RetiredDefaultsKey.lidGuardNtfyTopic"
         let scalars = Array(body.unicodeScalars)
         var lines: [String] = [""]
@@ -678,8 +771,10 @@ struct PersistenceTests {
         if body.components(separatedBy: "defaults.removeObject(forKey: key)").count - 1 != 1 {
             failures.append("\(place): the key is not removed exactly once")
         }
-        if body.components(separatedBy: "forKey:").count - 1 != 3 {
-            failures.append("\(place): the key is used other than set? remove, gone?")
+        if body.components(separatedBy: "forKey:").count - 1 != 1
+            || body.components(separatedBy: "persistentDomain(").count - 1 != 2
+            || body.components(separatedBy: ownCopy).count - 1 != 2 {
+            failures.append("\(place): the key is used other than set? remove, gone? in the app's own domain")
         }
         // The last line is the closing brace; the one before it the answer.
         if lines.dropLast().last != answer { failures.append("\(place): the answer is not '\(answer)'") }
@@ -701,14 +796,19 @@ struct PersistenceTests {
     /// real source: the step binding what is left after the removal and
     /// logging it, a print of a fresh read, a read of the whole domain bound,
     /// a different answer, a second removal and a dropped presence guard are
-    /// each caught by the rule that targets them; a step that is not found
+    /// each caught by the rule that targets them, and so (#285) are the
+    /// presence check or the answer read through the search list, and the
+    /// presence check read from another domain; a step that is not found
     /// fails the lock closed.
     @Test func theRetireStepLockCatchesMutants() throws {
         let sources = try Self.retireStepSources()
         try #require(Self.retireStepFailures(sources).isEmpty, "canary baseline must be clean")
         let path = Self.retireStep.path
-        let answer = "        return defaults.object(forKey: key) == nil\n"
-        let presence = "        guard defaults.object(forKey: key) != nil else { return true }\n"
+        let answer = "        return defaults.persistentDomain(forName: domain)?[key] == nil\n"
+        let presence = "        guard defaults.persistentDomain(forName: domain)?[key] != nil else { return true }\n"
+        let searchedPresence = "        guard defaults.object(forKey: key) != nil else { return true }\n"
+        let searchedAnswer = "        return defaults.object(forKey: key) == nil\n"
+        let globalPresence = presence.replacingOccurrences(of: "forName: domain", with: "forName: UserDefaults.globalDomain")
         let leftoverLogged: String = "        let left = defaults.object(forKey: key)\n"
             + "        Self.logger.error(\"retire: \\(String(describing: left), privacy: .public)\")\n"
             + "        return left == nil\n"
@@ -723,6 +823,12 @@ struct PersistenceTests {
             ("a second removal", presence, presence + "        defaults.removeObject(forKey: key)\n",
              ["not removed exactly once"]),
             ("the presence guard dropped", presence, "", ["no presence guard"]),
+            ("the presence read through the search list", presence, searchedPresence,
+             ["no presence guard", "the key is used other than"]),
+            ("the answer read through the search list", answer, searchedAnswer,
+             ["the answer is not", "the key is used other than"]),
+            ("the presence read from another domain", presence, globalPresence,
+             ["no presence guard", "the key is used other than"]),
             ("the step renamed", "static func retireLegacyKey(", "static func retirePlaintextKey(", ["not found"]),
         ]
         for mutant in mutants {
@@ -740,9 +846,12 @@ struct PersistenceTests {
 
     /// #262: the retire step. No key: nothing is removed (no removal is even
     /// tried) and the key reads as gone. A set key — a string, an empty one,
-    /// or junk — is removed and reads as gone. A key another domain in the
-    /// search list sets too (here a second suite) is removed from the app's
-    /// own domain but does not read as gone. The value is never read.
+    /// or junk — is removed and reads as gone. (#285) A key only another
+    /// domain in the search list sets (here a second suite) is not the
+    /// app's: no removal is tried and the answer is that it is gone; with
+    /// the app's own copy too, that copy alone is removed, and the answer is
+    /// that it is gone. A removal that does not take answers false. The
+    /// value is never read.
     @Test func retiringThePlaintextTopicRemovesOnlyASetKeyAndSaysWhetherItIsGone() {
         let suite: String = "com.muratalkan.napcat.tests.\(UUID().uuidString)"
         let other: String = "com.muratalkan.napcat.tests.other.\(UUID().uuidString)"
@@ -754,23 +863,34 @@ struct PersistenceTests {
             outside.removePersistentDomain(forName: other)
             defaults.removePersistentDomain(forName: suite)
         }
-        #expect(TopicKeychainMigration.retireLegacyKey(defaults: defaults))
+        #expect(TopicKeychainMigration.retireLegacyKey(defaults: defaults, domain: suite))
         #expect(defaults.removals(of: key) == 0, "no key: no removal is tried")
 
         let values: [Any] = ["alerts-kept-4k8q2z", "", [1, 2]]
         for value in values {
             defaults.set(value, forKey: key)
-            #expect(TopicKeychainMigration.retireLegacyKey(defaults: defaults))
+            #expect(TopicKeychainMigration.retireLegacyKey(defaults: defaults, domain: suite))
             #expect(defaults.object(forKey: key) == nil)
         }
         #expect(defaults.removals(of: key) == 3)
 
-        outside.set("alerts-kept-4k8q2z", forKey: key)
+        outside.set("alerts-planted-5r8t1y", forKey: key)
         defaults.addSuite(named: other)
+        #expect(defaults.object(forKey: key) != nil, "vacuity: the search list sees the other copy")
+        #expect(TopicKeychainMigration.retireLegacyKey(defaults: defaults, domain: suite), "not the app's copy")
+        #expect(defaults.removals(of: key) == 3, "so no removal is tried")
+
         defaults.set("alerts-kept-4k8q2z", forKey: key)
-        #expect(!TopicKeychainMigration.retireLegacyKey(defaults: defaults), "still set by the other domain")
+        #expect(TopicKeychainMigration.retireLegacyKey(defaults: defaults, domain: suite), "the app's own copy is gone")
         #expect(defaults.persistentDomain(forName: suite)?[key] == nil, "removed from the app's own domain")
+        #expect(outside.persistentDomain(forName: other)?[key] as? String == "alerts-planted-5r8t1y", "the other copy is left")
         #expect(defaults.removals(of: key) == 4)
+
+        defaults.set("alerts-kept-4k8q2z", forKey: key)
+        defaults.refuseRemovals(true)
+        #expect(!TopicKeychainMigration.retireLegacyKey(defaults: defaults, domain: suite), "a removal that did not take")
+        defaults.refuseRemovals(false)
+        #expect(defaults.removals(of: key) == 5)
     }
 
     /// Launch order (NapCatApp): the unconditional retired-key sweep, then

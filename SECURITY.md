@@ -52,13 +52,11 @@ across and deletes the plaintext copy only after the keychain copy reads back
 identical, keeping it (and retrying at the next launch) if that fails. Once the
 keychain accepts a topic you save or clear in NapCat, a plaintext copy still in
 its user defaults is deleted too, so the next launch does not move it back over
-your choice. One known limit: if another settings domain (a launch argument, a
-per-host setting, the global domain or a managed setting) also sets the old
-key, NapCat cannot remove that copy. Your save stands for that session, NapCat
-logs one fixed line without any value, and the next launch moves that copy into
-the keychain over your saved topic. NapCat reads the item once at startup and
-keeps the topic in memory. It is never written to the log or shown in the menu
-(the settings dialog masks it unless you tick Show), and `scripts/uninstall.sh`
+your choice. NapCat moves and deletes only the copy in its own user defaults;
+any other copy of the old key is never moved into the keychain or deleted, and
+your saved topic stays. NapCat reads the item once at startup and keeps the
+topic in memory. It is never written to the log or shown in the menu (the
+settings dialog masks it unless you tick Show), and `scripts/uninstall.sh`
 deletes the keychain item and the user defaults without printing either. The
 full rationale and the honest trade-offs are in the README's [Security
 model](README.md#security-model) section.

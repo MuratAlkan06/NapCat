@@ -139,7 +139,8 @@ enum RetiredDefaultsKey {
     /// delete could lose it. `TopicKeychainMigration` is the one place that
     /// deletes it, and only once the keychain holds the user's latest
     /// choice: after a verified move, or after a save or a clear the
-    /// keychain accepted.
+    /// keychain accepted. It reads and deletes only the copy in the app's
+    /// own persistent domain (#285).
     static let lidGuardNtfyTopic = "lidGuardNtfyTopic"
 
     /// Everything `DefaultsMigration.removeRetiredKeys` deletes outright.
@@ -177,35 +178,49 @@ enum DefaultsMigration {
 /// cleanup and the crash-failsafe reconciliation.
 ///
 /// ORDER: write to the keychain → read it back and compare → only then
-/// delete the defaults key. Any failure keeps the key, so the next launch
-/// retries and the topic is never lost. A value found under the key is
-/// always the newest one the user saved there (an older NapCat build writes
-/// nothing else, and a topic saved or cleared in this build retires the key:
-/// `retireLegacyKey`), so it replaces whatever the keychain holds; an empty
-/// one — a topic the user cleared — deletes the item.
+/// delete the defaults key, and check it is gone. Any failure keeps the
+/// key, so the next launch retries and the topic is never lost. A value
+/// found under the key is always the newest one the user saved there (an
+/// older NapCat build writes nothing else, and a topic saved or cleared in
+/// this build retires the key: `retireLegacyKey`), so it replaces whatever
+/// the keychain holds; an empty one — a topic the user cleared — deletes the
+/// item.
+///
+/// ONLY the app's own persistent domain is read (#285; `domain` is its
+/// name: the bundle identifier in the app, the suite's name in a test),
+/// never the defaults search list. That is where NapCat wrote the key and
+/// the one domain its deletes reach. A copy set anywhere else — a launch
+/// argument, a per-host setting, the global domain, a managed setting,
+/// another suite in the search list — is not NapCat's: it is never moved
+/// into the keychain, never retried and never deleted.
 ///
 /// The value is never logged; outcomes carry it only so the caller can use
 /// it as this session's topic.
 enum TopicKeychainMigration {
     enum Outcome: Equatable, Sendable {
-        /// No legacy key — every launch after the first.
+        /// No legacy key in the app's own domain — every launch after the
+        /// first.
         case nothingToMove
-        /// Written, read back identical, key deleted. Carries the verified
-        /// value: that read-back IS the startup read.
+        /// Written, read back identical, key deleted and checked gone from
+        /// the app's own domain. Carries the verified value: that read-back
+        /// IS the startup read.
         case moved(String)
-        /// The key held no string value (a hand edit that already read as "no
-        /// topic"): there is nothing to move, so it is just deleted.
+        /// The key held neither text nor a number (a hand edit that already
+        /// read as "no topic"): there is nothing to move, so it is just
+        /// deleted.
         case discardedJunk
-        /// The write failed or the read-back differed: the key is KEPT and the
-        /// move is retried at the next launch. Carries the legacy value so the
-        /// alerts keep working this session.
+        /// The write failed, the read-back differed, or the key was still
+        /// set after its delete: the key is KEPT and the move is retried at
+        /// the next launch. Carries the legacy value so the alerts keep
+        /// working this session.
         case kept(String)
     }
 
-    static func run(defaults: UserDefaults, store: TopicStore) -> Outcome {
+    static func run(defaults: UserDefaults, domain: String, store: TopicStore) -> Outcome {
         let key = RetiredDefaultsKey.lidGuardNtfyTopic
-        guard defaults.object(forKey: key) != nil else { return .nothingToMove }
-        guard let legacy = defaults.string(forKey: key) else {
+        guard let stored = defaults.persistentDomain(forName: domain)?[key] else { return .nothingToMove }
+        // As `string(forKey:)` read it before #285: text, or a number as text.
+        guard let legacy = (stored as? String) ?? (stored as? NSNumber)?.stringValue else {
             defaults.removeObject(forKey: key)
             return .discardedJunk
         }
@@ -213,8 +228,9 @@ enum TopicKeychainMigration {
         guard legacy.isEmpty ? store.delete() : store.write(legacy) else { return .kept(legacy) }
         // 2. … verify by reading it back …
         guard store.read() == (legacy.isEmpty ? .notFound : .found(legacy)) else { return .kept(legacy) }
-        // 3. … and only then delete the plaintext copy.
+        // 3. … and only then delete the plaintext copy, checked gone.
         defaults.removeObject(forKey: key)
+        guard defaults.persistentDomain(forName: domain)?[key] == nil else { return .kept(legacy) }
         return .moved(legacy)
     }
 
@@ -224,17 +240,18 @@ enum TopicKeychainMigration {
     /// refused save keeps the key, as a refused move does). Without it the
     /// next launch would move that older value over the user's choice.
     ///
-    /// The value is never read — only whether the key is set. The answer is
-    /// whether the key is gone afterwards: with no key set (the usual case;
-    /// only an unfinished move leaves one) nothing is removed and it is
-    /// true. It is false only when another domain in the defaults search
-    /// list (a launch argument, a per-host setting, the global domain, a
-    /// managed setting) still sets the key: this session keeps the saved
-    /// topic, and the next launch moves that value again.
-    static func retireLegacyKey(defaults: UserDefaults) -> Bool {
+    /// Like the move, it looks only at the app's own persistent domain
+    /// (`domain`, #285): a copy set anywhere else is not NapCat's, and the
+    /// move ignores it too. The value is never bound — only whether the key
+    /// is set is checked. The answer is whether the app's own copy is gone
+    /// afterwards: with none set (the usual case; only an unfinished move
+    /// leaves one) nothing is removed and it is true, whatever other
+    /// domains hold. It is false only if the removal did not take; the next
+    /// launch then moves that copy again.
+    static func retireLegacyKey(defaults: UserDefaults, domain: String) -> Bool {
         let key = RetiredDefaultsKey.lidGuardNtfyTopic
-        guard defaults.object(forKey: key) != nil else { return true }
+        guard defaults.persistentDomain(forName: domain)?[key] != nil else { return true }
         defaults.removeObject(forKey: key)
-        return defaults.object(forKey: key) == nil
+        return defaults.persistentDomain(forName: domain)?[key] == nil
     }
 }

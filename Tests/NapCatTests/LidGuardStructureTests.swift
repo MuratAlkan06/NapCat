@@ -2209,8 +2209,10 @@ struct LidGuardStructureTests {
     ]
 
     /// A `let`, `var` or assignment whose expression holds one of these binds
-    /// the stored value too.
-    static let storedValueSources = ["startupTopic(", "TopicKeychainMigration.run(", ".read()", "forKey:"]
+    /// the stored value too. AMENDED (#285): the move reads the old key from
+    /// the app's own persistent domain (`persistentDomain(`), not `forKey:`.
+    static let storedValueSources = ["startupTopic(", "TopicKeychainMigration.run(", ".read()", "forKey:",
+                                     "persistentDomain("]
 
     /// What writes its arguments out besides the log calls (`logCalls`): a
     /// dump, and the checks and traps that print their message.
@@ -2546,6 +2548,7 @@ struct LidGuardStructureTests {
         let unreadable = "        topicUnreadable = startup.unreadable\n"
         let logResult = "        Self.logger.notice(\"startup: \\(startup, privacy: .public)\")\n"
         let write = "        guard legacy.isEmpty ? store.delete() : store.write(legacy) else { return .kept(legacy) }\n"
+        let ownRead = "        guard let stored = defaults.persistentDomain(forName: domain)?[key] else { return .nothingToMove }\n"
         let storeReturn = "            return .found(value)\n"
         let storeLog = "            Self.logger.error(\"keychain: \\(value, privacy: .public)\")\n"
         let mutants: [(name: String, path: String, target: String, replacement: String, expected: [String])] = [
@@ -2567,6 +2570,8 @@ struct LidGuardStructureTests {
              ["'startup' reaches an output call"]),
             ("a print in the move", migration, write, "        print(legacy)\n" + write,
              ["'legacy' reaches an output call"]),
+            ("a print of the own-domain read in the move", migration, ownRead, ownRead + "        print(stored)\n",
+             ["'stored' reaches an output call"]),
             ("a log call in the store's read", store, storeReturn, storeLog + storeReturn,
              ["'value' reaches an output call", "'value' is interpolated"]),
             ("the startup read renamed", controller, "startupTopic(", "launchTopic(",
