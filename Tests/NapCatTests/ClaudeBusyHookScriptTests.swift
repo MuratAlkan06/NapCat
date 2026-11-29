@@ -179,17 +179,22 @@ struct ClaudeBusyHookScriptTests {
     /// Line 4: exit 0 at once unless that test passes, then clear the trap.
     /// One line, so bash parses all of it before it runs any of it, and the
     /// fallback is a braced group, so a cut inside it cannot run a word cut
-    /// short.
+    /// short. `--` before the file name, so a name beginning with `-` is
+    /// read as a file, not as an option.
     static let guardCheckLine = "{ " + guardPatternAssignment
-        + #"; [[ $(/usr/bin/tail -c 256 "$0" 2>/dev/null) =~ $GUARD_RE ]]; } || { exit 0; }; trap - EXIT"#
+        + #"; [[ $(/usr/bin/tail -c 256 -- "$0" 2>/dev/null) =~ $GUARD_RE ]]; } || { exit 0; }; trap - EXIT"#
+    /// How many bytes at the end of the shipped hook must be ASCII: the
+    /// guard's window, plus the byte before it, which the window starts at
+    /// in a copy that lacks only its final newline.
+    static let asciiTailBytes = guardWindowBytes + 1
 
     /// Pure lint (reusable for canaries): the guard is lines 3 and 4,
     /// verbatim (under the line-2 stamp, above every other line of code);
     /// the file ends with the line `exit 0` and one newline, the line the
     /// guard looks for; no other line begins with `exit 0`, so a cut can
     /// never end on a line the guard would take for the last one; and the
-    /// bytes the guard reads are ASCII, so a UTF-8 locale cannot change how
-    /// they match.
+    /// bytes the guard reads, with or without the final newline, are
+    /// ASCII, so a UTF-8 locale cannot change how they match.
     static func damagedFileGuardFailures(_ script: String) -> [String] {
         var failures: [String] = []
         let lines = script.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -202,8 +207,8 @@ struct ClaudeBusyHookScriptTests {
         if starts != [lines.count - 2] {
             failures.append("only the last line may begin with `exit 0`, found at lines \(starts.map { $0 + 1 })")
         }
-        if Array(script.utf8).suffix(guardWindowBytes).contains(where: { $0 >= 0x80 }) {
-            failures.append("the last \(guardWindowBytes) bytes must be ASCII")
+        if Array(script.utf8).suffix(asciiTailBytes).contains(where: { $0 >= 0x80 }) {
+            failures.append("the last \(asciiTailBytes) bytes must be ASCII")
         }
         return failures
     }
@@ -217,6 +222,18 @@ struct ClaudeBusyHookScriptTests {
         let original = try Self.read(Self.hookScriptURL)
         try #require(Self.damagedFileGuardFailures(original).isEmpty, "canary baseline must be clean")
         let guardLines = Self.guardTrapLine + "\n" + Self.guardCheckLine + "\n"
+        // A non-ASCII byte just before the guard's window of the shipped
+        // file: the first byte the window holds in a copy without its final
+        // newline. (A two-byte character over two ASCII bytes keeps the size,
+        // so its second byte lands there.)
+        var bytes = Array(original.utf8)
+        let extra = bytes.count - Self.asciiTailBytes
+        try #require(bytes[extra - 1] < 0x80 && bytes[extra] < 0x80, "canary setup: ASCII before the window")
+        bytes.replaceSubrange((extra - 1)...extra, with: Array("\u{E9}".utf8))
+        try #require(!bytes.suffix(Self.guardWindowBytes).contains(where: { $0 >= 0x80 })
+                     && bytes.dropLast().suffix(Self.guardWindowBytes).contains(where: { $0 >= 0x80 }),
+                     "canary setup: outside the window, inside it without the final newline")
+        let beforeTheWindow = String(decoding: bytes, as: UTF8.self)
         let mutants: [(String, String)] = [
             ("guard dropped", original.replacingOccurrences(of: guardLines, with: "")),
             ("trap line dropped", original.replacingOccurrences(of: Self.guardTrapLine + "\n", with: "")),
@@ -235,6 +252,9 @@ struct ClaudeBusyHookScriptTests {
                                                                             with: #"GUARD_RE=$'\nexit 0$'"#)),
             ("a non-ASCII byte the guard reads", original.replacingOccurrences(of: "\nmain\nexit 0\n",
                                                                                with: "\n# \u{2014}\nmain\nexit 0\n")),
+            ("a non-ASCII byte the guard reads without the final newline", beforeTheWindow),
+            ("no -- before the file name", original.replacingOccurrences(of: #"tail -c 256 -- "$0""#,
+                                                                         with: #"tail -c 256 "$0""#)),
         ]
         for (name, mutant) in mutants {
             #expect(mutant != original, "canary setup '\(name)'")
@@ -461,6 +481,40 @@ struct ClaudeBusyHookScriptTests {
         }
     }
 
+    /// A copy of the hook whose file name begins with `-`, run by that bare
+    /// name (`/bin/bash -- -q` from its own folder), reads its own file and
+    /// not an option: the complete copy writes its marker for a
+    /// UserPromptSubmit as usual, and a copy cut short under that name
+    /// exits 0, prints nothing and writes nothing.
+    @Test func aHookNamedLikeAnOptionStillReadsItsOwnFile() throws {
+        let source = Array(try Data(contentsOf: Self.hookScriptURL))
+        try #require(source.count > 1000, "setup: the hook is there")
+        let copies: [(String, [UInt8], Bool)] = [
+            ("the complete copy", source, true),
+            ("the final line missing", Array(source.dropLast("exit 0\n".utf8.count)), false),
+            ("cut in the middle", Array(source.prefix(source.count / 2)), false),
+        ]
+        let session = "a9000034-0234-4abc-8def-000000000234"
+        for (name, bytes, works) in copies {
+            try withThrowingHome { home in
+                try withThrowingHome { scratch in
+                    let copy = scratch.appendingPathComponent("-q")
+                    try Data(bytes).write(to: copy)
+                    let result = runScript(copy, bytes: Data(promptJSON(session).utf8), home: home, byRelativeName: true)
+                    #expect(result.exitCode == 0 && result.stdout.isEmpty, "'\(name)': status \(result.exitCode)")
+                    let marker = markerDir(home).appendingPathComponent(session)
+                    if works {
+                        #expect(waitForFile(marker, present: true), "'\(name)': the hook must write its marker")
+                    } else {
+                        Thread.sleep(forTimeInterval: 0.3)
+                        let written = try FileManager.default.contentsOfDirectory(atPath: home.path)
+                        #expect(written.isEmpty, "'\(name)': the copy must do nothing, found \(written)")
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - Behavioral run against the shipped script (no real Claude)
 
     private struct RunResult { let stdout: String; let exitCode: Int32 }
@@ -485,13 +539,20 @@ struct ClaudeBusyHookScriptTests {
     }
 
     /// `runScript` with raw stdin bytes (a payload that is not valid UTF-8),
-    /// and optionally more environment variables than HOME and PATH.
+    /// and optionally more environment variables than HOME and PATH. With
+    /// `byRelativeName`, bash runs the script by its bare file name
+    /// (`/bin/bash -- <name>`) from the script's own folder.
     private func runScript(_ scriptURL: URL, bytes: Data, home: URL,
                            extraEnvironment: [String: String] = [:],
-                           path: String = "/usr/bin:/bin:/usr/sbin:/sbin") -> RunResult {
+                           path: String = "/usr/bin:/bin:/usr/sbin:/sbin",
+                           byRelativeName: Bool = false) -> RunResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
         process.arguments = [scriptURL.path]
+        if byRelativeName {
+            process.currentDirectoryURL = scriptURL.deletingLastPathComponent()
+            process.arguments = ["--", scriptURL.lastPathComponent]
+        }
         process.environment = ["HOME": home.path, "PATH": path]
             .merging(extraEnvironment) { current, _ in current }
         let stdin = Pipe(), stdout = Pipe()
@@ -1847,10 +1908,11 @@ struct ClaudeBusyHookScriptTests {
     /// Pure parity check (reusable for canaries): the installer's check is
     /// the guard's own test — the same pattern, assigned once, and the same
     /// read of the same window, in the C locale (the hook's locale under
-    /// its `env -i` registration) — and line 4 of the hook makes it.
+    /// its `env -i` registration), with `--` before the file name on both
+    /// sides — and line 4 of the hook makes it.
     static func finalLineParityFailures(hook: String, installer: String) -> [String] {
         var failures: [String] = []
-        let read = #"[[ $(/usr/bin/tail -c \#(guardWindowBytes) "$0" 2>/dev/null) =~ $GUARD_RE ]]"#
+        let read = #"[[ $(/usr/bin/tail -c \#(guardWindowBytes) -- "$0" 2>/dev/null) =~ $GUARD_RE ]]"#
         let hookLines = hook.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         let checkLine = hookLines.count > 3 ? hookLines[3] : ""
         if !checkLine.contains(guardPatternAssignment + "; " + read + ";") {
@@ -1887,6 +1949,10 @@ struct ClaudeBusyHookScriptTests {
             ("hook pattern drifts", hook.replacingOccurrences(of: Self.guardPatternAssignment,
                                                               with: #"GUARD_RE=$'\nexit 0$'"#), installer),
             ("hook window drifts", hook.replacingOccurrences(of: "tail -c 256", with: "tail -c 64"), installer),
+            ("installer drops the --", hook, installer.replacingOccurrences(of: #"tail -c 256 -- "$1""#,
+                                                                             with: #"tail -c 256 "$1""#)),
+            ("hook drops the --", hook.replacingOccurrences(of: #"tail -c 256 -- "$0""#,
+                                                            with: #"tail -c 256 "$0""#), installer),
         ]
         for (name, hookMutant, installerMutant) in mutants {
             #expect(hookMutant != hook || installerMutant != installer, "canary setup '\(name)'")

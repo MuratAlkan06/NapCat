@@ -50,7 +50,7 @@ json_string() {
 GUARD_RE=$'\nexit 0[\t\n ]*$'
 ends_with_final_line() {
     local LC_ALL=C
-    [[ $(/usr/bin/tail -c 256 "$1" 2>/dev/null) =~ $GUARD_RE ]]
+    [[ $(/usr/bin/tail -c 256 -- "$1" 2>/dev/null) =~ $GUARD_RE ]]
 }
 
 if [ ! -f "$SRC" ]; then

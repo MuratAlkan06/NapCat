@@ -1,7 +1,7 @@
 #!/bin/bash
 # napcat-hook-version: 10
 'trap' exit\ 0 0
-{ GUARD_RE=$'\nexit 0[\t\n ]*$'; [[ $(/usr/bin/tail -c 256 "$0" 2>/dev/null) =~ $GUARD_RE ]]; } || { exit 0; }; trap - EXIT
+{ GUARD_RE=$'\nexit 0[\t\n ]*$'; [[ $(/usr/bin/tail -c 256 -- "$0" 2>/dev/null) =~ $GUARD_RE ]]; } || { exit 0; }; trap - EXIT
 # NapCat "Claude is busy" companion hook (Track B, slices B1 + B3; Track C, C1;
 # B-2).
 #
@@ -146,12 +146,13 @@
 #   * DAMAGED-FILE GUARD (lines 3 and 4, the first code that runs). A copy of
 #     this file cut short (an interrupted copy, a full disk) would stop at a
 #     syntax error, which bash reports as status 2. Line 4 reads the file's
-#     last 256 bytes and looks at its last non-blank line: unless that line
+#     last 256 bytes (after `--`, so a file name beginning with `-` is read
+#     as a file) and looks at its last non-blank line: unless that line
 #     is exactly the final `exit 0`, it exits 0 before anything else runs: no
 #     read of stdin, no write, no log. Spaces, tabs and blank lines after
 #     that line are allowed, so an editor adding a newline does not switch
-#     the hook off; anything else after it, a carriage return included, is
-#     not. Bash reads a whole line before it runs any of it, and line 4's
+#     the hook off; any other text after it, a carriage return included, does.
+#     Bash reads a whole line before it runs any of it, and line 4's
 #     fallback is a braced group, so a cut inside line 4 either fails to
 #     parse or runs only the check itself, which then fails. Line 3 covers
 #     that: until line 4 clears it, an EXIT trap (signal 0) turns any status
@@ -159,8 +160,9 @@
 #     from running a command name cut short: such a cut runs nothing, and
 #     only there can bash still end in another status (a syntax or usage
 #     error). So the file must END with the line `exit 0`, no other line may
-#     begin with it, and its last 256 bytes stay ASCII, so that a UTF-8
-#     locale reads them the same way (all lint-enforced).
+#     begin with it, and its last 257 bytes (what line 4 reads, with or
+#     without the final newline) stay ASCII, so that a UTF-8 locale reads
+#     them the same way (all lint-enforced).
 #   * STDOUT IS SILENCED before any logic runs (exec >/dev/null): Claude injects
 #     a command hook's stdout into the model context, so nothing here may print
 #     to stdout. Diagnostics go to a private hook.log, never stdout.
