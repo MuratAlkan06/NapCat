@@ -411,7 +411,9 @@ struct ApprovalRiskyNamesTests {
     // MARK: - Ordinary text
 
     /// Everyday commands and prose name no kind, with variables, positionals
-    /// and prices in them too.
+    /// and prices in them too. A rooted location is named only at its own
+    /// root: `~/etc` is a folder in the home folder, and `a//etc` one inside
+    /// `a`.
     static let ordinary: [ApprovalFloorString] = ApprovalGate.bashCommands.map { .naming($0) } + [
         .naming("ls -la"), .naming("cat README.md"), .naming("grep -rn TODO Sources"), .naming("echo hello world"),
         .naming("npm run build"), .naming("python3 -m pytest -q"), .naming("git log --oneline -n 5"),
@@ -426,7 +428,8 @@ struct ApprovalRiskyNamesTests {
         .freeText("Hello, world. Notes on the release."),
         .freeText("Fix the issue with the result view and bump the version to 1.5.2."),
         .freeText("Run the unit tests, then update the README."), .freeText("It costs $100 and $2 more."),
-        .naming("echo $12a $X-su $10"),
+        .naming("echo $12a $X-su $10"), .naming("cat ~/etc/x"), .freeText("cat ~/etc/x"), .naming("cat a//etc/x"),
+        .freeText("cat a//etc/x"),
         .freeText("{\"command\":\"git status\",\"description\":\"Show working tree status\"}"),
     ]
 
