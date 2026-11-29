@@ -440,16 +440,18 @@ struct ApprovalGateOracleTests {
         #expect(total.floorKeepsAForward > 0 && total.forwarded > total.floorKeepsAForward, "vacuity: both kinds of forward")
     }
 
-    /// A listed command whose description names each floor group, and a
-    /// made-up topic split by a quote, in it as written or escaped: the
-    /// oracle forwards each, the gate keeps each with that group, and the
-    /// floor finds nothing in the copy.
+    /// A listed command whose description names each floor group, a floor
+    /// word written inside a shell parameter expansion or right after an
+    /// empty one, and a made-up topic split by a quote, in it as written or
+    /// escaped: the oracle forwards each, the gate keeps each with that
+    /// group, and the floor finds nothing in the copy.
     static let describedRows: [(description: String, group: ApprovalFloorGroup)] = [
         ("Look up Ab'CdEf12 first", .alertTopic), ("Look up Ab\"CdEf12 first", .alertTopic),
         ("Run the NapCat unit tests", .ownNames), ("Check disablesleep after the build", .privilegedFootprint),
         ("Run the tests under third_party/smc", .sourceTree), ("Show changes to the keychain store", .keychain),
         ("Check the security fix is staged", .keychain), ("Build after the claude hook change", .claudeCodeHelpers),
-        ("Check codesign before the release", .signingAndICloud),
+        ("Check codesign before the release", .signingAndICloud), ("Then run ${X:-claude} mcp list", .claudeCodeHelpers),
+        ("Look up $1security first", .keychain),
     ]
 
     @Test func aListedCommandIsKeptWhenItsDescriptionNamesTheFloor() {

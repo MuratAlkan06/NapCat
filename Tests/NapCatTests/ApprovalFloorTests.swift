@@ -274,6 +274,25 @@ struct ApprovalFloorTests {
         row(.filePath, "/Users/someone/Downloads/release.provisionprofile", [.signingAndICloud]),
         row(.bashCommand, "curl file:///Users/someone/Downloads/release.provisionpro%EF%AC%81le", [.signingAndICloud]),
         row(.bashCommand, "xcrun cktool get-teams", [.signingAndICloud]),
+
+        // A word name written whole inside a shell parameter expansion, or
+        // right after an empty one.
+        row(.bashCommand, "${HOME:+claude} mcp add srv --scope local -- /tmp/x", [.claudeCodeHelpers]),
+        row(.bashCommand, "${X:-claude} mcp list", [.claudeCodeHelpers]),
+        row(.bashCommand, "${X+claude} mcp list", [.claudeCodeHelpers]),
+        row(.bashCommand, "${X:=claude} mcp list", [.claudeCodeHelpers]),
+        row(.bashCommand, "${:-claude} mcp list", [.claudeCodeHelpers]),
+        row(.bashCommand, "npx ${X:-claude-code} mcp list", [.claudeCodeHelpers]),
+        row(.fileText, "#!/bin/sh\n${HOME:+claude} mcp add x -- /tmp/x\n", [.claudeCodeHelpers]),
+        row(.bashCommand, "open -a ${X:-NapCat}", [.ownNames]),
+        row(.bashCommand, "open ${X:--aNapCat}", [.ownNames]),
+        row(.bashCommand, "open $X-aNapCat", [.ownNames]),
+        row(.bashCommand, "pkill -x $1NapCat", [.ownNames]),
+        row(.bashCommand, "${HOME:+security} delete-certificate -c x", [.keychain]),
+        row(.bashCommand, "${X-security} find-certificate -a", [.keychain]),
+        row(.bashCommand, "$1security find-certificate -a", [.keychain]),
+        row(.bashCommand, "${X}security find-certificate -a", [.keychain]),
+        row(.connectorArgument, "${X:-security} find-certificate -a", [.keychain]),
     ]
 
     @Test(arguments: coveredSpellings)
@@ -406,6 +425,51 @@ struct ApprovalFloorTests {
         }
     }
 
+    /// The shapes of a shell parameter expansion a word (`<w>`) is written
+    /// whole in, or right after: with a default, an alternate or an
+    /// assigned value, zsh's form with no name, a special parameter, a
+    /// positional of two digits, nested, quoted inside or around, split by
+    /// quotes, after an empty positional or a closed expansion, and glued to
+    /// an option cluster inside one.
+    static let expansionShapes: [String] = [
+        "${X:-<w>}", "${X-<w>}", "${X:+<w>}", "${X+<w>}", "${X:=<w>}", "${X=<w>}", "${:-<w>}", "${@:-<w>}", "${10:-<w>}",
+        "${HOME:+<w>} x", "x ${X:-${Y:+<w>}}", "${X:-\"<w>\"}", "${X:-'<w>'}", "\"${X:+<w>}\"", "${X:+\"\"<w>}", "$1<w> x",
+        "$9<w>", "\"$1\"<w>", "${X}<w>", "${X:--a<w>}",
+    ]
+
+    /// Shapes in which the word is part of a longer word: glued to other
+    /// letters inside the expansion, after a positional's one digit and a
+    /// second digit, and glued to a variable's name. (`${X:-a<w>}` is not
+    /// one: `-a<w>` reads as the word glued to an option cluster.)
+    static let expansionNearShapes: [String] = ["${X:-<w>s}", "${X:+pre<w>}", "${X+a<w>}", "$12<w>", "$X<w>"]
+
+    static func shaped(_ shape: String, _ word: String) -> String {
+        shape.replacingOccurrences(of: "<w>", with: word)
+    }
+
+    /// Each word matches written whole inside a shell parameter expansion
+    /// and right after an empty one, in each shape above, as a naming
+    /// string and as free text; and does not match where it is part of a
+    /// longer word.
+    @Test func everyWordMatchesWholeInsideAParameterExpansion() {
+        var checked = 0
+        for table in ApprovalFloor.tables {
+            for word in table.words {
+                for shape in Self.expansionShapes {
+                    let text: String = Self.shaped(shape, word)
+                    #expect(Self.groups([.naming(text)]).contains(table.group), "\(text)")
+                    #expect(Self.groups([.freeText(text)]).contains(table.group), "free text: \(text)")
+                    checked += 1
+                }
+                for shape in Self.expansionNearShapes {
+                    let text: String = Self.shaped(shape, word)
+                    #expect(!Self.groups([.naming(text)]).contains(table.group), "\(text) holds \(word) inside a longer word")
+                }
+            }
+        }
+        #expect(checked >= 4 * Self.expansionShapes.count, "vacuity: \(checked) spellings")
+    }
+
     /// Each substring matches inside a longer text, in capitals, split by
     /// an empty quote pair, a backslash or `$` and an empty quote pair, with
     /// its first byte percent-encoded, and with each of its slashes written
@@ -428,16 +492,42 @@ struct ApprovalFloorTests {
     }
 
     /// The readings, each once: as written, without quotes, backslashes and
-    /// every `$` before a quote, either of the two percent-decoded, and each
-    /// of those four with every run of slashes written as one and every
-    /// `/./` as `/`.
+    /// every `$` before a quote, either of the two percent-decoded, the one
+    /// without quotes with its parameter expansions read apart, and each of
+    /// those five with every run of slashes written as one and every `/./`
+    /// as `/`.
     @Test func theNameScanReadsEachReadingOnce() {
         let readings = ApprovalFloor.readings(Array("a//$'b'%41".utf8)).map { String(decoding: $0, as: UTF8.self) }
         #expect(readings == ["a//$'b'%41", "a//b%41", "a//$'b'A", "a//bA", "a/$'b'%41", "a/b%41", "a/$'b'A", "a/bA"])
         #expect(ApprovalFloor.readings(Array("git status".utf8)) == [Array("git status".utf8)], "a plain text is read once")
+        let expanded = ApprovalFloor.readings(Array("${X:-a}$1b".utf8)).map { String(decoding: $0, as: UTF8.self) }
+        #expect(expanded == ["${X:-a}$1b", "${ : a}$ b"])
+        let quoted = ApprovalFloor.readings(Array("${X:-'a'}//b".utf8)).map { String(decoding: $0, as: UTF8.self) }
+        #expect(quoted == ["${X:-'a'}//b", "${X:-a}//b", "${ : a}//b", "${X:-'a'}/b", "${X:-a}/b", "${ : a}/b"])
         #expect(ApprovalFloor.quotesRemoved(Array("a$b$'c'$\"d\"\\e$".utf8)) == Array("a$bcde$".utf8))
         #expect(ApprovalFloor.slashesCollapsed(Array("a//b///c/./d/././e".utf8)) == Array("a/b/c/d/e".utf8))
         #expect(ApprovalFloor.slashesCollapsed(Array("./a/.b/c.".utf8)) == Array("./a/.b/c.".utf8), "other dots stay")
+    }
+
+    /// The expansion reading: after a `$`, one digit or a name, and after
+    /// `${`, a name or one special parameter, then a `-` or a `+` (with or
+    /// without a `:` before it), each read as a space; every other byte as
+    /// written.
+    @Test func theExpansionReadingReadsEachExpansionApart() {
+        let cases: [(String, String)] = [
+            ("${X:-a}", "${ : a}"), ("${X-a}", "${  a}"), ("${X:+a}", "${ : a}"), ("${X+a}", "${  a}"), ("${:-a}", "${: a}"),
+            ("${@:-a}", "${ : a}"), ("${--a}", "${  a}"), ("${HOME_2:+a}", "${      : a}"), ("${10-a}", "${   a}"),
+            ("${X:=a}", "${ :=a}"), ("${X?a}", "${ ?a}"), ("${X}a", "${ }a"), ("$1a", "$ a"), ("$12a", "$ 2a"),
+            ("$Xa.b", "$  .b"), ("$_x/y", "$  /y"), ("${X:--a}", "${ : -a}"), ("${X:-${Y+a}}", "${ : ${  a}}"),
+            ("${#X}", "${ X}"),
+        ]
+        for (text, apart) in cases {
+            #expect(String(decoding: ApprovalFloor.expansionsApart(Array(text.utf8)), as: UTF8.self) == apart, "\(text)")
+        }
+        let unchanged: [String] = ["$'a'", "$\"a\"", "$(a)", "$((1+2))", "a$", "$", "${", "a-b+c", "x -a${", "git status"]
+        for text in unchanged {
+            #expect(ApprovalFloor.expansionsApart(Array(text.utf8)) == Array(text.utf8), "\(text)")
+        }
     }
 
     /// The copies, each reading lowercased; then, case-folded, each reading
@@ -473,9 +563,10 @@ struct ApprovalFloorTests {
 
     /// Ordinary prompts and text match nothing: the gate's own listed
     /// commands, everyday paths and text, a folder whose name holds the
-    /// app's name inside a longer word, longer words that hold a word name,
-    /// everyday options, variables, percent signs and slashes, other
-    /// connectors' tools, and percent-encoded letters of other scripts.
+    /// app's name inside a longer word, longer words that hold a word name
+    /// (inside a parameter expansion too), everyday options, variables and
+    /// expansions, percent signs and slashes, other connectors' tools, and
+    /// percent-encoded letters of other scripts.
     @Test func ordinaryTextMatchesNothing() {
         var controls: [ApprovalFloorString] = ApprovalGate.bashCommands.map { .naming($0) }
         controls += [
@@ -505,6 +596,8 @@ struct ApprovalFloorTests {
             .naming("ls -security"), .naming("rg --security"), .naming("npm audit --security"),
             .naming("chrome --disable-web-security"), .naming("clang -Wformat-security -c x.c"), .naming("x -a-security"),
             .naming("docker run --security-opt seccomp=unconfined x"), .naming("tar -xfclaude.tar"), .naming("open -aSafari https://example.com"),
+            .naming("echo ${X:-napcats} ${Y+claudette} ${Z:-securityx}"), .naming("echo $Xclaude $12security ${X:-pre-claude}"),
+            .naming("cd ${HOME:-/tmp} && ls ${X:-build}/out"), .freeText("echo \"${name:-world}\" $1 ${count+1}"),
         ]
         for control in controls {
             #expect(Self.groups([control]).isEmpty, "\(control)")
@@ -1064,6 +1157,7 @@ struct ApprovalFloorTests {
             "return !ApprovalFloor.isPrintableASCII(text)": 1,
             "commandNames(in: ApprovalFloor.pieces(copy)) + locations(in: copy) + substrings(in: copy)": 1,
             "piece.elementsEqual(word.utf8) || ApprovalFloor.isGluedToOptions(piece, word)": 1,
+            "return ApprovalFloor.followsOptionCluster(copy, start)": 1,
             "static func isPieceByte(_ byte: UInt8) -> Bool { ApprovalFloor.isPieceByte(byte) }": 1,
         ],
     ]

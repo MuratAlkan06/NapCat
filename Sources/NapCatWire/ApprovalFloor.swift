@@ -15,9 +15,12 @@
 // Two scans read every string of a prompt:
 // - The name scan needs no command grammar. It reads the text as written,
 //   a copy with every `'`, `"` and `\`, and every `$` before a `'` or `"`,
-//   removed, each of the two percent-decoded, and each of those four with
-//   every `//` and `/./` written as `/`, each reading lowercased (ASCII
-//   letters only, as the gate lowercases). A WORD name matches a whole
+//   removed, each of the two percent-decoded, that copy without quotes
+//   with its shell parameter expansions read apart (so a name written whole
+//   in `${X:-name}`, `${X-name}`, `${X:+name}` or `${X+name}`, or right
+//   after `$1` or `$X`, stands as a piece of its own), and each of those
+//   five with every `//` and `/./` written as `/`, each reading lowercased
+//   (ASCII letters only, as the gate lowercases). A WORD name matches a whole
 //   piece of the text split on every byte that is not an ASCII letter,
 //   digit, `_`, `.`, `+` or `-`, and a piece made of `-`, one or more ASCII
 //   letters or digits, then the word (an option cluster with the word
@@ -255,16 +258,58 @@ public enum ApprovalFloor {
 
     /// The readings the name scan reads, each once: the text as written,
     /// without quotes, backslashes and every `$` before a quote, either of
-    /// the two percent-decoded, and each of those four with its slashes
-    /// collapsed.
+    /// the two percent-decoded, the one without quotes with its parameter
+    /// expansions read apart (the shell removes quotes, then expands), and
+    /// each of those five with its slashes collapsed.
     static func readings(_ raw: [UInt8]) -> [[UInt8]] {
         let stripped: [UInt8] = quotesRemoved(raw)
-        let four: [[UInt8]] = [raw, stripped, percentDecoded(raw), percentDecoded(stripped)]
+        let five: [[UInt8]] = [raw, stripped, percentDecoded(raw), percentDecoded(stripped), expansionsApart(stripped)]
         var once: [[UInt8]] = []
-        for reading in four + four.map(slashesCollapsed) where !once.contains(reading) {
+        for reading in five + five.map(slashesCollapsed) where !once.contains(reading) {
             once.append(reading)
         }
         return once
+    }
+
+    /// `bytes` with each shell parameter expansion read apart from the text
+    /// it writes: after a `$`, one digit (`$1`) or a name (`$X`); and after
+    /// `${`, a name or one of `@ * # ? $ ! -`, then a `-` or a `+` with or
+    /// without a `:` before it (`${X:-…}`, `${X-…}`, `${X:+…}`, `${X+…}`,
+    /// `${:-…}`), each byte read as a space. So a name written whole inside
+    /// the expansion, or right after an empty one, stands as a piece of its
+    /// own, and a location starts after a byte that is not a piece byte. The
+    /// other bytes of an expansion (`$`, `{`, `}`, `:`, `=`, `?`) end a piece
+    /// already.
+    static func expansionsApart(_ bytes: [UInt8]) -> [UInt8] {
+        var apart = bytes
+        var index = 0
+        while index < bytes.count {
+            index += 1
+            guard bytes[index - 1] == dollar, index < bytes.count else { continue }
+            if isDigit(bytes[index]) {
+                apart[index] = space
+                index += 1
+                continue
+            }
+            let braced = bytes[index] == openBrace
+            if braced { index += 1 }
+            let name = index
+            while index < bytes.count, isNameByte(bytes[index]) {
+                apart[index] = space
+                index += 1
+            }
+            guard braced, index < bytes.count else { continue }
+            if index == name, specialParameters.contains(bytes[index]) {
+                apart[index] = space
+                index += 1
+            }
+            if index < bytes.count, bytes[index] == colon { index += 1 }
+            if index < bytes.count, bytes[index] == hyphen || bytes[index] == plus {
+                apart[index] = space
+                index += 1
+            }
+        }
+        return apart
     }
 
     /// The copies the name scan reads: each reading lowercased, then,
@@ -311,8 +356,24 @@ public enum ApprovalFloor {
     /// `-gjaNapCat`).
     static func isGluedToOptions(_ piece: ArraySlice<UInt8>, _ word: String) -> Bool {
         let length = word.utf8.count
-        guard piece.count > length + 1, piece.first == hyphen else { return false }
-        return piece.suffix(length).elementsEqual(word.utf8) && piece.dropFirst().dropLast(length).allSatisfy(isLetterOrDigit)
+        return piece.count > length && piece.suffix(length).elementsEqual(word.utf8) && isOptionCluster(piece.dropLast(length))
+    }
+
+    /// Whether `bytes` is `-`, then one or more ASCII letters or digits: an
+    /// option cluster (`-a`, `-gja`, `-j8`).
+    static func isOptionCluster(_ bytes: ArraySlice<UInt8>) -> Bool {
+        bytes.count > 1 && bytes.first == hyphen && bytes.dropFirst().allSatisfy(isLetterOrDigit)
+    }
+
+    /// Whether the bytes of `copy` right before `end` are an option cluster
+    /// that starts its piece (`-o` in `-o.zshenv`, `-so` in `-so/opt/x`): a
+    /// name may start at `end` glued to it, as a word does
+    /// (`isGluedToOptions`).
+    static func followsOptionCluster(_ copy: [UInt8], _ end: Int) -> Bool {
+        var start = end
+        while start > 0, isLetterOrDigit(copy[start - 1]) { start -= 1 }
+        guard start > 0, start == 1 || !isPieceByte(copy[start - 2]) else { return false }
+        return isOptionCluster(copy[(start - 1)..<end])
     }
 
     /// `bytes` with every run of slashes written as one, and every slash,
@@ -335,6 +396,15 @@ public enum ApprovalFloor {
 
     private static func isLetterOrDigit(_ byte: UInt8) -> Bool {
         (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x61 && byte <= 0x7A)
+    }
+
+    private static func isDigit(_ byte: UInt8) -> Bool {
+        byte >= 0x30 && byte <= 0x39
+    }
+
+    /// An ASCII letter, digit or `_`: a byte of a shell variable's name.
+    private static func isNameByte(_ byte: UInt8) -> Bool {
+        isLetterOrDigit(byte) || byte == underscore
     }
 
     /// Whether every byte of `text` is printable ASCII (space to tilde), the
@@ -409,6 +479,13 @@ public enum ApprovalFloor {
     private static let slash = UInt8(ascii: "/")
     private static let dot = UInt8(ascii: ".")
     private static let dollar = UInt8(ascii: "$")
+    private static let space = UInt8(ascii: " ")
+    private static let openBrace = UInt8(ascii: "{")
+    private static let colon = UInt8(ascii: ":")
+    private static let plus = UInt8(ascii: "+")
+    private static let underscore = UInt8(ascii: "_")
+    /// The shell's special parameters a `${` may name (`${@:-…}`).
+    private static let specialParameters: [UInt8] = Array("@*#?$!-".utf8)
     private static let quotes: [UInt8] = [UInt8(ascii: "'"), UInt8(ascii: "\"")]
     private static let quoteMarks: [UInt8] = quotes + [UInt8(ascii: "\\")]
     private static let pieceMarks: [UInt8] = [UInt8(ascii: "_"), UInt8(ascii: "."), UInt8(ascii: "+"), UInt8(ascii: "-")]
