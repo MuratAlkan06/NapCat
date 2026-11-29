@@ -387,6 +387,31 @@ struct BusyMarkerStoreTests {
         }
     }
 
+    /// Hook v10: a copy left behind by an install of hook version 9 (this
+    /// checkout's hook with that version's stamp) reads as 9, and the
+    /// existing presentation mapping calls it out of date, so the menu asks
+    /// for the reinstall that brings the new damaged-file guard.
+    @Test func aVersion9InstalledCopyReadsAsOutOfDate() throws {
+        let shipped = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("scripts/claude-busy-hook.sh")
+        let current = try String(contentsOf: shipped, encoding: .utf8)
+        let stamp = Self.stampLine("\(ClaudeBusyConstants.hookVersion)") + "\n"
+        let v9 = current.replacingOccurrences(of: stamp, with: Self.stampLine("9") + "\n")
+        try #require(v9 != current, "setup: the shipped hook carries the current stamp")
+        #expect(ClaudeBusyConstants.hookVersion == 10)
+        try withTempDir { root in
+            let installed = try installedVersion(root, v9)
+            #expect(installed == 9)
+            let line = MenuStateModel.claudeHookVersionStatus(installedVersion: installed,
+                                                              expectedVersion: ClaudeBusyConstants.hookVersion,
+                                                              markerDirExists: true)
+            #expect(line == PanelLine(text: "Busy hook: installed copy is out of date — re-run "
+                                          + "scripts/install-claude-busy-hook.sh and open a new Claude session",
+                                      severity: .warning))
+        }
+    }
+
     /// The version the store reads back after `contents` (nil = no file) is
     /// written as the installed copy.
     private func installedVersion(_ root: URL, _ contents: String?) throws -> Int? {

@@ -1,7 +1,7 @@
 #!/bin/bash
-# napcat-hook-version: 9
-trap exit\ 0 EXIT
-[ "$(/usr/bin/tail -n 1 "$0" 2>/dev/null)" = "exit 0" ] || exit 0; trap - EXIT
+# napcat-hook-version: 10
+'trap' exit\ 0 0
+{ GUARD_RE=$'\nexit 0[\t\n ]*$'; [[ $(/usr/bin/tail -c 256 -- "$0" 2>/dev/null) =~ $GUARD_RE ]]; } || { exit 0; }; trap - EXIT
 # NapCat "Claude is busy" companion hook (Track B, slices B1 + B3; Track C, C1;
 # B-2).
 #
@@ -132,6 +132,11 @@ trap exit\ 0 EXIT
 # any in-flight token. A v8 marker never holds them, so it is handled as
 # before.
 #
+# Hook v10 — the damaged-file guard only (see HARD UX-SAFETY LAYERS): it
+# allows spaces, tabs and blank lines after the final `exit 0`, and a cut
+# inside its two lines runs no command cut short. Events, the marker and
+# the eight registrations are exactly as in v9.
+#
 # HARD UX-SAFETY LAYERS (a buggy hook must never be able to break the user's
 # Claude Code experience — lint-enforced by ClaudeBusyHookScriptTests):
 #   * FORCED EXIT 0 on every path. All work happens in main(); the file ends
@@ -140,14 +145,24 @@ trap exit\ 0 EXIT
 #     user's prompt / force a turn to continue — impossible from here.
 #   * DAMAGED-FILE GUARD (lines 3 and 4, the first code that runs). A copy of
 #     this file cut short (an interrupted copy, a full disk) would stop at a
-#     syntax error, which bash reports as status 2. Line 4 compares the
-#     file's last line with the final `exit 0` and, when they differ, exits 0
-#     before anything else runs: no read of stdin, no write, no log. Line 3
-#     covers a cut inside line 4 itself: until line 4 clears it, an EXIT trap
-#     turns any status into 0. Only a cut inside line 3 can still end in
-#     another status (a word of it cut short), and it runs nothing else
-#     either. So the file must END with the line `exit 0`, and no other line
-#     may begin with it (lint-enforced).
+#     syntax error, which bash reports as status 2. Line 4 reads the file's
+#     last 256 bytes (after `--`, so a file name beginning with `-` is read
+#     as a file) and looks at its last non-blank line: unless that line
+#     is exactly the final `exit 0`, it exits 0 before anything else runs: no
+#     read of stdin, no write, no log. Spaces, tabs and blank lines after
+#     that line are allowed, so an editor adding a newline does not switch
+#     the hook off; any other text after it, a carriage return included, does.
+#     Bash reads a whole line before it runs any of it, and line 4's
+#     fallback is a braced group, so a cut inside line 4 either fails to
+#     parse or runs only the check itself, which then fails. Line 3 covers
+#     that: until line 4 clears it, an EXIT trap (signal 0) turns any status
+#     into 0. The quotes around line 3's `trap` keep a cut inside that line
+#     from running a command name cut short: such a cut runs nothing, and
+#     only there can bash still end in another status (a syntax or usage
+#     error). So the file must END with the line `exit 0`, no other line may
+#     begin with it, and its last 257 bytes (what line 4 reads, with or
+#     without the final newline) stay ASCII, so that a UTF-8 locale reads
+#     them the same way (all lint-enforced).
 #   * STDOUT IS SILENCED before any logic runs (exec >/dev/null): Claude injects
 #     a command hook's stdout into the model context, so nothing here may print
 #     to stdout. Diagnostics go to a private hook.log, never stdout.
