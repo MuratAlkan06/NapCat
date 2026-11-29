@@ -272,14 +272,14 @@ public enum ApprovalFloor {
     }
 
     /// `bytes` with each shell parameter expansion read apart from the text
-    /// it writes: after a `$`, one digit (`$1`) or a name (`$X`); and after
-    /// `${`, a name or one of `@ * # ? $ ! -`, then a `-` or a `+` with or
-    /// without a `:` before it (`${X:-…}`, `${X-…}`, `${X:+…}`, `${X+…}`,
-    /// `${:-…}`), each byte read as a space. So a name written whole inside
-    /// the expansion, or right after an empty one, stands as a piece of its
-    /// own, and a location starts after a byte that is not a piece byte. The
-    /// other bytes of an expansion (`$`, `{`, `}`, `:`, `=`, `?`) end a piece
-    /// already.
+    /// it writes: after a `$`, a positional of any length (`$1`, `$12`) or a
+    /// name (`$X`); and after `${`, a name or one of `@ * # ? $ ! -`, then a
+    /// `-` or a `+` with or without a `:` before it (`${X:-…}`, `${X-…}`,
+    /// `${X:+…}`, `${X+…}`, `${:-…}`), each byte read as a space. So a name
+    /// written whole inside the expansion, or right after an empty one,
+    /// stands as a piece of its own, and a location starts after a byte that
+    /// is not a piece byte. The other bytes of an expansion (`$`, `{`, `}`,
+    /// `:`, `=`, `?`) end a piece already.
     static func expansionsApart(_ bytes: [UInt8]) -> [UInt8] {
         var apart = bytes
         var index = 0
@@ -287,8 +287,10 @@ public enum ApprovalFloor {
             index += 1
             guard bytes[index - 1] == dollar, index < bytes.count else { continue }
             if isDigit(bytes[index]) {
-                apart[index] = space
-                index += 1
+                while index < bytes.count, isDigit(bytes[index]) {
+                    apart[index] = space
+                    index += 1
+                }
                 continue
             }
             let braced = bytes[index] == openBrace

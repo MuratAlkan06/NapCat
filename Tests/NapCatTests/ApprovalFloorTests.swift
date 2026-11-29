@@ -276,7 +276,8 @@ struct ApprovalFloorTests {
         row(.bashCommand, "xcrun cktool get-teams", [.signingAndICloud]),
 
         // A word name written whole inside a shell parameter expansion, or
-        // right after an empty one.
+        // right after an empty one (a variable, or a positional of any
+        // length).
         row(.bashCommand, "${HOME:+claude} mcp add srv --scope local -- /tmp/x", [.claudeCodeHelpers]),
         row(.bashCommand, "${X:-claude} mcp list", [.claudeCodeHelpers]),
         row(.bashCommand, "${X+claude} mcp list", [.claudeCodeHelpers]),
@@ -291,6 +292,8 @@ struct ApprovalFloorTests {
         row(.bashCommand, "${HOME:+security} delete-certificate -c x", [.keychain]),
         row(.bashCommand, "${X-security} find-certificate -a", [.keychain]),
         row(.bashCommand, "$1security find-certificate -a", [.keychain]),
+        row(.bashCommand, "$12security find-certificate -a", [.keychain]),
+        row(.bashCommand, "$123claude mcp list", [.claudeCodeHelpers]),
         row(.bashCommand, "${X}security find-certificate -a", [.keychain]),
         row(.connectorArgument, "${X:-security} find-certificate -a", [.keychain]),
     ]
@@ -429,19 +432,19 @@ struct ApprovalFloorTests {
     /// whole in, or right after: with a default, an alternate or an
     /// assigned value, zsh's form with no name, a special parameter, a
     /// positional of two digits, nested, quoted inside or around, split by
-    /// quotes, after an empty positional or a closed expansion, and glued to
-    /// an option cluster inside one.
+    /// quotes, after an empty positional of any length or a closed
+    /// expansion, and glued to an option cluster inside one.
     static let expansionShapes: [String] = [
         "${X:-<w>}", "${X-<w>}", "${X:+<w>}", "${X+<w>}", "${X:=<w>}", "${X=<w>}", "${:-<w>}", "${@:-<w>}", "${10:-<w>}",
         "${HOME:+<w>} x", "x ${X:-${Y:+<w>}}", "${X:-\"<w>\"}", "${X:-'<w>'}", "\"${X:+<w>}\"", "${X:+\"\"<w>}", "$1<w> x",
-        "$9<w>", "\"$1\"<w>", "${X}<w>", "${X:--a<w>}",
+        "$9<w>", "$10<w>", "$12<w> x", "$123<w>", "\"$1\"<w>", "${X}<w>", "${X:--a<w>}",
     ]
 
     /// Shapes in which the word is part of a longer word: glued to other
-    /// letters inside the expansion, after a positional's one digit and a
-    /// second digit, and glued to a variable's name. (`${X:-a<w>}` is not
-    /// one: `-a<w>` reads as the word glued to an option cluster.)
-    static let expansionNearShapes: [String] = ["${X:-<w>s}", "${X:+pre<w>}", "${X+a<w>}", "$12<w>", "$X<w>"]
+    /// letters inside the expansion, and glued to a variable's name, with or
+    /// without a hyphen between. (`${X:-a<w>}` is not one: `-a<w>` reads as
+    /// the word glued to an option cluster.)
+    static let expansionNearShapes: [String] = ["${X:-<w>s}", "${X:+pre<w>}", "${X+a<w>}", "$X<w>", "$X-<w>"]
 
     static func shaped(_ shape: String, _ word: String) -> String {
         shape.replacingOccurrences(of: "<w>", with: word)
@@ -509,15 +512,16 @@ struct ApprovalFloorTests {
         #expect(ApprovalFloor.slashesCollapsed(Array("./a/.b/c.".utf8)) == Array("./a/.b/c.".utf8), "other dots stay")
     }
 
-    /// The expansion reading: after a `$`, one digit or a name, and after
-    /// `${`, a name or one special parameter, then a `-` or a `+` (with or
-    /// without a `:` before it), each read as a space; every other byte as
-    /// written.
+    /// The expansion reading: after a `$`, a positional of any length or a
+    /// name, and after `${`, a name or one special parameter, then a `-` or
+    /// a `+` (with or without a `:` before it), each read as a space; every
+    /// other byte as written.
     @Test func theExpansionReadingReadsEachExpansionApart() {
         let cases: [(String, String)] = [
             ("${X:-a}", "${ : a}"), ("${X-a}", "${  a}"), ("${X:+a}", "${ : a}"), ("${X+a}", "${  a}"), ("${:-a}", "${: a}"),
             ("${@:-a}", "${ : a}"), ("${--a}", "${  a}"), ("${HOME_2:+a}", "${      : a}"), ("${10-a}", "${   a}"),
-            ("${X:=a}", "${ :=a}"), ("${X?a}", "${ ?a}"), ("${X}a", "${ }a"), ("$1a", "$ a"), ("$12a", "$ 2a"),
+            ("${X:=a}", "${ :=a}"), ("${X?a}", "${ ?a}"), ("${X}a", "${ }a"), ("$1a", "$ a"), ("$12a", "$  a"),
+            ("$123a.b", "$   a.b"), ("costs $100 and $2", "costs $    and $ "), ("$1$23a", "$ $  a"),
             ("$Xa.b", "$  .b"), ("$_x/y", "$  /y"), ("${X:--a}", "${ : -a}"), ("${X:-${Y+a}}", "${ : ${  a}}"),
             ("${#X}", "${ X}"),
         ]
@@ -596,8 +600,9 @@ struct ApprovalFloorTests {
             .naming("ls -security"), .naming("rg --security"), .naming("npm audit --security"),
             .naming("chrome --disable-web-security"), .naming("clang -Wformat-security -c x.c"), .naming("x -a-security"),
             .naming("docker run --security-opt seccomp=unconfined x"), .naming("tar -xfclaude.tar"), .naming("open -aSafari https://example.com"),
-            .naming("echo ${X:-napcats} ${Y+claudette} ${Z:-securityx}"), .naming("echo $Xclaude $12security ${X:-pre-claude}"),
+            .naming("echo ${X:-napcats} ${Y+claudette} ${Z:-securityx}"), .naming("echo $Xclaude $X-security ${X:-pre-claude}"),
             .naming("cd ${HOME:-/tmp} && ls ${X:-build}/out"), .freeText("echo \"${name:-world}\" $1 ${count+1}"),
+            .freeText("It costs $100 and $2 more."), .naming("echo $12a $10 $123"),
         ]
         for control in controls {
             #expect(Self.groups([control]).isEmpty, "\(control)")

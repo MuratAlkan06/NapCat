@@ -244,7 +244,8 @@ struct ApprovalRiskyNamesTests {
             path, "cat \(path)", "cat '\(path)'", "cat \"\(path)\"", "cat <\(path)", "echo x >\(path)", "echo x>>\(path)",
             "cp a --target=\(path)", "ls -l \(path) | wc -l", "(cd \(path))", path.uppercased(), "cat \(path.uppercased())",
             doubled, "cat \(doubled)", "cat '\(doubled)'", dotted, "cat \(dotted)", "cat \"\(dotted)\"", "see \(path) now",
-            "cat ${X:-\(path)}", "cat ${X+\(path)}", "cat $1\(path)", "cat $X\(path)", "sort -o\(path) x", "curl -so\(path) x",
+            "cat ${X:-\(path)}", "cat ${X+\(path)}", "cat $1\(path)", "cat $12\(path)", "cat $X\(path)", "sort -o\(path) x",
+            "curl -so\(path) x",
         ]
     }
 
@@ -287,11 +288,11 @@ struct ApprovalRiskyNamesTests {
     /// Each location's own spelling (`/etc`, `.zshenv`, `id_ecdsa`) starts
     /// right after a short option cluster (`sort -o.zshenv`,
     /// `curl -so/opt/homebrew/bin`, `tar -C/opt/homebrew/bin`), and stands
-    /// whole inside a parameter expansion or right after an empty one; where
-    /// its start must stand whole, it does not start after a cluster glued
-    /// inside a longer word, a `-` alone, two hyphens, another piece byte,
-    /// a letter inside an expansion, or a positional's digit and a second
-    /// digit.
+    /// whole inside a parameter expansion or right after an empty one (a
+    /// positional of any length, `cat $12.env`); where its start must stand
+    /// whole, it does not start after a cluster glued inside a longer word,
+    /// a `-` alone, two hyphens, another piece byte, or a letter inside an
+    /// expansion.
     @Test func everyLocationStandsAfterAShortOptionAndInsideAnExpansion() {
         #expect(ApprovalRiskyNames.locationSpellings.count >= 40, "vacuity: the table is loaded")
         var checked = 0
@@ -299,14 +300,15 @@ struct ApprovalRiskyNamesTests {
             let text = String(decoding: location.bytes, as: UTF8.self)
             let kind = location.family.riskyKind
             let found: [String] = ["sort -o\(text) x", "curl -so\(text) x", "tar -xf x.tar -C\(text)", "x -j8\(text)", "x '-o\(text)'",
-                                   "cat ${X:-\(text)}", "cat ${X-\(text)}", "cat ${X:+\(text)}", "cat ${X+\(text)}", "cat $1\(text)"]
+                                   "cat ${X:-\(text)}", "cat ${X-\(text)}", "cat ${X:+\(text)}", "cat ${X+\(text)}", "cat $1\(text)",
+                                   "cat $12\(text)", "cat $123\(text)"]
             for spelled in found {
                 #expect(Self.holds(spelled, location), "\(spelled)")
                 #expect(Self.namesKind(spelled, kind), "\(spelled)")
                 checked += 1
             }
             guard location.wholeStart else { continue }
-            let near: [String] = ["x x-o\(text)", "x --o\(text)", "x -\(text)", "x -o_\(text)", "cat ${X:+a\(text)}", "cat $12\(text)"]
+            let near: [String] = ["x x-o\(text)", "x --o\(text)", "x -\(text)", "x -o_\(text)", "cat ${X:+a\(text)}"]
             for spelled in near {
                 #expect(!Self.holds(spelled, location), "\(spelled)")
             }
@@ -330,7 +332,7 @@ struct ApprovalRiskyNamesTests {
     /// options.
     static let gitWithoutConfig: [String] = [
         "git configure", "git add config/app.yml", "git commit -m 'update config'", "git log -- config.yml", "git -C . log",
-        "git -C . configure", "git -c a=b status", "git --no-pager log config.d",
+        "git -C . configure", "git -P status", "git --no-pager log config.d",
     ]
 
     @Test func gitConfigIsFoundAfterGitsOwnOptions() {
@@ -347,8 +349,10 @@ struct ApprovalRiskyNamesTests {
     }
 
     /// A command name inside a parameter expansion is found only whole:
-    /// glued to other letters there, after a positional's digit and a
-    /// second digit, or glued to a variable's name, it is a different word.
+    /// glued to other letters there, or glued to a variable's name with or
+    /// without a hyphen between, it is a different word. Right after a
+    /// positional of any length it is found (`$10su`, `$123claude`, in
+    /// `ApprovalFloorTests.expansionShapes`).
     @Test func aCommandNameInsideAnExpansionIsFoundOnlyWhole() {
         var checked = 0
         for rule in ApprovalGate.commandFamilies {
@@ -406,7 +410,8 @@ struct ApprovalRiskyNamesTests {
 
     // MARK: - Ordinary text
 
-    /// Everyday commands and prose name no kind.
+    /// Everyday commands and prose name no kind, with variables, positionals
+    /// and prices in them too.
     static let ordinary: [ApprovalFloorString] = ApprovalGate.bashCommands.map { .naming($0) } + [
         .naming("ls -la"), .naming("cat README.md"), .naming("grep -rn TODO Sources"), .naming("echo hello world"),
         .naming("npm run build"), .naming("python3 -m pytest -q"), .naming("git log --oneline -n 5"),
@@ -420,7 +425,8 @@ struct ApprovalRiskyNamesTests {
         .naming("Bash"), .naming("Write"), .naming("mcp__github__create_issue"),
         .freeText("Hello, world. Notes on the release."),
         .freeText("Fix the issue with the result view and bump the version to 1.5.2."),
-        .freeText("Run the unit tests, then update the README."),
+        .freeText("Run the unit tests, then update the README."), .freeText("It costs $100 and $2 more."),
+        .naming("echo $12a $X-su $10"),
         .freeText("{\"command\":\"git status\",\"description\":\"Show working tree status\"}"),
     ]
 

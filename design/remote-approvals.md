@@ -1699,14 +1699,15 @@ spellings. Nothing is armed and nothing calls the matcher yet.
 - **Parameter expansions.** The floor's name scan reads one more copy of
   each string: the copy without quotes and backslashes (the shell removes
   quotes, then expands), with the shell's parameter expansions read apart:
-  after a `$`, one digit or a name, and after `${`, a name or a special
-  parameter and then a `-` or a `+`, with or without a `:` before it,
-  each read as a space. A name written whole in `${X:-name}`,
-  `${X-name}`, `${X:+name}`, `${X+name}` or `${:-name}`, or right after
-  `$1` or `$X`, stands as a piece of its own:
-  `${HOME:+claude} mcp add …` and `open -a ${X:-NapCat}` are kept with
-  the floor's code. The matcher reads the same copies, so its command
-  names and locations are found there too (`${X:-su}`, `cat $1.env`,
+  after a `$`, a positional of any length (all its digits) or a name, and
+  after `${`, a name or a special parameter and then a `-` or a `+`, with
+  or without a `:` before it, each read as a space. A name written whole
+  in `${X:-name}`, `${X-name}`, `${X:+name}`, `${X+name}` or `${:-name}`,
+  or right after `$1`, `$12` or `$X`, stands as a piece of its own:
+  `${HOME:+claude} mcp add …`, `open -a ${X:-NapCat}` and
+  `$12security …` are kept with the floor's code. The matcher reads the
+  same copies, so its command names and locations are found there too
+  (`${X:-su}`, `$10su`, `cat $1.env`, `cat $12.env`,
   `cat ${X:-/etc/x}`).
 - **Short options.** The matcher finds a location that starts right
   after a short option cluster, as a command name may: `sort -o.zshenv`,

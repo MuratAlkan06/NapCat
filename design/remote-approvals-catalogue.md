@@ -155,12 +155,12 @@ letter case; a word name (`napcat`, `security`, `claude`) matches a whole
 word, also glued to an option cluster (`open -aNapCat`), and also written
 whole inside a parameter expansion or right after an empty one
 (`${HOME:+claude}`, `open -a ${X:-NapCat}`, `${X-security}`,
-`$1security`); free text is also read case-folded, so a look-alike letter
-that folds to a name's letter (the Kelvin sign, the long s) reads as that
-letter. Each reading only adds matches: where a string can be read more
-than one way, the reading that names something wins. The topic is matched
-by its exact bytes, as written, without quotes and backslashes, and
-percent-decoded.
+`$1security`, and after a positional of any length, `$12security`); free
+text is also read case-folded, so a look-alike letter that folds to a
+name's letter (the Kelvin sign, the long s) reads as that letter. Each
+reading only adds matches: where a string can be read more than one way,
+the reading that names something wins. The topic is matched by its exact
+bytes, as written, without quotes and backslashes, and percent-decoded.
 
 Two codes keep a prompt the floor cannot judge, `floorUnreadable.<reason>`:
 
