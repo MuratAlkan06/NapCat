@@ -15,17 +15,22 @@
 // names the risky kind it already is (`ForbiddenFamily.riskyKind`).
 //
 // The names are matched in every copy the floor's name scan reads
-// (`ApprovalFloor.nameCopies`), split as the floor splits it
+// (`ApprovalFloor.nameCopies`, which reads a name written whole inside a
+// shell parameter expansion, `${X:-name}` or `${X+name}`, or right after
+// `$1`, as a piece of its own), split as the floor splits it
 // (`ApprovalFloor.pieces`):
 // - A command name matches as a floor word does: a whole piece, or a piece
 //   made of `-`, one or more ASCII letters or digits, then the name. A
-//   name of two words matches as two pieces in a row.
+//   name of two words matches as two pieces in a row, or with the
+//   command's own options after its first word (`git -C . config`): the
+//   next piece starts with `-`, and the second word is any later piece.
 // - A location matches where its spelling stands whole: its parts with one
 //   `/` between them, no piece byte (an ASCII letter, digit, `_`, `.`, `+`
 //   or `-`) right before it unless the rule names how a component ends,
 //   and none right after it unless the rule names how a component starts.
 //   A rooted location's `/` stands at the start of the copy, or right after
-//   a byte that is not a piece byte, a `/` or a `~`.
+//   a byte that is not a piece byte, a `/` or a `~`. Either kind may also
+//   start right after an option cluster (`-o.zshenv`, `-so/opt/x`).
 // - A substring matches anywhere.
 // Fail closed: a string that names a command, a path, a URL or a tool must
 // be printable ASCII as written (the floor's rule), and when one is not,
@@ -62,9 +67,10 @@ enum ApprovalRiskyNames {
 
     // MARK: - Command names
 
-    /// The family of every command rule whose words `pieces` hold in a row.
+    /// The family of every command rule whose words `pieces` hold in a row,
+    /// or after the command's own options.
     static func commandNames(in pieces: [ArraySlice<UInt8>]) -> [ForbiddenFamily] {
-        ApprovalGate.commandFamilies.filter { holdsInARow(pieces, $0.words) }.map(\.family)
+        ApprovalGate.commandFamilies.filter { holdsInARow(pieces, $0.words) || holdsAfterOptions(pieces, $0.words) }.map(\.family)
     }
 
     /// Whether `pieces` hold `words` in a row: the first as a floor word
@@ -74,6 +80,25 @@ enum ApprovalRiskyNames {
         return (0...(pieces.count - words.count)).contains { start in
             isWord(pieces[start], first) && zip(pieces[(start + 1)...], words.dropFirst()).allSatisfy { $0.elementsEqual($1.utf8) }
         }
+    }
+
+    /// Whether `pieces` hold a name of two or more words with the command's
+    /// own options after its first word (`git -C . config`, `git -c a=b
+    /// config`, `git --no-pager config`): the first word as a floor word,
+    /// the next piece an option (it starts with `-`), then each other word,
+    /// in order, as a whole piece anywhere later in the copy. An option's
+    /// value is any text, so once options follow the first word, the other
+    /// words are looked for in all of the rest.
+    static func holdsAfterOptions(_ pieces: [ArraySlice<UInt8>], _ words: [String]) -> Bool {
+        guard let first = words.first, words.count > 1,
+              let anchor = pieces.indices.dropLast().first(where: { isWord(pieces[$0], first) && pieces[$0 + 1].first == hyphen })
+        else { return false }
+        var rest = words.dropFirst()
+        for piece in pieces[(anchor + 2)...] {
+            guard let word = rest.first else { break }
+            if piece.elementsEqual(word.utf8) { rest = rest.dropFirst() }
+        }
+        return rest.isEmpty
     }
 
     /// Whether `piece` is `word` as the floor matches a word name: whole,
@@ -127,8 +152,8 @@ enum ApprovalRiskyNames {
         guard length > 0, copy.count >= length else { return false }
         var start = 0
         while start <= copy.count - length {
-            if copy[start] == bytes[0], startStands(copy, start, location), endStands(copy, start + length, location),
-               copy[start..<(start + length)].elementsEqual(bytes) {
+            if copy[start] == bytes[0], endStands(copy, start + length, location),
+               copy[start..<(start + length)].elementsEqual(bytes), startStands(copy, start, location) {
                 return true
             }
             start += 1
@@ -139,12 +164,16 @@ enum ApprovalRiskyNames {
     /// Whether `location` may start at `start` of `copy`: a rooted one at
     /// the start of the copy or after a byte that is not a piece byte, a
     /// `/` or a `~`; another, when its start must stand whole, at the start
-    /// of the copy or after a byte that is not a piece byte.
+    /// of the copy or after a byte that is not a piece byte. Either may also
+    /// start right after an option cluster that starts its piece
+    /// (`-o.zshenv`, `-so/opt/x`), as a command name may.
     static func startStands(_ copy: [UInt8], _ start: Int, _ location: LocationSpelling) -> Bool {
         guard start > 0 else { return true }
         let before = copy[start - 1]
-        if location.rooted { return !isPieceByte(before) && before != slash && before != tilde }
-        return !location.wholeStart || !isPieceByte(before)
+        if isPieceByte(before), location.wholeStart || location.rooted {
+            return ApprovalFloor.followsOptionCluster(copy, start)
+        }
+        return !location.rooted || (before != slash && before != tilde)
     }
 
     /// Whether `location` may end at `end` of `copy`: when its end must
@@ -182,4 +211,5 @@ enum ApprovalRiskyNames {
     private static let slashText = "/"
     private static let slash = UInt8(ascii: "/")
     private static let tilde = UInt8(ascii: "~")
+    private static let hyphen = UInt8(ascii: "-")
 }

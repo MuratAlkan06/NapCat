@@ -1690,3 +1690,37 @@ tool and is not printable ASCII counts as every risky kind. On every
 catalogue row and every prompt of the seeded corpus it finds every kind
 the gate's own checks find in the prompt's strings. Nothing calls it
 yet, and a structure lock pins that.
+
+## Names in more shell spellings (#276)
+
+The never-sent floor and the risky-name matcher read three more shell
+spellings. Nothing is armed and nothing calls the matcher yet.
+
+- **Parameter expansions.** The floor's name scan reads one more copy of
+  each string: the copy without quotes and backslashes (the shell removes
+  quotes, then expands), with the shell's parameter expansions read apart:
+  after a `$`, a positional of any length (all its digits) or a name, and
+  after `${`, a name or a special parameter and then a `-` or a `+`, with
+  or without a `:` before it, each read as a space. A name written whole
+  in `${X:-name}`, `${X-name}`, `${X:+name}`, `${X+name}` or `${:-name}`,
+  or right after `$1`, `$12` or `$X`, stands as a piece of its own:
+  `${HOME:+claude} mcp add …`, `open -a ${X:-NapCat}` and
+  `$12security …` are kept with the floor's code. The matcher reads the
+  same copies, so its command names and locations are found there too
+  (`${X:-su}`, `$10su`, `cat $1.env`, `cat $12.env`,
+  `cat ${X:-/etc/x}`).
+- **Short options.** The matcher finds a location that starts right
+  after a short option cluster, as a command name may: `sort -o.zshenv`,
+  `curl -so/opt/homebrew/bin/x`, `tar -C/opt/homebrew/bin`. The cluster
+  is `-` and ASCII letters or digits at the start of its piece; the floor
+  defines it once for both.
+- **`git config` after git's own options.** Once a piece that starts with
+  `-` follows `git` (`git -C . config`, `git -c a=b config`,
+  `git --no-pager config`), `config` is found as any later piece, since
+  an option's value may be any text.
+- **Fail closed.** Each reading only adds matches: where a spelling can
+  be read more than one way, the reading that names something wins. The
+  gate only tightens. On the frozen oracles' catalogue, the 23 captures
+  and the seeded corpus of 50,000 prompts no answer changes, and a
+  listed command whose description writes a floor word inside an
+  expansion is kept with the floor's code.

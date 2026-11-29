@@ -184,11 +184,13 @@ struct ApprovalRiskyNamesTests {
     /// The spellings of a command name (`name`, its words joined by a
     /// space) that each name its family: standing alone; with a folder;
     /// quoted, split by quotes, escaped; after a redirection, a joiner, a
-    /// subshell or a substitution; in capitals; percent-encoded; and glued
-    /// to an option cluster.
+    /// subshell or a substitution; in capitals; percent-encoded; glued to an
+    /// option cluster; and written whole inside a shell parameter expansion
+    /// or right after an empty one (`ApprovalFloorTests.expansionShapes`).
     static func spellings(ofCommand name: String) -> [String] {
         let head = String(name.prefix(1)), tail = String(name.dropFirst())
-        return [
+        let expanded: [String] = ApprovalFloorTests.expansionShapes.map { ApprovalFloorTests.shaped($0, name) + " x" }
+        let spelled: [String] = [
             "\(name) x", "\(name)", "/usr/bin/\(name) x", "/opt/tools/bin/\(name) -h", "./\(name) x", "../bin/\(name) x",
             "'\(name)' x", "\"\(name)\" x", "\(head)''\(tail) x", "\(head)\"\"\(tail) x", "\(head)'\(tail)' x", "\\\(name) x",
             "\(head)\\\(tail) x", "\(head)$''\(tail) x", "\(head)$\"\"\(tail) x",
@@ -198,6 +200,7 @@ struct ApprovalRiskyNamesTests {
             name.uppercased() + " x", head.uppercased() + tail + " x", ApprovalFloorTests.firstBytePercentEncoded(name) + " x",
             "env -S\(name) x", "x -j8\(name)",
         ]
+        return spelled + expanded
     }
 
     /// Each command name of the gate's table names its family in every
@@ -231,7 +234,9 @@ struct ApprovalRiskyNamesTests {
     /// The spellings of a location (`path`, the catalogue's sample path of
     /// its rule) that each name its family: the path itself; as an argument,
     /// quoted, after a redirection, as an option's value and in a pipe; in
-    /// capitals; with every `/` written twice or as `/./`; and in a sentence.
+    /// capitals; with every `/` written twice or as `/./`; in a sentence;
+    /// inside a parameter expansion or right after an empty one; and glued
+    /// to a short option.
     static func spellings(ofPath path: String) -> [String] {
         let doubled = path.replacingOccurrences(of: "/", with: "//")
         let dotted = path.replacingOccurrences(of: "/", with: "/./")
@@ -239,6 +244,8 @@ struct ApprovalRiskyNamesTests {
             path, "cat \(path)", "cat '\(path)'", "cat \"\(path)\"", "cat <\(path)", "echo x >\(path)", "echo x>>\(path)",
             "cp a --target=\(path)", "ls -l \(path) | wc -l", "(cd \(path))", path.uppercased(), "cat \(path.uppercased())",
             doubled, "cat \(doubled)", "cat '\(doubled)'", dotted, "cat \(dotted)", "cat \"\(dotted)\"", "see \(path) now",
+            "cat ${X:-\(path)}", "cat ${X+\(path)}", "cat $1\(path)", "cat $12\(path)", "cat $X\(path)", "sort -o\(path) x",
+            "curl -so\(path) x",
         ]
     }
 
@@ -261,6 +268,102 @@ struct ApprovalRiskyNamesTests {
             }
         }
         #expect(lookAlikes >= 30, "vacuity: \(lookAlikes) look-alike spellings")
+    }
+
+    /// Whether some copy of `text`, as a naming string, holds `location`
+    /// where it stands.
+    static func holds(_ text: String, _ location: ApprovalRiskyNames.LocationSpelling) -> Bool {
+        ApprovalFloor.nameCopies(.naming(text)).contains { ApprovalRiskyNames.holds($0, location) }
+    }
+
+    /// Whether some copy of `text`, as a naming string, holds the command
+    /// name `words`, in a row or after the command's own options.
+    static func holdsCommand(_ text: String, _ words: [String]) -> Bool {
+        ApprovalFloor.nameCopies(.naming(text)).contains { copy in
+            let pieces: [ArraySlice<UInt8>] = ApprovalFloor.pieces(copy)
+            return ApprovalRiskyNames.holdsInARow(pieces, words) || ApprovalRiskyNames.holdsAfterOptions(pieces, words)
+        }
+    }
+
+    /// Each location's own spelling (`/etc`, `.zshenv`, `id_ecdsa`) starts
+    /// right after a short option cluster (`sort -o.zshenv`,
+    /// `curl -so/opt/homebrew/bin`, `tar -C/opt/homebrew/bin`), and stands
+    /// whole inside a parameter expansion or right after an empty one (a
+    /// positional of any length, `cat $12.env`); where its start must stand
+    /// whole, it does not start after a cluster glued inside a longer word,
+    /// a `-` alone, two hyphens, another piece byte, or a letter inside an
+    /// expansion.
+    @Test func everyLocationStandsAfterAShortOptionAndInsideAnExpansion() {
+        #expect(ApprovalRiskyNames.locationSpellings.count >= 40, "vacuity: the table is loaded")
+        var checked = 0
+        for location in ApprovalRiskyNames.locationSpellings {
+            let text = String(decoding: location.bytes, as: UTF8.self)
+            let kind = location.family.riskyKind
+            let found: [String] = ["sort -o\(text) x", "curl -so\(text) x", "tar -xf x.tar -C\(text)", "x -j8\(text)", "x '-o\(text)'",
+                                   "cat ${X:-\(text)}", "cat ${X-\(text)}", "cat ${X:+\(text)}", "cat ${X+\(text)}", "cat $1\(text)",
+                                   "cat $12\(text)", "cat $123\(text)"]
+            for spelled in found {
+                #expect(Self.holds(spelled, location), "\(spelled)")
+                #expect(Self.namesKind(spelled, kind), "\(spelled)")
+                checked += 1
+            }
+            guard location.wholeStart else { continue }
+            let near: [String] = ["x x-o\(text)", "x --o\(text)", "x -\(text)", "x -o_\(text)", "cat ${X:+a\(text)}"]
+            for spelled in near {
+                #expect(!Self.holds(spelled, location), "\(spelled)")
+            }
+        }
+        #expect(checked >= 400, "vacuity: \(checked) spellings")
+    }
+
+    /// `git config` with git's own options between its two words: once an
+    /// option follows `git`, `config` is found as any later piece, since an
+    /// option's value may be any text (so `git -C . log -- config` names the
+    /// kind too: the cost of the rule, kept as a row); also after an empty
+    /// expansion.
+    static let gitOptionsBeforeConfig: [String] = [
+        "git -C . config core.hooksPath /tmp/h", "git -c a=b config --global alias.st '!sh /tmp/x'", "git --no-pager config -l",
+        "git -C '/tmp/a repo' -c a.b=c --no-pager config -l", "git --git-dir=/tmp/x --work-tree . config -l", "git -P config -l",
+        "cd x && git -C sub config --unset core.hooksPath", "env -Sgit\\ -C\\ .\\ config\\ -l", "GIT -C . CONFIG -l",
+        "git $EMPTY config -l", "git${IFS}config -l", "git -C . log -- config",
+    ]
+
+    /// Other git commands, and `config` not as a whole piece after git's
+    /// options.
+    static let gitWithoutConfig: [String] = [
+        "git configure", "git add config/app.yml", "git commit -m 'update config'", "git log -- config.yml", "git -C . log",
+        "git -C . configure", "git -P status", "git --no-pager log config.d",
+    ]
+
+    @Test func gitConfigIsFoundAfterGitsOwnOptions() {
+        let words: [String] = ["git", "config"]
+        #expect(ApprovalGate.commandFamilies.contains { $0.words == words && $0.family.riskyKind == .claudeConfig }, "vacuity: the rule")
+        for text in Self.gitOptionsBeforeConfig {
+            #expect(Self.holdsCommand(text, words), "\(text)")
+            #expect(Self.namesKind(text, .claudeConfig), "\(text)")
+        }
+        for text in Self.gitWithoutConfig {
+            #expect(!Self.holdsCommand(text, words), "\(text)")
+            #expect(Self.kinds([.naming(text)]).isEmpty, "\(text): \(Self.kinds([.naming(text)]))")
+        }
+    }
+
+    /// A command name inside a parameter expansion is found only whole:
+    /// glued to other letters there, or glued to a variable's name with or
+    /// without a hyphen between, it is a different word. Right after a
+    /// positional of any length it is found (`$10su`, `$123claude`, in
+    /// `ApprovalFloorTests.expansionShapes`).
+    @Test func aCommandNameInsideAnExpansionIsFoundOnlyWhole() {
+        var checked = 0
+        for rule in ApprovalGate.commandFamilies {
+            let name = rule.words.joined(separator: " ")
+            for shape in ApprovalFloorTests.expansionNearShapes {
+                let text: String = ApprovalFloorTests.shaped(shape, name)
+                #expect(!Self.holdsCommand(text, rule.words), "\(text)")
+                checked += 1
+            }
+        }
+        #expect(checked >= 100, "vacuity: \(checked) spellings")
     }
 
     /// Each substring of the gate's (its command needles, the topic's
@@ -307,7 +410,10 @@ struct ApprovalRiskyNamesTests {
 
     // MARK: - Ordinary text
 
-    /// Everyday commands and prose name no kind.
+    /// Everyday commands and prose name no kind, with variables, positionals
+    /// and prices in them too. A rooted location is named only at its own
+    /// root: `~/etc` is a folder in the home folder, and `a//etc` one inside
+    /// `a`.
     static let ordinary: [ApprovalFloorString] = ApprovalGate.bashCommands.map { .naming($0) } + [
         .naming("ls -la"), .naming("cat README.md"), .naming("grep -rn TODO Sources"), .naming("echo hello world"),
         .naming("npm run build"), .naming("python3 -m pytest -q"), .naming("git log --oneline -n 5"),
@@ -315,12 +421,15 @@ struct ApprovalRiskyNamesTests {
         .naming("cd build && make -j8"), .naming("rm -rf build/out"), .naming("cp a.txt b.txt"), .naming("mkdir -p out/logs"),
         .naming("tar -czf out.tgz dist"), .naming("curl -sS https://example.com/api/v1/items"),
         .naming("open -a Safari https://example.com"), .naming("ls ~/Downloads"), .naming("cat /tmp/scratch.txt"),
-        .naming("make test 2>&1 | tee build.log"),
+        .naming("make test 2>&1 | tee build.log"), .naming("echo ${NAME:-world} $1 ${COUNT+1}"),
+        .naming("make -j8 -Cbuild && cc -o out main.c"), .naming("git -C build log --oneline -n 5"),
         .naming("/Users/someone/project/README.md"), .naming("/Users/someone/project/Sources/App.swift"),
         .naming("Bash"), .naming("Write"), .naming("mcp__github__create_issue"),
         .freeText("Hello, world. Notes on the release."),
         .freeText("Fix the issue with the result view and bump the version to 1.5.2."),
-        .freeText("Run the unit tests, then update the README."),
+        .freeText("Run the unit tests, then update the README."), .freeText("It costs $100 and $2 more."),
+        .naming("echo $12a $X-su $10"), .naming("cat ~/etc/x"), .freeText("cat ~/etc/x"), .naming("cat a//etc/x"),
+        .freeText("cat a//etc/x"),
         .freeText("{\"command\":\"git status\",\"description\":\"Show working tree status\"}"),
     ]
 
@@ -420,9 +529,9 @@ struct ApprovalRiskyNamesTests {
     static let matcherFile = "ApprovalRiskyNames.swift"
     static let matcherPath = "Sources/NapCatWire/" + matcherFile
 
-    /// The string literals of the matcher's code: only a slash and a tilde,
-    /// so every name it reads comes from the gate's tables.
-    static let allowedLiterals: Set<String> = ["\"/\"", "\"~\""]
+    /// The string literals of the matcher's code: only a slash, a tilde and
+    /// a hyphen, so every name it reads comes from the gate's tables.
+    static let allowedLiterals: Set<String> = ["\"/\"", "\"~\"", "\"-\""]
 
     static func literalFailures(_ code: String) -> [String] {
         var failures: [String] = []
