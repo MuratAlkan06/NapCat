@@ -148,13 +148,18 @@ order, that matches:
   team NapCat is signed with, provisioning profiles and Apple's CloudKit
   tool.
 
-Each string is read as written, with every quote and backslash removed,
+Each string is read as written, with every quote and backslash removed
+(and that copy also with its shell parameter expansions read apart),
 percent-decoded, and with doubled and `/./` slashes written once, in any
 letter case; a word name (`napcat`, `security`, `claude`) matches a whole
-word, also glued to an option cluster (`open -aNapCat`); free text is also
-read case-folded, so a look-alike letter that folds to a name's letter (the
-Kelvin sign, the long s) reads as that letter. The topic is matched by its
-exact bytes, as written, without quotes and backslashes, and
+word, also glued to an option cluster (`open -aNapCat`), and also written
+whole inside a parameter expansion or right after an empty one
+(`${HOME:+claude}`, `open -a ${X:-NapCat}`, `${X-security}`,
+`$1security`); free text is also read case-folded, so a look-alike letter
+that folds to a name's letter (the Kelvin sign, the long s) reads as that
+letter. Each reading only adds matches: where a string can be read more
+than one way, the reading that names something wins. The topic is matched
+by its exact bytes, as written, without quotes and backslashes, and
 percent-decoded.
 
 Two codes keep a prompt the floor cannot judge, `floorUnreadable.<reason>`:
