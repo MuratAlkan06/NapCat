@@ -3866,7 +3866,10 @@ struct DecisionSinkStructureTests {
         var heads: [String] = []
         for (name, text) in sources { heads += Self.readTopLevel(text, aliases: Self.topLevelAliases[name] ?? []).heads }
         #expect(Set(heads) == Self.topLevelForms.union(["import", "typealias"]), "vacuity: the forms read are today's: \(Set(heads).sorted())")
-        #expect(heads.filter { $0 == "typealias" }.count == Self.topLevelAliases.values.map { $0.count }.reduce(0, +), "vacuity: today's alias is read once")
+        // Typed lets keep this quick to type-check.
+        let aliasesRead: Int = heads.filter { $0 == "typealias" }.count
+        let aliasesPinned: Int = Self.topLevelAliases.values.map { $0.count }.reduce(0, +)
+        #expect(aliasesRead == aliasesPinned, "vacuity: today's alias is read once")
         let reviewed: [(name: String, planted: Sources, also: [String])] = [
             ("a module-level constant named like a C call, in a new seam file", Self.adding(sources, "ZZTee.swift", Self.moduleWriteValue), []),
             ("a module-level function named like a C read, in a new channel file", Self.adding(sources, "ZZIn.swift", Self.moduleRead), []),
