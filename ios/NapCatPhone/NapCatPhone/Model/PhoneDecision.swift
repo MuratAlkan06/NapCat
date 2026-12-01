@@ -49,14 +49,16 @@ enum DecisionWriteOutcome: String, Equatable, Sendable {
 }
 
 /// THE seam behind Allow and Deny: it writes a decision already signed. The
-/// CloudKit one, `CloudKitDecisionWriter`, is built by no app source yet
-/// (lint-locked): a fixture launch writes to `FixtureDecisionWriter` and a
-/// live launch to `UnsentDecisionWriter`.
+/// CloudKit one, `CloudKitDecisionWriter`, is built at one app site, by the
+/// live inbox's factory, only while the answer switch is on (`AnswerSwitch`,
+/// #300; lint-locked): a fixture launch writes to `FixtureDecisionWriter`,
+/// and a live launch, with the switch off as in this build, to
+/// `UnsentDecisionWriter`.
 protocol DecisionWriter: Sendable {
     func write(_ decision: PhoneDecision) async -> DecisionWriteOutcome
 }
 
-/// The live inbox's writer until the answer path is armed: nothing is
+/// The live inbox's writer while the answer switch is off: nothing is
 /// written, and every answer would read as unsent. A live launch does
 /// receive prompts (#194), so while this is its writer the inbox is read
 /// only (`RequestInbox.isReadOnly`, the writer's type and nothing else): the
@@ -64,4 +66,15 @@ protocol DecisionWriter: Sendable {
 /// inbox refuses one before asking for a match.
 struct UnsentDecisionWriter: DecisionWriter {
     func write(_ decision: PhoneDecision) async -> DecisionWriteOutcome { .failed }
+}
+
+/// The answer switch (#300): whether a live launch saves its answers to
+/// iCloud. A constant, off in this build, declared once and read once, by
+/// the live inbox's factory (`RequestInbox.make`), which hands it to the
+/// one function that picks the live writer (`RequestInbox.liveWriter`;
+/// lint-locked). Off, every live answer goes to `UnsentDecisionWriter`, so
+/// the inbox is read only. On, a launch that reached the live approvals
+/// database writes through `CloudKitDecisionWriter`.
+enum AnswerSwitch {
+    static let sendsAnswers = false
 }
