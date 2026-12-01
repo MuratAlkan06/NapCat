@@ -8,9 +8,10 @@ frame version 2 (issue #150), which made the seam stricter, for withheld
 verdicts (issue #221), which made the server stricter, for the
 never-sent floor and the forwarding policy (issue #253), which made the gate
 stricter in one way: a listed command is kept on the Mac when the prompt
-Claude Code sends alongside it names something on the floor, and for the
+Claude Code sends alongside it names something on the floor, for the
 floor's pass over the gate's own copy (issue #266), which changed no code
-listed here.
+listed here, and for the shell kind (issue #297), which adds no code and
+changes nothing NapCat forwards.
 `Tests/NapCatTests/ApprovalClassificationTests.swift` pins every
 gate entry below (`ApprovalGateOracleTests` holds every entry whose code
 changed in #253, and `ApprovalRelayFixtureTests` the previews Claude Code
@@ -43,6 +44,8 @@ forwards: MCP tools, the file-edit tools and Read are local-only, each with
 its own code. The gate forwards a prompt only when the set it is handed
 admits the prompt's kind and every forbidden family it carries; NapCat hands
 it one set, the listed commands with no family.
+A Bash prompt whose command is not listed is of the shell kind, which
+that set does not admit (see "Bash: any other command").
 
 ## Precedence
 
@@ -80,10 +83,16 @@ The gate checks a prompt in this order:
    `commandNotInTable`) keeps the prompt. Then the floor's rule that a
    command or a path is printable ASCII
    (`floorUnreadable.notPrintableASCII`).
+   For a Bash prompt of the shell kind, `commandOutsideGrammar`,
+   `commandNotInTable` and a background run's `argumentValue` are the
+   code it is kept with in step 10.
 9. The row's local-only code: `localOnly.fileEdit` for Write, Edit and
    NotebookEdit, `localOnly.read` for Read.
 10. The set of prompts the gate is handed: a listed command with no family
-    noted (the only set NapCat hands it).
+    noted (the only set NapCat hands it). A Bash prompt of the shell
+    kind is kept here with the code step 8 gave it, unless the set
+    admits the shell kind and every risky kind the prompt carries (see
+    "Bash: any other command").
 11. Only then, and only for Bash, the gate's own copy of the preview.
 12. The never-sent floor once more, over that copy as it would leave the
     Mac: the tool name, the copy's text and every string read back from
@@ -244,7 +253,9 @@ entry has its own audit test case). Its other arguments are fixed:
 `run_in_background` absent or `false`, `dangerouslyDisableSandbox` absent or
 `false`, and `timeout` absent or a whole number of milliseconds from 1 to
 600,000; anything else there is `unclassifiable.argumentValue` (or
-`forbidden.privilegeEscalation` outside the sandbox), under every setting.
+`forbidden.privilegeEscalation` outside the sandbox). A timeout outside
+its bound and an unsandboxed run are kept under every setting; a run in
+the background is of the shell kind (see "Bash: any other command").
 
 A listed command is still kept when anything else in the prompt names the
 floor: the description Claude Code sends alongside it (the model writes it,
@@ -279,6 +290,27 @@ command runs whatever the project's build files and tests say (`Makefile`,
 `package.json`, `Package.swift`, the test code), and `git status` and
 `git diff` run any program the repository's git configuration names, all
 with your privileges. The phone would show only the command.
+
+## Bash: any other command
+
+A Bash prompt that is not a listed prompt is of the shell kind: its
+command is not a listed command, or it runs in the background. NapCat
+hands the gate the listed commands alone, so each one is kept, with
+the code this catalogue gives it above. A set that admits the shell
+kind (built only in tests) forwards one only when every rule below
+lets it through.
+
+| Rule | Kept examples |
+| :- | :- |
+| Read without a grammar | a byte outside printable ASCII and the line break, a blank command, more than 2,048 bytes |
+| Kept under every setting | `$'…'` and `$"…"`, a backslash before a line break, a tab, a carriage return, two dots in a row (`ls ..`, `cat a/../b`, also written `.'.'` or `%2e%2e`) |
+| Every risky kind | `$`, a backquote, `*`, `?`, `[`, `{`, `(`, a `<` right before a digit or a hyphen: kept unless the set admits all three risky kinds |
+| A risky kind | a name of a forbidden family anywhere in the command, in every reading the floor's name scan reads (`/usr/bin/su x`, `launchctl load x 2>/dev/null`, `git -C . config -l`): kept unless the set admits that kind |
+| Arguments | a timeout outside its bound, an argument the row does not list or of the wrong type, an unsandboxed run: kept under every setting, as for a listed command |
+| The floor | anything the never-sent floor names, in the prompt or in the gate's own copy: kept under every setting |
+
+The copy that would leave the Mac holds the command, the timeout and
+the two flags, never the description.
 
 ## Read: local-only, a path and plain numbers
 
