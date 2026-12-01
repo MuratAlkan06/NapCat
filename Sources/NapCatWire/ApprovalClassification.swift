@@ -172,10 +172,10 @@ public enum ApprovalGate {
     /// not list have none) and its arguments, which give the prompt's kind;
     /// for a prompt of the row's lifted kind (`ToolRow.liftedKind`, the
     /// shell kind): the set, then the command read with no grammar
-    /// (`readsAsShell`, `everyKindRuns`, `everyKindNames`) and the
-    /// risky-name matcher, asked once about the command alone
-    /// (`matcherStrings`); the floor's ASCII rule over the strings the row
-    /// reads as names; the row's local-only
+    /// (`readsAsShell`, `everyKindRuns`, `everyKindReadingRuns`,
+    /// `everyKindNames`) and the risky-name matcher, asked once about the
+    /// command alone (`matcherStrings`); the floor's ASCII rule over the
+    /// strings the row reads as names; the row's local-only
     /// code; the policy; the gate's own copy; and, right before the one
     /// forward, the floor over that copy as it would leave the Mac (the tool
     /// name, the copy's text, every string in it and the strings the row
@@ -964,10 +964,15 @@ public enum ApprovalGate {
     /// inside a longer word too: `histchars` and `nullcmd`.
     static let everyKindNames: [[UInt8]] = ["histchars", "nullcmd"].map { Array($0.utf8) }
 
+    /// The byte runs that make a command of the shell kind carry every risky
+    /// kind when one stands in any reading of the floor's name scan
+    /// (`nameScanReadings`): a `+` right before an `=`.
+    static let everyKindReadingRuns: [[UInt8]] = ["+="].map { Array($0.utf8) }
+
     /// The readings of `command` the floor's name scan reads
     /// (`ApprovalFloor.readings`: as written, without quotes and
-    /// backslashes, percent-decoded), for the shell kind's two-dots rule
-    /// and `everyKindNames`.
+    /// backslashes, percent-decoded), for the shell kind's two-dots rule,
+    /// `everyKindReadingRuns` and `everyKindNames`.
     static func nameScanReadings(_ command: [UInt8]) -> [[UInt8]] {
         ApprovalFloor.readings(command)
     }
@@ -984,12 +989,14 @@ public enum ApprovalGate {
         return !nameScanReadings(command).contains { contains($0, dotDot) }
     }
 
-    /// Whether `command` holds one of `everyKindRuns`, or names one of
-    /// `everyKindNames` (ASCII letters in either case) in any reading of the
-    /// floor's name scan.
+    /// Whether `command` holds one of `everyKindRuns`, or, in any reading of
+    /// the floor's name scan, holds one of `everyKindReadingRuns` or names
+    /// one of `everyKindNames` (ASCII letters in either case).
     static func carriesEveryKind(_ command: [UInt8]) -> Bool {
         guard !everyKindRuns.contains(where: { contains(command, $0) }) else { return true }
-        return nameScanReadings(command).map(lowercased).contains { reading in everyKindNames.contains { contains(reading, $0) } }
+        let readings: [[UInt8]] = nameScanReadings(command)
+        guard !readings.contains(where: { reading in everyKindReadingRuns.contains { contains(reading, $0) } }) else { return true }
+        return readings.map(lowercased).contains { reading in everyKindNames.contains { contains(reading, $0) } }
     }
 
     // MARK: - Bytes

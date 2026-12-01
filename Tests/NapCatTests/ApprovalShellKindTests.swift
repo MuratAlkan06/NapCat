@@ -12,11 +12,12 @@ import Testing
 /// it had before (the second frozen oracle's). Under each of the eight
 /// wider sets (built here only, through the one function) the rows below
 /// come out as written: a command is read with no grammar, a short table
-/// keeps it under every set, a second and a table of two names make it
-/// carry every risky kind, and the risky-name matcher reads the command
-/// alone, its kinds added to the gate's own. The predicate at the end,
-/// written apart from the gate, is what ApprovalGateOracleTests compares
-/// the gate with under each wider set.
+/// keeps it under every set, a second, a table of two names and a run read
+/// in every reading make it carry every risky kind, and the risky-name
+/// matcher reads the command alone, its kinds added to the gate's own; a
+/// command of more than one line is read by every rule. The predicate at
+/// the end, written apart from the gate, is what ApprovalGateOracleTests
+/// compares the gate with under each wider set.
 /// Fixtures are synthetic: made-up topics, no real home folder.
 struct ApprovalShellKindTests {
     typealias Gate = ApprovalClassificationTests
@@ -124,6 +125,63 @@ struct ApprovalShellKindTests {
         ("nullcmd", "echo null\"\"cmd", false), ("nullcmd", "echo NULL\\CMD", false), ("nullcmd", "echo null%63md", false),
     ]
 
+    /// A command holding a `+` right before an `=` in a reading of the
+    /// floor's name scan, and whether it holds that run as written.
+    typealias AppendRow = (command: String, asWritten: Bool)
+
+    /// Commands holding a `+` right before an `=`, spelled here apart from
+    /// the table: plain, inside a longer word, with quotes around the two
+    /// or between them, a backslash between them, and in percent escapes.
+    /// None holds a run of the every-kind table or names an every-kind
+    /// name; each is kept for the first kind a set does not admit,
+    /// forwarded where all three are admitted.
+    static let appendRows: [AppendRow] = [
+        ("x+=y", true), ("echo abc+=def", true), ("\"x+=y\"", true), ("echo 'x+=y'", true), ("x+\"=\"y", false), ("x+''=y", false),
+        ("x+\\=y", false), ("x%2B=y", false), ("x+%3Dy", false), ("echo x%2b%3dy", false),
+    ]
+
+    /// Commands holding a `+` with no `=` right after it in any reading of
+    /// the floor's name scan, and nothing else a rule reads: each wider set
+    /// forwards each.
+    static let notAppendCommands: [String] = ["a+ =b", "a=+b", "chmod +x f", "date +%s", "echo a+b=c", "x+%20=y"]
+
+    /// Each reading rule on a command of more than one line, its trigger on
+    /// a later line, then on the first line: a kept run and two dots, kept
+    /// under every set with the code they had before.
+    static let multiLineKeptCommands: [String] = [
+        "ls\necho $'x'", "echo $\"x\"\nls", "ls\necho a \\\nb", "echo a \\\nb\nls", "ls\ncd ..", "cd ..\nls",
+    ]
+
+    /// The same for every-kind bytes (`$`, `~`, `*`), an every-kind name
+    /// and the run read in every reading: kept for the first kind a set
+    /// does not admit, forwarded where all three are admitted.
+    static let multiLineEveryKindCommands: [String] = [
+        "ls\necho $HOME", "ls ~\nls", "ls\nls *.txt", "ls\nnullcmd=x", "HISTCHARS=x\nls", "ls\nx+=y", "x+=y\nls",
+    ]
+
+    /// A command of more than one line, the bit of the kind the matcher
+    /// names in one of its lines, and that kind's family.
+    typealias NamedRow = (command: String, bit: Int, family: ForbiddenFamily)
+
+    /// The same for each kind the matcher names: kept unless the set
+    /// admits that kind.
+    static let multiLineNamedRows: [NamedRow] = [
+        ("ls\n/usr/bin/su x", privilegedBit, .privilegeEscalation), ("/usr/bin/su x\nls", privilegedBit, .privilegeEscalation),
+        ("ls\ngit -C . config -l", claudeConfigBit, .configurationOrHooks), ("ls\ncat .env", secretsBit, .secretAccess),
+    ]
+
+    /// `text`, then `text` after a line of its own and on the first of two
+    /// lines.
+    static func onOneAndTwoLines(_ text: String) -> [String] { [text, "ls\n" + text, text + "\nls"] }
+
+    /// Each row, then the same row with its command after a line of its own
+    /// and on the first of two lines.
+    static func rowsOnOneAndTwoLines(_ rows: [(run: String, command: String)]) -> [(run: String, command: String)] {
+        rows.flatMap { (row: (run: String, command: String)) -> [(run: String, command: String)] in
+            onOneAndTwoLines(row.command).map { (text: String) -> (run: String, command: String) in (row.run, text) }
+        }
+    }
+
     /// Commands only the matcher finds a privileged name in.
     static let privilegedCommands: [String] = ["/usr/bin/su x", "launchctl load x 2>/dev/null", "echo hi\nsu -", "sudo ls"]
 
@@ -170,6 +228,11 @@ struct ApprovalShellKindTests {
         let secretsCommands: [String] = ["cat .env", "cat .env > out.txt"]
         rows += everyKindCommands.map { (text: String) -> Row in command(text, wider: everyKind) }
         rows += everyKindNameRows.map { (entry: NameRow) -> Row in command(entry.command, wider: everyKind) }
+        rows += appendRows.map { (entry: AppendRow) -> Row in command(entry.command, wider: everyKind) }
+        rows += notAppendCommands.map { (text: String) -> Row in command(text) { _ in .forward } }
+        rows += multiLineKeptCommands.map { (text: String) -> Row in command(text) { _ in .oracle } }
+        rows += multiLineEveryKindCommands.map { (text: String) -> Row in command(text, wider: everyKind) }
+        rows += multiLineNamedRows.map { (entry: NamedRow) -> Row in command(entry.command, wider: onlyWith(entry.bit, entry.family)) }
         rows += privilegedCommands.map { (text: String) -> Row in command(text, wider: onlyWith(privilegedBit, .privilegeEscalation)) }
         rows += configurationCommands.map { (text: String) -> Row in command(text, wider: onlyWith(claudeConfigBit, .configurationOrHooks)) }
         rows += secretsCommands.map { (text: String) -> Row in command(text, wider: onlyWith(secretsBit, .secretAccess)) }
@@ -280,7 +343,8 @@ struct ApprovalShellKindTests {
     static let keptRunRows: [(run: String, command: String)] = [("$'", "echo $'x'"), ("$\"", "echo $\"x\""), ("\\\n", "ls \\\n-la")]
 
     /// One command for each run of the every-kind table, spelled here apart
-    /// from the table: each holds that run and no other.
+    /// from the table: each holds that run and no other. Each row of both
+    /// tables is read on one line and on two (`rowsOnOneAndTwoLines`).
     static let everyKindRunRows: [(run: String, command: String)] = [
         ("$", "echo $HOME"), ("`", "echo `date`"), ("*", "ls *.txt"), ("?", "ls a?.txt"), ("[", "ls [ab].txt"), ("{", "echo {a,b}"),
         ("(", "(cd x && make)"), ("~", "ls ~/Downloads"), ("!", "echo !!"), ("^", "git diff HEAD^"), ("#", "echo a#b"),
@@ -297,14 +361,14 @@ struct ApprovalShellKindTests {
         #expect(kept.count == 3 && keptSet == keptRows, "\(kept)")
         #expect(every.count == 22 && everySet == everyRows, "\(every)")
         let sets = Oracle.nineSets
-        for (run, command) in Self.keptRunRows {
+        for (run, command) in Self.rowsOnOneAndTwoLines(Self.keptRunRows) {
             let input = Oracle.Input(tool: "Bash", preview: Gate.bashPreview(command), topic: nil)
             #expect(Self.holds(Array(command.utf8), Array(run.utf8)), "\(command.debugDescription) holds its run")
             for (name, set) in sets {
                 #expect(Oracle.live(input, set) == Oracle.oracleB(input, set), "\(name): \(command.debugDescription)")
             }
         }
-        for (run, command) in Self.everyKindRunRows {
+        for (run, command) in Self.rowsOnOneAndTwoLines(Self.everyKindRunRows) {
             let input = Oracle.Input(tool: "Bash", preview: Gate.bashPreview(command), topic: nil)
             let held: [String] = every.filter { (entry: String) -> Bool in Self.holds(Array(command.utf8), Array(entry.utf8)) }
             #expect(held == [run], "\(command) holds \(held)")
@@ -320,7 +384,8 @@ struct ApprovalShellKindTests {
     /// The every-kind names: the table's count pinned, each name with rows
     /// spelled apart from the table, each row naming its name alone in a
     /// reading of the floor's name scan (as written exactly when the row
-    /// says so) and holding no run of the every-kind table.
+    /// says so) and holding no run of the every-kind table, on one line and
+    /// on two.
     @Test func eachEveryKindNameHasRowsSpelledApart() {
         let names: [String] = ApprovalGate.everyKindNames.map { (name: [UInt8]) -> String in String(decoding: name, as: UTF8.self) }
         // Typed lets keep these quick to type-check.
@@ -330,7 +395,10 @@ struct ApprovalShellKindTests {
         #expect(tableMatches, "\(names)")
         let runs: [[UInt8]] = ApprovalGate.everyKindRuns
         let sets = Oracle.nineSets
-        for row in Self.everyKindNameRows {
+        let nameRows: [NameRow] = Self.everyKindNameRows.flatMap { (row: NameRow) -> [NameRow] in
+            Self.onOneAndTwoLines(row.command).map { (text: String) -> NameRow in (row.name, text, row.asWritten) }
+        }
+        for row in nameRows {
             let bytes: [UInt8] = Array(row.command.utf8)
             let input = Oracle.Input(tool: "Bash", preview: Gate.bashPreview(row.command), topic: nil)
             let heldRuns: [[UInt8]] = runs.filter { (run: [UInt8]) -> Bool in Self.holds(bytes, run) }
@@ -353,6 +421,66 @@ struct ApprovalShellKindTests {
         }
     }
 
+    /// The runs read in every reading of the floor's name scan: the table's
+    /// count pinned, its one run a `+` right before an `=`, with rows
+    /// spelled apart from the table, each holding the run in a reading (as
+    /// written exactly when the row says so), no run of the every-kind
+    /// table and no every-kind name, on one line and on two; and rows with
+    /// a `+` and no `=` right after it in any reading, forwarded under every
+    /// wider set.
+    @Test func theAppendRunHasRowsSpelledApart() {
+        let tableRuns: [[UInt8]] = ApprovalGate.everyKindReadingRuns
+        let appendRun: [UInt8] = [0x2B, 0x3D]
+        let tableIsTheRun: Bool = tableRuns == [appendRun]
+        #expect(tableIsTheRun, "\(tableRuns)")
+        let runs: [[UInt8]] = ApprovalGate.everyKindRuns
+        let names: [[UInt8]] = ApprovalGate.everyKindNames
+        let sets = Oracle.nineSets
+        let appendRows: [AppendRow] = Self.appendRows.flatMap { (row: AppendRow) -> [AppendRow] in
+            Self.onOneAndTwoLines(row.command).map { (text: String) -> AppendRow in (text, row.asWritten) }
+        }
+        for row in appendRows {
+            let bytes: [UInt8] = Array(row.command.utf8)
+            let input = Oracle.Input(tool: "Bash", preview: Gate.bashPreview(row.command), topic: nil)
+            let heldRuns: [[UInt8]] = runs.filter { (run: [UInt8]) -> Bool in Self.holds(bytes, run) }
+            #expect(heldRuns.isEmpty, "\(row.command) holds a run of the every-kind table")
+            let named: [[UInt8]] = names.filter { (name: [UInt8]) -> Bool in Self.namesInAReading(bytes, name) }
+            #expect(named.isEmpty, "\(row.command) names an every-kind name")
+            let inAReading: Bool = Self.holdsInAReading(bytes, appendRun)
+            #expect(inAReading, "\(row.command) holds the run in a reading")
+            let written: Bool = Self.holds(bytes, appendRun)
+            #expect(written == row.asWritten, "\(row.command): held as written \(written)")
+            let listedOnly: ApprovalClassification = Oracle.live(input)
+            let oracleAnswer: ApprovalClassification = Oracle.oracleB(input)
+            #expect(listedOnly == oracleAnswer, "listed only: \(row.command)")
+            for (mask, entry) in sets.dropFirst().enumerated() {
+                var expected: ApprovalClassification = .forward(.bash)
+                if let family = Self.firstUnadmitted(mask) { expected = .suppress(.forbidden(family)) }
+                let answer: ApprovalClassification = Oracle.live(input, entry.set)
+                #expect(answer == expected, "\(entry.name): \(row.command)")
+            }
+        }
+        let apart: [String] = Self.notAppendCommands.flatMap { (text: String) -> [String] in Self.onOneAndTwoLines(text) }
+        let forward: ApprovalClassification = .forward(.bash)
+        for text in apart {
+            let bytes: [UInt8] = Array(text.utf8)
+            let input = Oracle.Input(tool: "Bash", preview: Gate.bashPreview(text), topic: nil)
+            let inAReading: Bool = Self.holdsInAReading(bytes, appendRun)
+            #expect(!inAReading, "\(text) holds the run in a reading")
+            let heldRuns: [[UInt8]] = runs.filter { (run: [UInt8]) -> Bool in Self.holds(bytes, run) }
+            #expect(heldRuns.isEmpty, "\(text) holds a run of the every-kind table")
+            let named: [[UInt8]] = names.filter { (name: [UInt8]) -> Bool in Self.namesInAReading(bytes, name) }
+            #expect(named.isEmpty, "\(text) names an every-kind name")
+            let listedOnly: ApprovalClassification = Oracle.live(input)
+            let oracleAnswer: ApprovalClassification = Oracle.oracleB(input)
+            #expect(listedOnly == oracleAnswer, "listed only: \(text)")
+            for entry in sets.dropFirst() {
+                let answer: ApprovalClassification = Oracle.live(input, entry.set)
+                #expect(answer == forward, "\(entry.name): \(text)")
+            }
+        }
+    }
+
     // MARK: - The predicate, apart from the gate
 
     /// How the predicate reached its answer.
@@ -366,8 +494,9 @@ struct ApprovalShellKindTests {
         case unread
         /// A command a kept run or two dots in a row keep.
         case keptRun
-        /// A command holding an every-kind byte or naming an every-kind
-        /// name, kept or forwarded.
+        /// A command holding an every-kind byte, naming an every-kind name
+        /// or holding a `+` right before an `=` in a reading, kept or
+        /// forwarded.
         case everyKindKept, everyKindForward
         /// A command the matcher names a kind in, kept or forwarded.
         case namedKept, namedForward
@@ -407,6 +536,12 @@ struct ApprovalShellKindTests {
     /// name scan of `bytes`, folded.
     static func namesInAReading(_ bytes: [UInt8], _ name: [UInt8]) -> Bool {
         ApprovalFloor.readings(bytes).contains { (reading: [UInt8]) -> Bool in holds(folded(reading), name) }
+    }
+
+    /// Whether `run` stands in some reading of the floor's name scan of
+    /// `bytes`.
+    static func holdsInAReading(_ bytes: [UInt8], _ run: [UInt8]) -> Bool {
+        ApprovalFloor.readings(bytes).contains { (reading: [UInt8]) -> Bool in holds(reading, run) }
     }
 
     /// `text` split at each line feed alone.
@@ -462,11 +597,12 @@ struct ApprovalShellKindTests {
     /// 2,048 bytes), or one holding `$'`, `$"`, a backslash before a line
     /// feed, or two dots in a row in any reading of the floor's name scan:
     /// the oracle's answer. Then the kinds: all three where the command holds
-    /// an every-kind byte or names `histchars` or `nullcmd` (ASCII letters
-    /// in either case) in any reading of the floor's name scan, and the
-    /// matcher's for the whole command and its lines; a kind the set does
-    /// not admit keeps it with the first such family. Then the copy under
-    /// the floor; else the forward.
+    /// an every-kind byte, or, in any reading of the floor's name scan,
+    /// names `histchars` or `nullcmd` (ASCII letters in either case) or
+    /// holds a `+` right before an `=`; and the matcher's for the whole
+    /// command and its lines; a kind the set does not admit keeps it with
+    /// the first such family. Then the copy under the floor; else the
+    /// forward.
     static func predicate(_ input: Oracle.Input, _ set: ApprovalForwardingSet) -> (answer: ApprovalClassification, copy: String?, path: Path) {
         let topic: ApprovalFloorTopic = Oracle.floorTopic(input)
         let oracle: ApprovalClassification = Oracle.oracleB(input, set)
@@ -507,8 +643,11 @@ struct ApprovalShellKindTests {
         }
         let everyKindNames: [[UInt8]] = [Array("histchars".utf8), Array("nullcmd".utf8)]
         let namesEveryKindName: Bool = everyKindNames.contains { (name: [UInt8]) -> Bool in namesInAReading(bytes, name) }
+        let plusThenEquals: [UInt8] = [0x2B, 0x3D]
+        let holdsAppendRun: Bool = holdsInAReading(bytes, plusThenEquals)
         let holdsEveryKindRun: Bool = holdsEveryKindByte || holdsLessThanRun
-        let everyKind: Bool = holdsEveryKindRun || namesEveryKindName
+        let readsEveryKind: Bool = namesEveryKindName || holdsAppendRun
+        let everyKind: Bool = holdsEveryKindRun || readsEveryKind
         let lineNames: [ApprovalFloorString] = lines(command).map { (line: String) -> ApprovalFloorString in .naming(line) }
         let handIn: [ApprovalFloorString] = [.freeText(command)] + lineNames
         let named: Set<ApprovalRiskyKind> = ApprovalRiskyNames.kinds(in: handIn)

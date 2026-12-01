@@ -1007,7 +1007,8 @@ struct ApprovalGateOracleTests {
     /// The nine-set inputs: the catalogue, the floor's spellings, the
     /// captures, the described and masked listed commands, the corpus's
     /// first thousand, its first thousand with a topic from `copyTopics`,
-    /// and the shell kind's rows.
+    /// and the shell kind's rows, among them commands of more than one
+    /// line for each of its reading rules.
     static var nineSetInputs: [Input] {
         // One typed list of the parts, joined in order, keeps this quick to
         // type-check.
@@ -1084,17 +1085,18 @@ struct ApprovalGateOracleTests {
     /// The predicate's paths over `nineSetInputs` under each wider set, in
     /// `ApprovalShellKindTests.Path` order: the oracle's answer, a member
     /// the row does not allow, a command the reading does not take, a kept
-    /// run, an every-kind byte or name kept and forwarded, a matcher kind
-    /// kept and forwarded, the copy kept, and the other forwards.
+    /// run, an every-kind byte, name or run read in every reading kept and
+    /// forwarded, a matcher kind kept and forwarded, the copy kept, and the
+    /// other forwards.
     static let widerTallies: [String: [Int]] = [
-        "developer, mask 0": [2_764, 96, 25, 20, 80, 0, 14, 0, 4, 265],
-        "developer, mask 1": [2_701, 97, 27, 20, 81, 0, 7, 66, 4, 265],
-        "developer, mask 2": [2_703, 101, 31, 23, 82, 0, 10, 49, 4, 265],
-        "developer, mask 3": [2_636, 102, 33, 25, 83, 0, 3, 117, 4, 265],
-        "developer, mask 4": [2_696, 100, 25, 23, 93, 0, 11, 50, 4, 266],
-        "developer, mask 5": [2_633, 101, 27, 23, 94, 0, 4, 116, 4, 266],
-        "developer, mask 6": [2_635, 105, 31, 26, 95, 0, 7, 99, 4, 266],
-        "developer, mask 7": [2_568, 106, 33, 28, 0, 96, 0, 167, 4, 266],
+        "developer, mask 0": [2_764, 96, 25, 26, 97, 0, 18, 0, 4, 271],
+        "developer, mask 1": [2_701, 97, 27, 26, 98, 0, 9, 68, 4, 271],
+        "developer, mask 2": [2_703, 101, 31, 29, 99, 0, 13, 50, 4, 271],
+        "developer, mask 3": [2_636, 102, 33, 31, 100, 0, 4, 120, 4, 271],
+        "developer, mask 4": [2_696, 100, 25, 29, 110, 0, 14, 51, 4, 272],
+        "developer, mask 5": [2_633, 101, 27, 29, 111, 0, 5, 119, 4, 272],
+        "developer, mask 6": [2_635, 105, 31, 32, 112, 0, 9, 101, 4, 272],
+        "developer, mask 7": [2_568, 106, 33, 34, 0, 113, 0, 171, 4, 272],
     ]
 
     /// THE SHELL KIND'S DIFFERENTIAL. Under the listed commands alone the
@@ -1107,9 +1109,10 @@ struct ApprovalGateOracleTests {
     /// relayed preview and is no longer than it; a wider set forwards
     /// everything a narrower one does; and in each wider set prompts of the
     /// shell kind forward, and others are kept by a kept run, by an
-    /// every-kind byte or name (forwarded where all three kinds are
-    /// admitted), for a kind the matcher names (forwarded where it is
-    /// admitted) and for the copy. The tally of each wider set is pinned.
+    /// every-kind byte, name or run read in every reading (forwarded where
+    /// all three kinds are admitted), for a kind the matcher names
+    /// (forwarded where it is admitted) and for the copy. The tally of each
+    /// wider set is pinned.
     @Test func underEveryEffectiveSetTheGateGivesTheOracleOrThePredicatesAnswer() async {
         let sets = Self.nineSets
         // Typed lets and typed closures below keep each step quick to
