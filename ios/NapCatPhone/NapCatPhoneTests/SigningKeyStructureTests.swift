@@ -507,9 +507,14 @@ import Testing
     /// is built, once, and handed to the live pairing and to the live
     /// prompt source; and the live inbox's writer is the unsent one, named
     /// (`UnsentDecisionWriter()`): nothing arms (the flip replaces this pin).
+    /// AMENDED (#300, the answer switch): whole, as rewritten. The live
+    /// inbox's writer is the one `liveWriter` picks from that same database
+    /// and the answer switch, read here (`RecordPathStructureTests` lock 2
+    /// pins the function whole, the switch, off, and its one read).
     static let liveHandOff = NSRegularExpression.escapedPattern(
         for: "let keyring = \(liveKeyring) let database = CloudKitAlertSource.makeLiveApprovalDatabase() "
-            + "return RequestInbox(writer: UnsentDecisionWriter(), biometrics: biometrics, keyring: keyring, "
+            + "return RequestInbox(writer: liveWriter(database: database, answersOn: AnswerSwitch.sendsAnswers), "
+            + "biometrics: biometrics, keyring: keyring, "
             + "pairing: LivePairing.make(keyring: keyring, biometrics: biometrics, database: database), "
             + "prompts: database.map { LivePromptSource(database: $0) }) }")
     static let livePairingMade = CloudKitStructureTests.appSites([
@@ -586,8 +591,15 @@ import Testing
             // #194: the live inbox armed, or its database built twice or not
             // shared.
             ("the live inbox armed with a decision writer", Self.mutate(app, Self.inboxFile) {
-                $0.replacingOccurrences(of: "return RequestInbox(writer: UnsentDecisionWriter(),",
+                $0.replacingOccurrences(of: "return RequestInbox(writer: liveWriter(database: database, answersOn: AnswerSwitch.sendsAnswers),",
                                         with: "return RequestInbox(writer: FixtureDecisionWriter(),") }),
+            // #300: the live writer picked with the switch on, or over a
+            // database of its own.
+            ("the live writer picked with the switch on", Self.mutate(app, Self.inboxFile) {
+                $0.replacingOccurrences(of: "answersOn: AnswerSwitch.sendsAnswers)", with: "answersOn: true)") }),
+            ("the live writer over a database of its own", Self.mutate(app, Self.inboxFile) {
+                $0.replacingOccurrences(of: "writer: liveWriter(database: database,",
+                                        with: "writer: liveWriter(database: CloudKitAlertSource.makeLiveApprovalDatabase(),") }),
             ("the live pairing over a database of its own", Self.mutate(app, Self.inboxFile) {
                 $0.replacingOccurrences(of: "biometrics: biometrics, database: database),",
                                         with: "biometrics: biometrics, database: CloudKitAlertSource.makeLiveApprovalDatabase()),") }),

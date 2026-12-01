@@ -622,7 +622,8 @@ this section points at them.
   reads in the approvals zone whose window was still open when the list was
   last drawn, while the phone's switch is in effect. No Mac build writes one
   yet, and the phone cannot check who wrote one (see "The phone's prompt
-  path"). No app source builds the CloudKit decision writer.
+  path"). Since #300 the live inbox's factory builds the CloudKit decision
+  writer at one site, behind the answer switch, which is off.
 - **The records.** Both types live in the approvals zone, with the readable
   fields encrypted as `ApprovalWire` lists them. The readers refuse a record
   whose type, zone, encryption or version differs, and the Mac's refuses a
@@ -637,7 +638,9 @@ this section points at them.
   reaches it; the store writes the gate's answer as it is handed; `armed: {
   false }` is the approval files' one armed literal; no source on either
   device builds the S0 decision type or names its signature flag; neither
-  record path can reach iCloud on its own; the records are written only
+  record path can reach iCloud on its own (since #300 the live inbox's
+  factory builds the phone's decision writer at one site, behind the
+  answer switch, which is off); the records are written only
   through the wire's keys and encryption table; Allow's order (check,
   match, send) and its one write site; the S3 tests touch nothing live.
   After security review 2: an operation run with no database set targets
@@ -1139,7 +1142,9 @@ arms anything.
 - **S-PAIR-C1.6** (issue #172). The phone goes live and the
   zone exists. Nothing arms: the verifier is still unwired, the approval
   files' one armed literal is still `armed: { false }`, and the phone's
-  decision writer is still built by no app source.
+  decision writer is still built by no app source (since #300 the live
+  inbox's factory builds it at one site, behind the answer switch, which
+  is off).
   - *The phone's live database* (`LiveCloudKitApprovalDatabase`, in the
     receiver's CloudKit file). The record path's seam gets its one app
     conformer, lint-locked to its declaration's line and pinned whole: the
@@ -1524,12 +1529,22 @@ buttons, and the inbox refuses an answer before it asks for a match.
   retry it.
 - **What the live database runs.** `LiveCloudKitApprovalDatabase` checks
   each operation it is handed and runs exactly these: the pairing
-  response's create-only save; a decision's create-only save (no app
-  source builds a decision writer); one snapshot of the approvals zone
+  response's create-only save; a decision's create-only save (since #300
+  the live inbox's factory builds the decision writer, behind the answer
+  switch, which is off; see below); one snapshot of the approvals zone
   asking for the prompt's six fields; and the prompt subscription's
   lookup, save and removal by its one ID. Before a record save it looks
   the zone up and creates it only when missing, as in C1.6. Anything else
   is never added: its own result block is told `invalidArguments`.
+- **The answer switch (#300).** A live launch builds the
+  CloudKit decision writer, over the live approvals database, only
+  when the app's answer switch is on. The switch is a constant,
+  off in this build, declared once and read once, by the live
+  inbox's factory (lint-locked). Off, every answer goes to the
+  writer that writes nothing: the prompt screen offers no answer,
+  and the inbox refuses one before it asks for a match. On, an
+  answer is signed after its own biometric match and saved
+  create-only as its prompt's one decision record.
 - **The snapshot.** Every record the approvals zone holds (no change
   token), asking for the prompt's six fields only. A prompt record is read
   strictly: its type, zone and prompt-ID name, the six fields with exactly

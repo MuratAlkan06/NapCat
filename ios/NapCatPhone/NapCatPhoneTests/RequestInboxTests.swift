@@ -539,13 +539,18 @@ final class ScriptedPromptSource: PromptSource, @unchecked Sendable {
     /// counts every signature) and write nothing, and the prompt stays as
     /// it was: a closed failure. The same inbox over a writer that writes
     /// answers as ever, so the refusal is the read-only fact's alone.
+    /// AMENDED (#300): each writer is the live one, as the live inbox's
+    /// factory picks it over a database (`RequestInbox.liveWriter`): with
+    /// the answer switch off, nothing reaches the database; on, the one
+    /// answer is saved through it.
     @Test(arguments: [true, false])
     func aReadOnlyInboxRefusesEveryAnswerUnasked(_ readOnly: Bool) async {
         let clock: TestClock = TestClock()
         let request: PendingRequest = F.request(1, createdAt: clock.now)
         let keys: PhoneKeyringTests.World = DecisionSignerTests.paired().keys
         let gate: ScriptedBiometricGate = ScriptedBiometricGate()
-        let writer: any DecisionWriter = readOnly ? UnsentDecisionWriter() : RecordingDecisionWriter()
+        let database: ScriptedApprovalDatabase = ScriptedApprovalDatabase(ModifyOperationScript([.saved(0), .batchSucceeded]))
+        let writer: any DecisionWriter = RequestInbox.liveWriter(database: database, answersOn: !readOnly)
         let inbox: RequestInbox = RequestInbox(writer: writer, biometrics: gate, keyring: keys.keyring,
                                                prompts: ScriptedPromptSource(snapshots: [[request]]), clock: { clock.now })
         await inbox.syncPrompts(switchedOn: true)
@@ -553,14 +558,17 @@ final class ScriptedPromptSource: PromptSource, @unchecked Sendable {
         #expect(inbox.keyHealth == .paired, "not vacuous: a key that could sign")
         await inbox.allow(request.id)
         await inbox.deny(request.id)
+        #expect(database.otherSubmissions == 0)
         if readOnly {
             #expect(gate.requests.isEmpty, "no match asked for")
             #expect(keys.enclave.signed.isEmpty, "nothing signed")
+            #expect(database.submitted.isEmpty, "nothing submitted")
             #expect(inbox.entries[request.id]?.answer == RequestAnswer.none)
             #expect(inbox.status(of: request.id) == .pending(until: request.expiresAt, note: nil))
         } else {
             #expect(gate.requests == [RequestInbox.allowReason], "Allow asked for its match; Deny was no longer on offer")
             #expect(keys.enclave.signed.count == 1)
+            #expect(database.submitted.count == 1)
             #expect(inbox.entries[request.id]?.answer == .sent(.allow))
         }
     }
@@ -568,16 +576,26 @@ final class ScriptedPromptSource: PromptSource, @unchecked Sendable {
     /// #194 design review: so the live inbox is read only, and its prompt
     /// screen offers no answer, only the line that says to answer on the
     /// Mac: no answer that ends unsent, and no "try again" after it.
+    /// AMENDED (#300): its writer as this build picks it: the answer switch
+    /// is off, so even over a database the live writer is the unsent one.
     @Test func aLivePromptOffersNoAnswer() async throws {
         let clock = TestClock()
         let request = F.request(1, createdAt: clock.now)
-        let inbox = Self.inbox(clock, ScriptedPromptSource(snapshots: [[request]]), writer: UnsentDecisionWriter())
+        let database = ScriptedApprovalDatabase(ModifyOperationScript([.saved(0), .batchSucceeded]))
+        #expect(AnswerSwitch.sendsAnswers == false, "off in this build")
+        let writer: any DecisionWriter = RequestInbox.liveWriter(database: database, answersOn: AnswerSwitch.sendsAnswers)
+        let inbox = Self.inbox(clock, ScriptedPromptSource(snapshots: [[request]]), writer: writer)
         await inbox.syncPrompts(switchedOn: true)
         #expect(inbox.isReadOnly)
         let status: RequestStatus = try #require(inbox.status(of: request.id))
         #expect(status.isAnswerable)
         #expect(PendingRequestScreen.offer(for: status, biometry: inbox.biometry, key: inbox.keyHealth, readOnly: inbox.isReadOnly)
                 == PendingRequestScreen.Offer(answers: nil, caption: PendingRequestScreen.readOnlyLine))
+        #expect(PendingRequestScreen.readOnlyLine.text.hasPrefix("Preview — "))
+        await inbox.allow(request.id)
+        await inbox.deny(request.id)
+        #expect(database.submitted.isEmpty, "nothing submitted")
+        #expect(database.otherSubmissions == 0)
         #expect(!Self.inbox(clock, ScriptedPromptSource()).isReadOnly, "a writer that writes leaves the answers on offer")
     }
 

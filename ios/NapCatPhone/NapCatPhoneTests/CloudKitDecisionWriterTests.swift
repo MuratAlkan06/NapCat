@@ -217,4 +217,160 @@ final class ScriptedApprovalDatabase: CloudKitApprovalDatabase, @unchecked Senda
         let read = try #require(PhoneDecision(promptID: request.id, verdict: .deny, decidedAt: decidedAt, signature: signature))
         #expect(MacCheck.verifies(read, copy: request, publicKey: publicKey))
     }
+
+    // MARK: Behind the answer switch (#300)
+
+    /// The live inbox's writer as its factory picks it: the CloudKit one,
+    /// over the database it is handed, only with the switch on and a
+    /// database; every other case gives the unsent writer, and the inbox
+    /// over it is read only. Picking writes nothing.
+    @MainActor
+    @Test(arguments: [true, false], [true, false])
+    func theLiveWriterNeedsTheSwitchAndADatabase(_ hasDatabase: Bool, _ switchOn: Bool) {
+        let database = ScriptedApprovalDatabase(ModifyOperationScript([]))
+        let writer: any DecisionWriter = RequestInbox.liveWriter(database: hasDatabase ? database : nil, answersOn: switchOn)
+        let live: Bool = hasDatabase && switchOn
+        #expect((writer is CloudKitDecisionWriter) == live)
+        #expect((writer is UnsentDecisionWriter) == !live)
+        if let cloudKit = writer as? CloudKitDecisionWriter {
+            #expect(cloudKit.database as AnyObject === database, "over the database it was handed")
+        }
+        let inbox = RequestInbox(writer: writer, biometrics: ScriptedBiometricGate(), keyring: RequestFixtures.pairedKeyring())
+        #expect(inbox.isReadOnly == !live)
+        #expect(database.submitted.isEmpty)
+        #expect(database.otherSubmissions == 0)
+    }
+
+    /// One prompt held by an inbox on the live writer with the switch on,
+    /// over a scripted database, a paired software key and a gate that
+    /// confirms.
+    @MainActor
+    struct SwitchedOn {
+        let database: ScriptedApprovalDatabase
+        let gate: ScriptedBiometricGate
+        let keys: PhoneKeyringTests.World
+        let publicKey: [UInt8]
+        let clock: TestClock
+        let request: PendingRequest
+        let inbox: RequestInbox
+
+        init(_ steps: [ModifyOperationScript.Step]) {
+            let database = ScriptedApprovalDatabase(ModifyOperationScript(steps))
+            let gate = ScriptedBiometricGate()
+            let paired = DecisionSignerTests.paired()
+            let clock = TestClock()
+            let request = RequestFixtures.request(6, createdAt: clock.now)
+            let inbox = RequestInbox(writer: RequestInbox.liveWriter(database: database, answersOn: true), biometrics: gate,
+                                     keyring: paired.keys.keyring, clock: { clock.now })
+            inbox.receive([request])
+            self.database = database
+            self.gate = gate
+            self.keys = paired.keys
+            self.publicKey = paired.publicKey
+            self.clock = clock
+            self.request = request
+            self.inbox = inbox
+        }
+
+        func answer(_ verdict: ApprovalWire.Verdict) async {
+            switch verdict {
+            case .allow: await inbox.allow(request.id)
+            case .deny: await inbox.deny(request.id)
+            }
+        }
+    }
+
+    /// Switch on: an answer is signed after a match of its own and saved as
+    /// its prompt's ONE decision record, created, never an overwrite: the
+    /// one save the live database admits (`isDecisionCreation`), named for
+    /// the prompt in the approvals zone, with a 64-byte signature the Mac
+    /// counts over the shared decision message. The screen reads Sent.
+    @MainActor
+    @Test(arguments: ApprovalWire.Verdict.allCases)
+    func anAnswerWithTheSwitchOnIsSavedOnceCreateOnly(_ verdict: ApprovalWire.Verdict) async throws {
+        let world = SwitchedOn([.saved(0), .batchSucceeded])
+        #expect(!world.inbox.isReadOnly)
+        await world.answer(verdict)
+        #expect(world.gate.requests == [RequestInbox.reason(for: verdict)], "one match, asked for this answer")
+        #expect(world.gate.matches.count == 1)
+        #expect(world.gate.matches.allSatisfy { !$0.isValid }, "the match ends with its answer")
+        #expect(world.keys.enclave.signed.count == 1)
+        #expect(world.database.submitted.count == 1)
+        #expect(world.database.otherSubmissions == 0)
+        let operation = try #require(world.database.submitted.first)
+        #expect(CloudKitAlertSource.isDecisionCreation(operation), "the save the live database admits")
+        #expect(operation.savePolicy == .ifServerRecordUnchanged)
+        #expect(operation.recordIDsToDelete?.isEmpty ?? true)
+        let records: [CKRecord] = try #require(operation.recordsToSave)
+        try #require(records.count == 1)
+        let record: CKRecord = records[0]
+        #expect(record.recordType == ApprovalWire.RecordType.decision.rawValue)
+        #expect(record.recordChangeTag == nil, "a new record")
+        #expect(record.recordID.recordName == world.request.id.hex + "-decision")
+        #expect(record.recordID.recordName == ApprovalWire.decisionRecordName(for: world.request.id))
+        #expect(record.recordID.zoneID == CloudKitAlertSource.approvalsZoneID)
+        #expect(record.recordID.zoneID.zoneName == ApprovalWire.zoneName)
+        #expect(record.encryptedValues[Field.promptID.rawValue] as? String == world.request.id.hex)
+        #expect(record.encryptedValues[Field.verdict.rawValue] as? String == verdict.rawValue)
+        let signature = try #require(record.encryptedValues[Field.signature.rawValue] as? Data)
+        #expect(signature.count == 64)
+        #expect(signature.count == ApprovalSigning.signatureByteCount)
+        let decidedAt = try #require(record[Field.decidedAt.rawValue] as? Date)
+        let read = try #require(PhoneDecision(promptID: world.request.id, verdict: verdict, decidedAt: decidedAt, signature: signature))
+        #expect(MacCheck.verifies(read, copy: world.request, publicKey: world.publicKey), "the Mac counts it")
+        let status: RequestStatus = try #require(world.inbox.status(of: world.request.id))
+        #expect(status == .sent(verdict))
+        #expect(status.line(at: world.clock.now).text.hasPrefix("Sent — "))
+    }
+
+    /// Switch on: a decision saved already reads Answered, and nothing more
+    /// is offered.
+    @MainActor
+    @Test func aDecisionSavedAlreadyReadsAnsweredWithTheSwitchOn() async throws {
+        let world = SwitchedOn([.saveFailed(0, Self.ck(.serverRecordChanged)), .batchSucceeded])
+        await world.answer(.allow)
+        #expect(world.database.submitted.count == 1)
+        let status: RequestStatus = try #require(world.inbox.status(of: world.request.id))
+        #expect(status == .answered)
+        #expect(status.line(at: world.clock.now).text.hasPrefix("Answered — "))
+        #expect(status.answers.isEmpty)
+    }
+
+    /// Switch on: a refused record shows the unsent note, and both answers
+    /// are on offer again.
+    @MainActor
+    @Test func aRefusedRecordReadsUnsentWithTheSwitchOn() async throws {
+        let world = SwitchedOn([.saveFailed(0, Self.ck(.quotaExceeded)), .batchSucceeded])
+        await world.answer(.deny)
+        #expect(world.database.submitted.count == 1)
+        let status: RequestStatus = try #require(world.inbox.status(of: world.request.id))
+        #expect(status == .pending(until: world.request.expiresAt, note: .unsent))
+        #expect(status.note?.text.hasPrefix("Unsent — ") == true)
+        #expect(status.answers == ApprovalWire.Verdict.allCases)
+    }
+
+    /// Switch on: an answer iCloud did not confirm may have landed, so it is
+    /// the only answer offered again (the other asks for no match), and its
+    /// resend asks for a match of its own, is signed afresh and is saved by
+    /// its own create-only request.
+    @MainActor
+    @Test func anUnconfirmedAnswerIsTheOnlyOneOfferedAgainWithTheSwitchOn() async throws {
+        let world = SwitchedOn([.batchFailed(Self.ck(.serverResponseLost))])
+        let held: RequestStatus = .pending(until: world.request.expiresAt, note: .unconfirmed(.allow))
+        await world.answer(.allow)
+        let first: RequestStatus = try #require(world.inbox.status(of: world.request.id))
+        #expect(first == held)
+        #expect(first.answers == [.allow], "only the same answer")
+        await world.answer(.deny)
+        #expect(world.gate.requests == [RequestInbox.allowReason], "Deny asks for no match")
+        #expect(world.database.submitted.count == 1)
+        await world.answer(.allow)
+        #expect(world.gate.requests == [RequestInbox.allowReason, RequestInbox.allowReason], "a match of its own")
+        #expect(world.gate.matches.count == 2)
+        #expect(world.gate.matches.allSatisfy { !$0.isValid })
+        #expect(world.keys.enclave.signed.count == 2, "signed afresh")
+        #expect(world.database.submitted.count == 2)
+        #expect(world.database.submitted.allSatisfy { CloudKitAlertSource.isDecisionCreation($0) })
+        #expect(world.inbox.status(of: world.request.id) == held)
+    }
 }

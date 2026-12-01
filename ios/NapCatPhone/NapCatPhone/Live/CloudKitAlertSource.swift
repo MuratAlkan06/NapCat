@@ -706,7 +706,9 @@ actor CloudKitAlertSource: AlertSource {
     /// this account's approvals zone, named by the wire's decision name
     /// for the prompt its own `promptID` field names; saved under
     /// `.ifServerRecordUnchanged`, so a decision saved already is refused,
-    /// never overwritten. Nothing builds a decision writer yet: nothing arms.
+    /// never overwritten. The decision writer that hands it one is built
+    /// only while the app's answer switch is on (`AnswerSwitch`, #300), and
+    /// the switch is off in this build.
     static func isDecisionCreation(_ operation: CKModifyRecordsOperation) -> Bool {
         guard operation.savePolicy == .ifServerRecordUnchanged, operation.recordIDsToDelete?.isEmpty ?? true,
               let records = operation.recordsToSave, records.count == 1, let record = records.first,
@@ -894,7 +896,10 @@ private struct LiveCloudKitApprovalDatabase: CloudKitApprovalDatabase {
 
 /// The CloudKit `DecisionWriter`: one signed decision record per answer
 /// (`CloudKitAlertSource.makeDecisionRecord`), saved through the seam. Built
-/// by no app source yet (lint-locked): nothing arms.
+/// once in the app, by the live inbox's writer function
+/// (`RequestInbox.liveWriter`, #300), over the live approvals database and
+/// only while the answer switch is on; the switch is off in this build
+/// (lint-locked).
 struct CloudKitDecisionWriter: DecisionWriter {
     let database: any CloudKitApprovalDatabase
 

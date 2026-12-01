@@ -939,6 +939,10 @@ import UIKit
     /// AMENDED (#194 polish, security I1): and the inbox's own answerable
     /// check reads it first, so Allow and Deny refuse while it holds
     /// (`RecordPathStructureTests` pins that check whole).
+    /// AMENDED (#300, the answer switch): the live inbox's construction of
+    /// the unsent writer is now in its writer function, the one the answer
+    /// switch picks by (`RecordPathStructureTests` lock 2 pins it whole);
+    /// the fact and its readers are unchanged.
     static let inboxFile: String = "\(appDir)/Model/RequestInbox.swift"
     static let readOnlyFact: String = "var isReadOnly: Bool { writer is UnsentDecisionWriter }"
     static let readOnlyRefusal: String = "if isReadOnly { return false }"
@@ -949,7 +953,7 @@ import UIKit
     static let unsentWriterSites: [String: Int] = CloudKitStructureTests.appSites([
         "Model/PhoneDecision.swift": ["struct UnsentDecisionWriter: DecisionWriter {": 1],
         "Model/RequestInbox.swift": [readOnlyFact: 1,
-                                     "return RequestInbox(writer: UnsentDecisionWriter(), biometrics: biometrics, keyring: keyring,": 1],
+                                     "guard answersOn, let database else { return UnsentDecisionWriter() }": 1],
     ])
 
     static func readOnlyFailures(_ app: [CloudKitStructureTests.Source]) -> [String] {

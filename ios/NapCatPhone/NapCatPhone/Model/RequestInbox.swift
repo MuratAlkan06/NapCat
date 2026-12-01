@@ -120,7 +120,7 @@ final class RequestInbox {
     private(set) var keyHealth: PhoneKeyring.Health
     @ObservationIgnored private let writer: any DecisionWriter
     /// Whether answers from here go nowhere: the writer is the unsent one
-    /// (the live inbox's until the answer path is armed). One fact, the
+    /// (the live inbox's while the answer switch is off). One fact, the
     /// writer's own type, so it cannot drift from what an answer would do:
     /// the prompt screen offers no answer while it holds, and Allow and Deny
     /// refuse (#194).
@@ -168,24 +168,38 @@ final class RequestInbox {
 
     /// The launch's inbox. A recognised `-NapCatRequest` shows that fixture
     /// request, answered by a fixture writer and signed by a fixture key;
-    /// otherwise the inbox starts empty, signs with this phone's own key
-    /// (the Secure Enclave, the keychain) and writes nothing (no record path
-    /// reaches the Mac yet), and the live pairing (S-PAIR-C1.6) is made over
-    /// that same key. Both ask the real biometric gate before every answer.
-    /// The live approvals database is built here once, for a build that can
-    /// hold the iCloud entitlement, and shared by the live pairing and the
-    /// live prompt source (#194); every answer still goes to the unsent writer.
+    /// otherwise the inbox starts empty and signs with this phone's own key
+    /// (the Secure Enclave, the keychain), and the live pairing (S-PAIR-C1.6)
+    /// is made over that same key. Both ask the real biometric gate before
+    /// every answer. The live approvals database is built here once, for a
+    /// build that can hold the iCloud entitlement, and shared by the live
+    /// pairing, the live prompt source (#194) and the live writer (#300).
+    /// The answer switch is read here and nowhere else: `liveWriter` builds
+    /// the CloudKit decision writer only while it is on, so with it off, as
+    /// in this build, every answer goes to the unsent writer.
     static func make(options: LaunchOptions, now: Date) -> RequestInbox {
         let biometrics = LocalAuthenticationGate()
         guard let state = options.request else {
             let keyring = PhoneKeyring(store: KeychainSigningKeyStore.phoneKeychain, enclave: SecureEnclaveSigner(),
                                        enrollment: LocalAuthenticationEnrollment())
             let database = CloudKitAlertSource.makeLiveApprovalDatabase()
-            return RequestInbox(writer: UnsentDecisionWriter(), biometrics: biometrics, keyring: keyring,
+            return RequestInbox(writer: liveWriter(database: database, answersOn: AnswerSwitch.sendsAnswers),
+                                biometrics: biometrics, keyring: keyring,
                                 pairing: LivePairing.make(keyring: keyring, biometrics: biometrics, database: database),
                                 prompts: database.map { LivePromptSource(database: $0) })
         }
         return FixtureRequests.inbox(state, now: now, biometrics: biometrics)
+    }
+
+    /// The live inbox's writer (#300): the CloudKit decision writer, over
+    /// the live approvals database, only when the answer switch is on and
+    /// this build reached that database; otherwise the unsent writer, which
+    /// makes the inbox read only. Pure: `make` hands in the switch, and
+    /// tests either value. The CloudKit writer's one construction in the
+    /// app (lint-locked).
+    nonisolated static func liveWriter(database: (any CloudKitApprovalDatabase)?, answersOn: Bool) -> any DecisionWriter {
+        guard answersOn, let database else { return UnsentDecisionWriter() }
+        return CloudKitDecisionWriter(database: database)
     }
 
     /// The requests, newest first.
