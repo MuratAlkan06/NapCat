@@ -4,15 +4,16 @@ import NapCatWire
 import os
 
 // Remote approvals, slice S1: NapCat's end of the seam — the listener, which
-// checks that each peer runs as this user (not yet which program it is), and
-// the intake behind it. Design: design/remote-approvals.md.
+// checks that each peer runs as this user and (#306) that its running code is
+// NapCat's Developer ID channel server, and the intake behind it. Design:
+// design/remote-approvals.md.
 //
 // Built and started ONLY behind the Mac toggle (slice S2:
 // RemoteApprovalsController, lint-locked) and stopped by its kill switch;
 // with the toggle off NapCat has no socket, so a channel server finds
-// nothing of NapCat's to connect to (another program of this user could
-// listen at the path; this build's channel server, version 3, passes no
-// verdict back to Claude Code, #221). The S2 host is built never armed
+// nothing of NapCat's to connect to (this build's channel server, version 4,
+// connects only to a listener whose running code is NapCat's Developer ID
+// build, #306). The host is built never armed
 // (fail-dark). Its queue is the intake's: every frame, close and event runs
 // there, CloudKit's answer for a save included (#299: it arrives through
 // `withIntakeLater`, always after the save call has returned).

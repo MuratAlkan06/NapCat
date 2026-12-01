@@ -85,10 +85,10 @@ final class RelayHarness {
 
 /// F4 slice S1: the channel server's behaviour (`ChannelRelay`), driven line
 /// by line with no process, no socket and no Claude Code. The safety rules:
-/// the handshake declares exactly the two channel capabilities; no verdict
-/// goes back to Claude Code while the seam does not check which program
-/// listens (#221), and nothing else ever produces one; every failure keeps
-/// the prompt local.
+/// the handshake declares exactly the two channel capabilities; nothing but
+/// NapCat's verdict frame for an open, relayed request ever produces a
+/// verdict, and only once (#306: the seam checks the listener's code, so the
+/// answer switch is on); every failure keeps the prompt local.
 struct ChannelRelayTests {
     // MARK: - The handshake
 
@@ -376,39 +376,58 @@ struct ChannelRelayTests {
         #expect(harness.notes == [.relayed, .heldRepeatedID])
     }
 
-    // MARK: - No verdict goes back (#221)
+    // MARK: - Relaying a verdict (#306)
 
-    /// The seam's peer check reads the listener's user, not which program it
-    /// is, so the server passes no answer back until a later slice checks
-    /// the listener's code identity; each withheld verdict is logged by its
-    /// closed code alone.
-    @Test func theAnswerSwitchStaysOffUntilTheListenerIsIdentified() {
-        #expect(ApprovalChannel.passesAnswersBack == false, "flips only with the seam's code identity check")
-        #expect(ChannelNote.verdictWithheld.rawValue == "verdictWithheld", "the server's log reads relay: verdictWithheld")
+    /// The seam checks that the listener's running code is NapCat's
+    /// Developer ID build, so the server passes NapCat's answer back; the
+    /// switch stays a constant, read by the relay's one guard
+    /// (lint-locked), whose closed code a withheld verdict would log.
+    @Test func theAnswerSwitchIsOnNowThatTheListenerIsIdentified() {
+        #expect(ApprovalChannel.passesAnswersBack == true, "on only with the seam's code identity check")
+        #expect(ChannelNote.verdictWithheld.rawValue == "verdictWithheld", "the server's log would read relay: verdictWithheld")
+        #expect(ChannelNote.verdictRelayed.rawValue == "verdictRelayed" && ChannelNote.verdictIgnored.rawValue == "verdictIgnored")
     }
 
-    /// An `allow` and a `deny` for an open request each write nothing to
-    /// Claude Code and leave one withheld code; the link stays, the request
-    /// stays open (its dialog is answered in the terminal), and the server
-    /// still relays the next prompt and answers a ping.
+    /// A verdict for an open request gives one notification, once: a second
+    /// verdict for the same request, of either kind, does nothing. The link
+    /// stays, and the server still relays the next prompt and answers a
+    /// ping.
     @Test(arguments: ApprovalWire.Verdict.allCases)
-    func aVerdictForAnOpenRequestIsWithheld(_ verdict: ApprovalWire.Verdict) throws {
+    func aVerdictForAnOpenRequestIsRelayedExactlyOnce(_ verdict: ApprovalWire.Verdict) throws {
         let harness = RelayHarness.initialized()
         harness.stdin(RelayHarness.permissionRequest("qwert"))
         let link = try #require(harness.link)
         link.deliver(RelayHarness.verdict("qwert", verdict))
-        #expect(harness.emitted.isEmpty, "no answer is written to Claude Code")
-        #expect(harness.notes == [.relayed, .verdictWithheld])
-        #expect(!link.closed, "a well-formed verdict is withheld, not punished")
+        #expect(harness.emitted == [RelayHarness.verdictLine("qwert", verdict)])
         link.deliver(RelayHarness.verdict("qwert", verdict == .allow ? .deny : .allow))
-        #expect(harness.emitted.isEmpty, "the other verdict for the same request is withheld too")
-        #expect(harness.notes == [.relayed, .verdictWithheld, .verdictWithheld])
+        link.deliver(RelayHarness.verdict("qwert", verdict))
+        #expect(harness.emitted.count == 1, "one-shot: a later verdict for the same request does nothing")
+        #expect(harness.notes == [.relayed, .verdictRelayed, .verdictIgnored, .verdictIgnored])
+        #expect(!link.closed, "a well-formed verdict for nothing open is ignored, not punished")
         harness.stdin(RelayHarness.permissionRequest("asdfg", preview: #"{"command":"git log"}"#))
         #expect(link.sent.count == 2, "the next prompt still reaches the seam")
         harness.stdin(#"{"jsonrpc":"2.0","id":"p-1","method":"ping"}"#)
-        #expect(harness.emitted == [#"{"jsonrpc":"2.0","id":"p-1","result":{}}"#], "a ping is still answered, and only it")
-        #expect(harness.notes == [.relayed, .verdictWithheld, .verdictWithheld, .relayed])
+        #expect(Array(harness.emitted.dropFirst()) == [#"{"jsonrpc":"2.0","id":"p-1","result":{}}"#], "a ping is answered, and only it")
         #expect(!link.closed)
+    }
+
+    /// The link closes (the session's NapCat went away, or let it go): the
+    /// requests it held stay local, and a verdict for one of them, however
+    /// it arrives, answers nothing.
+    @Test func aVerdictAfterTheLinkClosedAnswersNothing() throws {
+        let harness = RelayHarness.initialized()
+        harness.stdin(RelayHarness.permissionRequest("abcde"))
+        let link = try #require(harness.link)
+        link.close()
+        #expect(harness.notes == [.relayed, .seamClosed])
+        link.deliver(RelayHarness.verdict("abcde", .allow))
+        #expect(harness.emitted.isEmpty, "a verdict that comes after the close answers nothing")
+        harness.stdin(RelayHarness.permissionRequest("bcdef"))
+        let next = try #require(harness.link)
+        #expect(next !== link)
+        next.deliver(RelayHarness.verdict("abcde", .allow))
+        #expect(harness.emitted.isEmpty, "nor on the next link")
+        #expect(harness.notes == [.relayed, .seamClosed, .verdictIgnored, .relayed, .verdictIgnored])
     }
 
     @Test func theVerdictLineIsTheDocumentedNotification() {
@@ -418,8 +437,8 @@ struct ChannelRelayTests {
             == #"{"jsonrpc":"2.0","method":"notifications/claude/channel/permission","params":{"request_id":"zyxwv","behavior":"deny"}}"#)
     }
 
-    /// As before #221: nothing is written and the link stays. The guard
-    /// stands before the open check, so it is withheld like any verdict.
+    /// Nothing is written and the link stays; the open request still takes
+    /// its own verdict.
     @Test func aVerdictForARequestNeverRelayedIsIgnored() throws {
         let harness = RelayHarness.initialized()
         harness.stdin(RelayHarness.permissionRequest("abcde"))
@@ -427,9 +446,22 @@ struct ChannelRelayTests {
         link.deliver(RelayHarness.verdict("zzzzz", .allow))
         #expect(harness.emitted.isEmpty)
         #expect(!link.closed, "a well-formed verdict for nothing open is ignored, not punished")
-        #expect(harness.notes == [.relayed, .verdictWithheld])
+        #expect(harness.notes == [.relayed, .verdictIgnored])
         link.deliver(RelayHarness.verdict("abcde", .deny))
-        #expect(harness.emitted.isEmpty, "nor is the open request's (#221)")
+        #expect(harness.emitted == [RelayHarness.verdictLine("abcde", .deny)])
+    }
+
+    /// A repeated request ID is never relayed, so no verdict answers it: a
+    /// verdict for it reaches the first request alone, once.
+    @Test func aVerdictForARepeatedRequestAnswersOnlyTheFirstOnce() throws {
+        let harness = RelayHarness.initialized()
+        harness.stdin(RelayHarness.permissionRequest("abcde"))
+        harness.stdin(RelayHarness.permissionRequest("abcde", preview: #"{"command":"pwd"}"#))
+        let link = try #require(harness.link)
+        link.deliver(RelayHarness.verdict("abcde", .allow))
+        link.deliver(RelayHarness.verdict("abcde", .allow))
+        #expect(harness.emitted == [RelayHarness.verdictLine("abcde", .allow)])
+        #expect(harness.notes == [.relayed, .heldRepeatedID, .verdictRelayed, .verdictIgnored])
     }
 
     static let refusedFrames: [String] = [
@@ -468,8 +500,8 @@ struct ChannelRelayTests {
         second.deliver(RelayHarness.verdict("abcde", .allow))
         #expect(harness.emitted.isEmpty, "a request open on a closed link stays local")
         second.deliver(RelayHarness.verdict("bcdef", .allow))
-        #expect(harness.emitted.isEmpty, "and the new link's verdict is withheld (#221)")
-        #expect(harness.notes == [.relayed, .frameRefused, .seamClosed, .relayed, .verdictWithheld, .verdictWithheld])
+        #expect(harness.emitted == [RelayHarness.verdictLine("bcdef", .allow)], "the new link's open request takes its verdict")
+        #expect(harness.notes == [.relayed, .frameRefused, .seamClosed, .relayed, .verdictIgnored, .verdictRelayed])
         #expect(!second.closed)
     }
 
@@ -500,8 +532,7 @@ struct ChannelRelayTests {
         #expect(harness.emitted.isEmpty)
     }
 
-    /// A withheld verdict frees no slot: its request stays open (#221). The
-    /// link's close frees them all, as it always has.
+    /// A verdict frees its request's slot; the link's close frees them all.
     @Test func atMostMaxOpenRequestsWaitForAVerdict() throws {
         let harness = RelayHarness.initialized()
         let ids = Self.requestIDs(ApprovalChannel.maxOpenRequests + 1)
@@ -511,9 +542,9 @@ struct ChannelRelayTests {
         #expect(harness.notes.last == .heldTooManyOpen)
         link.deliver(RelayHarness.verdict(ids[0], .deny))
         harness.stdin(RelayHarness.permissionRequest("zzzzz"))
-        #expect(link.sent.count == ApprovalChannel.maxOpenRequests, "a withheld verdict frees no slot")
-        #expect(Array(harness.notes.suffix(2)) == [.verdictWithheld, .heldTooManyOpen])
-        #expect(harness.emitted.isEmpty)
+        #expect(link.sent.count == ApprovalChannel.maxOpenRequests + 1, "a verdict frees a slot")
+        #expect(Array(harness.notes.suffix(2)) == [.verdictRelayed, .relayed])
+        #expect(harness.emitted == [RelayHarness.verdictLine(ids[0], .deny)])
         link.close()
         harness.stdin(RelayHarness.permissionRequest("yyyyy"))
         let next = try #require(harness.link)
@@ -529,20 +560,22 @@ struct ChannelRelayTests {
     }
 
     /// The property: across every line Claude Code could send and every frame
-    /// NapCat could send — valid verdict frames for requests the server
-    /// relayed and still holds open among them — no verdict is emitted
-    /// (#221).
-    @Test func noLineOrFrameEverProducesAVerdict() throws {
+    /// NapCat could send, the only verdict emitted is the one NapCat's valid
+    /// frame asked for, for a request the server relayed and still held
+    /// open, once.
+    @Test func nothingButAValidVerdictFrameEverProducesAVerdict() throws {
         let harness = RelayHarness.initialized()
         for line in Self.silentLines + Self.malformedRequests { harness.stdin(line) }
         harness.stdin(RelayHarness.permissionRequest("abcde"))
         for frame in Self.refusedFrames.prefix(3) { harness.link?.deliver(frame) }
         harness.stdin(RelayHarness.permissionRequest("bcdef"))
         harness.link?.deliver(RelayHarness.verdict("zzzzz", .allow))
+        harness.link?.deliver(RelayHarness.verdict("abcde", .allow))
         #expect(harness.emitted.filter { $0.contains(ApprovalChannel.verdictMethod) }.isEmpty)
         for verdict in ApprovalWire.Verdict.allCases { harness.link?.deliver(RelayHarness.verdict("bcdef", verdict)) }
-        #expect(harness.emitted.filter { $0.contains(ApprovalChannel.verdictMethod) }.isEmpty)
-        #expect(harness.notes.filter { $0 == .verdictRelayed }.isEmpty && harness.notes.filter { $0 == .verdictWithheld }.count == 3)
+        let verdicts: [String] = harness.emitted.filter { $0.contains(ApprovalChannel.verdictMethod) }
+        #expect(verdicts == [RelayHarness.verdictLine("bcdef", .allow)])
+        #expect(harness.notes.filter { $0 == .verdictRelayed }.count == 1 && harness.notes.filter { $0 == .verdictWithheld }.isEmpty)
     }
 
     static func requestIDs(_ count: Int) -> [String] { IntakeHarness.requestIDs(count) }

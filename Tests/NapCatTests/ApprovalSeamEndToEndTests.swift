@@ -24,7 +24,9 @@ final class InboxApprovalSink: ApprovalRecordSink, @unchecked Sendable {
 
 /// The real relay (`napcat-channel`'s logic) over the real seam to the real
 /// host (listener and intake), in a scratch directory. Only Claude Code's
-/// stdio, CloudKit and the phone's decision are faked.
+/// stdio, CloudKit and the phone's decision are faked, and (#306) each end's
+/// code check is a stand-in by default (`SeamTestPeers`): either end can be
+/// given the production reader instead.
 final class SeamWorld: @unchecked Sendable {
     let fixture: SeamFixture
     let sink = InboxApprovalSink()
@@ -35,7 +37,8 @@ final class SeamWorld: @unchecked Sendable {
     let notes = SeamInbox<ChannelNote>()
     private(set) var relay: ChannelRelay!
 
-    init(armed: Bool = true, hostPeerReader: @escaping (Int32) -> SeamPeer? = SeamSocket.peer(of:)) throws {
+    init(armed: Bool = true, hostPeerReader: @escaping (Int32) -> SeamPeer? = SeamTestPeers.asChannelServer,
+         serverPeerReader: @escaping @Sendable (Int32) -> SeamPeer? = SeamTestPeers.asApp) throws {
         fixture = try SeamFixture()
         let ids = SeamInbox<PromptID>()
         for n in 1...16 { ids.put(PromptID(high: 0xE2E, low: UInt64(n))!) }
@@ -48,7 +51,9 @@ final class SeamWorld: @unchecked Sendable {
         let emitted = self.emitted
         let notes = self.notes
         relay = ChannelRelay(emit: { emitted.put($0) }, connect: { onFrame, onClose in
-            guard let connection = SeamClient.connect(socketPath: socketPath, queue: queue) else { return nil }
+            guard let connection = SeamClient.connect(socketPath: socketPath, queue: queue, peerReader: serverPeerReader) else {
+                return nil
+            }
             connection.start(onLine: onFrame, onClose: onClose)
             return connection
         }, note: { notes.put($0) })
@@ -76,12 +81,12 @@ final class SeamWorld: @unchecked Sendable {
 
 /// F4 slice S1, end to end over the real socket: a permission request
 /// crosses the seam, the gate decides on NapCat's side, and only a valid
-/// signed decision comes back across the seam as a verdict frame, which the
-/// server withholds from Claude Code until the seam checks which program
-/// listens (#221). No Claude Code, no CloudKit, no real home directory.
+/// signed decision comes back, as Claude Code's verdict, once (#306: the
+/// seam checks each end's code, so the server passes the answer back). No
+/// Claude Code, no CloudKit, no real home directory.
 struct ApprovalSeamEndToEndTests {
     @Test(arguments: ApprovalWire.Verdict.allCases)
-    func aPromptCrossesTheSeamAndASignedDecisionComesBackButIsWithheld(_ verdict: ApprovalWire.Verdict) throws {
+    func aPromptCrossesTheSeamAndASignedDecisionResolvesItOnce(_ verdict: ApprovalWire.Verdict) throws {
         let world = try SeamWorld()
         #expect(world.host.start())
         defer { world.host.stop() }
@@ -97,10 +102,15 @@ struct ApprovalSeamEndToEndTests {
             intake.decide(.verified(ApprovalDecision(promptID: saved.id, verdict: verdict, wireVersion: ApprovalWire.wireVersion,
                                                      signatureVerified: true)))
         }
+        #expect(world.emitted.next() == RelayHarness.verdictLine("abcde", verdict), "the verdict reaches Claude Code")
         #expect(world.sink.superseded.next() == saved.id)
         #expect(world.sink.retracted.next() == saved.id)
-        #expect(world.waitForNote(.verdictWithheld), "the verdict frame reaches the server, which withholds it")
-        #expect(world.emitted.next(within: 0.2) == nil, "no answer reaches Claude Code")
+        #expect(world.waitForNote(.verdictRelayed))
+        world.host.withIntake { intake in
+            intake.decide(.verified(ApprovalDecision(promptID: saved.id, verdict: verdict, wireVersion: ApprovalWire.wireVersion,
+                                                     signatureVerified: true)))
+        }
+        #expect(world.emitted.next(within: 0.2) == nil, "exactly one verdict: a second decision answers nothing")
     }
 
     /// A Bash preview carries the model's own description as a member; what
@@ -206,30 +216,41 @@ struct ApprovalSeamEndToEndTests {
     }
 
     /// A listener of this user that is not NapCat (a bare seam listener, no
-    /// host, no intake) at NapCat's socket path: the seam's peer check reads
-    /// its user, not which program it is, so it reads the prompt, and its
-    /// `allow` for a privileged command reaches Claude Code as nothing
-    /// (#221). The link stays and the next prompt still crosses.
-    @Test func aListenerThatIsNotNapCatGetsNoAnswerToClaudeCode() throws {
-        let world = try SeamWorld()
+    /// host, no intake, running in this test process) at NapCat's socket
+    /// path, and the server's PRODUCTION code check (#306): the server
+    /// refuses the listener before a byte crosses, so the prompt never
+    /// reaches it and stays local, and nothing reaches Claude Code.
+    @Test func aListenerThatIsNotNapCatNeverSeesThePrompt() throws {
+        let world = try SeamWorld(serverPeerReader: SeamSocket.peer(of:))
         let listener = ApprovalSeamTests.Server(world.fixture)
         #expect(listener.start())
         defer { listener.stop() }
         world.handshake()
         let preview = #"{"command":"sudo pmset -a disablesleep 0"}"#
         world.stdin(RelayHarness.permissionRequest("abcde", preview: preview))
-        let line = try #require(listener.lines.next(), "the prompt reaches whatever listens there")
-        let request = ChannelPermissionRequest(requestID: ChannelRequestID("abcde")!, toolName: "Bash", inputPreview: preview)
-        let relayed: SeamFrame? = ApprovalChannel.frame(Array(line.utf8))
-        #expect(relayed == .prompt(request, server: ApprovalChannel.serverVersion, client: ApprovalChannel.confirmedClients[0]))
-        let connection = try #require(listener.connections.next())
-        let answer: String = ApprovalChannel.verdictFrame(request.requestID, .allow)
-        #expect(listener.queue.sync { connection.send(answer) })
-        #expect(world.waitForNote(.verdictWithheld), "the server withholds the listener's answer")
-        #expect(world.emitted.next(within: 0.2) == nil, "Claude Code's side receives nothing")
+        #expect(world.waitForNote(.heldNoSeam), "the server refuses the listener: the prompt stays local")
         world.stdin(RelayHarness.permissionRequest("bcdef"))
-        #expect(listener.lines.next() != nil, "the link stays: the next prompt crosses it")
-        #expect(listener.connections.next(within: 0.2) == nil && listener.closes.next(within: 0.2) == nil)
+        #expect(world.waitForNote(.heldNoSeam), "and the next one too")
+        #expect(listener.lines.next(within: 0.3) == nil, "no prompt reaches it")
+        #expect(world.emitted.next(within: 0.2) == nil, "Claude Code's side receives nothing")
+    }
+
+    /// The production check at BOTH ends, over the real socket: this test
+    /// process is not NapCat's Developer ID build, so the host refuses the
+    /// server and the server refuses the host (whichever lands first). The
+    /// prompt stays local, nothing is read or saved, nothing reaches Claude
+    /// Code.
+    @Test func theProductionCheckAtBothEndsRefusesTheTestRunner() throws {
+        let world = try SeamWorld(hostPeerReader: SeamSocket.peer(of:), serverPeerReader: SeamSocket.peer(of:))
+        #expect(world.host.start())
+        defer { world.host.stop() }
+        world.handshake()
+        world.stdin(RelayHarness.permissionRequest("abcde"))
+        #expect(world.waitForNote(.heldNoSeam, .seamClosed, .heldSendFailed, within: ApprovalSeamTests.closeObservationSeconds),
+                "the link never opens, or ends unread")
+        #expect(world.sink.saved.next(within: 0.2) == nil)
+        let audits: [String] = world.audits.all
+        #expect(audits.allSatisfy { $0 == "seam.peerRefused" }, "nothing but refusals: \(audits)")
         #expect(world.emitted.next(within: 0.2) == nil)
     }
 
@@ -261,7 +282,9 @@ struct ApprovalSeamEndToEndTests {
         #expect(world.host.start())
         defer { world.host.stop() }
         let queue = DispatchQueue(label: "test.e2e.raw")
-        let client = try #require(queue.sync { SeamClient.connect(socketPath: world.fixture.socketPath, queue: queue) })
+        let client = try #require(queue.sync {
+            SeamClient.connect(socketPath: world.fixture.socketPath, queue: queue, peerReader: SeamTestPeers.asApp)
+        })
         let frame = ApprovalChannel.promptFrame(ChannelPermissionRequest(requestID: ChannelRequestID("abcde")!, toolName: "Bash",
                                                                          inputPreview: #"{"command":"make test"}"#),
                                                 client: ApprovalChannel.confirmedClients[0])!
@@ -281,8 +304,9 @@ struct ApprovalSeamEndToEndTests {
     }
 
     /// #150: a version-1 frame exactly as the server wrote one before #150,
-    /// a frame from a server of another version (the one before #221 among
-    /// them), and one for a client NapCat has not confirmed.
+    /// a frame from a server of another version (the one before #221, and
+    /// the version-3 server before #306, among them: a version-3 server with
+    /// this version-4 app), and one for a client NapCat has not confirmed.
     static let staleFrames: [StaleFrame] = [
         StaleFrame(name: "a version-1 frame",
                    line: #"{"frame":"prompt","v":1,"request":"bcdef","tool":"Bash","preview":"{\"command\":\"make test\"}"}"#,
@@ -293,8 +317,11 @@ struct ApprovalSeamEndToEndTests {
         StaleFrame(name: "the server version before #221",
                    line: #"{"frame":"prompt","v":2,"request":"bcdef","tool":"Bash","preview":"{\"command\":\"make test\"}","server":2,"client":"claude-code","clientVersion":"2.1.326"}"#,
                    code: "seam.serverVersionRefused"),
+        StaleFrame(name: "the server version before #306",
+                   line: #"{"frame":"prompt","v":2,"request":"bcdef","tool":"Bash","preview":"{\"command\":\"make test\"}","server":3,"client":"claude-code","clientVersion":"2.1.326"}"#,
+                   code: "seam.serverVersionRefused"),
         StaleFrame(name: "an unconfirmed client",
-                   line: #"{"frame":"prompt","v":2,"request":"bcdef","tool":"Bash","preview":"{\"command\":\"make test\"}","server":3,"client":"claude-code","clientVersion":"2.1.327"}"#,
+                   line: #"{"frame":"prompt","v":2,"request":"bcdef","tool":"Bash","preview":"{\"command\":\"make test\"}","server":4,"client":"claude-code","clientVersion":"2.1.327"}"#,
                    code: "seam.clientRefused"),
     ]
 

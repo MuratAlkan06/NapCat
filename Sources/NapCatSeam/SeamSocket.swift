@@ -1,23 +1,28 @@
 import Darwin
 import Dispatch
 import NapCatWire
+import Security
 
 // Remote approvals, slice S1: the same-user Unix-socket seam between
 // `napcat-channel` and NapCat (the frozen design's technical ruling: verdicts
 // are a control plane, so they travel over a socket restricted to this user,
-// never a file). Neither end checks yet which program the other is.
-// Design: design/remote-approvals.md.
+// never a file). Design: design/remote-approvals.md.
 //
 // NapCat listens; each channel server connects. BOTH ends check the peer
 // before a single byte is read: the peer must run as this very user, by its
 // socket credentials (LOCAL_PEERCRED) and by its audit token (LOCAL_PEERTOKEN)
-// alike. A peer that fails, or whose credentials cannot be read, is closed.
-// The socket lives in a directory only this user can enter (0700), and the
-// listener only ever replaces a stale socket of its own, never another kind
-// of file. Frames are lines (see ApprovalChannel): this file moves bytes and
-// splits lines, and never interprets them.
+// alike, and (#306) its running code, looked up by that same audit token,
+// must be NapCat's Developer ID build of the program that end expects: the
+// channel server for NapCat, NapCat for the channel server
+// (`SeamCodeIdentity`). A peer that fails, or whose credentials or code
+// cannot be read or checked for any reason, is closed. Nothing falls back to
+// the user check alone. The socket lives in a directory only this user can
+// enter (0700), and the listener only ever replaces a stale socket of its
+// own, never another kind of file. Frames are lines (see ApprovalChannel):
+// this file moves bytes and splits lines, and never interprets them.
 //
-// Every socket call of the seam is in this file (lint-locked).
+// Every socket call and every code-signing call of the seam is in this file
+// (lint-locked).
 
 /// Where the seam's socket lives, relative to the user's home.
 public enum SeamPaths {
@@ -41,30 +46,162 @@ public enum SeamPaths {
     }
 }
 
-/// Who is on the other end of a connected seam socket.
+/// Who is on the other end of a connected seam socket. Only the seam's
+/// reader makes one in the app and the server (its initializer is internal
+/// to this module).
 public struct SeamPeer: Equatable, Sendable {
     /// The user ID from the socket's credentials.
     public let uid: uid_t
-    /// The effective user ID in the peer's audit token: the race-free
-    /// identity a later code-signing check can build on.
+    /// The effective user ID in the peer's audit token.
     public let tokenUID: uid_t
-    /// The peer's process ID, from the audit token (for the audit log only).
+    /// The peer's process ID, from the audit token (for the audit log only:
+    /// the code check never looks a process up by it).
     public let pid: pid_t
+    /// Which of NapCat's programs the peer's running code is, judged on the
+    /// same audit token the user IDs come from (`SeamCodeIdentity`); nil for
+    /// any other code, and for code that could not be checked.
+    public let program: SeamProgram?
 
-    public init(uid: uid_t, tokenUID: uid_t, pid: pid_t) {
+    init(uid: uid_t, tokenUID: uid_t, pid: pid_t, program: SeamProgram?) {
         self.uid = uid
         self.tokenUID = tokenUID
         self.pid = pid
+        self.program = program
     }
 }
 
 /// The one decision about a peer.
 public enum SeamPeerPolicy {
-    /// The design's floor: the peer runs as this user, by its credentials
-    /// AND its audit token. Unreadable credentials are a refusal.
-    public static func accepts(_ peer: SeamPeer?, ownUID: uid_t) -> Bool {
+    /// The peer runs as this user, by its credentials AND its audit token,
+    /// and its running code is `program`, NapCat's Developer ID build under
+    /// that program's identifier (#306). Unreadable credentials, and code
+    /// that could not be checked, are a refusal: there is no other tier.
+    public static func accepts(_ peer: SeamPeer?, ownUID: uid_t, program: SeamProgram) -> Bool {
         guard let peer else { return false }
-        return peer.uid == ownUID && peer.tokenUID == ownUID
+        return peer.uid == ownUID && peer.tokenUID == ownUID && peer.program == program
+    }
+}
+
+/// NapCat's two signed programs. Each end of the seam accepts exactly one
+/// of them as its peer: the channel server requires the app, and the app
+/// requires the channel server.
+public enum SeamProgram: CaseIterable, Sendable {
+    /// NapCat, the listener.
+    case app
+    /// `napcat-channel`, the server Claude Code starts.
+    case channelServer
+
+    /// Its signing identifier: the app's bundle identifier, and the
+    /// helper's own as the Makefile signs it (both parity-locked to the
+    /// install script).
+    public var identifier: String {
+        switch self {
+        case .app: return "com.muratalkan.napcat"
+        case .channelServer: return "com.muratalkan.napcat.channel"
+        }
+    }
+}
+
+/// The code check on a seam peer (#306): which of NapCat's programs its
+/// RUNNING code is, looked up by its audit token (never by its process ID)
+/// and judged against a code requirement only NapCat's Developer ID build
+/// satisfies. It reads no configuration and no environment: the team is
+/// compiled in. Every code-signing call of the seam is here (lint-locked).
+public enum SeamCodeIdentity {
+    /// NapCat's signing team: the same as the committed entitlements' team
+    /// and the install script's (parity-locked).
+    public static let team = "HJSC985877"
+    /// How long one check may take on the end's queue; a check not done by
+    /// then is a refusal.
+    public static let timeoutSeconds: Double = 2
+    /// The validity flags: no network, so no online revocation or
+    /// notarization lookup ever runs, or waits, inside the check.
+    static let flags: SecCSFlags = [.noNetworkAccess]
+
+    /// What `program`'s running code must satisfy, the install script's
+    /// requirement word for word: signed under the program's identifier
+    /// with a Developer ID Application certificate (the leaf's field
+    /// 1.2.840.113635.100.6.1.13) issued by Apple's Developer ID
+    /// certification authority (field 1.2.840.113635.100.6.2.6) to NapCat's
+    /// team. An ad-hoc, Apple Development, Mac App Store or other team's
+    /// signature does not satisfy it.
+    public static func requirement(_ program: SeamProgram) -> String {
+        "identifier \"" + program.identifier + "\" and anchor apple generic"
+            + " and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+            + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+            + " and certificate leaf[subject.OU] = \"" + team + "\""
+    }
+
+    /// Which program the code running under `token` is, or nil: for any
+    /// other code, a token that names no running process (one that has
+    /// exited, or run another program since), a Security error, a
+    /// requirement that does not compile, or a check not done within
+    /// `timeoutSeconds`.
+    static func program(of token: audit_token_t) -> SeamProgram? {
+        bounded(timeoutSeconds) { judge(token) }
+    }
+
+    /// The check itself: the running code the token names, then each
+    /// program's requirement against it.
+    static func judge(_ token: audit_token_t) -> SeamProgram? {
+        guard let code = code(of: token) else { return nil }
+        return SeamProgram.allCases.first { satisfies(code, requirement($0)) }
+    }
+
+    /// The running code `token` names, looked up by the whole audit token
+    /// (`kSecGuestAttributeAudit`): its process ID and its ID version alike,
+    /// so a token whose process has exited, or run another program since,
+    /// names nothing. Nil on any failure.
+    static func code(of token: audit_token_t) -> SecCode? {
+        var token = token
+        let bytes: [UInt8] = withUnsafeBytes(of: &token) { Array($0) }
+        guard let data = CFDataCreate(nil, bytes, bytes.count) else { return nil }
+        var keys: [UnsafeRawPointer?] = [UnsafeRawPointer(Unmanaged.passUnretained(kSecGuestAttributeAudit).toOpaque())]
+        var values: [UnsafeRawPointer?] = [UnsafeRawPointer(Unmanaged.passUnretained(data).toOpaque())]
+        let attributes: CFDictionary? = withUnsafePointer(to: kCFTypeDictionaryKeyCallBacks) { keyCallBacks in
+            withUnsafePointer(to: kCFTypeDictionaryValueCallBacks) { valueCallBacks in
+                CFDictionaryCreate(nil, &keys, &values, 1, keyCallBacks, valueCallBacks)
+            }
+        }
+        guard let attributes else { return nil }
+        var code: SecCode?
+        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess else { return nil }
+        return code
+    }
+
+    /// Whether `code` is valid as it runs and satisfies the requirement
+    /// `text`. False when the text does not compile, or on any error.
+    static func satisfies(_ code: SecCode, _ text: String) -> Bool {
+        guard let string = CFStringCreateWithCString(nil, text, CFStringBuiltInEncodings.UTF8.rawValue) else { return false }
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(string, [], &requirement) == errSecSuccess, let requirement else { return false }
+        return SecCodeCheckValidity(code, flags, requirement) == errSecSuccess
+    }
+
+    /// `check`'s answer, waited for at most `seconds` (it runs on a global
+    /// queue); nil when it is not done by then, and its late answer is
+    /// dropped.
+    static func bounded(_ seconds: Double, _ check: @escaping @Sendable () -> SeamProgram?) -> SeamProgram? {
+        let answer = SeamCodeAnswer()
+        DispatchQueue.global(qos: .userInitiated).async { answer.give(check()) }
+        return answer.take(within: seconds)
+    }
+}
+
+/// One check's answer, handed across queues once.
+final class SeamCodeAnswer: @unchecked Sendable {
+    private let done = DispatchSemaphore(value: 0)
+    private var program: SeamProgram?
+
+    func give(_ program: SeamProgram?) {
+        self.program = program
+        done.signal()
+    }
+
+    /// The answer, or nil when none came within `seconds`.
+    func take(within seconds: Double) -> SeamProgram? {
+        guard done.wait(timeout: .now() + seconds) == .success else { return nil }
+        return program
     }
 }
 
@@ -80,7 +217,10 @@ public enum SeamSocket {
     public static let stallTimeoutSeconds: Double = 5
     static let listenBacklog: Int32 = 8
 
-    /// The credentials of the peer of a connected socket, or nil.
+    /// The credentials of the peer of a connected socket, and which of
+    /// NapCat's programs its running code is, or nil when the credentials
+    /// cannot be read. The audit token is read once, and that one token
+    /// gives both the user ID and the code check.
     public static func peer(of descriptor: Int32) -> SeamPeer? {
         var credentials = xucred()
         var credentialsLength = socklen_t(MemoryLayout<xucred>.size)
@@ -92,8 +232,9 @@ public enum SeamSocket {
         guard getsockopt(descriptor, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &tokenLength) == 0,
               tokenLength == socklen_t(MemoryLayout<audit_token_t>.size) else { return nil }
         // The audit token's layout (libbsm): val[1] is the effective user ID,
-        // val[5] the process ID.
-        return SeamPeer(uid: credentials.cr_uid, tokenUID: token.val.1, pid: pid_t(bitPattern: token.val.5))
+        // val[5] the process ID; the code check reads the whole token.
+        return SeamPeer(uid: credentials.cr_uid, tokenUID: token.val.1, pid: pid_t(bitPattern: token.val.5),
+                        program: SeamCodeIdentity.program(of: token))
     }
 
     /// `path` as a socket address, or nil when it does not fit.
@@ -369,7 +510,8 @@ public final class SeamListener: @unchecked Sendable {
     private var source: DispatchSourceRead?
 
     /// `peerReader` and `ownUID` are injectable so tests can present a
-    /// foreign peer; production uses the real credentials. `stallTimeout`
+    /// foreign peer, or a peer standing in for the channel server; production
+    /// uses the real credentials and the real code check. `stallTimeout`
     /// applies to every accepted connection.
     public init(socketPath: String, queue: DispatchQueue, peerReader: @escaping (Int32) -> SeamPeer? = SeamSocket.peer(of:),
                 ownUID: uid_t = geteuid(), stallTimeout: Double = SeamSocket.stallTimeoutSeconds) {
@@ -416,7 +558,7 @@ public final class SeamListener: @unchecked Sendable {
             let client = Darwin.accept(descriptor, nil, nil)
             guard client >= 0 else { return }
             let peer = peerReader(client)
-            guard SeamSocket.configureConnected(client), SeamPeerPolicy.accepts(peer, ownUID: ownUID), let peer else {
+            guard SeamSocket.configureConnected(client), SeamPeerPolicy.accepts(peer, ownUID: ownUID, program: .channelServer), let peer else {
                 Darwin.close(client)
                 onRefused()
                 return
@@ -443,17 +585,19 @@ public final class SeamListener: @unchecked Sendable {
 
 /// The server's end: connects to NapCat's socket and checks the listener.
 public enum SeamClient {
-    /// A connection to a listener of this user (not yet checked for which
-    /// program it is), or nil when the socket is missing, is not this
-    /// user's (or sits in a directory others can enter), nothing listens, or
-    /// the listener fails the peer check. Call it on `queue`.
+    /// A connection to a listener of this user whose running code is
+    /// NapCat's Developer ID build (#306), or nil when the socket is
+    /// missing, is not this user's (or sits in a directory others can
+    /// enter), nothing listens, or the listener fails the peer check.
+    /// `peerReader` and `ownUID` are injectable so tests can present a
+    /// listener; the channel server passes neither. Call it on `queue`.
     public static func connect(socketPath: String, queue: DispatchQueue,
                                peerReader: (Int32) -> SeamPeer? = SeamSocket.peer(of:),
                                ownUID: uid_t = geteuid()) -> SeamConnection? {
         guard SeamSocket.isPrivateSocket(socketPath, ownUID: ownUID), let address = SeamSocket.address(socketPath),
               let descriptor = SeamSocket.makeSocket() else { return nil }
         let peer = SeamSocket.connect(descriptor, to: address) ? peerReader(descriptor) : nil
-        guard SeamSocket.configureConnected(descriptor), SeamPeerPolicy.accepts(peer, ownUID: ownUID), let peer else {
+        guard SeamSocket.configureConnected(descriptor), SeamPeerPolicy.accepts(peer, ownUID: ownUID, program: .app), let peer else {
             Darwin.close(descriptor)
             return nil
         }

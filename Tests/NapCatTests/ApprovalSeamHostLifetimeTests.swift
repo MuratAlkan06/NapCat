@@ -22,7 +22,7 @@ struct ApprovalSeamHostLifetimeTests {
             let queue = self.queue
             let closes = self.closes
             connection = queue.sync {
-                let connection = SeamClient.connect(socketPath: socketPath, queue: queue)
+                let connection = SeamClient.connect(socketPath: socketPath, queue: queue, peerReader: SeamTestPeers.asApp)
                 connection?.start(onLine: { _ in }, onClose: { closes.put(()) })
                 return connection
             }
@@ -36,7 +36,7 @@ struct ApprovalSeamHostLifetimeTests {
         let audits = ApprovalsInbox<String>()
         var host: ApprovalSeamHost? = ApprovalSeamHost(
             socketPath: scratch.socketPath, armed: { false }, secrets: { [] }, records: ApprovalsRecordingSink(),
-            audit: { audits.put($0.code) })
+            audit: { audits.put($0.code) }, peerReader: SeamTestPeers.asChannelServer)
         weak var watched = host
         #expect(host?.start() == true)
         let link = Link(scratch.socketPath)
@@ -58,7 +58,7 @@ struct ApprovalSeamHostLifetimeTests {
     @Test func aListenerReleasedWhileListeningRemovesItsSocket() throws {
         let scratch = try ApprovalsScratch()
         let queue = DispatchQueue(label: "test.lifetime.listener")
-        var listener: SeamListener? = SeamListener(socketPath: scratch.socketPath, queue: queue)
+        var listener: SeamListener? = SeamListener(socketPath: scratch.socketPath, queue: queue, peerReader: SeamTestPeers.asChannelServer)
         #expect(queue.sync { listener?.start(onConnection: { _ in }) } == true)
         #expect(scratch.exists(scratch.socketPath))
         listener = nil
@@ -70,7 +70,8 @@ struct ApprovalSeamHostLifetimeTests {
     @Test func aStoppedHostCanBeReleased() throws {
         let scratch = try ApprovalsScratch()
         var host: ApprovalSeamHost? = ApprovalSeamHost(
-            socketPath: scratch.socketPath, armed: { false }, secrets: { [] }, records: ApprovalsRecordingSink())
+            socketPath: scratch.socketPath, armed: { false }, secrets: { [] }, records: ApprovalsRecordingSink(),
+            peerReader: SeamTestPeers.asChannelServer)
         weak var watched = host
         #expect(host?.start() == true)
         let link = Link(scratch.socketPath)

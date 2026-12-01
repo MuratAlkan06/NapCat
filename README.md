@@ -920,16 +920,19 @@ It is a **beta** and it is **off by default**:
 ### Remote approvals: register the channel server (preview)
 
 Remote approvals are a preview, and **nothing is armed**: NapCat sends no
-prompt off this Mac, and this build's channel server passes no answer back
-to Claude Code, so you answer every dialog in the terminal. Registering the
-channel server connects the Claude Code sessions you start with the flag
-below to whatever is listening at NapCat's socket: normally NapCat itself,
-while the **Mac-only preview** in **Settings › Claude** is on, so that it
-can see their prompts. The server checks that the listener runs as you, not
-yet that it is NapCat, so a program already running as you could listen
-there instead, whether the preview is on or off, and read those sessions'
+prompt off this Mac and gives no answer back, so you answer every dialog in
+the terminal. Registering the channel server connects the Claude Code
+sessions you start with the flag below to NapCat, while the **Mac-only
+preview** in **Settings › Claude** is on, so that it can see their
 permission prompts: the tool's name and its arguments (for a shell command
-the command, for a file write the path and the content).
+the command, for a file write the path and the content). Before either side
+reads a byte, each checks the other at NapCat's socket: it must run as you,
+and its running code must be NapCat's own Developer ID build (the app for
+the server, the server for the app). Anything else listening at the socket
+is refused and sees no prompt, and a server that is not NapCat's is
+refused by NapCat; the check needs no network. A plain `make` build is
+signed ad hoc, so its server and its app refuse each other: the preview
+works only between Developer ID builds.
 
 The server is built into the app, at
 `NapCat.app/Contents/MacOS/napcat-channel`, and signed with it. Register it
@@ -983,12 +986,13 @@ checked; in a session from any other build, NapCat does not see them.
 
 **What the check is not.** The script verifies the bundle once, when it
 runs. The registration names a path, not the code: Claude Code starts
-whatever is at that path in every later session, and nothing re-checks its
-team or Developer ID signature. Anything that can write to the bundle can
-change what runs there, as it could by running `claude mcp add` itself, and
-an update that replaces the app in place is picked up the same way. What a
-server may do once it reaches NapCat is decided by NapCat, not by this
-registration.
+whatever is at that path in every later session. Anything that can write to
+the bundle can change what runs there, as it could by running
+`claude mcp add` itself, and an update that replaces the app in place is
+picked up the same way. What a server may do once it reaches NapCat is
+decided by NapCat, not by this registration: at each connection NapCat
+checks that the server's running code is its own Developer ID build of the
+server, by the same requirement as the script, and refuses any other.
 
 **If you move or rename NapCat.app, run the script again**, because the
 registration names the server's path. **Run it again after you install a new

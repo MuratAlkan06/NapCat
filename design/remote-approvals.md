@@ -123,7 +123,8 @@ interactive Claude Code sessions, away from the keyboard.
 
 - The seam between the channel server and the app is a Unix domain socket
   restricted to this user (peer credentials and audit token, on both ends).
-  It does not yet check which program is on the other end.
+  Both ends also check the peer's code against NapCat's requirement, read
+  from the peer's audit token (#306); a peer that fails is closed unread.
 - Prompt records are named by random 128-bit IDs.
 - A forwarded prompt can be answered from the phone for a limited window
   (the TTL): 10 minutes in this build, the window the Mac gives every
@@ -184,13 +185,14 @@ interactive Claude Code sessions, away from the keyboard.
   given at the Mac, so a valid remote decision that arrives inside the TTL
   after one is still accepted: its verdict frame is sent and logged
   `decided.remote.<verdict>`, a line that means sent, not applied. Claude
-  Code drops a verdict for a dialog already answered, and in this build the
-  channel server passes no verdict back at all (#221).
+  Code drops a verdict for a dialog already answered. The channel server
+  passes a verdict back since #306 (it passed none under #221), and no build
+  arms the Mac, so no verdict is produced yet.
 - **Race.** Claude Code applies whichever answer reaches it first and drops
-  the other (in this build only the terminal's reaches it, #221). NapCat
-  cannot see answers given at the Mac (the relay carries no such signal),
-  so only remote decisions appear in its log. Local always keeps full
-  capability.
+  the other (in this build only the terminal's reaches it: nothing is
+  armed). NapCat cannot see answers given at the Mac (the relay carries no
+  such signal), so only remote decisions appear in its log. Local always
+  keeps full capability.
 - **Audit trail** (a new Mac log category): every forwarded prompt, every gate
   suppression, every remote decision with its verdict, the prompt ID and
   timestamps (the log's own). Never tool input, never the alert topic, never
@@ -343,7 +345,7 @@ inbound line on every path is read by the S0 strict reader and by nothing
 else. The server's version stamp, which must match
 `ApprovalChannel.serverVersion` (parity-locked, like the busy hook's):
 
-napcat-channel-version: 3
+napcat-channel-version: 4
 
 - **The server** (`Sources/NapCatChannel`, the wire in
   `NapCatWire/ApprovalChannel.swift`). MCP over stdio, one message per line,
@@ -361,14 +363,15 @@ napcat-channel-version: 3
   the handshake named a confirmed Claude Code build; since #150 its frame
   names that build and the server's own version), once per request ID
   (Claude Code drops any verdict for a repeated ID), and at most 32 wait at
-  once. Since #221 no verdict goes back to Claude Code: the seam checks the
-  listener's user, not which program it is, so the server drops every
-  verdict frame right after its strict read (`relay: verdictWithheld`) and
-  each dialog is answered in the terminal; the request stays open until the
-  link closes. The switch is `ApprovalChannel.passesAnswersBack`, false
-  until the seam checks the listener's code identity (lint-locked). Once it
-  is true, a verdict goes back only for a request the server relayed and
-  still holds open, and only once. The server never sends a channel message
+  once. A verdict goes back to Claude Code only for a request the server
+  relayed and still holds open, and only once; a verdict for any other
+  request, or after the link closed, does nothing. The switch is
+  `ApprovalChannel.passesAnswersBack`, on since #306, when the seam began
+  to check the listener's code (#221 kept it off: every verdict frame was
+  dropped right after its strict read, `relay: verdictWithheld`). It is
+  lint-locked: a constant, read by the relay's one guard, and on only in a
+  tree whose seam client holds the code check at its pinned site. The
+  server never sends a channel message
   into the session, reads no Claude Code configuration and no environment,
   and connects to NapCat only when a prompt opens; once connected it keeps
   the link until NapCat lets it go (slice S2: after a quiet minute with no
@@ -378,11 +381,20 @@ napcat-channel-version: 3
   directory (the socket itself 0600). NapCat listens and each server
   connects. Both ends check the peer before reading a byte: it must run as
   this user by its socket credentials and by its audit token alike, and
-  unreadable credentials are a refusal. Neither end checks yet which program
-  the other is. The listener replaces only a stale socket of its own, never
-  another kind of file, another user's socket or a live listener; the server
-  connects only to a socket of its own user inside a directory nobody else
-  can enter. A frame must be written within 2
+  (since #306) its running code, looked up by that same audit token, must
+  satisfy NapCat's requirement for the program that end expects: the
+  channel server for NapCat, NapCat for the server. The requirement is the
+  installer's, word for word: signed under that program's identifier with
+  a Developer ID Application certificate that Apple's Developer ID
+  authority issued to NapCat's team (compiled in). The check makes no
+  network request and gives up after 2 seconds. Unreadable credentials,
+  code that cannot be checked for any reason, and a check not done in time
+  are each a refusal; nothing falls back to the user check alone. A refused
+  peer is closed unread: NapCat logs `seam.peerRefused`, the server
+  `relay: heldNoSeam`. The listener replaces only a stale socket of its
+  own, never another kind of file, another user's socket or a live
+  listener; the server connects only to a socket of its own user inside a
+  directory nobody else can enter. A frame must be written within 2
   seconds (since slice S2 a deadline per frame, over non-blocking writes), so
   a stuck or slow-reading peer cannot hold either side. Frames are one JSON object per line, at
   most 256 KiB, frame version 2 (since #150; a version-1 frame is refused):
@@ -399,9 +411,9 @@ napcat-channel-version: 3
   another version, or for a client that is not exactly a confirmed build, is
   refused before anything is held (`seam.serverVersionRefused`,
   `seam.clientRefused`) and closes the connection, as a refused frame does.
-  The re-check reads what the frame says, not who wrote it: a binary that
-  writes NapCat's version and a confirmed client passes it until the seam
-  checks the server's code identity (a later slice). A record is saved
+  The re-check reads what the frame says; who wrote it is the seam's to
+  check, and since #306 the seam has checked that the server's running code
+  is NapCat's channel server before the frame is read. A record is saved
   only when the gate forwards the prompt and the feature is armed. The one
   verdict frame is the lifecycle's acceptance of a valid signed decision
   inside the TTL, sent to the server the prompt came from. A server going
@@ -411,11 +423,13 @@ napcat-channel-version: 3
 - **Dark by default.** In S1 nothing constructed the host or ran the probe
   (lint-locked). Slice S2 wires both behind the Mac toggle, never armed (see
   below); with the toggle off NapCat makes no socket, so a server finds
-  nothing to connect to unless another program of this user listens at that
-  path (or takes the path over while NapCat listens, which NapCat does not
-  notice). Such a program would read the prompts of sessions started with
-  the flag; a version-3 server passes none of its verdicts to Claude Code
-  (#221), so every prompt is answered locally.
+  nothing of NapCat's to connect to. Since #306 a server connects only to a
+  listener whose running code is NapCat's Developer ID build, so any other
+  program at that path is refused before a prompt crosses, and the prompt
+  stays local. With answers allowed back, the host is still built never
+  armed: the one verdict frame is the lifecycle's acceptance of a decision
+  for a forwarded prompt, and no prompt is forwarded, so no verdict reaches
+  Claude Code and every prompt is answered locally.
 - **The allowlist probe** (`ChannelPolicyProbe`, the reading in
   `NapCatWire/ApprovalChannelPolicy.swift`). It reads the file tier of the
   managed settings (`managed-settings.json`, then the `managed-settings.d`
@@ -431,8 +445,11 @@ napcat-channel-version: 3
   line and over real sockets in a scratch directory, and end to end with only
   Claude Code's stdio, CloudKit and the phone faked; no test spawns a
   process, registers a channel or touches a real home, socket or system
-  path. Structure locks keep the socket calls in one file, the peer check on
-  every connection, one verdict site on each side, the gate ahead of every
+  path. Structure locks keep the socket and code-signing calls in one file,
+  the peer check on every connection (since #306 with the code check at both
+  ends, its parts pinned whole, and the answer switch on only while the
+  server's check of the listener holds), one verdict site on each side, the
+  gate ahead of every
   lifecycle (since #150, the server and client re-check ahead of the gate;
   since #198, the lifecycle's one open counted however it is spelled in the
   intake, and elsewhere, the state machine that declares it aside, by its
@@ -446,8 +463,8 @@ napcat-channel-version: 3
 
 Later slices own the rest: bundling and signing the server, the user-run
 registration rails and the per-session flag, a code-signing check on the
-seam's peer (the audit token is already read for it; until it exists the
-server passes no answer back, #221), the project label,
+seam's peer (done in #306; until then the server passed no answer back,
+#221), the project label,
 CloudKit, the phone, pairing and the toggles (the Mac's is slice S2). The relay carries no signal
 that a dialog was answered at the Mac; a remote verdict that arrives after a
 local answer is dropped by Claude Code, and the TTL withdraws the record.
@@ -690,8 +707,8 @@ this section points at them.
     validated), #150 (serverVersion bump and an intake-side client
     re-check; done, see slice S1's seam and intake), #221 (no answer
     passes back to Claude Code until the seam checks which program
-    listens; done, see slice S1's server: the code identity check itself
-    is still owed), #153 (the alert lane's CloudKit structure locks and the
+    listens; done, and the code identity check itself is #306), #153
+    (the alert lane's CloudKit structure locks and the
     construction-count pins), #154 (the unconfirmed-Allow re-offer), #159
     (a forwarded path may hold quote and brace characters, so the phone's
     raw preview can look like more fields than it has: restrict them in
@@ -1477,11 +1494,13 @@ is started with the development flag load the channel.
   (`make SIGN_IDENTITY=…`). No override exists.
 - **What the check is not.** The installer verifies the bundle once, when
   it runs. The registration names a path, not the code: Claude Code starts
-  whatever is at that path in every later session, and nothing re-checks
-  its team or Developer ID signature. Anything that can write the bundle
-  can change what runs, as it could by calling `claude mcp add` itself; an
-  in-place update is picked up the same way. What a server may do at the
-  seam is decided there, not by this registration.
+  whatever is at that path in every later session. Anything that can write
+  the bundle can change what runs, as it could by calling `claude mcp add`
+  itself; an in-place update is picked up the same way. What a server may
+  do at the seam is decided there, not by this registration: since #306
+  NapCat checks, at each connection, that the server's running code is
+  NapCat's Developer ID build of the channel server, by the same
+  requirement as the installer, and closes any other unread.
 - **Reading the registration.** `claude mcp get` prints for people, so both
   scripts act on two answers only: a stdio entry's one `Command:` line, or
   the not-found line alone (Claude Code 2.1.326's wording). Any other

@@ -294,7 +294,7 @@ struct WaitingPromptContextTests {
                              now: { @Sendable in
                                  clockReads.put(())
                                  return 1_000
-                             })
+                             }, peerReader: SeamTestPeers.asChannelServer)
         })
         world.controller.setEnabled(true)
         world.prompt("abcde")
@@ -344,7 +344,8 @@ struct WaitingPromptContextTests {
     func armedWorld(_ clock: SeamClock, _ sink: ApprovalsRecordingSink) throws -> ApprovalsWorld {
         try ApprovalsWorld(makeHost: { path, audit in
             ApprovalSeamHost(socketPath: path, armed: { @Sendable in true }, secrets: { @Sendable in [] }, records: sink,
-                             audit: audit, now: { @Sendable in clock.now }, limits: Self.patient)
+                             audit: audit, now: { @Sendable in clock.now }, peerReader: SeamTestPeers.asChannelServer,
+                             limits: Self.patient)
         })
     }
 
@@ -837,7 +838,7 @@ struct WaitingPromptContextTests {
                              audit: audit, now: { @Sendable in
                                  clockReads.put(())
                                  return 1_000
-                             })
+                             }, peerReader: SeamTestPeers.asChannelServer)
         })
         if quiet == .unavailable {
             try FileManager.default.createDirectory(atPath: world.scratch.directoryPath, withIntermediateDirectories: false,
@@ -874,7 +875,8 @@ struct WaitingPromptContextTests {
         let sink = ApprovalsRecordingSink()
         let world = try ApprovalsWorld(makeHost: { path, audit in
             ApprovalSeamHost(socketPath: path, armed: { @Sendable in false }, secrets: { @Sendable in [] },
-                             records: sink, audit: audit, now: { @Sendable in clock.now }, limits: Self.patient)
+                             records: sink, audit: audit, now: { @Sendable in clock.now }, peerReader: SeamTestPeers.asChannelServer,
+                             limits: Self.patient)
         })
         world.controller.setEnabled(true)
         defer { world.controller.setEnabled(false) }

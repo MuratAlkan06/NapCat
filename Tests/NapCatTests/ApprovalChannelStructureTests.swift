@@ -237,10 +237,19 @@ struct ApprovalChannelStructureTests {
         #expect(!Self.nestingFailures(under: noSwift).isEmpty, "a root with no Swift file at its top must fail")
     }
 
-    // MARK: - The seam's socket calls live in one file
+    // MARK: - The seam's socket and code-signing calls live in one file
 
     static let socketTokens = ["Darwin.socket(", "Darwin.bind(", "Darwin.listen(", "Darwin.accept(", "Darwin.connect(",
                                "getsockopt(", "setsockopt(", "LOCAL_PEERCRED", "LOCAL_PEERTOKEN", "socketpair("]
+    /// #306: the code-signing words, each confined to the seam's file like a
+    /// socket call; the four the code check makes must be there (vacuity).
+    static let codeSigningTokens = ["SecCode", "SecStaticCode", "SecRequirement", "kSecGuestAttribute", "kSecCS"]
+    static let codeCheckCalls = ["SecCodeCopyGuestWithAttributes(", "SecCodeCheckValidity(", "SecRequirementCreateWithString(",
+                                 "kSecGuestAttributeAudit"]
+    /// #306: what no file of the four targets names, the seam's included: a
+    /// lookup of running code by process ID, a judgement of the file on
+    /// disk, the caller's own code, and a second road from an audit token.
+    static let codeLookupBans = ["kSecGuestAttributePid", "SecStaticCode", "SecCodeCopySelf", "SecTaskCreateWithAuditToken"]
 
     /// `sources`: `pathSources()` (#244: `sources()`, read before, names
     /// every file by its file name alone, so a file called SeamSocket.swift
@@ -252,9 +261,17 @@ struct ApprovalChannelStructureTests {
             for token in socketTokens where text.contains(token) {
                 failures.append("'\(token)' in \(name) — the seam's socket calls stay in \(seamPath)")
             }
+            for token in codeSigningTokens where text.contains(token) {
+                failures.append("'\(token)' in \(name) — the seam's code-signing calls stay in \(seamPath)")
+            }
+        }
+        for (name, text) in sources {
+            for token in codeLookupBans where text.contains(token) {
+                failures.append("'\(token)' in \(name) — the code check looks the peer up by its audit token alone, as it runs")
+            }
         }
         let seam = text(seamPath, in: sources)
-        for token in socketTokens.dropLast() where !seam.contains(token) {
+        for token in socketTokens.dropLast() + codeCheckCalls where !seam.contains(token) {
             failures.append("'\(token)' not found in \(seamPath) — the lint would be vacuous")
         }
         return failures
@@ -265,7 +282,13 @@ struct ApprovalChannelStructureTests {
         #expect(Self.socketConfinementFailures(sources).isEmpty, "\(Self.socketConfinementFailures(sources))")
         for (file, planted) in [(Self.hostFile, "let s = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)"),
                                 (Self.relayPath, "_ = getsockopt(0, 0, 0, nil, nil)"),
-                                (Self.intakeFile, "let c = LOCAL_PEERCRED")] {
+                                (Self.intakeFile, "let c = LOCAL_PEERCRED"),
+                                // #306: a code-signing call outside the seam, and the banned lookups in it.
+                                (Self.hostFile, "let zz = SecCodeCheckValidity(c, [], nil)"),
+                                (Self.serverPath, "let zz: SecRequirement? = nil"),
+                                (Self.seamPath, "let zz = kSecGuestAttributePid"),
+                                (Self.seamPath, "func zz(_ u: CFURL) { var c: SecStaticCode?; _ = SecStaticCodeCreateWithPath(u, [], &c) }"),
+                                (Self.seamPath, "let zz = SecTaskCreateWithAuditToken(nil, audit_token_t())")] {
             let mutant = Self.mutate(sources, file) { $0 + "\n" + planted }
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary in \(file) did not apply")
             #expect(!Self.socketConfinementFailures(mutant).isEmpty, "canary in \(file) was NOT caught")
@@ -286,18 +309,34 @@ struct ApprovalChannelStructureTests {
         }
     }
 
-    // MARK: - Every connection passes the peer check
+    // MARK: - Every connection passes the peer check, the code check among it (#306)
+
+    /// Each end's check, as its guard calls it: the listener requires the
+    /// channel server, the server's connect requires the app.
+    static let listenerCheck: String = "SeamPeerPolicy.accepts(peer, ownUID: ownUID, program: .channelServer)"
+    static let clientCheck: String = "SeamPeerPolicy.accepts(peer, ownUID: ownUID, program: .app)"
 
     /// The peer check runs on both ends — once in the listener's accept path,
     /// once in the client's connect path — and nothing else can make a
-    /// connection: its initializer is internal to the seam.
+    /// connection: its initializer is internal to the seam. Since #306 each
+    /// end's check names the one program it expects, and the policy, the
+    /// peer and the reader that judges the peer's code are pinned whole
+    /// (`seamCodePins`): the user check alone admits no peer, there is no
+    /// other tier, and the audit token the reader reads once gives both the
+    /// user ID and the code check.
     static func peerCheckFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
         let seam = text(seamFile, in: sources)
-        let check = "SeamPeerPolicy.accepts(peer, ownUID: ownUID)"
-        if count(check, in: seam) != 2 { failures.append("the peer check must guard exactly the accept and the connect paths") }
+        if count("SeamPeerPolicy.accepts(", in: seam) != 2 || count(listenerCheck, in: seam) != 1 || count(clientCheck, in: seam) != 1 {
+            failures.append("the peer check must guard exactly the accept and the connect paths, each naming the program it expects")
+        }
         if count("SeamConnection(descriptor:", in: seam) != 2 { failures.append("a connection is made only by the listener and the client") }
-        for (fence, label) in [("Darwin.accept(descriptor, nil, nil)", "accept"), ("SeamSocket.connect(descriptor, to: address)", "connect")] {
+        let paths: [(fence: String, check: String, label: String)] = [
+            ("Darwin.accept(descriptor, nil, nil)", "SeamSocket.configureConnected(client), " + listenerCheck + ", let peer else {", "accept"),
+            ("SeamSocket.connect(descriptor, to: address)", "SeamSocket.configureConnected(descriptor), " + clientCheck + ", let peer else {",
+             "connect"),
+        ]
+        for (fence, check, label) in paths {
             guard let start = seam.range(of: fence) else {
                 failures.append("the \(label) path moved (lint would be vacuous)")
                 continue
@@ -313,26 +352,178 @@ struct ApprovalChannelStructureTests {
         for (name, text) in sources where name != seamFile && text.contains("SeamConnection(descriptor:") {
             failures.append("\(name) builds a connection around the peer check")
         }
-        return failures
+        // #306: a peer is made by the seam's reader alone.
+        for (name, text) in sources {
+            let made: Int = count("SeamPeer(", in: constructionSpelling(text))
+            if made != (name == seamFile ? 1 : 0) { failures.append("\(made) peer construction(s) in \(name) — only the seam's reader makes one") }
+        }
+        return failures + seamCodeFailures(sources)
+    }
+
+    /// #306: the peer check's parts, whole (from the token before each, so
+    /// no attribute or modifier joins it): the peer (its initializer
+    /// internal), the policy (this user by both readings AND the expected
+    /// program), the two programs, the reader (one audit token for the user
+    /// ID and the code check), the code check (looked up by the audit token,
+    /// the installer's requirement, no network, a deadline) and its answer.
+    static let peerWhole: String = [
+        "} public struct SeamPeer: Equatable, Sendable {", "public let uid: uid_t", "public let tokenUID: uid_t", "public let pid: pid_t",
+        "public let program: SeamProgram?", "init(uid: uid_t, tokenUID: uid_t, pid: pid_t, program: SeamProgram?) {",
+        "self.uid = uid", "self.tokenUID = tokenUID", "self.pid = pid", "self.program = program", "}", "}",
+    ].joined(separator: " ")
+    static let policyWhole: String = [
+        "} public enum SeamPeerPolicy {", "public static func accepts(_ peer: SeamPeer?, ownUID: uid_t, program: SeamProgram) -> Bool {",
+        "guard let peer else { return false }", "return peer.uid == ownUID && peer.tokenUID == ownUID && peer.program == program", "}", "}",
+    ].joined(separator: " ")
+    static let programWhole: String = [
+        "} public enum SeamProgram: CaseIterable, Sendable {", "case app", "case channelServer", "public var identifier: String {",
+        "switch self {", #"case .app: return "com.muratalkan.napcat""#, #"case .channelServer: return "com.muratalkan.napcat.channel""#,
+        "}", "}", "}",
+    ].joined(separator: " ")
+    static let readerWhole: String = [
+        "8 public static func peer(of descriptor: Int32) -> SeamPeer? {", "var credentials = xucred()",
+        "var credentialsLength = socklen_t(MemoryLayout<xucred>.size)",
+        "guard getsockopt(descriptor, SOL_LOCAL, LOCAL_PEERCRED, &credentials, &credentialsLength) == 0,",
+        "credentialsLength == socklen_t(MemoryLayout<xucred>.size),", "credentials.cr_version == UInt32(XUCRED_VERSION) else { return nil }",
+        "var token = audit_token_t()", "var tokenLength = socklen_t(MemoryLayout<audit_token_t>.size)",
+        "guard getsockopt(descriptor, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &tokenLength) == 0,",
+        "tokenLength == socklen_t(MemoryLayout<audit_token_t>.size) else { return nil }",
+        "return SeamPeer(uid: credentials.cr_uid, tokenUID: token.val.1, pid: pid_t(bitPattern: token.val.5),",
+        "program: SeamCodeIdentity.program(of: token))", "}",
+    ].joined(separator: " ")
+    static let codeIdentityWhole: String = [
+        "} public enum SeamCodeIdentity {", #"public static let team = "HJSC985877""#, "public static let timeoutSeconds: Double = 2",
+        "static let flags: SecCSFlags = [.noNetworkAccess]", "public static func requirement(_ program: SeamProgram) -> String {",
+        #""identifier \"" + program.identifier + "\" and anchor apple generic""#,
+        #"+ " and certificate 1[field.1.2.840.113635.100.6.2.6] exists""#,
+        #"+ " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists""#,
+        #"+ " and certificate leaf[subject.OU] = \"" + team + "\"""#, "}",
+        "static func program(of token: audit_token_t) -> SeamProgram? {", "bounded(timeoutSeconds) { judge(token) }", "}",
+        "static func judge(_ token: audit_token_t) -> SeamProgram? {", "guard let code = code(of: token) else { return nil }",
+        "return SeamProgram.allCases.first { satisfies(code, requirement($0)) }", "}",
+        "static func code(of token: audit_token_t) -> SecCode? {", "var token = token",
+        "let bytes: [UInt8] = withUnsafeBytes(of: &token) { Array($0) }",
+        "guard let data = CFDataCreate(nil, bytes, bytes.count) else { return nil }",
+        "var keys: [UnsafeRawPointer?] = [UnsafeRawPointer(Unmanaged.passUnretained(kSecGuestAttributeAudit).toOpaque())]",
+        "var values: [UnsafeRawPointer?] = [UnsafeRawPointer(Unmanaged.passUnretained(data).toOpaque())]",
+        "let attributes: CFDictionary? = withUnsafePointer(to: kCFTypeDictionaryKeyCallBacks) { keyCallBacks in",
+        "withUnsafePointer(to: kCFTypeDictionaryValueCallBacks) { valueCallBacks in",
+        "CFDictionaryCreate(nil, &keys, &values, 1, keyCallBacks, valueCallBacks)", "}", "}",
+        "guard let attributes else { return nil }", "var code: SecCode?",
+        "guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess else { return nil }", "return code", "}",
+        "static func satisfies(_ code: SecCode, _ text: String) -> Bool {",
+        "guard let string = CFStringCreateWithCString(nil, text, CFStringBuiltInEncodings.UTF8.rawValue) else { return false }",
+        "var requirement: SecRequirement?",
+        "guard SecRequirementCreateWithString(string, [], &requirement) == errSecSuccess, let requirement else { return false }",
+        "return SecCodeCheckValidity(code, flags, requirement) == errSecSuccess", "}",
+        "static func bounded(_ seconds: Double, _ check: @escaping @Sendable () -> SeamProgram?) -> SeamProgram? {",
+        "let answer = SeamCodeAnswer()", "DispatchQueue.global(qos: .userInitiated).async { answer.give(check()) }",
+        "return answer.take(within: seconds)", "}", "}",
+    ].joined(separator: " ")
+    static let answerWhole: String = [
+        "} final class SeamCodeAnswer: @unchecked Sendable {", "private let done = DispatchSemaphore(value: 0)",
+        "private var program: SeamProgram?", "func give(_ program: SeamProgram?) {", "self.program = program", "done.signal()", "}",
+        "func take(within seconds: Double) -> SeamProgram? {", "guard done.wait(timeout: .now() + seconds) == .success else { return nil }",
+        "return program", "}", "}",
+    ].joined(separator: " ")
+    static let seamCodePins: [DecisionSinkStructureTests.WholePin] = [
+        (seamFile, #"\bstruct\s+SeamPeer\b"#, peerWhole),
+        (seamFile, #"\benum\s+SeamPeerPolicy\b"#, policyWhole),
+        (seamFile, #"\benum\s+SeamProgram\b"#, programWhole),
+        (seamFile, #"\bfunc\s+peer\s*\(\s*of\b"#, readerWhole),
+        (seamFile, #"\benum\s+SeamCodeIdentity\b"#, codeIdentityWhole),
+        (seamFile, #"\bclass\s+SeamCodeAnswer\b"#, answerWhole),
+    ]
+    /// #306: every line of the four targets naming a peer reader. The one
+    /// default is the production reader, `SeamSocket.peer(of:)`, at the
+    /// listener's, the client's, the host's and the toggle's factory's
+    /// declaration; every other line hands a reader on as it came. No line
+    /// of the app or the server passes another reader, so a test's stand-in
+    /// is reachable from no production road.
+    static let peerReaderSites: [String: [String: Int]] = [
+        seamFile: [
+            "private let peerReader: (Int32) -> SeamPeer?": 1,
+            "public init(socketPath: String, queue: DispatchQueue, peerReader: @escaping (Int32) -> SeamPeer? = SeamSocket.peer(of:),": 1,
+            "self.peerReader = peerReader": 2, "let peerReader = self.peerReader": 2, "let peer = peerReader(client)": 1,
+            "peerReader: (Int32) -> SeamPeer? = SeamSocket.peer(of:),": 1,
+            "let peer = SeamSocket.connect(descriptor, to: address) ? peerReader(descriptor) : nil": 1],
+        hostFile: [
+            "peerReader: @escaping (Int32) -> SeamPeer? = SeamSocket.peer(of:), limits: Limits = .standard) {": 1,
+            "listener = SeamListener(socketPath: socketPath, queue: queue, peerReader: peerReader,": 2],
+        toggleFile: [
+            "peerReader: @escaping @Sendable (Int32) -> SeamPeer? = SeamSocket.peer(of:))": 1, "peerReader: peerReader)": 2,
+            "peerReader: @escaping @Sendable (Int32) -> SeamPeer?) -> ApprovalSeamHost {": 1, "now: now, peerReader: peerReader)": 2],
+    ]
+
+    /// `sources`: `sources()`. The code check's parts are pinned whole in
+    /// every scan copy (`DecisionSinkStructureTests.wholeFailures`), and the
+    /// peer readers are named at today's lines alone.
+    static func seamCodeFailures(_ sources: Sources) -> [String] {
+        let uncut: Sources = sources.map { ($0.name, $0.text) }
+        return DecisionSinkStructureTests.wholeFailures(uncut, seamCodePins)
+            + PairingStructureTests.appSiteFailures(#"\bpeerReader\b"#, in: sources, allowed: peerReaderSites,
+                                                    rule: "a peer reader defaults to the production reader and is handed on as it came (#306)")
     }
 
     @Test func everyConnectionPassesThePeerCheck() throws {
         let sources = try Self.sources()
         #expect(Self.peerCheckFailures(sources).isEmpty, "\(Self.peerCheckFailures(sources))")
-        let check = "SeamPeerPolicy.accepts(peer, ownUID: ownUID)"
+        let seam: String = Self.text(Self.seamFile, in: sources)
+        for pinned in [Self.listenerCheck, Self.clientCheck, "kSecGuestAttributeAudit", "[.noNetworkAccess]",
+                       "bounded(timeoutSeconds) { judge(token) }", "program: SeamCodeIdentity.program(of: token))"] {
+            #expect(Self.count(pinned, in: seam) == 1, "vacuity: '\(pinned)' is in the seam once")
+        }
+        let inSeam: (String, String) -> Sources = { old, new in
+            Self.mutate(sources, Self.seamFile) { $0.replacingOccurrences(of: old, with: new) }
+        }
+        let fallback: String = "peer.program == program || peer.program == nil"
         let mutants: [(String, Sources)] = [
-            ("the listener's check dropped", Self.mutate(sources, Self.seamFile) {
-                $0.replacingOccurrences(of: "SeamSocket.configureConnected(client), " + check, with: "SeamSocket.configureConnected(client)") }),
-            ("the client's check dropped", Self.mutate(sources, Self.seamFile) {
-                $0.replacingOccurrences(of: "SeamSocket.configureConnected(descriptor), " + check, with: "SeamSocket.configureConnected(descriptor)") }),
-            ("a public initializer", Self.mutate(sources, Self.seamFile) {
-                $0.replacingOccurrences(of: "    init(descriptor: Int32", with: "    public init(descriptor: Int32") }),
+            ("the listener's check dropped", inSeam("SeamSocket.configureConnected(client), " + Self.listenerCheck,
+                                                     "SeamSocket.configureConnected(client)")),
+            ("the client's check dropped", inSeam("SeamSocket.configureConnected(descriptor), " + Self.clientCheck,
+                                                   "SeamSocket.configureConnected(descriptor)")),
+            ("a public initializer", inSeam("    init(descriptor: Int32", "    public init(descriptor: Int32")),
             ("the host builds a connection", Self.mutate(sources, Self.hostFile) {
                 $0 + "\nlet c = SeamConnection(descriptor: 3, peer: p, queue: q)" }),
+            // #306: the code check, at either end and in its parts.
+            ("the listener accepts any program", inSeam(Self.listenerCheck,
+                                                        "SeamPeerPolicy.accepts(peer, ownUID: ownUID, program: peer?.program ?? .channelServer)")),
+            ("the listener expects the app", inSeam(Self.listenerCheck, "SeamPeerPolicy.accepts(peer, ownUID: ownUID, program: .app)")),
+            ("the client expects the channel server", inSeam(Self.clientCheck,
+                                                            "SeamPeerPolicy.accepts(peer, ownUID: ownUID, program: .channelServer)")),
+            ("the policy's code term dropped", inSeam(" && peer.program == program", "")),
+            ("a fallback to the user check alone", inSeam("peer.program == program", fallback)),
+            ("the reader skips the code check", inSeam("program: SeamCodeIdentity.program(of: token))", "program: .app)")),
+            ("the peer made public", inSeam("    init(uid: uid_t, tokenUID: uid_t", "    public init(uid: uid_t, tokenUID: uid_t")),
+            ("a second peer made in the host", Self.mutate(sources, Self.hostFile) {
+                $0 + "\nlet zz = SeamPeer(uid: 0, tokenUID: 0, pid: 0, program: .app)" }),
+            ("looked up by process ID", inSeam("kSecGuestAttributeAudit", "kSecGuestAttributePid")),
+            ("the team term dropped", inSeam("\n            + \" and certificate leaf[subject.OU] = \\\"\" + team + \"\\\"\"", "")),
+            ("the leaf term dropped", inSeam("\n            + \" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists\"", "")),
+            ("the identifier term dropped", inSeam("\"identifier \\\"\" + program.identifier + \"\\\" and anchor", "\"anchor")),
+            ("the network allowed", inSeam("[.noNetworkAccess]", "[]")),
+            ("no deadline", inSeam("bounded(timeoutSeconds) { judge(token) }", "judge(token)")),
+            ("a late answer taken", inSeam("guard done.wait(timeout: .now() + seconds) == .success else { return nil }",
+                                           "_ = done.wait(timeout: .now() + seconds)")),
+            ("the check passes any valid code", inSeam("return SecCodeCheckValidity(code, flags, requirement) == errSecSuccess",
+                                                       "return SecCodeCheckValidity(code, flags, nil) == errSecSuccess")),
+            ("a second reader default", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "(Int32) -> SeamPeer? = SeamSocket.peer(of:))", with: "(Int32) -> SeamPeer? = { _ in nil })") }),
+            ("a reader passed by the app", Self.mutate(sources, "NapCatApp.swift") {
+                $0 + "\nlet zz = RemoteApprovalsController.approvalsHost(socketPath: p, armed: { false }, secrets: s, database: d, "
+                    + "audit: a, peerReader: { _ in nil })" }),
         ]
         for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.peerCheckFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
         }
+        // Over-match controls: whitespace and comments inside the pinned
+        // parts, and names that only contain a pinned word.
+        let controls: Sources = Self.mutate(inSeam("    static let flags: SecCSFlags = [.noNetworkAccess]\n",
+                                                   "    static let flags: SecCSFlags =\n        [.noNetworkAccess]   // no network\n"),
+                                            "NapCatApp.swift") { $0 + "\nlet zzPeerReaderCount = 0, peerReaders = 1" }
+        #expect(controls.map { $0.text } != sources.map { $0.text }, "the controls applied")
+        #expect(Self.peerCheckFailures(controls).isEmpty, "over-match: \(Self.peerCheckFailures(controls))")
     }
 
     // MARK: - One verdict site on each side of the seam
@@ -380,7 +571,7 @@ struct ApprovalChannelStructureTests {
         }
     }
 
-    // MARK: - No answer goes back until the listener is identified (#221)
+    // MARK: - Answers go back only while the seam checks the listener's code (#221, #306)
 
     /// The relay's strict read of a verdict frame (a refused one closes the
     /// link), the guard that withholds every verdict, and the open check.
@@ -389,36 +580,54 @@ struct ApprovalChannelStructureTests {
     static let answerGuard: String = "        guard ApprovalChannel.passesAnswersBack else {\n            note(.verdictWithheld)\n"
         + "            return\n        }\n"
     static let openCheck: String = "        guard open.remove(requestID) != nil else {\n"
-    /// The wire's switch, as declared: a constant, false.
-    static let answerSwitch: String = "public static let passesAnswersBack = false"
+    /// The wire's switch, as declared: a constant, true since #306.
+    static let answerSwitch: String = "public static let passesAnswersBack = true"
     /// The relay's one read of it.
     static let answerRead: String = "guard ApprovalChannel.passesAnswersBack else {"
 
-    /// The seam's peer check reads the listener's user, not which program it
-    /// is, so the server passes no answer back: the relay withholds every
-    /// verdict right after its strict read, ahead of the open check (which
-    /// the one verdict notification follows directly, `verdictSiteFailures`),
-    /// so no path from a seam frame to that write passes it; the switch is
-    /// declared once, a false constant, and named in the four targets there
-    /// and in that guard alone, so it is not flipped, shadowed or read
-    /// another way; and the relay reaches Claude Code only through the
-    /// writer it is handed (it names none of the server's own streams).
+    /// REPLACED (#306; #221's lock was "no answer goes back until the
+    /// listener is identified"): answers pass back only in a tree whose seam
+    /// client's policy holds the code check at its pinned site. The relay
+    /// still guards every verdict with the switch right after its strict
+    /// read, ahead of the open check (which the one verdict notification
+    /// follows directly, `verdictSiteFailures`), so no path from a seam
+    /// frame to that write passes it; the switch is declared once, a
+    /// constant, and named in the four targets there and in that guard
+    /// alone, so it is not shadowed or read another way; the relay reaches
+    /// Claude Code only through the writer it is handed (it names none of
+    /// the server's own streams); and the switch is true only while every
+    /// connection passes the peer check with the code check at both ends
+    /// (`peerCheckFailures`, the client's `program: .app` among it) and
+    /// the server connects through the production reader (its `main`,
+    /// pinned whole, passes none).
     static func answerGuardFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
         let relay = text(relayFile, in: sources)
         if count(answerGuard, in: relay) != 1 || count(seamRead + answerGuard + openCheck, in: relay) != 1 {
-            failures.append("the relay must withhold every verdict right after its strict read, before the open check (#221)")
+            failures.append("the relay must guard every verdict with the switch right after its strict read, before the open check (#221)")
         }
         failures += PairingStructureTests.appSiteFailures(#"\bpassesAnswersBack\b"#, in: sources,
                                                           allowed: ["ApprovalChannel.swift": [answerSwitch: 1], relayFile: [answerRead: 1]],
-                                                          rule: "the answer switch is declared false once and read by the relay's guard alone (#221)")
+                                                          rule: "the answer switch is declared true once and read by the relay's guard alone (#306)")
         for token in ["StandardStreams", "writeLine", "STDOUT_FILENO", "STDERR_FILENO"] where relay.contains(token) {
             failures.append("'\(token)' in \(relayFile) — the relay writes to Claude Code only through the writer it is handed")
+        }
+        let wire: String = text("ApprovalChannel.swift", in: sources)
+        let server: String = text(serverFile, in: sources)
+        let connects: String = "SeamClient.connect(socketPath: socketPath, queue: queue) else { return nil }"
+        let wireLines: [String] = wire.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        let switchedOff: Bool = count("passesAnswersBack", in: wire) == 1 && wireLines.contains("public static let passesAnswersBack = false")
+        if !switchedOff {
+            let checked: [String] = peerCheckFailures(sources)
+            if !checked.isEmpty || count("SeamClient.connect(", in: server) != 1 || count(connects, in: server) != 1 {
+                failures.append("answers pass back only while the seam client's policy holds the code check at its pinned site (#306): "
+                                + "\(checked)")
+            }
         }
         return failures
     }
 
-    @Test func theServerPassesNoAnswerBackUntilTheListenerIsIdentified() throws {
+    @Test func answersPassBackOnlyWhileTheSeamClientChecksTheListenersCode() throws {
         let sources = try Self.sources()
         #expect(Self.answerGuardFailures(sources).isEmpty, "\(Self.answerGuardFailures(sources))")
         let relay: String = Self.text(Self.relayFile, in: sources)
@@ -435,6 +644,9 @@ struct ApprovalChannelStructureTests {
         let wireMutant: (String) -> Sources = { new in
             Self.mutate(sources, "ApprovalChannel.swift") { $0.replacingOccurrences(of: Self.answerSwitch, with: new) }
         }
+        let seamMutant: (String, String) -> Sources = { old, new in
+            Self.mutate(sources, Self.seamFile) { $0.replacingOccurrences(of: old, with: new) }
+        }
         let mutants: [(String, Sources)] = [
             ("the guard dropped", relayMutant(Self.answerGuard, "")),
             ("the guard inverted", relayMutant(Self.answerRead, "guard !ApprovalChannel.passesAnswersBack else {")),
@@ -443,12 +655,23 @@ struct ApprovalChannelStructureTests {
                 $0.replacingOccurrences(of: emitted, with: Self.answerGuard + emitted) }),
             ("the guard ahead of the strict read", Self.mutate(relayMutant(Self.seamRead + Self.answerGuard, Self.seamRead), Self.relayFile) {
                 $0.replacingOccurrences(of: Self.seamRead, with: Self.answerGuard + Self.seamRead) }),
-            ("the switch flipped to true", wireMutant("public static let passesAnswersBack = true")),
-            ("the switch made a variable", wireMutant("public static var passesAnswersBack = false")),
+            ("the switch made a variable", wireMutant("public static var passesAnswersBack = true")),
             ("the switch made computed", wireMutant("public static var passesAnswersBack: Bool { true }")),
             ("the switch's value hidden behind an expression", wireMutant("public static let passesAnswersBack = false || true")),
-            ("the switch declared twice behind #if", wireMutant("#if DEBUG\n    public static let passesAnswersBack = true\n    #else\n    "
+            ("the switch declared twice behind #if", wireMutant("#if DEBUG\n    public static let passesAnswersBack = false\n    #else\n    "
                 + Self.answerSwitch + "\n    #endif")),
+            // #306: the switch true with the code check gone from either
+            // end, or the server's connect handed another reader.
+            ("the switch true, the client's code check removed", seamMutant(Self.clientCheck,
+                                                                            "SeamPeerPolicy.accepts(peer, ownUID: ownUID, program: peer?.program ?? .app)")),
+            ("the switch true, the listener's code check removed", seamMutant(Self.listenerCheck,
+                "SeamPeerPolicy.accepts(peer, ownUID: ownUID, program: peer?.program ?? .channelServer)")),
+            ("the switch true, the policy falls back to the user check", seamMutant("peer.program == program",
+                                                                                    "peer.program == program || peer.program == nil")),
+            ("the switch true, the reader skips the code check", seamMutant("program: SeamCodeIdentity.program(of: token))", "program: .app)")),
+            ("the switch true, the server's connect handed a reader", Self.mutate(sources, Self.serverFile) {
+                $0.replacingOccurrences(of: "SeamClient.connect(socketPath: socketPath, queue: queue) else",
+                                        with: "SeamClient.connect(socketPath: socketPath, queue: queue, peerReader: { _ in nil }) else") }),
             ("the switch shadowed in the relay's module", Self.mutate(sources, Self.serverFile) {
                 $0 + "\nextension ApprovalChannel { static var passesAnswersBack: Bool { true } }" }),
             ("the switch read somewhere else", Self.mutate(sources, Self.intakeFile) {
@@ -460,6 +683,14 @@ struct ApprovalChannelStructureTests {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.answerGuardFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
         }
+        // The coupling reads the code check only while the switch is on: off,
+        // the same tree without the check reads as the tree.
+        let off: Sources = Self.mutate(wireMutant("public static let passesAnswersBack = false"), Self.seamFile) {
+            $0.replacingOccurrences(of: Self.clientCheck, with: "SeamPeerPolicy.accepts(peer, ownUID: ownUID, program: peer?.program ?? .app)")
+        }
+        let offFailures: [String] = Self.answerGuardFailures(off)
+        #expect(offFailures.count == 1 && offFailures.allSatisfy { $0.contains("declared true once") },
+                "switched off, only the switch's own site pin reads the change: \(offFailures)")
         // Over-match controls: blanks around the declaration's line, and
         // names that only contain the switch's.
         let controls: Sources = Self.mutate(wireMutant("\t" + Self.answerSwitch + "   "), Self.hostFile) {
@@ -1355,7 +1586,8 @@ struct ApprovalChannelStructureTests {
     /// The S1 test files that run anything (this file only reads sources, and
     /// names the tokens below as data).
     static let s1TestFiles = ["ApprovalChannelTests.swift", "ApprovalIntakeTests.swift", "ApprovalSeamEndToEndTests.swift",
-                              "ApprovalSeamTests.swift", "ChannelPolicyProbeTests.swift", "ChannelRelayTests.swift"]
+                              "ApprovalSeamTests.swift", "ChannelPolicyProbeTests.swift", "ChannelRelayTests.swift",
+                              "SeamCodeIdentityTests.swift"]
 
     /// No S1 test spawns anything (so no Claude Code session), resolves a
     /// real home or socket path, reads defaults, or runs the probe against

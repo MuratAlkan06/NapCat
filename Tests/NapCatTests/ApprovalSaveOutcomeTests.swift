@@ -97,7 +97,7 @@ final class ArmedApprovals {
                                                         asks.put(())
                                                         return live ? database : nil
                                                     }, audit: audit, now: { @Sendable in clock.now },
-                                                    peerReader: SeamSocket.peer(of:))
+                                                    peerReader: SeamTestPeers.asChannelServer)
         })
         world.controller.setEnabled(true)
     }

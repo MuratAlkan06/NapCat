@@ -120,8 +120,8 @@ final class RemoteApprovalsController {
     }
 
     /// The app's one host: the ONE call of the wiring (`approvalsHost`),
-    /// never armed (fail-dark until the Mac arms forwarding, which waits on,
-    /// among other items, the seam's check of which program listens), so
+    /// never armed (fail-dark until the Mac arms forwarding, which no build
+    /// does yet), so
     /// its record store is asked to save nothing and `database` is never
     /// asked for. Its closures run on the seam's queue, hence `@Sendable`.
     nonisolated static func failDarkHost(socketPath: String, secrets: @escaping @Sendable () -> [String]?,

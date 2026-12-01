@@ -144,8 +144,10 @@ struct ChannelInstallStructureTests {
         (installPath, "CHANNEL_IDENTIFIER=\"", "\""),
     ]
     /// Files that spell the identifier once without defining it: the
-    /// server's own dispatch queue label.
-    static let identifierMentions = ["Sources/NapCatChannel/ChannelServer.swift"]
+    /// server's own dispatch queue label, and (#306) the seam's code check,
+    /// which requires it of every server (SeamCodeIdentityTests holds it to
+    /// the install script's value).
+    static let identifierMentions = ["Sources/NapCatChannel/ChannelServer.swift", "Sources/NapCatSeam/SeamSocket.swift"]
 
     /// Every text file the identifier could hide in: the build, the scripts,
     /// the resources, the four Mac targets, the workflows and the README.

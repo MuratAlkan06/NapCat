@@ -51,7 +51,7 @@ struct ApprovalSeamDeadlineTests {
     }
 
     static func connection(_ descriptor: Int32, queue: DispatchQueue, sendTimeout: Double) -> SeamConnection {
-        SeamConnection(descriptor: descriptor, peer: SeamPeer(uid: geteuid(), tokenUID: geteuid(), pid: getpid()),
+        SeamConnection(descriptor: descriptor, peer: SeamTestPeers.me(.channelServer),
                        queue: queue, sendTimeout: sendTimeout)
     }
 

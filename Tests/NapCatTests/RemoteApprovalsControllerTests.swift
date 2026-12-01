@@ -145,7 +145,7 @@ final class ApprovalsWorld {
                                                           database: { @Sendable in
                                                               asks.put(())
                                                               return scripted
-                                                          }, audit: record)
+                                                          }, audit: record, peerReader: SeamTestPeers.asChannelServer)
             builtHosts.append(host)
             return host
         }
@@ -170,7 +170,9 @@ final class ApprovalsWorld {
         // The relay runs on the server's queue: its closures are @Sendable,
         // so none of them is isolated to the main actor.
         relay = ChannelRelay(emit: { @Sendable in emitted.put($0) }, connect: { @Sendable onFrame, onClose in
-            guard let connection = SeamClient.connect(socketPath: socketPath, queue: queue) else { return nil }
+            guard let connection = SeamClient.connect(socketPath: socketPath, queue: queue, peerReader: SeamTestPeers.asApp) else {
+                return nil
+            }
             connection.start(onLine: onFrame, onClose: onClose)
             return connection
         }, note: { @Sendable in notes.put($0) })
@@ -354,7 +356,7 @@ struct RemoteApprovalsControllerTests {
         let sink = ApprovalsRecordingSink()
         let world = try ApprovalsWorld(makeHost: { path, audit in
             ApprovalSeamHost(socketPath: path, armed: { @Sendable in true }, secrets: { @Sendable in [] }, records: sink,
-                             audit: audit)
+                             audit: audit, peerReader: SeamTestPeers.asChannelServer)
         })
         world.controller.setEnabled(true)
         world.prompt("abcde")

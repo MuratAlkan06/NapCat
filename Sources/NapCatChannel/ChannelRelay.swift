@@ -1,8 +1,8 @@
 import NapCatWire
 
 /// The server's link to NapCat (in production a `SeamConnection`, whose
-/// peer check confirms the listener's user, not which program it is; in
-/// tests a fake).
+/// peer check confirms the listener's user and that its running code is
+/// NapCat's Developer ID build, #306; in tests a fake).
 protocol ChannelLink: AnyObject {
     /// Sends one frame; false when the link failed (it is then closed).
     func send(_ line: String) -> Bool
@@ -23,15 +23,16 @@ enum ChannelNote: String, CaseIterable, Sendable {
     case heldTooManyOpen
     /// The prompt frame would be longer than `ApprovalChannel.maxFrameBytes`.
     case heldTooLarge
-    /// NapCat is not listening, or failed the peer check.
+    /// NapCat is not listening, or failed the peer check (its user, or its
+    /// running code: #306).
     case heldNoSeam
     /// The frame could not be sent.
     case heldSendFailed
     case relayed
     /// A verdict frame the strict reader accepted, dropped: the server
     /// passes no answer back to Claude Code while
-    /// `ApprovalChannel.passesAnswersBack` is false (#221). Nothing is
-    /// written, the link stays, and any open request stays open.
+    /// `ApprovalChannel.passesAnswersBack` is false (#221; true since #306).
+    /// Nothing is written, the link stays, and any open request stays open.
     case verdictWithheld
     /// A verdict for a request this server relayed and still holds open.
     case verdictRelayed
@@ -51,13 +52,14 @@ enum ChannelNote: String, CaseIterable, Sendable {
 ///
 /// It answers the MCP handshake and relays each permission request to NapCat
 /// as a prompt frame (only when the session's client is a confirmed Claude
-/// Code build, which the frame names, so NapCat checks it again: #150). It
-/// passes no verdict back to Claude Code while the seam does not check which
-/// program listens (`ApprovalChannel.passesAnswersBack`, #221); once it
-/// does, it relays NapCat's verdict — but only for a request it relayed and
-/// that is still open, once. Nothing it receives ever becomes a verdict on
-/// its own, and a missing or failed seam only keeps prompts local: the
-/// terminal dialog stays open and fully answerable whatever happens here.
+/// Code build, which the frame names, so NapCat checks it again: #150). The
+/// seam checks that the listener's running code is NapCat's Developer ID
+/// build (#306), so it relays NapCat's verdict back to Claude Code
+/// (`ApprovalChannel.passesAnswersBack`, #221) — but only for a request it
+/// relayed and that is still open, once. Nothing it receives ever becomes a
+/// verdict on its own, and a missing or failed seam only keeps prompts
+/// local: the terminal dialog stays open and fully answerable whatever
+/// happens here.
 ///
 /// Confined to the server's one serial queue (hence `@unchecked Sendable`).
 final class ChannelRelay: @unchecked Sendable {
@@ -114,11 +116,11 @@ final class ChannelRelay: @unchecked Sendable {
     }
 
     /// One complete frame from NapCat. Anything the strict reader refuses
-    /// closes the link. Every verdict is withheld while the server passes no
-    /// answer back (#221): nothing is written to Claude Code, the link stays
-    /// and the request stays open, so its dialog is answered in the
-    /// terminal. Past that guard, only a verdict for an open request does
-    /// anything.
+    /// closes the link. The guard is the answer switch (#221; on since
+    /// #306): were it off, every verdict would be withheld, nothing written
+    /// to Claude Code, the link kept and the request left open. Past it,
+    /// only a verdict for an open request does anything, and it takes the
+    /// request out of the open set as it is written, so it is written once.
     func receive(seamLine line: [UInt8]) {
         guard case .verdict(let requestID, let verdict)? = ApprovalChannel.frame(line) else {
             note(.frameRefused)

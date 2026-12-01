@@ -34,7 +34,8 @@ struct ApprovalSeamLimitsTests {
             let audits = self.audits
             let clock = self.clock
             host = ApprovalSeamHost(socketPath: scratch.socketPath, armed: { armed }, secrets: { [] }, records: sink,
-                                    audit: { audits.put($0.code) }, now: { clock.now }, limits: limits)
+                                    audit: { audits.put($0.code) }, now: { clock.now }, peerReader: SeamTestPeers.asChannelServer,
+                                    limits: limits)
             precondition(host.start(), "the scratch host must listen")
         }
 
@@ -50,7 +51,7 @@ struct ApprovalSeamLimitsTests {
                 let queue = self.queue
                 let closes = self.closes
                 connection = queue.sync {
-                    let connection = SeamClient.connect(socketPath: socketPath, queue: queue)
+                    let connection = SeamClient.connect(socketPath: socketPath, queue: queue, peerReader: SeamTestPeers.asApp)
                     connection?.start(onLine: { _ in }, onClose: { closes.put(()) })
                     return connection
                 }
@@ -201,7 +202,7 @@ struct ApprovalSeamLimitsTests {
         let queue = DispatchQueue(label: "test.limits.pair")
         let closes = ApprovalsInbox<Void>()
         let lines = ApprovalsInbox<String>()
-        let connection = SeamConnection(descriptor: pair[0], peer: SeamPeer(uid: geteuid(), tokenUID: geteuid(), pid: getpid()),
+        let connection = SeamConnection(descriptor: pair[0], peer: SeamTestPeers.me(.channelServer),
                                         queue: queue, stallTimeout: 1)
         queue.sync {
             connection.start(onLine: { lines.put(String(decoding: $0, as: UTF8.self)) }, onClose: { closes.put(()) })

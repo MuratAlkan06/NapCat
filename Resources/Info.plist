@@ -31,6 +31,6 @@
 	     Contents/MacOS/napcat-channel. Same value as ApprovalChannel.serverVersion
 	     (lint-locked): bump both together. -->
 	<key>NapCatChannelVersion</key>
-	<integer>3</integer>
+	<integer>4</integer>
 </dict>
 </plist>

@@ -97,6 +97,25 @@ hook is reinstalled; the installer never installs such a copy. The README's
 [Claude busy detection](README.md#claude-busy-detection-track-b--optional-read-only)
 section has the details.
 
+## The approvals channel and NapCat
+
+Remote approvals (a preview, off by default, with nothing armed) relay
+Claude Code's permission prompts through a small channel server bundled in
+the app, `Contents/MacOS/napcat-channel`, which reaches NapCat over a Unix
+socket in `~/Library/Application Support/NapCat/approvals/`, a folder only
+you can enter. Before either side reads a byte, each checks the other: the
+peer must run as you, by its socket credentials and by its audit token, and
+its running code, looked up by that same audit token, must be NapCat's own
+Developer ID build: NapCat for the server, the server for NapCat. That is
+the requirement the install script checks, a Developer ID Application
+signature that Apple issued to NapCat's team, under each program's own
+identifier; the team is compiled into both binaries. The check makes no
+network request. A peer that fails, or whose code cannot be checked within
+2 seconds for any reason, is closed unread, and nothing falls back to the
+user check alone. The server passes an answer back to Claude Code only for
+a request it relayed and still holds open, once; NapCat produces no answer
+while nothing is armed.
+
 ## The paired iPhone key
 
 Remote approvals (a preview, off by default) pair one iPhone with the Mac.

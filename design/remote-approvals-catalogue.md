@@ -10,8 +10,10 @@ never-sent floor and the forwarding policy (issue #253), which made the gate
 stricter in one way: a listed command is kept on the Mac when the prompt
 Claude Code sends alongside it names something on the floor, for the
 floor's pass over the gate's own copy (issue #266), which changed no code
-listed here, and for the shell kind (issue #297), which adds no code and
-changes nothing NapCat forwards.
+listed here, for the shell kind (issue #297), which adds no code and
+changes nothing NapCat forwards, and for the seam's code check (issue
+#306), which made the seam stricter and lets a verdict for an open request
+back to Claude Code.
 `Tests/NapCatTests/ApprovalClassificationTests.swift` pins every
 gate entry below (`ApprovalGateOracleTests` holds every entry whose code
 changed in #253, and `ApprovalRelayFixtureTests` the previews Claude Code
@@ -489,15 +491,21 @@ What is refused before the gate ever sees a prompt, or after:
   refused by NapCat's intake before the gate, logged
   `seam.serverVersionRefused` or `seam.clientRefused`, and closes the
   connection; no prompt ID is drawn and nothing is saved.
-- **Verdicts:** since #221 the server drops every verdict frame its strict
-  reader accepts, for an open request too (`relay: verdictWithheld`): it
-  passes no answer back to Claude Code until the seam checks which program
-  listens. Once it does, a verdict for a request the server never relayed,
-  already answered, or open on a link that has since closed is dropped. On
-  NapCat's side only a valid, signed decision inside the TTL for a forwarded
-  prompt becomes a verdict frame; an unsigned, wrong-version, early, late,
-  duplicate or retracted one is ignored and logged with its reason.
+- **Verdicts:** since #306 the seam checks the listener's code, and the
+  server passes a verdict back to Claude Code only for a request it relayed
+  and still holds open, once (`relay: verdictRelayed`); a verdict for a
+  request the server never relayed, already answered, or open on a link
+  that has since closed is dropped (`relay: verdictIgnored`). (From #221 to
+  #306 the server dropped every verdict frame, `relay: verdictWithheld`.)
+  On NapCat's side only a valid, signed decision inside the TTL for a
+  forwarded prompt becomes a verdict frame; an unsigned, wrong-version,
+  early, late, duplicate or retracted one is ignored and logged with its
+  reason.
 - **Peers:** another user by socket credentials or by audit token, or
-  credentials that cannot be read, are closed before a byte is read. A
+  credentials that cannot be read, are closed before a byte is read; so,
+  since #306, is a peer whose running code, looked up by its audit token,
+  is not NapCat's Developer ID build of the program that end expects, or
+  cannot be checked within 2 seconds (`seam.peerRefused` on NapCat's side,
+  `relay: heldNoSeam` on the server's). A
   socket outside a private directory, a symlink or any other kind of file at
   the socket path is never connected to and never replaced.

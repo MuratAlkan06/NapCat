@@ -60,13 +60,41 @@ final class SeamFixture {
     }
 }
 
+/// The peer readers the tests hand each end of the seam (#306). A test
+/// process is not NapCat's Developer ID build, so the production reader
+/// (`SeamSocket.peer(of:)`) finds that its peer is neither program and every
+/// end refuses it. These read the peer's real credentials with the
+/// production reader, then name the program the end expects: what the code
+/// check would find for NapCat's own build. They live in the test target
+/// alone; the app and the server pass no reader.
+enum SeamTestPeers {
+    /// For a listener: the peer stands in for the channel server.
+    static let asChannelServer: @Sendable (Int32) -> SeamPeer? = { claiming(.channelServer, $0) }
+    /// For a server's connect: the listener stands in for the app.
+    static let asApp: @Sendable (Int32) -> SeamPeer? = { claiming(.app, $0) }
+
+    static func claiming(_ program: SeamProgram, _ socket: Int32) -> SeamPeer? {
+        SeamSocket.peer(of: socket).map { SeamPeer(uid: $0.uid, tokenUID: $0.tokenUID, pid: $0.pid, program: program) }
+    }
+
+    /// This process, as a peer standing in for `program`.
+    static func me(_ program: SeamProgram?) -> SeamPeer {
+        SeamPeer(uid: geteuid(), tokenUID: geteuid(), pid: getpid(), program: program)
+    }
+}
+
 /// F4 slice S1: the authenticated Unix-socket seam (`NapCatSeam`). Every test
 /// runs a real listener and a real client in a private scratch directory;
 /// foreign peers are presented through the injectable credential reader,
-/// since a test cannot run as another user.
+/// since a test cannot run as another user, and so is NapCat's code identity
+/// (#306), since a test cannot hold its Developer ID signature
+/// (`SeamTestPeers`). The production reader is exercised in the negative.
 struct ApprovalSeamTests {
     static let ownUID = geteuid()
-    static let foreign = SeamPeer(uid: geteuid() &+ 1, tokenUID: geteuid() &+ 1, pid: 1)
+    /// Another user, whose code would pass at either end: refused for its
+    /// user alone.
+    static let foreign = SeamPeer(uid: geteuid() &+ 1, tokenUID: geteuid() &+ 1, pid: 1, program: .channelServer)
+    static let foreignApp = SeamPeer(uid: geteuid() &+ 1, tokenUID: geteuid() &+ 1, pid: 1, program: .app)
     /// How long a test waits to SEE a connection end that reaches it from the
     /// kernel, as end of stream or EPIPE on its socket's read source (both
     /// seam suites use it). On a loaded CI VM that delivery can lag for
@@ -88,7 +116,7 @@ struct ApprovalSeamTests {
         /// (dropping the last reference closes it).
         private let held = SeamInbox<SeamConnection>()
 
-        init(_ fixture: SeamFixture, peerReader: @escaping (Int32) -> SeamPeer? = SeamSocket.peer(of:)) {
+        init(_ fixture: SeamFixture, peerReader: @escaping (Int32) -> SeamPeer? = SeamTestPeers.asChannelServer) {
             listener = SeamListener(socketPath: fixture.socketPath, queue: queue, peerReader: peerReader)
         }
 
@@ -113,7 +141,7 @@ struct ApprovalSeamTests {
         let closes = SeamInbox<Void>()
         let connection: SeamConnection?
 
-        init(_ fixture: SeamFixture, peerReader: @escaping (Int32) -> SeamPeer? = SeamSocket.peer(of:)) {
+        init(_ fixture: SeamFixture, peerReader: @escaping (Int32) -> SeamPeer? = SeamTestPeers.asApp) {
             let queue = self.queue
             let lines = self.lines
             let closes = self.closes
@@ -132,22 +160,35 @@ struct ApprovalSeamTests {
 
     // MARK: - The peer check
 
-    @Test func thePolicyNeedsTheCredentialsAndTheTokenToBeThisUser() {
-        let me = Self.ownUID
-        #expect(SeamPeerPolicy.accepts(SeamPeer(uid: me, tokenUID: me, pid: 42), ownUID: me))
-        #expect(!SeamPeerPolicy.accepts(nil, ownUID: me), "unreadable credentials are a refusal")
-        #expect(!SeamPeerPolicy.accepts(SeamPeer(uid: me &+ 1, tokenUID: me, pid: 42), ownUID: me))
-        #expect(!SeamPeerPolicy.accepts(SeamPeer(uid: me, tokenUID: me &+ 1, pid: 42), ownUID: me))
-        #expect(!SeamPeerPolicy.accepts(SeamPeer(uid: 0, tokenUID: 0, pid: 1), ownUID: me), "root is another user")
+    /// Each end's policy, for every program it could be told about: this
+    /// user by both readings AND the one program the end expects. Code that
+    /// could not be checked (`program: nil`) is refused like any other code,
+    /// and the user check alone admits nothing (#306).
+    @Test(arguments: SeamProgram.allCases)
+    func thePolicyNeedsThisUserAndTheProgramTheEndExpects(_ expected: SeamProgram) {
+        let me: uid_t = Self.ownUID
+        let other: SeamProgram = expected == .app ? .channelServer : .app
+        #expect(SeamPeerPolicy.accepts(SeamPeer(uid: me, tokenUID: me, pid: 42, program: expected), ownUID: me, program: expected))
+        #expect(!SeamPeerPolicy.accepts(nil, ownUID: me, program: expected), "unreadable credentials are a refusal")
+        #expect(!SeamPeerPolicy.accepts(SeamPeer(uid: me, tokenUID: me, pid: 42, program: nil), ownUID: me, program: expected),
+                "code that is not NapCat's, or could not be checked, is a refusal")
+        #expect(!SeamPeerPolicy.accepts(SeamPeer(uid: me, tokenUID: me, pid: 42, program: other), ownUID: me, program: expected),
+                "NapCat's other program is a refusal")
+        #expect(!SeamPeerPolicy.accepts(SeamPeer(uid: me &+ 1, tokenUID: me, pid: 42, program: expected), ownUID: me, program: expected))
+        #expect(!SeamPeerPolicy.accepts(SeamPeer(uid: me, tokenUID: me &+ 1, pid: 42, program: expected), ownUID: me, program: expected))
+        #expect(!SeamPeerPolicy.accepts(SeamPeer(uid: 0, tokenUID: 0, pid: 1, program: expected), ownUID: me, program: expected),
+                "root is another user")
     }
 
-    /// The real reader sees this very process on the other end of a pair.
+    /// The real reader sees this very process on the other end of a pair:
+    /// this user, and code that is neither of NapCat's programs (a test
+    /// runner is not NapCat's Developer ID build).
     @Test func theRealReaderSeesThisTestRunner() throws {
         var pair: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
         defer { close(pair[0]); close(pair[1]) }
         let peer = try #require(SeamSocket.peer(of: pair[0]))
-        #expect(peer == SeamPeer(uid: geteuid(), tokenUID: geteuid(), pid: getpid()))
+        #expect(peer == SeamTestPeers.me(nil))
         #expect(SeamSocket.peer(of: -1) == nil, "a bad descriptor has no peer")
     }
 
@@ -160,9 +201,9 @@ struct ApprovalSeamTests {
         defer { server.stop() }
         let client = Client(fixture)
         let clientConnection = try #require(client.connection, "the same user's listener must be accepted")
-        #expect(clientConnection.peer.uid == Self.ownUID)
+        #expect(clientConnection.peer == SeamTestPeers.me(.app))
         let serverConnection = try #require(server.connections.next())
-        #expect(serverConnection.peer == SeamPeer(uid: geteuid(), tokenUID: geteuid(), pid: getpid()))
+        #expect(serverConnection.peer == SeamTestPeers.me(.channelServer))
         #expect(client.send("{\"hello\":1}"))
         #expect(server.lines.next() == "{\"hello\":1}")
         #expect(server.queue.sync { serverConnection.send("{\"back\":2}") })
@@ -211,9 +252,63 @@ struct ApprovalSeamTests {
         let server = Server(fixture)
         #expect(server.start())
         defer { server.stop() }
-        #expect(Client(fixture, peerReader: { _ in Self.foreign }).connection == nil)
+        #expect(Client(fixture, peerReader: { _ in Self.foreignApp }).connection == nil)
         #expect(Client(fixture, peerReader: { _ in nil }).connection == nil)
         #expect(Client(fixture).connection != nil, "baseline: the real listener passes")
+    }
+
+    // MARK: - The code check (#306)
+
+    /// Each end refuses a peer of this user whose running code is not the
+    /// program it expects: the listener a peer that is not the channel
+    /// server (code that could not be checked, or the app), the server a
+    /// listener that is not the app. The user check alone admits nothing.
+    @Test func eachEndRefusesThisUsersPeerWhoseCodeIsNotTheProgramItExpects() throws {
+        let fixture = try SeamFixture()
+        for claimed in [nil, SeamProgram.app] {
+            let server = Server(fixture, peerReader: { SeamSocket.peer(of: $0).map { _ in SeamTestPeers.me(claimed) } })
+            #expect(server.start())
+            let client = Client(fixture)
+            #expect(server.refusals.next() != nil, "the listener refuses a peer whose code is \(String(describing: claimed))")
+            #expect(server.connections.next(within: 0.3) == nil && server.lines.all.isEmpty, "and never hands it over")
+            if client.connection != nil {
+                #expect(client.closes.next(within: Self.closeObservationSeconds) != nil, "the refused peer sees the end")
+            }
+            server.stop()
+        }
+        let server = Server(fixture)
+        #expect(server.start())
+        defer { server.stop() }
+        for claimed in [nil, SeamProgram.channelServer] {
+            let client = Client(fixture, peerReader: { SeamSocket.peer(of: $0).map { _ in SeamTestPeers.me(claimed) } })
+            #expect(client.connection == nil, "the server refuses a listener whose code is \(String(describing: claimed))")
+        }
+        #expect(Client(fixture).connection != nil, "baseline: a listener standing in for the app passes")
+    }
+
+    /// The production check, over a real socket, at both ends: two ends in
+    /// this test process, which is not NapCat's Developer ID build, refuse
+    /// each other. The listener refuses the server (a refusal, nothing
+    /// handed over or read); the server refuses the listener (no
+    /// connection). The same holds with only one end's production check.
+    @Test func theProductionCheckRefusesEndsThatAreNotNapCatsBuild() throws {
+        let fixture = try SeamFixture()
+        let production = Server(fixture, peerReader: SeamSocket.peer(of:))
+        #expect(production.start())
+        let standIn = Client(fixture)
+        #expect(production.refusals.next() != nil, "the production listener refuses this process")
+        #expect(production.connections.next(within: 0.3) == nil && production.lines.all.isEmpty)
+        if standIn.connection != nil {
+            #expect(standIn.closes.next(within: Self.closeObservationSeconds) != nil, "the refused server sees the end")
+        }
+        #expect(Client(fixture, peerReader: SeamSocket.peer(of:)).connection == nil, "both ends production: refused")
+        production.stop()
+        let server = Server(fixture)
+        #expect(server.start())
+        defer { server.stop() }
+        #expect(Client(fixture, peerReader: SeamSocket.peer(of:)).connection == nil,
+                "the production server refuses a listener that is not NapCat's build")
+        #expect(Client(fixture).connection != nil, "baseline: the stand-in passes the same listener")
     }
 
     // MARK: - The socket's home
@@ -239,10 +334,11 @@ struct ApprovalSeamTests {
 
     /// A client that reads the listener's credentials a beat after its
     /// connect, as a loaded runner's client does when it is descheduled
-    /// between the two (#141). Then the real credentials, as ever.
+    /// between the two (#141). Then the real credentials, as ever, the
+    /// listener standing in for the app (#306).
     static func lateReader(_ descriptor: Int32) -> SeamPeer? {
         usleep(100_000)
-        return SeamSocket.peer(of: descriptor)
+        return SeamTestPeers.asApp(descriptor)
     }
 
     /// A fresh Mac has no NapCat folder yet: the listener makes the missing
@@ -267,7 +363,7 @@ struct ApprovalSeamTests {
         try #require(socketPath.utf8.count < 104, "the path must fit sun_path: \(socketPath)")
         #expect(!FileManager.default.fileExists(atPath: top), "the scratch root starts with no folders")
         let queue = DispatchQueue(label: "test.seam.fresh")
-        let listener = SeamListener(socketPath: socketPath, queue: queue)
+        let listener = SeamListener(socketPath: socketPath, queue: queue, peerReader: SeamTestPeers.asChannelServer)
         let accepted = SeamInbox<SeamConnection>()
         #expect(queue.sync { listener.start(onConnection: { accepted.put($0) }) }, "a fresh Mac listens on the first try")
         defer { queue.sync { listener.stop() } }
@@ -284,7 +380,7 @@ struct ApprovalSeamTests {
         }
         #expect(connection != nil, "the server reaches the new socket")
         let serverEnd = accepted.next(within: Self.closeObservationSeconds)
-        #expect(serverEnd?.peer == SeamPeer(uid: geteuid(), tokenUID: geteuid(), pid: getpid()),
+        #expect(serverEnd?.peer == SeamTestPeers.me(.channelServer),
                 "the listener hands the connection over, and its peer is this user")
         clientQueue.sync { connection?.close() }
         queue.sync { serverEnd?.close() }

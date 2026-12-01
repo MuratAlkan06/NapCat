@@ -11,16 +11,16 @@
 // per line. The server opts into the channel and permission-relay
 // capabilities, answers `initialize` and `ping`, refuses every other request,
 // and reads exactly one notification: the relay's permission request. The
-// only message it would send on its own is a verdict for a request it
-// relayed, and it sends none while `ApprovalChannel.passesAnswersBack` is
-// false (#221). It never sends a channel message into the session (replies
-// are F4.1, out of the MVP).
+// only message it sends on its own is a verdict for a request it relayed
+// and still holds open, once (`ApprovalChannel.passesAnswersBack`, #306). It
+// never sends a channel message into the session (replies are F4.1, out of
+// the MVP).
 //
 // Wire 2, the server ↔ NapCat: the seam (NapCatSeam), one JSON object per
-// line over a Unix socket restricted to this user (which program is on the
-// other end is not checked yet). The server sends `prompt` frames, NapCat
-// answers with `verdict` frames, and each side accepts only its own inbound
-// kind.
+// line over a Unix socket restricted to this user, whose two ends each
+// check the other's running code (#306). The server sends `prompt` frames,
+// NapCat answers with `verdict` frames, and each side accepts only its own
+// inbound kind.
 
 /// The channel server's constants.
 public enum ApprovalChannel {
@@ -30,9 +30,10 @@ public enum ApprovalChannel {
     /// the busy hook's version stamp). Claude Code sees it as the server's
     /// `serverInfo.version`; every prompt frame names it too (frame version
     /// 2), and NapCat refuses a frame from a server of another version
-    /// (#150). Version 3 (#221): the server passes no answer back
-    /// (`passesAnswersBack`).
-    public static let serverVersion = 3
+    /// (#150). Version 3 (#221): the server passed no answer back. Version
+    /// 4 (#306): the seam checks the listener's code, and the server passes
+    /// an answer back (`passesAnswersBack`).
+    public static let serverVersion = 4
 
     /// The design doc's stamp line starts with this, followed by the version.
     public static let serverVersionStampPrefix = "napcat-channel-version: "
@@ -53,13 +54,15 @@ public enum ApprovalChannel {
     public static let confirmedClients = [ChannelClient(name: "claude-code", version: "2.1.326")]
 
     /// Whether the server passes a verdict from the seam back to Claude Code
-    /// as the permission answer. False: the seam's peer check confirms that
-    /// the listener runs as this user, not that it is NapCat, so the relay
-    /// drops every verdict frame (`ChannelNote.verdictWithheld`) and each
-    /// dialog is answered in the terminal; prompts are still relayed. It
-    /// flips only in the slice that checks the listener's code identity on
-    /// the seam (#221; lint-locked: declared once, read once, by the relay).
-    public static let passesAnswersBack = false
+    /// as the permission answer. True since #306: the seam's peer check
+    /// confirms that the listener runs as this user AND that its running
+    /// code is NapCat's Developer ID build, so a verdict goes back for a
+    /// request the server relayed and still holds open, once. Lint-locked:
+    /// declared once and read once, by the relay's guard, and true only in
+    /// a tree whose seam client holds the code check at its pinned site
+    /// (#221, #306). False drops every verdict frame
+    /// (`ChannelNote.verdictWithheld`).
+    public static let passesAnswersBack = true
 
     /// The experimental capability that makes the server a channel.
     public static let channelCapability = "claude/channel"

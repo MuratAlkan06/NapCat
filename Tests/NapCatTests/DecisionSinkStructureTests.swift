@@ -1826,7 +1826,8 @@ struct DecisionSinkStructureTests {
     ]
     static let seamClientSites: [String: Int] = [
         "Darwin.close(client)": 1,
-        "guard SeamSocket.configureConnected(client), SeamPeerPolicy.accepts(peer, ownUID: ownUID), let peer else {": 1,
+        // #306: the listener's check names the program it expects.
+        "guard SeamSocket.configureConnected(client), SeamPeerPolicy.accepts(peer, ownUID: ownUID, program: .channelServer), let peer else {": 1,
         "guard client >= 0 else { return }": 1,
         "let client = Darwin.accept(descriptor, nil, nil)": 1,
         "let peer = peerReader(client)": 1,
@@ -1847,7 +1848,8 @@ struct DecisionSinkStructureTests {
         "Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0": 1,
         "Darwin.listen(descriptor, SeamSocket.listenBacklog) == 0 else {": 1,
         "SeamSocket.bind(descriptor, to: address), chmod(path, 0o600) == 0,": 1,
-        "guard SeamSocket.configureConnected(descriptor), SeamPeerPolicy.accepts(peer, ownUID: ownUID), let peer else {": 1,
+        // #306: the client's check names the program it expects.
+        "guard SeamSocket.configureConnected(descriptor), SeamPeerPolicy.accepts(peer, ownUID: ownUID, program: .app), let peer else {": 1,
         "guard descriptor >= 0 else { return nil }": 1,
         "guard fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0 else {": 1,
         "guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0,": 1,
@@ -2364,10 +2366,10 @@ struct DecisionSinkStructureTests {
         "relay(request)", "case .ignored, .malformed:", "break", "}", "}",
     ].joined(separator: " ")
     /// The relay's receive from NapCat, whole: the strict read (a refused
-    /// frame closes the link), the guard that withholds every verdict while
-    /// the server passes no answer back (AMENDED #221: it stands between the
-    /// read and the open check), the open check, and the one verdict
-    /// notification.
+    /// frame closes the link), the answer switch's guard, which would
+    /// withhold every verdict were the switch off (AMENDED #221: it stands
+    /// between the read and the open check; the switch is on since #306),
+    /// the open check, and the one verdict notification.
     static let relaySeamWhole: String = [
         "} func receive(seamLine line: [UInt8]) {", "guard case .verdict(let requestID, let verdict)? = ApprovalChannel.frame(line) else {",
         "note(.frameRefused)", "link?.close()", "return", "}", "guard ApprovalChannel.passesAnswersBack else {", "note(.verdictWithheld)", "return", "}",
@@ -3087,6 +3089,9 @@ struct DecisionSinkStructureTests {
         pins.append(initPin)
         pins.append(stdinPin)
         pins.append(ApprovalChannelStructureTests.serverMainPin)
+        // #306: the peer check's parts, the code check among them (read here
+        // among the whole pins, so m. reads their names).
+        pins.append(contentsOf: ApprovalChannelStructureTests.seamCodePins)
         return pins
     }()
     /// Every pin of this suite that reads the four targets' sources, by
@@ -4151,15 +4156,16 @@ struct DecisionSinkStructureTests {
     }
 
     /// Today's declarations of a name `pinnedNames` or the modules hold, by
-    /// file: each the type's own declaration (seventy-nine: the intake's
+    /// file: each the type's own declaration (eighty-two: the intake's
     /// entry since `receive` is pinned whole, #198, the channel server's
     /// stream type since it is, #199, the relay's type since its one
     /// construction, the stream writer's call, is pinned, #210, the
     /// intake's audit event since its initializer is, #211, the stdin
     /// reader's type and the wire's line reader since that type is, #212,
     /// and the channel server's entry point and the seam's paths and client
-    /// since its `main`, #221's pin, is read here), none borrowing an
-    /// imported name.
+    /// since its `main`, #221's pin, is read here, and the code check's
+    /// three types since the peer check's parts are, #306), none borrowing
+    /// an imported name.
     static let homeDeclarations: [String: [String: Int]] = [
         ApprovalChannelStructureTests.intakeFile: [
             "class ApprovalIntake": 1, "enum ApprovalAuditEvent": 1, "protocol ApprovalRecordSink": 1, "struct Entry": 1,
@@ -4186,7 +4192,9 @@ struct DecisionSinkStructureTests {
         "UpdateVersion.swift": ["struct ReleaseVersion": 1],
         ApprovalChannelStructureTests.seamFile: [
             "class SeamConnection": 1, "class SeamListener": 1, "enum SeamClient": 1, "enum SeamPaths": 1, "enum SeamPeerPolicy": 1,
-            "enum SeamSocket": 1, "struct SeamPeer": 1],
+            "enum SeamSocket": 1, "struct SeamPeer": 1,
+            // #306: the code check's types, since their bodies are pinned whole.
+            "class SeamCodeAnswer": 1, "enum SeamCodeIdentity": 1, "enum SeamProgram": 1],
         ApprovalChannelStructureTests.relayFile: [
             "class ChannelRelay": 1, "enum ChannelNote": 1, "protocol ChannelLink": 1, "typealias Connector": 1],
         ApprovalChannelStructureTests.serverFile: ["class StandardInput": 1, "enum ChannelServer": 1, "enum StandardStreams": 1],
@@ -4251,10 +4259,10 @@ struct DecisionSinkStructureTests {
         for name in ["Darwin", "Dispatch", "Foundation", "CryptoKit", "NapCat", "NapCatWire", "NapCatSeam", "NapCatChannel", "Swift"] {
             #expect(modules.contains(name), "vacuity: '\(name)' is an imported module")
         }
-        // Every home is a type's own: seventy-nine, none named like a module
+        // Every home is a type's own: eighty-two, none named like a module
         // or like the imported types the pinned lines call.
         let homes: [String] = Self.homeDeclarations.values.flatMap { $0.keys }
-        #expect(homes.count == 79 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
+        #expect(homes.count == 82 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
         let imported: Set<String> = modules.union(["DispatchSource", "DispatchQueue", "P256", "SHA256", "Int32", "Sendable", "Equatable"])
         #expect(homes.allSatisfy { !imported.contains(Self.asciiWords($0).last ?? "") }, "a home borrows an imported name: \(homes.sorted())")
         let intake: String = ApprovalChannelStructureTests.intakeFile
