@@ -1112,6 +1112,12 @@ Notes:
   error) then `make run-tests` (run the last test build, never compiling;
   fails if no test ran). To hold a shared machine's test lock for the run
   alone: `make build-tests && <take the lock> && make run-tests`.
+- `make run-tests TEST_FILTER=<pattern>` runs only the tests whose names
+  match the pattern (handed to `swift test --filter`); the filter is read
+  from the make command line only, never from the environment. A filtered
+  run says so in its output, is not a whole-suite result and still fails
+  when no test matched; `make test` always runs the whole suite and stops
+  with an error when given a `TEST_FILTER`.
 - Clean checkouts build offline with `make` alone — no package
   dependencies, no network.
 - Frames are committed *and* regenerable: `scripts/render_frames.swift`

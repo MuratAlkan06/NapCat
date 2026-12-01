@@ -112,20 +112,50 @@ release-artifacts: all
 # hold its test slot for the run alone:
 #   make build-tests && <take the slot> && make run-tests
 # Each phase keeps its output in .build/make-<phase>.log.
+#
+# run-tests takes an optional test filter, read from the make command line
+# only:
+#   make run-tests TEST_FILTER=<pattern>
+# runs only the tests whose names match <pattern> (swift test --filter). The
+# pattern reaches swift as one unchanged argument: the recipe reads it from
+# the shell variable RUN_TESTS_FILTER and never holds its text. A filtered
+# run says so in its first and last lines (it is not a whole-suite result)
+# and still fails when no test ran, naming the pattern. A TEST_FILTER from
+# the environment never narrows a run: one line says it is ignored. An empty
+# TEST_FILTER=, or one given to `make test` (which always runs the whole
+# suite), stops make before anything runs.
 TEST_COMPILE_FLAKE := plugin for module 'TestingMacros' not found
 
+ifeq ($(origin TEST_FILTER),command line)
+ifeq ($(strip $(value TEST_FILTER)),)
+$(error TEST_FILTER is empty: give a pattern (make run-tests TEST_FILTER=<pattern>) or leave it out to run the whole suite)
+endif
+ifneq ($(filter test,$(MAKECMDGOALS)),)
+$(error make test always runs the whole suite and takes no TEST_FILTER: run make build-tests, then make run-tests TEST_FILTER=<pattern>)
+endif
+unexport TEST_FILTER
+override RUN_TESTS_FILTER := $(value TEST_FILTER)
+export RUN_TESTS_FILTER
+override RUN_TESTS_FILTERED := yes
+else
+override RUN_TESTS_FILTERED :=
+endif
+override RUN_TESTS_FILTER_FIRST := printf 'run-tests: filtered run, TEST_FILTER=%s: only the matching tests run; not a whole-suite result\n' "$$RUN_TESTS_FILTER"; trap 'printf "run-tests: end of the filtered run, TEST_FILTER=%s: not a whole-suite result\n" "$$RUN_TESTS_FILTER"' EXIT;
+override RUN_TESTS_FILTER_NONE := printf 'run-tests: no test matched TEST_FILTER=%s\n' "$$RUN_TESTS_FILTER";
+override RUN_TESTS_ENV_FILTER = $(if $(filter environment%,$(origin TEST_FILTER)),$(info run-tests: TEST_FILTER from the environment is ignored (a filter is read from the make command line only); running the whole suite))
+
 define RUN_TESTS
-bin=`swift build --show-bin-path $(SWIFT_TEST_FLAGS)` || exit 1; \
+$(RUN_TESTS_ENV_FILTER)$(if $(RUN_TESTS_FILTERED),$(RUN_TESTS_FILTER_FIRST))bin=`swift build --show-bin-path $(SWIFT_TEST_FLAGS)` || exit 1; \
 if ! ls -d "$$bin"/*.xctest >/dev/null 2>&1; then \
 	echo "run-tests: no test build in $$bin; run make build-tests first"; \
 	exit 1; \
 fi; \
 log=.build/make-run-tests.log; st=.build/make-run-tests.status; rm -f "$$st"; \
-{ swift test --skip-build $(SWIFT_TEST_FLAGS); echo $$? > "$$st"; } 2>&1 | tee "$$log"; \
+{ swift test --skip-build $(SWIFT_TEST_FLAGS)$(if $(RUN_TESTS_FILTERED), --filter "$$RUN_TESTS_FILTER"); echo $$? > "$$st"; } 2>&1 | tee "$$log"; \
 rc=`cat "$$st" 2>/dev/null`; rm -f "$$st"; \
 [ "$$rc" = 0 ] || exit $${rc:-1}; \
 if ! grep -Eq 'Test run with [1-9][0-9]* tests? .*passed' "$$log"; then \
-	echo "run-tests: swift test exited 0 but reported no test run (no \"Test run with N tests ... passed\" line with N >= 1)"; \
+	$(if $(RUN_TESTS_FILTERED),$(RUN_TESTS_FILTER_NONE))echo "run-tests: swift test exited 0 but reported no test run (no \"Test run with N tests ... passed\" line with N >= 1)"; \
 	exit 1; \
 fi
 endef
