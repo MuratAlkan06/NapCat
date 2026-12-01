@@ -137,11 +137,15 @@ struct RemoteApprovalsPolicyTests {
         #expect(!state.enabled)
         #expect(state.finding == nil)
         #expect(!state.shutDown)
+        #expect(!state.offKept, "no owner's off is kept at first")
     }
 
-    /// A state in each phase, reached through the machine itself.
-    static func state(_ phase: RemoteApprovalsPhase, finding: ChannelPolicyFinding? = nil) -> RemoteApprovalsState {
+    /// A state in each phase, reached through the machine itself; `kept`:
+    /// the owner's off kept first (#213), which only an off state can be.
+    static func state(_ phase: RemoteApprovalsPhase, finding: ChannelPolicyFinding? = nil,
+                      kept: Bool = false) -> RemoteApprovalsState {
         var state = RemoteApprovalsState()
+        if kept { _ = state.apply(.ownerOff) }
         guard phase != .off else { return state }
         _ = state.apply(.toggle(true))
         _ = state.apply(.listened(phase == .listening))
@@ -152,13 +156,33 @@ struct RemoteApprovalsPolicyTests {
 
     struct TransitionRow: Sendable, CustomTestStringConvertible {
         let from: RemoteApprovalsPhase
+        /// The owner's off kept before the event (#213).
+        let kept: Bool
         let event: RemoteApprovalsEvent
         let to: RemoteApprovalsPhase
         let effects: [RemoteApprovalsEffect]
-        var testDescription: String { "\(from) + \(event) → \(to)" }
+        /// The owner's off kept after it.
+        let keeps: Bool
+
+        init(from: RemoteApprovalsPhase, kept: Bool = false, event: RemoteApprovalsEvent, to: RemoteApprovalsPhase,
+             effects: [RemoteApprovalsEffect], keeps: Bool = false) {
+            self.from = from
+            self.kept = kept
+            self.event = event
+            self.to = to
+            self.effects = effects
+            self.keeps = keeps
+        }
+
+        var testDescription: String {
+            let before: String = kept ? "\(from), off kept" : "\(from)"
+            let after: String = keeps ? "\(to), off kept" : "\(to)"
+            return "\(before) + \(event) → \(after)"
+        }
     }
 
-    /// Every event in every phase.
+    /// Every event in every phase, and in the off phase with the owner's
+    /// off kept.
     static let transitions: [TransitionRow] = [
         // Turning on: pessimistic until the listen is confirmed.
         TransitionRow(from: .off, event: .toggle(true), to: .unavailable, effects: [.startListening, .probe]),
@@ -187,35 +211,104 @@ struct RemoteApprovalsPolicyTests {
         TransitionRow(from: .off, event: .shutdown, to: .off, effects: []),
         TransitionRow(from: .listening, event: .shutdown, to: .off, effects: [.stopListening]),
         TransitionRow(from: .unavailable, event: .shutdown, to: .off, effects: [.stopListening]),
+        // #213: the owner's off is the kill switch, and it is kept, from
+        // every phase.
+        TransitionRow(from: .off, event: .ownerOff, to: .off, effects: [], keeps: true),
+        TransitionRow(from: .listening, event: .ownerOff, to: .off, effects: [.stopListening], keeps: true),
+        TransitionRow(from: .unavailable, event: .ownerOff, to: .off, effects: [.stopListening], keeps: true),
+        // The owner's on, with the store's read-back: true turns it on;
+        // false (a veto) is the kill switch.
+        TransitionRow(from: .off, event: .ownerOn(true), to: .unavailable, effects: [.startListening, .probe]),
+        TransitionRow(from: .listening, event: .ownerOn(true), to: .listening, effects: []),
+        TransitionRow(from: .unavailable, event: .ownerOn(true), to: .unavailable, effects: []),
+        TransitionRow(from: .off, event: .ownerOn(false), to: .off, effects: []),
+        TransitionRow(from: .listening, event: .ownerOn(false), to: .off, effects: [.stopListening]),
+        TransitionRow(from: .unavailable, event: .ownerOn(false), to: .off, effects: [.stopListening]),
+        // The owner's off kept: no stored value turns it on; only the
+        // owner's on that the store confirms releases it.
+        TransitionRow(from: .off, kept: true, event: .toggle(true), to: .off, effects: [], keeps: true),
+        TransitionRow(from: .off, kept: true, event: .toggle(false), to: .off, effects: [], keeps: true),
+        TransitionRow(from: .off, kept: true, event: .ownerOff, to: .off, effects: [], keeps: true),
+        TransitionRow(from: .off, kept: true, event: .ownerOn(true), to: .unavailable, effects: [.startListening, .probe]),
+        TransitionRow(from: .off, kept: true, event: .ownerOn(false), to: .off, effects: [], keeps: true),
+        TransitionRow(from: .off, kept: true, event: .listened(true), to: .off, effects: [], keeps: true),
+        TransitionRow(from: .off, kept: true, event: .listened(false), to: .off, effects: [], keeps: true),
+        TransitionRow(from: .off, kept: true, event: .probed(.noFilePolicy), to: .off, effects: [], keeps: true),
+        TransitionRow(from: .off, kept: true, event: .refresh, to: .off, effects: [], keeps: true),
+        TransitionRow(from: .off, kept: true, event: .shutdown, to: .off, effects: [], keeps: true),
     ]
 
     @Test(arguments: transitions)
     func everyEventInEveryPhase(_ row: TransitionRow) {
-        var state = Self.state(row.from)
+        var state = Self.state(row.from, kept: row.kept)
+        #expect(state.offKept == row.kept, "fixture: kept \(row.kept)")
         #expect(state.apply(row.event) == row.effects)
         #expect(state.phase == row.to)
         #expect(state.enabled == (row.to != .off))
+        #expect(state.offKept == row.keeps)
     }
 
-    /// Vacuity: the table covers the whole event × phase grid.
+    /// Every event the toggle takes, the owner's two gestures included.
+    static let allEvents: [RemoteApprovalsEvent] = [.toggle(true), .toggle(false), .ownerOff, .ownerOn(true), .ownerOn(false),
+                                                    .listened(true), .listened(false), .probed(.noFilePolicy), .refresh,
+                                                    .shutdown]
+
+    /// Vacuity: the table covers the whole event × phase grid, and every
+    /// event in the off phase with the owner's off kept.
     @Test func theTableCoversEveryEventInEveryPhase() {
-        let events: [RemoteApprovalsEvent] = [.toggle(true), .toggle(false), .listened(true), .listened(false),
-                                              .probed(.noFilePolicy), .refresh, .shutdown]
         func kind(_ event: RemoteApprovalsEvent) -> String {
             switch event {
             case .toggle(let on): return "toggle(\(on))"
+            case .ownerOff: return "ownerOff"
+            case .ownerOn(let readBack): return "ownerOn(\(readBack))"
             case .listened(let ok): return "listened(\(ok))"
             case .probed: return "probed"
             case .refresh: return "refresh"
             case .shutdown: return "shutdown"
             }
         }
-        for phase in [RemoteApprovalsPhase.off, .listening, .unavailable] {
-            for event in events {
-                #expect(Self.transitions.contains { $0.from == phase && kind($0.event) == kind(event) },
-                        "no row for \(phase) + \(kind(event))")
+        let starts: [(phase: RemoteApprovalsPhase, kept: Bool)] = [(.off, false), (.listening, false), (.unavailable, false),
+                                                                   (.off, true)]
+        for start in starts {
+            for event in Self.allEvents {
+                let covered: Bool = Self.transitions.contains { (row: TransitionRow) -> Bool in
+                    row.from == start.phase && row.kept == start.kept && kind(row.event) == kind(event)
+                }
+                #expect(covered, "no row for \(start.phase), kept \(start.kept) + \(kind(event))")
             }
         }
+        #expect(Self.transitions.count == starts.count * Self.allEvents.count, "one row each")
+    }
+
+    /// #213: from the default state, every sequence of up to four events:
+    /// a kept off is always off; only the owner's off keeps it, and only
+    /// the owner's on that the store confirms releases it.
+    @Test func aKeptOffIsAlwaysOffAndOnlyTheOwnerKeepsOrReleasesIt() {
+        var sequences: [[RemoteApprovalsEvent]] = [[]]
+        var frontier: [[RemoteApprovalsEvent]] = [[]]
+        for _ in 1...4 {
+            frontier = frontier.flatMap { (prefix: [RemoteApprovalsEvent]) -> [[RemoteApprovalsEvent]] in
+                Self.allEvents.map { (event: RemoteApprovalsEvent) -> [RemoteApprovalsEvent] in prefix + [event] }
+            }
+            sequences += frontier
+        }
+        var failures: [String] = []
+        var keptSeen = 0
+        for sequence in sequences {
+            var state = RemoteApprovalsState()
+            for event in sequence {
+                let before: RemoteApprovalsState = state
+                _ = state.apply(event)
+                if state.offKept { keptSeen += 1 }
+                let keptAndOn: Bool = state.offKept && state.phase != .off
+                let keptByOther: Bool = !before.offKept && state.offKept && event != .ownerOff
+                let releasedByOther: Bool = before.offKept && !state.offKept && event != .ownerOn(true)
+                if keptAndOn || keptByOther || releasedByOther { failures.append("\(sequence)") }
+            }
+        }
+        #expect(sequences.count == 11_111, "vacuity: every sequence of up to four events")
+        #expect(keptSeen > 0, "vacuity: an off was kept")
+        #expect(failures.isEmpty, "\(failures.prefix(3))")
     }
 
     // MARK: - The kill switch
@@ -256,6 +349,47 @@ struct RemoteApprovalsPolicyTests {
             #expect(state.apply(event) == [], "\(event) after the quit")
             #expect(state.phase == .off)
         }
+    }
+
+    /// #213: after the quit, every event, the owner's two gestures too,
+    /// changes nothing, whether or not an off was kept.
+    @Test(arguments: [false, true])
+    func aQuitIsFinalForTheOwnersGesturesToo(_ kept: Bool) {
+        var state = Self.state(.off, kept: kept)
+        _ = state.apply(.shutdown)
+        let quit: RemoteApprovalsState = state
+        #expect(quit.shutDown && quit.offKept == kept)
+        for event in Self.allEvents {
+            #expect(state.apply(event) == [], "\(event) after the quit")
+            #expect(state == quit, "\(event) changed the state after the quit")
+        }
+    }
+
+    /// #213: the owner's off, from either on phase, is the kill switch and
+    /// is kept; a stored `true` then changes nothing, a vetoed on releases
+    /// nothing, and a confirmed on starts afresh.
+    @Test(arguments: [RemoteApprovalsPhase.listening, .unavailable])
+    func theOwnersOffIsKeptUntilTheOwnersConfirmedOn(_ phase: RemoteApprovalsPhase) {
+        var state = Self.state(phase, finding: .defaultAllowlist)
+        #expect(state.apply(.ownerOff) == [.stopListening])
+        #expect(state.phase == .off && state.finding == nil)
+        #expect(state.offKept)
+        #expect(state.apply(.toggle(true)) == [], "a stored on is not read as on")
+        #expect(state.apply(.refresh) == [])
+        #expect(state.apply(.ownerOn(false)) == [], "a vetoed on")
+        #expect(state.offKept, "releases nothing")
+        #expect(state.apply(.ownerOn(true)) == [.startListening, .probe])
+        #expect(state.phase == .unavailable)
+        #expect(!state.offKept)
+    }
+
+    /// A stored off is the kill switch, as ever; only the owner's off is
+    /// kept, and the stored toggle read after it applies as before.
+    @Test func onlyTheOwnersOffIsKept() {
+        var state = Self.state(.listening)
+        #expect(state.apply(.toggle(false)) == [.stopListening])
+        #expect(!state.offKept)
+        #expect(state.apply(.toggle(true)) == [.startListening, .probe])
     }
 
     /// A reading lands only while on, and every reading is kept as is.

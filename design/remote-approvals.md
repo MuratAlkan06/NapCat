@@ -474,10 +474,10 @@ It builds controls only: nothing can be forwarded yet.
   Off is the kill switch, applied in process at once and never read back
   (#205): every open prompt is withdrawn, every channel server disconnected
   and the socket removed, and a later decision for a withdrawn prompt is
-  ignored and logged. The off holds within that call and until the toggle
-  is next read (when the menu or Settings next opens, or at the next
-  launch); a store that never kept the write can read on again then.
-  Quitting NapCat is the same stop, final.
+  ignored and logged. Since #213 the owner's off is kept while NapCat
+  runs: no later read of the stored toggle turns it on, only the owner
+  switching it on again in NapCat. The off is still written, for the
+  next launch. Quitting NapCat is the same stop, final.
 - **The Advanced section (#252).** The group in Settings › Claude ends
   with a collapsed Advanced section: a switch for each riskier kind of
   prompt (admin commands; Claude settings and startup files; secrets), a
@@ -1442,6 +1442,29 @@ and nothing of iCloud is built for approvals.
   pinned whole; the third container site sits behind the same
   probe guard; and the outcome reaches the lifecycle at one site,
   through one door of the host, pinned whole.
+
+## The owner's off, kept (#213)
+
+#213 keeps the owner's off while NapCat runs and pins the writers of
+the toggle's key. Nothing is armed: the app's one host is still built
+with `armed: { false }`.
+
+- **The off is kept.** Turning remote approvals off in NapCat (the
+  menu, Settings, or Unpair) is kept in process. From then on no read
+  of the stored toggle turns it on: only the owner's switch-on in
+  NapCat does, and only when the store reads it back as on. A
+  switch-on the store vetoes releases nothing. The stored toggle read
+  at launch, and a stored off read later, work as before.
+- **One fact for any queue.** Whether the toggle is on and listening
+  is also kept as one in-process fact (`RemoteApprovalsLatch`) that
+  any queue can read without waiting on another. The toggle writes it
+  at one site, from each new state and before that state's effects
+  run, so the kill switch turns it off before the host stops.
+- **The toggle key's writers.** The key is named in code at its
+  declaration, at the toggle's one write and at the stored toggle's
+  two reads, and nowhere else (lint-locked). No source writes a whole
+  defaults domain, and every other defaults write names its key from
+  the app's key lists.
 
 ## Slice I1a: the registration rails
 

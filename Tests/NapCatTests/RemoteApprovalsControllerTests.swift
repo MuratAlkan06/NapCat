@@ -90,6 +90,90 @@ final class ApprovalsRecordingSink: ApprovalRecordSink, @unchecked Sendable {
     func supersedeWaitingAlert(_ id: PromptID) { superseded.put(id) }
 }
 
+/// The roads to off whose order is proven with the seam's queue held
+/// (#213): the owner's off, the quit, and a stored off read at a refresh.
+enum ApprovalsOffRoad: String, CaseIterable, Sendable {
+    case ownersOff, quit, storedOff
+}
+
+/// A record sink for a test-built ARMED host that reads the toggle's latch
+/// as each record is withdrawn (#213).
+final class ApprovalsLatchSamplingSink: ApprovalRecordSink, @unchecked Sendable {
+    let latch: RemoteApprovalsLatch
+    let saved = ApprovalsInbox<PromptID>()
+    /// What the latch read as each record was withdrawn.
+    let latchedAtRetract = ApprovalsInbox<Bool>()
+
+    init(latch: RemoteApprovalsLatch) { self.latch = latch }
+
+    func save(_ id: PromptID, tool: ApprovalTool, inputPreview: String, expiresAt: Int) { saved.put(id) }
+    func retract(_ id: PromptID) { latchedAtRetract.put(latch.isLatchedOn) }
+    func supersedeWaitingAlert(_ id: PromptID) {}
+}
+
+/// The toggle's state a test has applied and holds still, round by round
+/// (#213): on or off, or nil while a switch is under way.
+final class ApprovalsSwitchWindow: @unchecked Sendable {
+    struct Applied: Equatable, Sendable {
+        let round: Int
+        let on: Bool
+    }
+
+    private let lock = NSLock()
+    private var applied: Applied?
+
+    var current: Applied? {
+        lock.lock()
+        defer { lock.unlock() }
+        return applied
+    }
+
+    func publish(_ value: Applied?) {
+        lock.lock()
+        applied = value
+        lock.unlock()
+    }
+}
+
+/// Reads the toggle's latch in a loop on a thread of its own, never a
+/// shared queue or the cooperative pool, so a loaded runner cannot leave it
+/// waiting for one (#213). A read made wholly inside one applied state (the
+/// same window before and after it) is reported, once per window; the
+/// thread ends once stopped and reports how many reads it made.
+final class ApprovalsLatchReader: @unchecked Sendable {
+    struct Reading: Equatable, Sendable {
+        let window: ApprovalsSwitchWindow.Applied
+        let latched: Bool
+    }
+
+    let readings = ApprovalsInbox<Reading>()
+    let ended = ApprovalsInbox<Int>()
+    private let stopping = ApprovalsInbox<Bool>()
+
+    init(window: ApprovalsSwitchWindow, read: @escaping @Sendable () -> Bool) {
+        let thread = Thread { [readings, ended, stopping] in
+            var count: Int = 0
+            var reported: ApprovalsSwitchWindow.Applied?
+            while stopping.all.isEmpty {
+                let before: ApprovalsSwitchWindow.Applied? = window.current
+                let latched: Bool = read()
+                let after: ApprovalsSwitchWindow.Applied? = window.current
+                count += 1
+                if let before, before == after, before != reported {
+                    readings.put(Reading(window: before, latched: latched))
+                    reported = before
+                }
+                usleep(50)
+            }
+            ended.put(count)
+        }
+        thread.qualityOfService = .userInitiated
+        thread.start()
+    }
+
+    func stop() { stopping.put(true) }
+}
+
 /// The toggle over a scratch socket, an in-memory stored value and a counted
 /// probe, plus a real channel relay (`napcat-channel`'s logic) that reaches
 /// the toggle's host over the real seam. Claude Code's stdio, CloudKit and the
@@ -108,6 +192,16 @@ final class ApprovalsWorld {
     var searched: Any? { outranking ?? stored ?? below }
     /// Every value the toggle wrote, in order.
     private(set) var writes: [Bool] = []
+    /// What a write found as it was made: the value, the toggle's phase and
+    /// what its latch read (#213).
+    struct WriteMoment: Equatable {
+        let value: Bool
+        let phase: RemoteApprovalsPhase
+        let latched: Bool
+    }
+    private(set) var writeMoments: [WriteMoment] = []
+    /// The toggle's latch (#213), handed in at construction.
+    let latch: RemoteApprovalsLatch
     /// While true the store keeps reading what it held: a write it does not
     /// take (#205).
     var readIgnoresWrites = false
@@ -133,8 +227,10 @@ final class ApprovalsWorld {
 
     /// `makeHost` nil ⇒ the production fail-dark factory, over the scratch
     /// socket, a recording audit and a counted, scripted database.
-    init(makeHost: ((String, @escaping @Sendable (ApprovalAuditEvent) -> Void) -> ApprovalSeamHost)? = nil) throws {
+    init(latch: RemoteApprovalsLatch = RemoteApprovalsLatch(),
+         makeHost: ((String, @escaping @Sendable (ApprovalAuditEvent) -> Void) -> ApprovalSeamHost)? = nil) throws {
         scratch = try ApprovalsScratch()
+        self.latch = latch
         let audits = self.audits
         let record: @Sendable (ApprovalAuditEvent) -> Void = { audits.put($0.code) }
         let asks = databaseAsks
@@ -151,9 +247,11 @@ final class ApprovalsWorld {
         }
         controller = RemoteApprovalsController(
             socketPath: scratch.socketPath,
+            latch: latch,
             readStored: { [unowned self] in RemoteApprovalsPolicy.enabled(stored: stored, searched: searched) },
             writeStored: { [unowned self] in
                 writes.append($0)
+                writeMoments.append(WriteMoment(value: $0, phase: controller.phase, latched: latch.isLatchedOn))
                 if !readIgnoresWrites { stored = $0 }
             },
             makeHost: factory,
@@ -317,9 +415,10 @@ struct RemoteApprovalsControllerTests {
     /// after the off is written. Before, off wrote the store and read it
     /// back, and that read kept everything running. Now the switch goes
     /// off, the session's server is disconnected, the socket goes, the
-    /// stop is audited once, and nothing listens again before the store is
-    /// next read (such a store would read on then); the off is still
-    /// written, and a late decision is ignored and logged.
+    /// stop is audited once; the off is still written, and a late decision
+    /// is ignored and logged. Since #213 the owner's off is kept: however
+    /// often the store is read again, nothing listens, the latch reads off
+    /// and no host is built, until the owner switches it on again.
     @Test func offAppliesInProcessEvenWhenTheStoreReadIgnoresWrites() throws {
         let world = try ApprovalsWorld()
         world.controller.setEnabled(true)
@@ -345,6 +444,29 @@ struct RemoteApprovalsControllerTests {
         world.decide(id, .allow)
         #expect(world.audits.next() == "prompt=\(id.hex) ignored.notForwarded", "a late decision is logged as ignored")
         #expect(world.emitted.next(within: 0.3) == nil, "and answers nothing")
+
+        // #213: the store still reads on; the owner's off is kept.
+        for _ in 0..<3 {
+            world.controller.refresh()
+            #expect(world.controller.phase == .off, "a refresh does not turn the kept off on")
+        }
+        world.controller.reconcile()
+        #expect(world.controller.phase == .off, "nor does a read of the store")
+        #expect(!world.latch.isLatchedOn)
+        #expect(world.builtHosts.count == 1, "no host is built again")
+        #expect(!world.socketExists)
+        #expect(world.stored as? Bool == true, "vacuity: the store still reads on")
+        let kept: [String] = world.audits.all
+        let listens: Int = kept.filter { $0 == "seam.listening" }.count
+        let stops: Int = kept.filter { $0 == "seam.stopped" }.count
+        #expect(listens == 1, "one listen in all: \(kept)")
+        #expect(stops == 1, "one stop in all: \(kept)")
+
+        // Only the owner's own switch-on releases it.
+        world.controller.setEnabled(true)
+        #expect(world.controller.phase == .listening)
+        #expect(world.latch.isLatchedOn)
+        world.controller.setEnabled(false)
     }
 
     /// The same with a FORWARDED prompt (a test-built armed host — the app's
@@ -394,6 +516,8 @@ struct RemoteApprovalsControllerTests {
     // MARK: - Quit, an unusable socket, an outside write
 
     /// Quitting is a hard stop: the socket goes, and nothing starts again.
+    /// A switch-on after the quit is still stored as chosen (it is what the
+    /// next launch reads), and so is a switch-off.
     @Test func aQuitIsAHardStop() throws {
         let world = try ApprovalsWorld()
         world.controller.setEnabled(true)
@@ -403,9 +527,14 @@ struct RemoteApprovalsControllerTests {
         #expect(world.controller.phase == .off)
         #expect(world.audits.next(where: { $0 == "seam.stopped" }) != nil)
         world.controller.setEnabled(true)
+        #expect(world.controller.phase == .off)
+        #expect(!world.latch.isLatchedOn)
+        #expect(world.stored as? Bool == true, "a switch-on after the quit is stored as chosen")
         world.controller.refresh()
         #expect(world.controller.phase == .off, "after the quit nothing listens again")
         #expect(!world.socketExists)
+        world.controller.setEnabled(false)
+        #expect(world.stored as? Bool == false, "and so is a switch-off")
     }
 
     /// Something other than a stale socket of its own at the path: nothing
@@ -566,5 +695,261 @@ struct RemoteApprovalsControllerTests {
         #expect(world.database.submitted.isEmpty, "nothing is submitted")
         #expect(!world.audits.all.contains { $0.hasSuffix(" forwarded") || $0.hasSuffix(" forwardFailed") })
         world.controller.setEnabled(false)
+    }
+
+    // MARK: - The latch (#213)
+
+    /// The latch reads on only while the toggle is on and listening: off
+    /// for a new toggle (no host built), on once it listens, off again after
+    /// the owner's off, with one stop.
+    @Test func theLatchReadsOnOnlyWhileListening() throws {
+        let world = try ApprovalsWorld()
+        #expect(!world.latch.isLatchedOn, "off at construction")
+        #expect(world.builtHosts.isEmpty)
+        world.controller.setEnabled(true)
+        #expect(world.controller.phase == .listening)
+        #expect(world.latch.isLatchedOn, "on while listening")
+        world.controller.setEnabled(false)
+        #expect(world.controller.phase == .off)
+        #expect(!world.latch.isLatchedOn, "off after the owner's off")
+        let stops: Int = world.audits.all.filter { $0 == "seam.stopped" }.count
+        #expect(stops == 1)
+    }
+
+    /// Switched on but with nothing listening (the socket's path is not
+    /// usable), the latch reads off; once a refresh listens, on.
+    @Test func theLatchReadsOffWhileUnavailable() throws {
+        let world = try ApprovalsWorld()
+        try FileManager.default.createDirectory(atPath: world.scratch.directoryPath, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        #expect(FileManager.default.createFile(atPath: world.scratch.socketPath, contents: Data("keep".utf8)))
+        world.controller.setEnabled(true)
+        #expect(world.controller.phase == .unavailable)
+        #expect(!world.latch.isLatchedOn, "switched on, but not listening")
+        try FileManager.default.removeItem(atPath: world.scratch.socketPath)
+        world.controller.refresh()
+        #expect(world.controller.phase == .listening)
+        #expect(world.latch.isLatchedOn)
+        world.controller.setEnabled(false)
+    }
+
+    /// The latch reads off before the host stops, on every road to off: a
+    /// block holds the seam's queue and reads the latch until it reads off.
+    /// The stop waits on that queue, so the block reads off while it still
+    /// holds it, before the stop's body can run; then the stop completes
+    /// and the socket is gone.
+    @Test(arguments: ApprovalsOffRoad.allCases)
+    func theLatchReadsOffBeforeTheHostStops(_ road: ApprovalsOffRoad) throws {
+        let world = try ApprovalsWorld()
+        world.controller.setEnabled(true)
+        let queue: DispatchQueue = try #require(world.host).queue
+        #expect(world.latch.isLatchedOn, "vacuity: on while listening")
+        let sawOff: ApprovalsInbox<Bool> = try #require(Self.holdQueue(queue, readingUntilOff: world.latch),
+                                                        "the block holds the seam's queue")
+        switch road {
+        case .ownersOff:
+            world.controller.setEnabled(false)
+        case .quit:
+            world.controller.shutdown()
+        case .storedOff:
+            world.stored = false
+            world.controller.refresh()
+        }
+        #expect(sawOff.next() == true, "the held queue read off before the stop could run")
+        #expect(world.controller.phase == .off)
+        #expect(!world.socketExists, "then the stop completed")
+        #expect(!world.latch.isLatchedOn)
+    }
+
+    /// Holds `queue` with a block that reads `latch` until it reads off, and
+    /// reports whether it read off; returns once the block holds the queue,
+    /// or nil if it does not within the arrival deadline. The off must reach
+    /// the block, so the block's own bound is that generous deadline too: a
+    /// slow main actor cannot make it give up early, and a latch that never
+    /// reads off still frees the queue.
+    nonisolated static func holdQueue(_ queue: DispatchQueue, readingUntilOff latch: RemoteApprovalsLatch) -> ApprovalsInbox<Bool>? {
+        let sawOff = ApprovalsInbox<Bool>()
+        let holding = DispatchSemaphore(value: 0)
+        let seconds: Double = ApprovalsInbox<Bool>.arrivalSeconds
+        queue.async {
+            holding.signal()
+            let deadline: Date = Date().addingTimeInterval(seconds)
+            var off: Bool = !latch.isLatchedOn
+            while !off, Date() < deadline {
+                usleep(200)
+                off = !latch.isLatchedOn
+            }
+            sawOff.put(off)
+        }
+        guard holding.wait(timeout: .now() + seconds) == .success else { return nil }
+        return sawOff
+    }
+
+    /// A FORWARDED prompt (a test-built armed host, its sink reading the
+    /// latch as each record is withdrawn): the kill switch withdraws it with
+    /// the latch already off.
+    @Test func aForwardedPromptIsWithdrawnWithTheLatchOff() throws {
+        let latch = RemoteApprovalsLatch()
+        let sink = ApprovalsLatchSamplingSink(latch: latch)
+        let world = try ApprovalsWorld(latch: latch, makeHost: { path, audit in
+            ApprovalSeamHost(socketPath: path, armed: { @Sendable in true }, secrets: { @Sendable in [] }, records: sink,
+                             audit: audit)
+        })
+        world.controller.setEnabled(true)
+        world.prompt("abcde")
+        let id = try #require(sink.saved.next(), "armed, the forwardable prompt is saved")
+        world.host?.withIntake { $0.apply(.saveAccepted, to: id) }
+        #expect(world.host?.withIntake { $0.prompts[id]?.lifecycle.phase } == .forwarded, "pending on the phone")
+        #expect(world.latch.isLatchedOn, "vacuity: on while it is pending")
+        world.controller.setEnabled(false)
+        #expect(sink.latchedAtRetract.next() == false, "withdrawn with the latch already off")
+    }
+
+    /// The owner's off is applied in process before it is written: as the
+    /// off is written, the phase is off and the latch reads off.
+    @Test func theOffIsAppliedBeforeItIsWritten() throws {
+        let world = try ApprovalsWorld()
+        world.controller.setEnabled(true)
+        world.controller.setEnabled(false)
+        let moments: [ApprovalsWorld.WriteMoment] = world.writeMoments
+        let off = ApprovalsWorld.WriteMoment(value: false, phase: .off, latched: false)
+        #expect(moments.count == 2)
+        #expect(moments.last == off, "\(moments)")
+    }
+
+    /// #213: the owner's off, written; a stored `true` written later from
+    /// outside NapCat does not turn it on.
+    @Test func aKeptOffIgnoresALaterStoredOn() throws {
+        let world = try ApprovalsWorld()
+        world.controller.setEnabled(true)
+        world.controller.setEnabled(false)
+        #expect(world.stored as? Bool == false, "the off is written")
+        world.stored = true
+        world.controller.refresh()
+        #expect(world.controller.phase == .off, "a later stored on is not read as on")
+        #expect(!world.latch.isLatchedOn)
+        #expect(world.probes == 1, "no probe while off")
+        #expect(!world.socketExists)
+    }
+
+    /// A stored off is the kill switch, as ever; only the owner's off is
+    /// kept, and the stored toggle read after it applies as before.
+    @Test func onlyTheOwnersOffIsKept() throws {
+        let world = try ApprovalsWorld()
+        world.controller.setEnabled(true)
+        world.stored = false
+        world.controller.refresh()
+        #expect(world.controller.phase == .off, "a stored off is the kill switch")
+        #expect(!world.latch.isLatchedOn)
+        world.stored = true
+        world.controller.refresh()
+        #expect(world.controller.phase == .listening, "only the owner's off is kept")
+        #expect(world.latch.isLatchedOn)
+        world.controller.setEnabled(false)
+    }
+
+    /// #213: a switch-on the store vetoes releases nothing: written, vetoed
+    /// and written back off, and once nothing outranks the app's own
+    /// value, a stored `true` still does not turn the kept off on.
+    @Test func aVetoedSwitchOnReleasesNoKeptOff() throws {
+        let world = try ApprovalsWorld()
+        world.controller.setEnabled(true)
+        world.controller.setEnabled(false)
+        world.outranking = false
+        world.controller.setEnabled(true)
+        #expect(world.controller.phase == .off, "vetoed")
+        let tail: [Bool] = Array(world.writes.suffix(2))
+        #expect(tail == [true, false], "written, then written back off")
+        world.outranking = nil
+        world.stored = true
+        world.controller.refresh()
+        #expect(world.controller.phase == .off, "the owner's off is still kept")
+        #expect(!world.latch.isLatchedOn)
+    }
+
+    /// #213: an off while already off (Unpair with the toggle off) is the
+    /// owner's off too: it is written and kept, and no host is ever built.
+    @Test func anOffWhileOffIsKeptToo() throws {
+        let world = try ApprovalsWorld()
+        world.controller.setEnabled(false)
+        #expect(world.writes == [false])
+        world.stored = true
+        world.controller.refresh()
+        #expect(world.controller.phase == .off)
+        #expect(world.builtHosts.isEmpty, "no host")
+        #expect(world.probes == 0, "no probe")
+        #expect(!world.scratch.exists(world.scratch.directoryPath), "not even the socket's directory exists")
+    }
+
+    /// The latch on arms nothing: the app's own fail-dark host keeps a
+    /// forwardable prompt on this Mac, saves nothing and never asks for its
+    /// database.
+    @Test func theLatchOnArmsNothing() throws {
+        let world = try ApprovalsWorld()
+        world.controller.setEnabled(true)
+        #expect(world.latch.isLatchedOn, "vacuity: the latch reads on")
+        #expect(world.audits.next() == "seam.listening")
+        world.prompt("abcde", preview: #"{"command":"git status"}"#)
+        #expect(world.nextPrompt(endingIn: "suppressed.notArmed") != nil, "kept on the Mac, unarmed")
+        _ = world.host?.withIntake { _ in }
+        #expect(world.databaseAsks.all.isEmpty, "the database is never asked for")
+        #expect(world.database.submitted.isEmpty, "nothing is saved")
+        world.controller.setEnabled(false)
+    }
+
+    /// While the main actor switches the toggle off and on 50 times, two
+    /// readers on threads of their own read the latch throughout: one on
+    /// the host's queue, one on no queue at all. Each reads on before the
+    /// switching starts; after each switch the toggle is held still until
+    /// each reader has read inside that state. No reader reads on after an
+    /// applied off, each reads on after an applied on, and both threads end
+    /// before the test does.
+    @Test func theLatchIsReadFromOtherQueuesWhileTheToggleSwitches() throws {
+        let world = try ApprovalsWorld()
+        world.controller.setEnabled(true)
+        let queue: DispatchQueue = try #require(world.host).queue
+        let latch: RemoteApprovalsLatch = world.latch
+        let window = ApprovalsSwitchWindow()
+        let onHostQueue: @Sendable () -> Bool = { queue.sync { latch.isLatchedOn } }
+        let anywhere: @Sendable () -> Bool = { latch.isLatchedOn }
+        let readers: [ApprovalsLatchReader] = [onHostQueue, anywhere].map { ApprovalsLatchReader(window: window, read: $0) }
+        defer {
+            for reader in readers { reader.stop() }
+            let ends: [Int?] = readers.map { $0.ended.next() }
+            #expect(ends.allSatisfy { ($0 ?? 0) > 0 }, "every reader read, and its thread ended: \(ends)")
+        }
+        try Self.hold(ApprovalsSwitchWindow.Applied(round: 0, on: true), in: window, for: readers)
+        for round in 1...50 {
+            window.publish(nil)
+            world.controller.setEnabled(false)
+            try Self.hold(ApprovalsSwitchWindow.Applied(round: round, on: false), in: window, for: readers)
+            window.publish(nil)
+            world.controller.setEnabled(true)
+            try Self.hold(ApprovalsSwitchWindow.Applied(round: round, on: true), in: window, for: readers)
+        }
+        #expect(world.controller.phase == .listening)
+        for reader in readers {
+            let readings: [ApprovalsLatchReader.Reading] = reader.readings.all
+            let wrong: [ApprovalsLatchReader.Reading] = readings.filter { $0.latched != $0.window.on }
+            #expect(readings.count == 101, "one read inside each applied state")
+            #expect(wrong.isEmpty, "\(wrong)")
+        }
+        window.publish(nil)
+        world.controller.setEnabled(false)
+        #expect(!latch.isLatchedOn)
+    }
+
+    /// Publishes `applied` and holds the toggle there until each reader has
+    /// read the latch inside it (within the arrival deadline), then checks
+    /// what each read.
+    static func hold(_ applied: ApprovalsSwitchWindow.Applied, in window: ApprovalsSwitchWindow,
+                     for readers: [ApprovalsLatchReader]) throws {
+        window.publish(applied)
+        let state: String = "round \(applied.round), \(applied.on ? "on" : "off")"
+        for (index, reader) in readers.enumerated() {
+            let reading: ApprovalsLatchReader.Reading = try #require(reader.readings.next(where: { $0.window == applied }),
+                                                                     "reader \(index) read inside \(state)")
+            #expect(reading.latched == applied.on, "reader \(index) read \(reading.latched) inside \(state)")
+        }
     }
 }

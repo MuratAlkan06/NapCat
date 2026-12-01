@@ -269,6 +269,348 @@ struct RemoteApprovalsStructureTests {
         }
     }
 
+    // MARK: - The toggle's latch (#213)
+
+    /// The latch, whole: one Bool under one lock, off at construction, one
+    /// read and one main-actor write.
+    static let latchHead: String = "final class RemoteApprovalsLatch: Sendable {"
+    static let latchBody: String = "private let latched = OSAllocatedUnfairLock(initialState: false)"
+        + " var isLatchedOn: Bool { latched.withLock { $0 } }"
+        + " @MainActor func setLatched(_ on: Bool) { latched.withLock { $0 = on } }"
+    /// The toggle's `run`, whole: the new state, the latch written from it,
+    /// then the effects, then the change handler.
+    static let runHead: String = "private func run(_ event: RemoteApprovalsEvent) {"
+    static let runBody: String = "let before = state let effects = state.apply(event)"
+        + " latch.setLatched(state.phase == .listening)"
+        + " for effect in effects { perform(effect) } if state != before { changeHandler?() }"
+    /// `setEnabled`, whole: the owner's off applied, then written; the
+    /// owner's on written, read back and applied with its read-back, and a
+    /// vetoed on written back off.
+    static let setEnabledHead: String = "func setEnabled(_ enabled: Bool) {"
+    static let setEnabledBody: String = "guard enabled else { run(.ownerOff) writeStored(false) return }"
+        + " writeStored(true) let readBack = readStored() run(.ownerOn(readBack)) if !readBack { writeStored(false) }"
+
+    static let latchInitLine: String =
+        "init(socketPath: String, latch: RemoteApprovalsLatch, readStored: @escaping () -> Bool,"
+    static let latchWriteLine: String = "latch.setLatched(state.phase == .listening)"
+    /// Where the four targets name the latch: its type at its declaration,
+    /// the toggle's member, the init's parameter and its one construction
+    /// (the production factory's argument); its write at its declaration and
+    /// `run`'s one call; its read at its declaration alone; the toggle's
+    /// member where it is kept and written; and the owner's two events at
+    /// their declarations, the state machine's two cases, and `setEnabled`.
+    static let latchSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
+        (#"\bRemoteApprovalsLatch\b"#, [ApprovalChannelStructureTests.toggleFile: [
+            latchHead: 1, "private let latch: RemoteApprovalsLatch": 1, latchInitLine: 1, "latch: RemoteApprovalsLatch(),": 1]],
+         "the latch is declared once, kept by the toggle, and built once, by its production factory"),
+        (#"\bsetLatched\b"#, [ApprovalChannelStructureTests.toggleFile: [
+            "@MainActor func setLatched(_ on: Bool) {": 1, latchWriteLine: 1]],
+         "the latch is written at one site, in the toggle's run"),
+        (#"\bisLatchedOn\b"#, [ApprovalChannelStructureTests.toggleFile: [
+            "var isLatchedOn: Bool { latched.withLock { $0 } }": 1]],
+         "the latch's read is at its declaration alone"),
+        (#"\blatch\b"#, [ApprovalChannelStructureTests.toggleFile: [
+            "private let latch: RemoteApprovalsLatch": 1, latchInitLine: 1, "self.latch = latch": 2,
+            "latch: RemoteApprovalsLatch(),": 1, latchWriteLine: 1]],
+         "the toggle keeps its latch and hands it to nothing"),
+        (#"\bowner(?:Off|On)\b"#, [
+            "RemoteApprovalsPolicy.swift": ["case ownerOff": 1, "case ownerOn(Bool)": 1, "case (.ownerOff, _):": 1,
+                                            "case (.ownerOn(let readBack), _):": 1],
+            ApprovalChannelStructureTests.toggleFile: ["run(.ownerOff)": 1, "run(.ownerOn(readBack))": 1]],
+         "the owner's two events are the owner's switch's alone"),
+    ]
+
+    static func latchFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = []
+        let toggle: String = ApprovalChannelStructureTests.text(ApprovalChannelStructureTests.toggleFile, in: sources)
+        let pinned: [(head: String, body: String, what: String)] = [
+            (latchHead, latchBody, "the latch is one Bool under one lock, off at first, with one read and one main-actor write"),
+            (runHead, runBody, "run writes the latch from the new state, before any effect, and only there"),
+            (setEnabledHead, setEnabledBody, "the owner's off is applied before it is written, and the owner's on carries its read-back"),
+        ]
+        for (head, body, what) in pinned {
+            let found: String? = PhoneTransportStructureTests.body(after: head, in: toggle).map { MenuPanelStructureTests.flat($0) }
+            if found != body { failures.append("\(what) — exactly as pinned") }
+        }
+        for (pattern, allowed, rule) in latchSites {
+            failures += PairingStructureTests.appSiteFailures(pattern, in: sources, allowed: allowed, rule: rule)
+        }
+        return ApprovalRecordPathStructureTests.unique(failures)
+    }
+
+    @Test func theLatchIsWrittenOnceAndReadAtItsDeclarationAlone() throws {
+        let sources = try ApprovalChannelStructureTests.pathSources()
+        #expect(Self.latchFailures(sources).isEmpty, "\(Self.latchFailures(sources))")
+        let toggle: String = ApprovalChannelStructureTests.toggleFile
+        let model: String = "MenuStateModel.swift"
+        let mutants: [(String, Sources)] = [
+            ("the write after the effects", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: "        latch.setLatched(state.phase == .listening)\n        for effect in effects {\n"
+                                            + "            perform(effect)\n        }\n",
+                                        with: "        for effect in effects {\n            perform(effect)\n        }\n"
+                                            + "        latch.setLatched(state.phase == .listening)\n") }),
+            ("a second write", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: "        let started = host.start()\n",
+                                        with: "        let started = host.start()\n        latch.setLatched(started)\n") }),
+            ("the write from the switch, not the listen", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: Self.latchWriteLine, with: "latch.setLatched(state.enabled)") }),
+            ("on at construction", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: "OSAllocatedUnfairLock(initialState: false)", with: "OSAllocatedUnfairLock(initialState: true)") }),
+            ("a read in the production call's armed", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: "armed: { false }, secrets: secrets,", with: "armed: { latch.isLatchedOn }, secrets: secrets,") }),
+            ("a read in the host", Self.mutate(sources, ApprovalChannelStructureTests.hostFile) {
+                $0 + "\nfunc zz(_ l: RemoteApprovalsLatch) -> Bool { l.isLatchedOn }" }),
+            ("a read in the intake", Self.mutate(sources, ApprovalChannelStructureTests.intakeFile) {
+                $0 + "\nextension ApprovalIntake { func zz(_ l: RemoteApprovalsLatch) -> Bool { l.isLatchedOn } }" }),
+            ("a read in the model", Self.mutate(sources, model) { $0 + "\nlet zz: Bool = zzLatch.isLatchedOn" }),
+            ("a read in the toggle", Self.mutate(sources, toggle) {
+                $0 + "\nextension RemoteApprovalsController { var zz: Bool { latch.isLatchedOn } }" }),
+            ("a second construction", Self.mutate(sources, model) { $0 + "\nlet zz = RemoteApprovalsLatch()" }),
+            ("a second construction, init-spelled", Self.mutate(sources, toggle) { $0 + "\nlet zz = RemoteApprovalsLatch.init()" }),
+            ("the latch handed to the fail-dark factory", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: "makeHost: { Self.failDarkHost(socketPath: $0, ",
+                                        with: "makeHost: { [latch] in Self.failDarkHost(socketPath: $0, latch: latch, ") }),
+            ("the latch handed out", Self.mutate(sources, toggle) {
+                $0 + "\nextension RemoteApprovalsController { func zz(_ f: (RemoteApprovalsLatch) -> Void) { f(latch) } }" }),
+            ("the off written before it is applied", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: "            run(.ownerOff)\n            writeStored(false)\n",
+                                        with: "            writeStored(false)\n            run(.ownerOff)\n") }),
+            ("the owner's off sent as a stored off", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: "run(.ownerOff)", with: "run(.toggle(false))") }),
+            ("the owner's on sent as a stored read", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: "run(.ownerOn(readBack))", with: "run(.toggle(readBack))") }),
+            ("a stored read sent as the owner's on", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: "run(.toggle(readStored()))", with: "run(.ownerOn(readStored()))") }),
+            ("the owner's off sent from the model", Self.mutate(sources, model) {
+                $0 + "\nfunc zz(_ s: inout RemoteApprovalsState) { _ = s.apply(.ownerOff) }" }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.latchFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        // Vacuity: the pinned texts are where the lock reads them.
+        let text: String = ApprovalChannelStructureTests.text(toggle, in: sources)
+        #expect(text.contains(Self.latchHead) && text.contains(Self.runHead) && text.contains(Self.setEnabledHead),
+                "vacuity: the latch, run and setEnabled are in the toggle's file")
+        // Over-match controls: names that only contain the pinned words, and
+        // comments naming the type, its read and its write.
+        let words: Sources = Self.mutate(sources, model) {
+            $0 + "\nlet remoteApprovalsLatchCount = 1, isLatchedOnce = 2, setLatchedNot = 3, latches = 4, ownerOffset = 5"
+                + LidGuardStructureTests.codeOnly("\n// RemoteApprovalsLatch().isLatchedOn, latch.setLatched(true), .ownerOff")
+        }
+        #expect(words.map { $0.text } != sources.map { $0.text } && Self.latchFailures(words).isEmpty,
+                "over-match: \(Self.latchFailures(words))")
+    }
+
+    static func mutate(_ sources: Sources, _ name: String, _ transform: (String) -> String) -> Sources {
+        ApprovalChannelStructureTests.mutate(sources, name, transform)
+    }
+
+    // MARK: - The toggle key's writers (#213)
+
+    /// (a) The toggle's key, named in code (as the key list's member, or as
+    /// its text) at its declaration, the toggle's one write and the stored
+    /// toggle's two reads; and in the key list's file by its declaration
+    /// alone.
+    static let toggleKeyPattern: String = #"\bDefaultsKey\s*\.\s*remoteApprovalsEnabled\b|"remoteApprovalsEnabled""#
+    static let toggleKeyDeclaration: String = "static let remoteApprovalsEnabled = \"remoteApprovalsEnabled\""
+    static let toggleKeySites: [String: [String: Int]] = [
+        "DefaultsKeys.swift": [toggleKeyDeclaration: 1],
+        ApprovalChannelStructureTests.toggleFile: [
+            "writeStored: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsEnabled) },": 1,
+            "RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsEnabled],": 1,
+            "searched: defaults.object(forKey: DefaultsKey.remoteApprovalsEnabled))": 1],
+    ]
+    /// The key list is never extended, aliased or taken as a type, so the
+    /// key cannot be renamed (none of these exist).
+    static let keyListReach: String =
+        #"\bextension\s+DefaultsKey\b|\btypealias\b[^\n]*\bDefaultsKey\b|\bDefaultsKey\s*\.\s*(?:self|Type)\b"#
+    /// (b) Whole-domain and keyless defaults writers, and other suites or
+    /// property wrappers over the defaults (none exist).
+    static let wholeDomainWriters: String =
+        #"\b(?:setPersistentDomain|removePersistentDomain|setVolatileDomain|removeVolatileDomain|setValuesForKeys|AppStorage)\b"#
+            + #"|\bCFPreferences\w*|\bregister\s*\(\s*defaults\b|\bUserDefaults\s*(?:\.\s*init\s*)?\(\s*suiteName\b"#
+    /// (c) A defaults write whose key is not a member of the app's key
+    /// lists (`DefaultsKey`, `RetiredDefaultsKey`): today, the four
+    /// removals of a retired key held in a local, in the key list's file.
+    /// The call's arguments are read over lines and through two levels of
+    /// parentheses.
+    static let unlistedKeyWrite: String = #"\b(?:set|setValue|removeObject)\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*?"#
+        + #"\bforKey(?:Path)?\s*:(?!\s*(?:Retired)?DefaultsKey\s*\.\s*[A-Za-z_])"#
+    static let unlistedKeyWriteSites: [String: [String: Int]] = ["DefaultsKeys.swift": ["defaults.removeObject(forKey: key)": 4]]
+
+    static func toggleKeyFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = []
+        failures += PairingStructureTests.appSiteFailures(toggleKeyPattern, in: sources, allowed: toggleKeySites,
+                                                          rule: "the toggle's key is named at its declaration, its one write and its two reads")
+        let keyList: Sources = sources.filter { $0.name == "DefaultsKeys.swift" }
+        failures += PairingStructureTests.appSiteFailures(#"\bremoteApprovalsEnabled\b"#, in: keyList,
+                                                          allowed: ["DefaultsKeys.swift": [toggleKeyDeclaration: 2]],
+                                                          rule: "the key list names the toggle's key at its declaration alone")
+        failures += PairingStructureTests.appSiteFailures(keyListReach, in: sources, allowed: [:],
+                                                          rule: "the key list is never extended, aliased or taken as a type")
+        failures += PairingStructureTests.appSiteFailures(wholeDomainWriters, in: sources, allowed: [:],
+                                                          rule: "no source writes a whole defaults domain or another suite")
+        failures += PairingStructureTests.appSiteFailures(unlistedKeyWrite, in: sources, allowed: unlistedKeyWriteSites,
+                                                          rule: "every other defaults write names its key from the app's key lists")
+        if keyList.count != 1 || ApprovalChannelStructureTests.count(toggleKeyDeclaration, in: keyList.first?.text ?? "") != 1 {
+            failures.append("the key list's file or the toggle's key moved — the key pin would be vacuous")
+        }
+        return ApprovalRecordPathStructureTests.unique(failures)
+    }
+
+    @Test func theToggleKeysWritersArePinned() throws {
+        let sources = try ApprovalChannelStructureTests.pathSources()
+        #expect(Self.toggleKeyFailures(sources).isEmpty, "\(Self.toggleKeyFailures(sources))")
+        let toggle: String = ApprovalChannelStructureTests.toggleFile
+        let model: String = "MenuStateModel.swift"
+        let mutants: [(String, Sources)] = [
+            ("a second write of the key, in another file", Self.mutate(sources, model) {
+                $0 + "\nfunc zz(_ d: Store) { d.set(true, forKey: DefaultsKey.remoteApprovalsEnabled) }" }),
+            ("a second write of the key, in the toggle's file", Self.mutate(sources, toggle) {
+                $0 + "\nextension RemoteApprovalsController { static func zz(_ d: Store) { d.set(true, forKey: DefaultsKey.remoteApprovalsEnabled) } }" }),
+            ("a removal of the key", Self.mutate(sources, "NapCatApp.swift") {
+                $0 + "\nfunc zz(_ d: Store) { d.removeObject(forKey: DefaultsKey.remoteApprovalsEnabled) }" }),
+            ("the key's text", Self.mutate(sources, "PairingController.swift") { $0 + "\nlet zz = \"remoteApprovalsEnabled\"" }),
+            ("the key's raw text", Self.mutate(sources, "PairingController.swift") { $0 + "\nlet zz = #\"remoteApprovalsEnabled\"#" }),
+            ("an alias of the key", Self.mutate(sources, model) { $0 + "\nlet zzKey = DefaultsKey.remoteApprovalsEnabled" }),
+            ("an alias of the key, spaced", Self.mutate(sources, model) { $0 + "\nlet zzKey = DefaultsKey\n    .remoteApprovalsEnabled" }),
+            ("an alias in the key list", Self.mutate(sources, "DefaultsKeys.swift") {
+                $0.replacingOccurrences(of: Self.toggleKeyDeclaration,
+                                        with: Self.toggleKeyDeclaration + "\n    static let zz = remoteApprovalsEnabled") }),
+            ("the key list extended", Self.mutate(sources, model) {
+                $0 + "\nextension DefaultsKey { static let zz = remoteApprovalsEnabled }" }),
+            ("the key list aliased", Self.mutate(sources, model) { $0 + "\ntypealias ZZKeys = DefaultsKey" }),
+            ("the key list as a type", Self.mutate(sources, model) { $0 + "\nlet zz = DefaultsKey.self" }),
+            ("a persistent domain written", Self.mutate(sources, model) { $0 + "\nfunc zz(_ d: Store) { d.setPersistentDomain([:], forName: n) }" }),
+            ("a persistent domain removed", Self.mutate(sources, model) { $0 + "\nfunc zz(_ d: Store) { d.removePersistentDomain(forName: n) }" }),
+            ("a volatile domain written", Self.mutate(sources, model) { $0 + "\nfunc zz(_ d: Store) { d.setVolatileDomain([:], forName: n) }" }),
+            ("a volatile domain removed", Self.mutate(sources, model) { $0 + "\nfunc zz(_ d: Store) { d.removeVolatileDomain(forName: n) }" }),
+            ("registered defaults", Self.mutate(sources, model) { $0 + "\nfunc zz(_ d: Store) { d.register(defaults: [:]) }" }),
+            ("registered defaults, spaced", Self.mutate(sources, model) { $0 + "\nfunc zz(_ d: Store) { d.register( defaults: [:]) }" }),
+            ("a CFPreferences write", Self.mutate(sources, model) { $0 + "\nfunc zz() { CFPreferencesSetAppValue(k, v, a) }" }),
+            ("an AppStorage property", Self.mutate(sources, model) { $0 + "\nstruct ZZ { @AppStorage(\"x\") var zz = false }" }),
+            ("another suite", Self.mutate(sources, model) { $0 + "\nlet zz = UserDefaults(suiteName: \"x\")" }),
+            ("another suite, init-spelled", Self.mutate(sources, model) { $0 + "\nlet zz = UserDefaults.init(suiteName: \"x\")" }),
+            ("a keyless write", Self.mutate(sources, model) { $0 + "\nfunc zz(_ d: Store) { d.setValuesForKeys([:]) }" }),
+            ("a write with a computed key", Self.mutate(sources, "LidGuardController.swift") {
+                $0 + "\nfunc zz(_ d: Store) { d.set(true, forKey: \"remote\" + \"ApprovalsEnabled\") }" }),
+            ("a write with a key held in a local", Self.mutate(sources, model) {
+                $0 + "\nfunc zz(_ d: Store, k: String) { d.set(true, forKey: k) }" }),
+            ("a write with a key held in a local, over two lines", Self.mutate(sources, model) {
+                $0 + "\nfunc zz(_ d: Store, k: String) {\n    d.set(now(),\n          forKey: k)\n}" }),
+            ("a KVC write with a computed key", Self.mutate(sources, model) {
+                $0 + "\nfunc zz(_ d: Store, k: String) { d.setValue(true, forKey: k) }" }),
+            ("a fifth removal in the key list's file", Self.mutate(sources, "DefaultsKeys.swift") {
+                $0 + "\nfunc zz(_ defaults: Store, key: String) {\n    defaults.removeObject(forKey: key)\n}" }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.toggleKeyFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        // Over-match controls: the model's own `remoteApprovalsEnabled`
+        // property and its uses; a dictionary's `removeValue(forKey:)`; a
+        // write of another listed key; a header's `setValue`; and comments
+        // naming the key.
+        let controls: Sources = Self.mutate(sources, model) {
+            $0 + "\nvar zzEnabled: Bool { remoteApprovalsEnabled }\nfunc zz(_ m: MenuStateModel) -> Bool { m.remoteApprovalsEnabled }"
+                + "\nfunc zz(_ t: inout [String: Int]) { _ = t.removeValue(forKey: \"x\") }"
+                + "\nfunc zz(_ d: Store) { d.set(true, forKey: DefaultsKey.lidGuardEnabled) }"
+                + "\nfunc zz(_ r: inout Request) { r.setValue(\"x\", forHTTPHeaderField: \"y\") }"
+                + LidGuardStructureTests.codeOnly("\n// DefaultsKey.remoteApprovalsEnabled, \"remoteApprovalsEnabled\", d.set(true, forKey: k)")
+        }
+        #expect(controls.map { $0.text } != sources.map { $0.text } && Self.toggleKeyFailures(controls).isEmpty,
+                "over-match: \(Self.toggleKeyFailures(controls))")
+    }
+
+    // MARK: - Who calls the owner's switch (#213)
+
+    /// The owner's switch is the toggle's `setEnabled`: called by the
+    /// model's forwarder and by Unpair's kill switch (off), and the
+    /// forwarder by the two switch bindings, the panel's and Settings'. The
+    /// name `setEnabled` is shared with three other switches, so each of
+    /// its sites in the four targets is pinned, by path and line.
+    static let switchCallerSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
+        (#"\bsetEnabled\b"#, [
+            ApprovalChannelStructureTests.toggleFile: [setEnabledHead: 1],
+            "MenuStateModel.swift": ["remoteApprovals?.setEnabled(enabled)": 1, "loginItem?.setEnabled(enabled)": 1,
+                                     "func setLimitEnabled(_ enabled: Bool) { limiter.setEnabled(enabled) }": 1],
+            "PairingController.swift": ["killSwitch: { [weak remoteApprovals] in remoteApprovals?.setEnabled(false) })": 1],
+            "MenuContentView.swift": ["lidGuard.setEnabled(enabled)": 1],
+            "ChargeLimiter.swift": ["func setEnabled(_ newValue: Bool) {": 1],
+            "LidGuardController.swift": ["func setEnabled(_ enabled: Bool) {": 1],
+            "LoginItemController.swift": ["func setEnabled(_ enabled: Bool) {": 1]],
+         "the owner's switch is called by the model's forwarder and Unpair's off alone; every other site is another switch's"),
+        (#"\bsetRemoteApprovalsEnabled\b"#, [
+            "MenuStateModel.swift": ["func setRemoteApprovalsEnabled(_ enabled: Bool) {": 1],
+            "MenuPanelView.swift": ["set: { model.setRemoteApprovalsEnabled($0) }": 1],
+            "SettingsPanes.swift": ["set: { model.setRemoteApprovalsEnabled($0) }": 1]],
+         "the model's forwarder is called by the two switch bindings alone"),
+    ]
+
+    static func switchCallerFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = []
+        for (pattern, allowed, rule) in switchCallerSites {
+            failures += PairingStructureTests.appSiteFailures(pattern, in: sources, allowed: allowed, rule: rule)
+        }
+        return ApprovalRecordPathStructureTests.unique(failures)
+    }
+
+    @Test func theOwnersSwitchCallersArePinned() throws {
+        let sources = try ApprovalChannelStructureTests.pathSources()
+        #expect(Self.switchCallerFailures(sources).isEmpty, "\(Self.switchCallerFailures(sources))")
+        let toggle: String = ApprovalChannelStructureTests.toggleFile
+        let model: String = "MenuStateModel.swift"
+        let app: String = "NapCatApp.swift"
+        let call: String = "func zz(_ t: RemoteApprovalsController) { t.setEnabled(true) }"
+        let mutants: [(String, Sources)] = [
+            ("a call in the app delegate after the launch read", Self.mutate(sources, app) {
+                $0.replacingOccurrences(of: "approvals?.reconcile()\n", with: "approvals?.reconcile()\n        approvals?.setEnabled(true)\n") }),
+            ("the forwarder called in the app delegate", Self.mutate(sources, app) {
+                $0.replacingOccurrences(of: "approvals?.reconcile()\n", with: "approvals?.reconcile()\n        zzModel.setRemoteApprovalsEnabled(true)\n") }),
+            ("a call in a new file", sources + [("RemoteApprovalsAutoOn.swift", call)]),
+            ("a call in a new file of another target", sources + [("Sources/NapCatChannel/ZZ.swift", call)]),
+            ("a call through an alias of the toggle", Self.mutate(sources, model) {
+                $0 + "\nfunc zz() {\n    let t = remoteApprovals\n    t?.setEnabled(true)\n}" }),
+            ("the switch taken as a value", Self.mutate(sources, model) {
+                $0 + "\nfunc zz() {\n    let f = remoteApprovals?.setEnabled\n    f?(true)\n}" }),
+            ("the forwarder taken as a value", Self.mutate(sources, "PairingController.swift") {
+                $0 + "\nfunc zz(_ m: MenuStateModel) {\n    let f = m.setRemoteApprovalsEnabled\n    f(true)\n}" }),
+            ("a backticked call", Self.mutate(sources, model) { $0 + "\nfunc zz() { remoteApprovals?.`setEnabled`(true) }" }),
+            ("a call inside the toggle", Self.mutate(sources, toggle) {
+                $0 + "\nextension RemoteApprovalsController { func zz() { setEnabled(true) } }" }),
+            ("Unpair's off turned on", Self.mutate(sources, "PairingController.swift") {
+                $0.replacingOccurrences(of: "remoteApprovals?.setEnabled(false)", with: "remoteApprovals?.setEnabled(true)") }),
+            ("the forwarder's value fixed on", Self.mutate(sources, model) {
+                $0.replacingOccurrences(of: "remoteApprovals?.setEnabled(enabled)", with: "remoteApprovals?.setEnabled(true)") }),
+            ("a third binding", Self.mutate(sources, "SettingsPanes.swift") {
+                $0 + "\nlet zz = Binding(get: { true },\n    set: { model.setRemoteApprovalsEnabled($0) })" }),
+            ("another switch's call line, twice", Self.mutate(sources, "MenuContentView.swift") {
+                $0 + "\nfunc zz() {\n    lidGuard.setEnabled(enabled)\n}" }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.switchCallerFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        // Vacuity: the launch read the first canary follows, and the switch
+        // and its forwarder, are where the lock reads them.
+        let appText: String = ApprovalChannelStructureTests.text(app, in: sources)
+        let toggleText: String = ApprovalChannelStructureTests.text(toggle, in: sources)
+        let modelText: String = ApprovalChannelStructureTests.text(model, in: sources)
+        let launchRead: Int = ApprovalChannelStructureTests.count("approvals?.reconcile()\n", in: appText)
+        #expect(launchRead == 1, "vacuity: the launch read is in the app delegate once")
+        #expect(toggleText.contains(Self.setEnabledHead), "vacuity: the switch is in the toggle's file")
+        #expect(modelText.contains("func setRemoteApprovalsEnabled(_ enabled: Bool) {"), "vacuity: the forwarder is in the model")
+        // Over-match controls: names that only contain the pinned words, and
+        // comments naming the calls.
+        let words: Sources = Self.mutate(sources, model) {
+            $0 + "\nlet setEnabledCount = 1, isSetEnabled = 2, setRemoteApprovalsEnabledLater = 3"
+                + LidGuardStructureTests.codeOnly("\n// remoteApprovals?.setEnabled(true), model.setRemoteApprovalsEnabled(true)")
+        }
+        #expect(words.map { $0.text } != sources.map { $0.text } && Self.switchCallerFailures(words).isEmpty,
+                "over-match: \(Self.switchCallerFailures(words))")
+    }
+
     // MARK: - The S2 tests touch nothing live
 
     /// The S2 test files that run anything (this file only reads sources).
