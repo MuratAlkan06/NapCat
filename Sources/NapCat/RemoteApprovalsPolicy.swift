@@ -43,9 +43,17 @@ enum RemoteApprovalsEffect: Equatable, Sendable {
 
 /// What can happen to the toggle.
 enum RemoteApprovalsEvent: Equatable, Sendable {
-    /// The stored toggle as read: at launch, on every menu or Settings open,
-    /// and after the user flips it.
+    /// The stored toggle as read: at launch and on every menu or Settings
+    /// open. While the owner's off is kept (#213), a stored `true` changes
+    /// nothing.
     case toggle(Bool)
+    /// The owner turned it off in NapCat (the menu, Settings, or Unpair's
+    /// kill switch): the kill switch, and the off is kept (#213).
+    case ownerOff
+    /// The owner turned it on in NapCat, with the store's read-back of that
+    /// write: `true` releases a kept off and turns it on; `false` (a veto)
+    /// keeps it off and releases nothing.
+    case ownerOn(Bool)
     /// The outcome of a `.startListening`.
     case listened(Bool)
     /// The outcome of a `.probe`.
@@ -57,23 +65,39 @@ enum RemoteApprovalsEvent: Equatable, Sendable {
     case shutdown
 }
 
-/// The toggle's state machine. Default OFF; only a stored `true` turns it on.
+/// The toggle's state machine. Default OFF; only a stored `true` turns it on,
+/// and not while the owner's off is kept.
 struct RemoteApprovalsState: Equatable, Sendable {
     private(set) var phase: RemoteApprovalsPhase = .off
     /// The last policy reading, while on (cleared by the kill switch).
     private(set) var finding: ChannelPolicyFinding?
     /// After `.shutdown` nothing starts again.
     private(set) var shutDown = false
+    /// The owner's off is kept (#213): set by the owner's off, cleared only
+    /// by an owner's on the store confirms. While set, the phase is `.off`
+    /// and no read of the stored toggle turns it on. A stored off never
+    /// sets it.
+    private(set) var offKept = false
 
     var enabled: Bool { phase != .off }
 
     /// Turning on is pessimistic: the phase reads `.unavailable` until the
     /// listen is confirmed, so nothing ever claims a socket that is not
     /// there. Turning off — from either on phase — is the kill switch, every
-    /// time; turning off what is already off does nothing.
+    /// time; turning off what is already off does nothing. The owner's two
+    /// gestures do what the stored toggle's value does, and also keep or
+    /// release the owner's off.
     mutating func apply(_ event: RemoteApprovalsEvent) -> [RemoteApprovalsEffect] {
         guard !shutDown else { return [] }
         switch (event, phase) {
+        case (.ownerOff, _):
+            offKept = true
+            return apply(.toggle(false))
+        case (.ownerOn(let readBack), _):
+            if readBack { offKept = false }
+            return apply(.toggle(readBack))
+        case (.toggle(true), _) where offKept:
+            return []
         case (.toggle(true), .off):
             phase = .unavailable
             return [.startListening, .probe]
