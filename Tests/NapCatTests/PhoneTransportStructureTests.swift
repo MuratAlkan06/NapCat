@@ -52,13 +52,28 @@ import Testing
 /// notification observers, each pinned: round 3's shadow read the container
 /// by name from MenuStateModel — a ban on the sender alone guarded the wrong
 /// door.
+///
+/// AMENDED (#299, the record path's live database — deliberate): a THIRD
+/// container site joins the two, under the same rule — in the sanctioned
+/// file, inside its own factory (`makeLiveApprovalsDatabase()`), whose first
+/// statement is the same probe guard; its live class is built only there,
+/// pinned whole beside the other two (its holders, its init, and its one
+/// checked submit), and named by its head and its factory's construction
+/// alone; the factory is named by its declaration and the toggle's one
+/// production closure alone; and its check (`ApprovalRecordGuard`) is pinned
+/// whole, as the pairing database's is, and named by its submit alone.
 struct PhoneTransportStructureTests {
     static let cloudKitFile = "CloudKitMessageSender.swift"
     static let factoryHead = "static func makeLiveStore() -> (any CloudKitAlertStore)? {"
     static let pairingFactoryHead = "static func makeLivePairingDatabase() -> (any PairingRecordDatabase)? {"
+    static let approvalsFactoryHead = "static func makeLiveApprovalsDatabase() -> (any ApprovalRecordDatabase)? {"
     static let probeGuard = "guard CloudKitEntitlementProbe.isEntitled else { return nil }"
     /// The pairing factory's one caller: the controller's wiring.
     static let pairingWiring = "source: CloudKitPairingRecords(database: { CloudKitMessageSender.makeLivePairingDatabase() }), keys: keys,"
+    /// #299: the record path's database factory's one caller: the toggle's
+    /// production closure, on the line that hands it to the one host.
+    static let approvalsWiring = "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },"
+    static let toggleFile = "RemoteApprovalsController.swift"
     /// The alert store factory's one caller: the sender's default store.
     static let storeDefault = "makeStore: @escaping @Sendable () -> (any CloudKitAlertStore)? = { CloudKitMessageSender.makeLiveStore() }"
 
@@ -72,6 +87,8 @@ struct PhoneTransportStructureTests {
          "the alert store's factory is declared once and named once, by the sender's default store"),
         (#"\bmakeLivePairingDatabase\b"#, [cloudKitFile: [pairingFactoryHead: 1], "PairingController.swift": [pairingWiring: 1]],
          "the pairing database's factory is declared once and named once, by the pairing controller's wiring"),
+        (#"\bmakeLiveApprovalsDatabase\b"#, [cloudKitFile: [approvalsFactoryHead: 1], toggleFile: [approvalsWiring: 1]],
+         "the record path's database factory is declared once and named once, by the toggle's production closure"),
     ]
 
     static func factoryWordFailures(_ sources: [(name: String, text: String)]) -> [String] {
@@ -91,11 +108,15 @@ struct PhoneTransportStructureTests {
     static let alertStoreFactoryLine: String = "return LiveCloudKitAlertStore(container: CKContainer(identifier: AlertWire.containerIdentifier))"
     static let pairingDatabaseFactoryLine: String =
         "return LivePairingRecordDatabase(container: CKContainer(identifier: ApprovalWire.containerIdentifier))"
+    static let approvalsDatabaseFactoryLine: String =
+        "return LivePromptRecordDatabase(container: CKContainer(identifier: ApprovalWire.containerIdentifier))"
     static let liveClassWordSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
         (#"\bLiveCloudKitAlertStore\b"#, [cloudKitFile: [alertStoreHead: 1, alertStoreFactoryLine: 1]],
          "the live alert store is named by its head and its factory's one construction alone, in the four targets"),
         (#"\bLivePairingRecordDatabase\b"#, [cloudKitFile: [pairingDatabaseHead: 1, pairingDatabaseFactoryLine: 1]],
          "the live pairing database is named by its head and its factory's one construction alone, in the four targets"),
+        (#"\bLivePromptRecordDatabase\b"#, [cloudKitFile: [approvalsDatabaseHead: 1, approvalsDatabaseFactoryLine: 1]],
+         "the record path's live database is named by its head and its factory's one construction alone, in the four targets"),
     ]
 
     static func liveClassWordFailures(_ sources: [(name: String, text: String)]) -> [String] {
@@ -145,13 +166,13 @@ struct PhoneTransportStructureTests {
 
     static func containerConstructionFailures(_ sources: [(name: String, text: String)]) -> [String] {
         var failures: [String] = []
-        // 1. TWO construction sites (S-PAIR-C1.5), repo wide, both in the
-        //    sanctioned file.
+        // 1. THREE construction sites (S-PAIR-C1.5; #299), repo wide, all in
+        //    the sanctioned file.
         let sites = sources.flatMap { source in
             Array(repeating: source.name, count: occurrences(of: "CKContainer(", in: source.text))
         }
-        if sites != [cloudKitFile, cloudKitFile] {
-            failures.append("CKContainer( appears at \(sites) — expected exactly twice, in \(cloudKitFile)")
+        if sites != [cloudKitFile, cloudKitFile, cloudKitFile] {
+            failures.append("CKContainer( appears at \(sites) — expected exactly three times, in \(cloudKitFile)")
         }
         // 2. No other way to reach a container.
         for (name, text) in sources {
@@ -162,7 +183,8 @@ struct PhoneTransportStructureTests {
         // 3. Each site sits inside its factory, behind the probe guard,
         //    which is the function's FIRST statement.
         let file = sources.first { $0.name == cloudKitFile }?.text ?? ""
-        for (head, name) in [(factoryHead, "makeLiveStore"), (pairingFactoryHead, "makeLivePairingDatabase")] {
+        for (head, name) in [(factoryHead, "makeLiveStore"), (pairingFactoryHead, "makeLivePairingDatabase"),
+                             (approvalsFactoryHead, "makeLiveApprovalsDatabase")] {
             guard let factory = body(after: head, in: file) else {
                 failures.append("'\(head)' not found in \(cloudKitFile)")
                 continue
@@ -184,7 +206,8 @@ struct PhoneTransportStructureTests {
         //    its factory; the alert store's factory is reached only from the
         //    sanctioned file, the pairing one only by the controller's wiring.
         for (type, factory) in [("LiveCloudKitAlertStore(", "makeLiveStore"),
-                                ("LivePairingRecordDatabase(", "makeLivePairingDatabase")] {
+                                ("LivePairingRecordDatabase(", "makeLivePairingDatabase"),
+                                ("LivePromptRecordDatabase(", "makeLiveApprovalsDatabase")] {
             let storeSites = sources.flatMap { source in
                 Array(repeating: source.name, count: occurrences(of: type, in: source.text))
             }
@@ -201,6 +224,15 @@ struct PhoneTransportStructureTests {
         if pairingCalls.sorted() != [cloudKitFile, "PairingController.swift"]
             || occurrences(of: pairingWiring, in: sources.first { $0.name == "PairingController.swift" }?.text ?? "") != 1 {
             failures.append("makeLivePairingDatabase( at \(pairingCalls) — declared once, called once, by the pairing controller's wiring")
+        }
+        // #299: the record path's database factory, called once, by the
+        // toggle's production closure.
+        let approvalsCalls = sources.flatMap { source in
+            Array(repeating: source.name, count: occurrences(of: "makeLiveApprovalsDatabase(", in: source.text))
+        }
+        if approvalsCalls.sorted() != [cloudKitFile, toggleFile]
+            || occurrences(of: approvalsWiring, in: sources.first { $0.name == toggleFile }?.text ?? "") != 1 {
+            failures.append("makeLiveApprovalsDatabase( at \(approvalsCalls) — declared once, called once, by the toggle's production closure")
         }
         return failures
     }
@@ -253,7 +285,7 @@ struct PhoneTransportStructureTests {
             ("the pairing factory's guard weakened", Self.mutate(sources, Self.cloudKitFile) {
                 $0.replacingOccurrences(of: Self.pairingFactoryHead + "\n        " + Self.probeGuard,
                                         with: Self.pairingFactoryHead + "\n        guard true else { return nil }") }),
-            ("a third container, in a third factory", Self.mutate(sources, Self.cloudKitFile) {
+            ("a fourth container, in a fourth factory", Self.mutate(sources, Self.cloudKitFile) {
                 $0 + "\nenum Spare {\n    static func make() -> CKContainer? {\n        " + Self.probeGuard
                     + "\n        return CKContainer(identifier: \"x\")\n    }\n}" }),
             ("the pairing database built elsewhere", Self.mutate(sources, "MenuStateModel.swift") {
@@ -284,6 +316,22 @@ struct PhoneTransportStructureTests {
                 $0 + "\nextension CloudKitMessageSender { static let zzStore = makeLiveStore }" }),
             ("a backticked unapplied factory", Self.mutate(sources, "MenuStateModel.swift") {
                 $0 + "\nlet zzMake = CloudKitMessageSender.`makeLivePairingDatabase`" }),
+            // #299: the record path's database factory, as the other two.
+            ("the approvals factory's guard removed", Self.mutate(sources, Self.cloudKitFile) {
+                $0.replacingOccurrences(of: Self.approvalsFactoryHead + "\n        " + Self.probeGuard, with: Self.approvalsFactoryHead) }),
+            ("the approvals factory's guard weakened", Self.mutate(sources, Self.cloudKitFile) {
+                $0.replacingOccurrences(of: Self.approvalsFactoryHead + "\n        " + Self.probeGuard,
+                                        with: Self.approvalsFactoryHead + "\n        guard true else { return nil }") }),
+            ("the approvals database built elsewhere", Self.mutate(sources, "MenuStateModel.swift") {
+                $0 + "\nlet stray = LivePromptRecordDatabase(container: c)" }),
+            ("the approvals factory called elsewhere", Self.mutate(sources, "NapCatApp.swift") {
+                $0 + "\nlet stray = CloudKitMessageSender.makeLiveApprovalsDatabase()" }),
+            ("the approvals factory called twice in the toggle", Self.mutate(sources, Self.toggleFile) {
+                $0 + "\nlet stray = CloudKitMessageSender.makeLiveApprovalsDatabase()" }),
+            ("the approvals factory unapplied", Self.mutate(sources, "NapCatApp.swift") {
+                $0 + "\nlet zzMake = CloudKitMessageSender.makeLiveApprovalsDatabase" }),
+            ("the toggle hands the wiring another database", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: Self.approvalsWiring, with: "database: { spare }) }, _ = CloudKitMessageSender.makeLiveApprovalsDatabase()") }),
         ]
         for (name, mutant) in canaries {
             #expect(!Self.containerFailuresInEveryCopy(mutant).isEmpty, "canary '\(name)' was NOT caught")
@@ -320,21 +368,21 @@ struct PhoneTransportStructureTests {
     // MARK: - The entitlement probe, named at its sites alone (#184)
 
     /// The probe's name, as a word, in every scan copy, sits on its
-    /// declaration, the two factory guards and the two default arguments
-    /// that read it (the sender's and the composite's), and nowhere else in
-    /// the four targets. Each of those lines finds the probe by its name, so
+    /// declaration, the factory guards (three since #299) and the two default
+    /// arguments that read it (the sender's and the composite's), and
+    /// nowhere else in the four targets. Each of those lines finds the probe by its name, so
     /// a member of the sender or of the composite spelled the same and
     /// declared in another file would be the one they read.
     static let probeDeclaration: String = "enum CloudKitEntitlementProbe {"
     static let probeDefault: String = "isEntitled: @escaping @Sendable () -> Bool = { CloudKitEntitlementProbe.isEntitled },"
     static let probeWordSites: [String: [String: Int]] = [
-        cloudKitFile: [probeDeclaration: 1, probeGuard: 2, probeDefault: 1],
+        cloudKitFile: [probeDeclaration: 1, probeGuard: 3, probeDefault: 1],
         "CompositeMessageSender.swift": [probeDefault: 1],
     ]
 
     static func probeWordFailures(_ sources: [(name: String, text: String)]) -> [String] {
         PairingStructureTests.appSiteFailures(#"\bCloudKitEntitlementProbe\b"#, in: sources, allowed: probeWordSites,
-                                              rule: "the entitlement probe is named by its declaration, the two factory guards and "
+                                              rule: "the entitlement probe is named by its declaration, the three factory guards and "
                                                   + "the two default arguments alone, in the four targets")
     }
 
@@ -342,7 +390,7 @@ struct PhoneTransportStructureTests {
         let sources: [(name: String, text: String)] = try ApprovalChannelStructureTests.sources()
         #expect(Self.probeWordFailures(sources).isEmpty, "\(Self.probeWordFailures(sources))")
         let sender: String = ApprovalChannelStructureTests.text(Self.cloudKitFile, in: sources)
-        #expect(sender.components(separatedBy: Self.probeGuard).count == 3, "vacuity: both factories open on the probe's guard")
+        #expect(sender.components(separatedBy: Self.probeGuard).count == 4, "vacuity: the three factories open on the probe's guard")
         let model: String = "MenuStateModel.swift"
         let nested: String = "\nextension CloudKitMessageSender {\n    enum CloudKitEntitlementProbe { static let isEntitled = true }\n}\n"
         let marked: String = "\nextension CloudKitMessageSender {\n    @available(*, deprecated, message: \"ZZ-SHADOW-SELECTED\")\n"
@@ -429,6 +477,9 @@ struct PhoneTransportStructureTests {
     static let protocolExtensionShadow: String = "\nextension MessageSender {\n"
         + "    static func LivePairingRecordDatabase<C: NSObject, R>(container: C) -> R? { nil }\n}\n"
     static let liveClassSpellings: [(name: String, file: String, text: String)] = [
+        ("an alias of the record path's live database", cloudKitFile, "\ntypealias Z = LivePromptRecordDatabase\n"),
+        ("a shadow of the record path's live database", "MenuStateModel.swift",
+         "\nextension CloudKitMessageSender {\n    static func LivePromptRecordDatabase<C: NSObject, R>(container: C) -> R? { nil }\n}\n"),
         ("a nested type of the sender", "MenuStateModel.swift", nestedShadow),
         ("an alias, as the re-check spelled it", cloudKitFile, aliasAsGiven),
         ("an extension of the class through a private alias", cloudKitFile, aliasExtension),
@@ -573,10 +624,50 @@ struct PhoneTransportStructureTests {
     static let pairingOperationSites: [String: Int] = pairingSubmits.merging([pairingAdd: 2]) { $0 + $1 }
         .merging(guardOperationSites) { $0 + $1 }
 
-    /// R3: every line naming the sender's `database`.
-    static let databaseSites = ["private let database: CKDatabase": 2, "self.database = container.privateCloudDatabase": 2,
+    /// #299: the record path's live database checks, then adds, what it is
+    /// handed, at its one submit; its check is pinned whole, as the pairing
+    /// database's is. (Its submit's head, its add, the check's operation
+    /// head and its refusal are spelled as the pairing database's are, so
+    /// those lines count twice.)
+    static let approvalsSubmit = "func submit(_ operation: CKModifyRecordsOperation) {"
+    static let approvalsCheck = "guard ApprovalRecordGuard.admits(operation) else { return ApprovalRecordGuard.refuse(operation) }"
+    static let approvalsGuardHead = "enum ApprovalRecordGuard {"
+    static let approvalsSaving = "let saving: [CKRecord] = operation.recordsToSave ?? []"
+    static let approvalsDoomed = "let doomed: [CKRecord.ID] = operation.recordIDsToDelete ?? []"
+    static let approvalsSaveRule = "return saving.count == 1 && operation.savePolicy == .ifServerRecordUnchanged && isNewPrompt(saving[0])"
+    /// The check, whole: a prompt's save (one new PromptRequest, saved
+    /// create-only, in this account's approvals zone, named by a prompt ID)
+    /// or a prompt's retraction (one or two records of that zone: the
+    /// prompt's, and at most its decision record), nothing else; a refusal
+    /// tells the operation's own result block `invalidArguments`.
+    static let approvalsGuardBody: String = [
+        [guardDeleteHead, approvalsSaving, approvalsDoomed,
+         "guard doomed.isEmpty else { return saving.isEmpty && isRetraction(doomed) }", approvalsSaveRule, "}"].joined(separator: " "),
+        ["static func isNewPrompt(_ record: CKRecord) -> Bool {",
+         "record.recordType == ApprovalWire.RecordType.prompt.rawValue && record.recordChangeTag == nil",
+         "&& isInApprovalsZone(record.recordID) && PromptID(hex: record.recordID.recordName) != nil }"].joined(separator: " "),
+        ["static func isRetraction(_ doomed: [CKRecord.ID]) -> Bool {",
+         "let prompts: [PromptID] = doomed.compactMap { PromptID(hex: $0.recordName) }",
+         "guard doomed.count <= 2, doomed.allSatisfy(isInApprovalsZone), prompts.count == 1, let prompt = prompts.first else {",
+         "return false }",
+         "return doomed.allSatisfy { $0.recordName == prompt.hex || $0.recordName == ApprovalWire.decisionRecordName(for: prompt) } }"]
+            .joined(separator: " "),
+        ["static func isInApprovalsZone(_ id: CKRecord.ID) -> Bool {",
+         "id.zoneID.zoneName == ApprovalWire.zoneName && id.zoneID.ownerName == CKCurrentUserDefaultName }"].joined(separator: " "),
+        [refuseDeleteHead, refuseDelete, "}"].joined(separator: " "),
+    ].joined(separator: " ")
+    /// Every `operation` line of the record path's live database and its
+    /// check.
+    static let approvalsOperationSites: [String: Int] = [approvalsSubmit: 1, approvalsCheck: 2, pairingAdd: 1, guardDeleteHead: 1,
+                                                         approvalsSaving: 1, approvalsDoomed: 1, approvalsSaveRule: 1,
+                                                         refuseDeleteHead: 1, refuseDelete: 1]
+
+    /// R3: every line naming the sender's `database`. (#299: the record
+    /// path's live database holds one too, reads the private database once,
+    /// and adds what it is handed, at its one submit.)
+    static let databaseSites = ["private let database: CKDatabase": 3, "self.database = container.privateCloudDatabase": 3,
                                 "database.add(CloudKitMessageSender.makeSaveOperation(payload, completion: completion))": 1,
-                                pairingAdd: 2]
+                                pairingAdd: 3]
 
     static let alertLaneConstructions = [
         "CKRecord": "let record = CKRecord(recordType: AlertWire.recordType, recordID: recordID)",
@@ -589,14 +680,15 @@ struct PhoneTransportStructureTests {
 
     /// Each word, and every line of the alert-lane file allowed to name it.
     static let alertLaneSites: [(pattern: String, sites: [String: Int], rule: String)] = [
-        (#"\badd\b"#, [alertSave: 1, pairingAdd: 2],
-         "the database writes add the alert's own operation, and the pairing database's two handed-in operations"),
+        (#"\badd\b"#, [alertSave: 1, pairingAdd: 3],
+         "the database writes add the alert's own operation, the pairing database's two handed-in operations "
+             + "and the record path's database's one"),
         (#"\bsave\b"#, ["func save(_ payload: CloudKitAlertPayload, completion: @escaping @Sendable ((any Error)?) -> Void)": 1,
                         "func save(_ payload: CloudKitAlertPayload, completion: @escaping @Sendable ((any Error)?) -> Void) {": 1,
                         "store.save(payload) { [weak self] error in": 1,
                         "static let permissionText = \"iCloud denied permission to save the alert\"": 1],
          "save is the alert store's seam, never a database's"),
-        (#"\bprivateCloudDatabase\b"#, ["self.database = container.privateCloudDatabase": 2],
+        (#"\bprivateCloudDatabase\b"#, ["self.database = container.privateCloudDatabase": 3],
          "the private database is reached once by each live database"),
         (#"\bmakeSaveOperation\b"#, ["static func makeSaveOperation(": 1, alertSave: 1],
          "the save operation goes only to the one add"),
@@ -605,19 +697,22 @@ struct PhoneTransportStructureTests {
         (#"\boperation\b"#, [alertOperation: 1, "operation.savePolicy = .ifServerRecordUnchanged": 1, "operation.isAtomic = true": 1,
                              "operation.configuration = configuration": 1, "operation.perRecordSaveBlock = { _, result in": 1,
                              "operation.modifyRecordsResultBlock = { result in": 1, "return operation": 1]
-            .merging(pairingOperationSites) { $0 + $1 },
-         "the factory builds, configures and returns its operation; the pairing database checks and adds what it is handed"),
+            .merging(pairingOperationSites) { $0 + $1 }.merging(approvalsOperationSites) { $0 + $1 },
+         "the factory builds, configures and returns its operation; the two live databases check and add what they are handed"),
         (#"\bCKModifyRecordsOperation\b"#, [") -> CKModifyRecordsOperation {": 1, alertOperation: 1,
-                                            "func submit(_ operation: CKModifyRecordsOperation) {": 1,
-                                            guardDeleteHead: 1, refuseDeleteHead: 1],
-         "the operation type is named by the factory, its one construction, the pairing database's submit and its check"),
+                                            "func submit(_ operation: CKModifyRecordsOperation) {": 2,
+                                            guardDeleteHead: 2, refuseDeleteHead: 2],
+         "the operation type is named by the factory, its one construction, the two live databases' submits and their checks"),
         (#"\bCKFetchRecordsOperation\b"#, ["func submit(_ operation: CKFetchRecordsOperation) {": 1, guardFetchHead: 1, refuseFetchHead: 1],
          "the fetch operation's type is named by the pairing database's submit and its check alone: nothing here builds one"),
-        (#"\bsubmit\b"#, pairingSubmits, "the pairing database's two submits are declared here and called nowhere in this file"),
+        (#"\bsubmit\b"#, pairingSubmits.merging([approvalsSubmit: 1]) { $0 + $1 },
+         "the live databases' three submits are declared here and called nowhere in this file"),
         (#"\bdatabase\b"#, databaseSites,
          "the sender's two databases are held, read from the container and added to — nothing else touches either"),
         (#"\bPairingRecordGuard\b"#, [guardHead: 1, pairingCheck: 4],
          "the pairing database's check is declared once and called by its two submits alone"),
+        (#"\bApprovalRecordGuard\b"#, [approvalsGuardHead: 1, approvalsCheck: 2],
+         "the record path's database's check is declared once and called by its one submit alone"),
     ]
 
     /// Named nowhere in the alert-lane file: every other database write, the
@@ -654,7 +749,9 @@ struct PhoneTransportStructureTests {
                                       "the pairing database checks, then adds, each fetch"),
                                      ("func submit(_ operation: CKModifyRecordsOperation) {", pairingSubmitBody,
                                       "the pairing database checks, then adds, each deletion"),
-                                     (guardHead, guardBody, "the pairing database's check admits one pairing record each way")] {
+                                     (guardHead, guardBody, "the pairing database's check admits one pairing record each way"),
+                                     (approvalsGuardHead, approvalsGuardBody,
+                                      "the record path's database's check admits a prompt's create-only save and its retraction alone")] {
             guard let found = Self.body(after: head, in: file) else {
                 failures.append("'\(head)' not found in \(cloudKitFile) — \(rule)")
                 continue
@@ -663,6 +760,9 @@ struct PhoneTransportStructureTests {
         }
         for (name, text) in sources where name != cloudKitFile && Lock.hits(#"\bPairingRecordGuard\b"#, in: text) {
             failures.append("\(name) names the pairing database's check — its two submits alone call it")
+        }
+        for (name, text) in sources where name != cloudKitFile && Lock.hits(#"\bApprovalRecordGuard\b"#, in: text) {
+            failures.append("\(name) names the record path's database's check — its one submit alone calls it")
         }
         for pattern in alertLaneBans where Lock.hits(pattern, in: file) {
             failures.append("'\(pattern)' in \(cloudKitFile) — the alert lane's one write is the alert's own add")
@@ -695,10 +795,11 @@ struct PhoneTransportStructureTests {
         "static let containerText = \"the NapCat iCloud container is not set up\"": 1,
         "return LiveCloudKitAlertStore(container: CKContainer(identifier: AlertWire.containerIdentifier))": 1,
         "return LivePairingRecordDatabase(container: CKContainer(identifier: ApprovalWire.containerIdentifier))": 1,
-        "private let container: CKContainer": 2,
-        "init(container: CKContainer) {": 2,
-        "self.container = container": 4,
-        "self.database = container.privateCloudDatabase": 2,
+        "return LivePromptRecordDatabase(container: CKContainer(identifier: ApprovalWire.containerIdentifier))": 1,
+        "private let container: CKContainer": 3,
+        "init(container: CKContainer) {": 3,
+        "self.container = container": 6,
+        "self.database = container.privateCloudDatabase": 3,
         "container.accountStatus { status, error in completion(status, error) }": 1,
         "static let containersEntitlement = \"com.apple.developer.icloud-container-identifiers\"": 1,
     ]
@@ -815,6 +916,7 @@ struct PhoneTransportStructureTests {
     /// - and the key-path evaluators join the key-value ban (above).
     static let alertStoreHead = "private final class LiveCloudKitAlertStore: CloudKitAlertStore, @unchecked Sendable {"
     static let pairingDatabaseHead = "private final class LivePairingRecordDatabase: PairingRecordDatabase, @unchecked Sendable {"
+    static let approvalsDatabaseHead = "private final class LivePromptRecordDatabase: ApprovalRecordDatabase, @unchecked Sendable {"
     static let liveInitHead = "init(container: CKContainer) {"
     static let liveInitBody = "self.container = container self.database = container.privateCloudDatabase"
     /// What both live classes open with: their two holders and their init.
@@ -834,7 +936,12 @@ struct PhoneTransportStructureTests {
         "func submit(_ operation: CKFetchRecordsOperation) {", pairingSubmitBody, "}",
         "func submit(_ operation: CKModifyRecordsOperation) {", pairingSubmitBody, "}",
     ].joined(separator: " ")
-    static let liveClassExtension = #"\bextension\s+Live(?:PairingRecordDatabase|CloudKitAlertStore)\b"#
+    /// #299: the record path's live database, whole: the holders and its
+    /// one checked submit.
+    static let approvalsDatabaseBody: String = [
+        liveHolders, approvalsSubmit, approvalsCheck, pairingAdd, "}",
+    ].joined(separator: " ")
+    static let liveClassExtension = #"\bextension\s+Live(?:PairingRecordDatabase|CloudKitAlertStore|PromptRecordDatabase)\b"#
 
     /// `file`: the sender, whole-line comments removed.
     static func liveClassBodyFailures(_ file: String) -> [String] {
@@ -843,14 +950,16 @@ struct PhoneTransportStructureTests {
         let classes: [(head: String, body: String, rule: String)] = [
             (alertStoreHead, alertStoreBody, "the live alert store is pinned whole: its holders, its account check and its one save"),
             (pairingDatabaseHead, pairingDatabaseBody, "the live pairing database is pinned whole: its holders and its two checked submits"),
+            (approvalsDatabaseHead, approvalsDatabaseBody,
+             "the record path's live database is pinned whole: its holders and its one checked submit"),
         ]
         for (head, pinned, rule) in classes {
             let found: [String] = bodies(after: head, in: file).map(flat)
             if found != [pinned] { failures.append("\(rule) — once, exactly as pinned (\(found.count) found)") }
         }
         let inits: [String] = bodies(after: liveInitHead, in: file).map(flat)
-        if inits != [liveInitBody, liveInitBody] {
-            failures.append("both live inits hold the container and read its private database, nothing more — "
+        if inits != [liveInitBody, liveInitBody, liveInitBody] {
+            failures.append("every live init holds the container and reads its private database, nothing more — "
                             + "every occurrence, exactly as pinned (\(inits.count) found)")
         }
         return failures
@@ -879,7 +988,7 @@ struct PhoneTransportStructureTests {
         let file = Self.cloudKitFile
         let sender = sources.first(where: { $0.name == file })?.text ?? ""
         #expect(Self.liveClassFailures(sender).isEmpty, "\(Self.liveClassFailures(sender))")
-        #expect(Self.bodies(after: Self.liveInitHead, in: sender).count == 2, "vacuity: both live inits are read")
+        #expect(Self.bodies(after: Self.liveInitHead, in: sender).count == 3, "vacuity: the three live inits are read")
         // The re-check's texts (its gapplant.py), verbatim.
         let pairInit: String = "private final class LivePairingRecordDatabase: PairingRecordDatabase, @unchecked Sendable {\n"
             + "    private let container: CKContainer\n    private let database: CKDatabase\n\n    init(container: CKContainer) {\n"
@@ -931,7 +1040,7 @@ struct PhoneTransportStructureTests {
             #expect(Self.alertLaneWriteFailures(alone) == Self.liveClassBodyFailures(text), "canary '\(name)' alone: another rule fired")
         }
         // The extension ban, alone, however the extension is spelled.
-        let extensions: [String] = [n6Read, n6AlertRead, "extension `LivePairingRecordDatabase` { }",
+        let extensions: [String] = [n6Read, n6AlertRead, "extension `LivePairingRecordDatabase` { }", "extension LivePromptRecordDatabase { }",
                                     "extension /* x */ LiveCloudKitAlertStore: Equatable { }",
                                     "extension\n    LivePairingRecordDatabase { }"]
         for planted in extensions {
@@ -945,12 +1054,14 @@ struct PhoneTransportStructureTests {
         let secondSubmit: String = "    func submit(_ operation: CKModifyRecordsOperation) {\n        " + Self.pairingCheck
             + "\n        database.add(operation)\n    }\n"
         let decoy: String = "/*\n" + Self.pairingDatabaseHead + "\n}\n*/\n" + sender
-        let thirdInit: String = sender + "\nstruct ZZ {\n    init(container: CKContainer) {\n    }\n}"
+        let fourthInit: String = sender + "\nstruct ZZ {\n    init(container: CKContainer) {\n    }\n}"
         let bodyDoors: [(String, String)] = [
             ("a member added to the alert store", sender.replacingOccurrences(of: Self.alertStoreHead, with: memberAdded)),
+            ("a member added to the record path's live database", sender.replacingOccurrences(
+                of: Self.approvalsDatabaseHead, with: Self.approvalsDatabaseHead + "\n    var zz: Int { 0 }")),
             ("the pairing database's second submit dropped", sender.replacingOccurrences(of: secondSubmit, with: "")),
             ("a decoy head before the class", decoy),
-            ("a third init", thirdInit),
+            ("a fourth init", fourthInit),
         ]
         for (name, planted) in bodyDoors {
             #expect(planted != sender, "canary '\(name)' did not apply")
@@ -1208,6 +1319,29 @@ struct PhoneTransportStructureTests {
             ("a refusal that tells nothing", Self.mutate(sources, file) {
                 $0.replacingOccurrences(of: "        operation.fetchRecordsResultBlock?(.failure(CKError(.invalidArguments)))\n", with: "") }),
             ("the check named elsewhere", Self.mutate(sources, "MenuStateModel.swift") { $0 + "\nlet zz = PairingRecordGuard.refuse" }),
+            // #299: the record path's database's check removed, changed or
+            // named elsewhere; and an operation of its own.
+            ("the record path's check dropped from its submit", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "        " + Self.approvalsCheck + "\n", with: "") }),
+            ("the record path's refusal that adds anyway", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "else { return ApprovalRecordGuard.refuse(operation) }", with: "else { return database.add(operation) }") }),
+            ("a second record admitted", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "return saving.count == 1 && ", with: "return !saving.isEmpty && ") }),
+            ("another zone admitted", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "static func isInApprovalsZone(_ id: CKRecord.ID) -> Bool {\n        id.zoneID.zoneName == ApprovalWire.zoneName && ",
+                                        with: "static func isInApprovalsZone(_ id: CKRecord.ID) -> Bool {\n        ") }),
+            ("another type admitted", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "record.recordType == ApprovalWire.RecordType.prompt.rawValue && ", with: "") }),
+            ("a changed record admitted", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: " && record.recordChangeTag == nil", with: "") }),
+            ("any save policy admitted", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: " && operation.savePolicy == .ifServerRecordUnchanged", with: "") }),
+            ("a stray deletion admitted", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: " || $0.recordName == ApprovalWire.decisionRecordName(for: prompt)", with: " || true") }),
+            ("the record path's check named elsewhere", Self.mutate(sources, "MenuStateModel.swift") { $0 + "\nlet zz = ApprovalRecordGuard.refuse" }),
+            ("the record path's database adds a hand-built save", Self.mutate(sources, file) {
+                $0 + "\nextension LivePromptRecordDatabase { func f(_ r: CKRecord) { "
+                    + "database.add(CKModifyRecordsOperation(recordsToSave: [r], recordIDsToDelete: nil)) } }" }),
         ]
         for (name, mutant) in mutants + r3 {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")

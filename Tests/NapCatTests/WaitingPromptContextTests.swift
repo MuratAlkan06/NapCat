@@ -290,7 +290,7 @@ struct WaitingPromptContextTests {
         let clockReads = ApprovalsInbox<Void>()
         let world = try ApprovalsWorld(makeHost: { path, audit in
             ApprovalSeamHost(socketPath: path, armed: { @Sendable in false }, secrets: { @Sendable in [] },
-                             records: FailDarkApprovalRecords(), audit: audit,
+                             records: ApprovalsRecordingSink(), audit: audit,
                              now: { @Sendable in
                                  clockReads.put(())
                                  return 1_000
@@ -860,19 +860,21 @@ struct WaitingPromptContextTests {
         world.controller.setEnabled(false)
     }
 
-    /// The app's own wiring: the fail-dark host (never armed, the sink that
-    /// writes nothing: `failDarkHost`'s arguments, on the test's clock and
-    /// `patient`, so neither the 30 s window nor the idle limit depends on
-    /// how fast the suite runs) behind the toggle, on and listening, with a
-    /// listed command and a kept one relayed. Nothing produces evidence, so every alert is the one this
+    /// The app's own wiring: the fail-dark host (never armed, so its record
+    /// sink is asked for nothing: `failDarkHost`'s arguments, on the test's
+    /// clock and `patient`, so neither the 30 s window nor the idle limit
+    /// depends on how fast the suite runs) behind the toggle, on and
+    /// listening, with a listed command and a kept one relayed. Nothing
+    /// produces evidence, so every alert is the one this
     /// lane sent before (#216): the corpus's, each waiting alert counting the
     /// one listed command. Even the record path's finding, set by hand,
     /// changes nothing: no prompt of that host is ever forwarded.
     @Test func theAppsWiringSendsEveryAlertAsBefore() async throws {
         let clock = SeamClock()
+        let sink = ApprovalsRecordingSink()
         let world = try ApprovalsWorld(makeHost: { path, audit in
             ApprovalSeamHost(socketPath: path, armed: { @Sendable in false }, secrets: { @Sendable in [] },
-                             records: FailDarkApprovalRecords(), audit: audit, now: { @Sendable in clock.now }, limits: Self.patient)
+                             records: sink, audit: audit, now: { @Sendable in clock.now }, limits: Self.patient)
         })
         world.controller.setEnabled(true)
         defer { world.controller.setEnabled(false) }
@@ -893,6 +895,7 @@ struct WaitingPromptContextTests {
         let after = world.controller.waitingPrompts()
         #expect(after.counts == WaitingPromptCounts(bash: 1) && after.countsWithEvidence == .none && after.newPromptsWithEvidence == 0,
                 "never forwarded, so never evidence")
+        #expect(sink.saved.all.isEmpty && sink.superseded.all.isEmpty, "unarmed: nothing was asked of the record sink")
     }
 
     // MARK: - Dark: nothing in the app produces evidence (#216)

@@ -114,6 +114,11 @@ final class ApprovalsWorld {
     var probes = 0
     var finding = ChannelPolicyFinding.noFilePolicy
     let audits = ApprovalsInbox<String>()
+    /// Each time the production factory's record path asked for its
+    /// database, and the scripted one it is handed (no test builds the live
+    /// one): the unarmed host never asks.
+    let databaseAsks = ApprovalsInbox<Void>()
+    let database = ScriptedApprovalDatabase()
     let emitted = ApprovalsInbox<String>()
     let notes = ApprovalsInbox<ChannelNote>()
     let serverQueue = DispatchQueue(label: "test.approvals.server")
@@ -127,14 +132,20 @@ final class ApprovalsWorld {
     var host: ApprovalSeamHost? { builtHosts.last }
 
     /// `makeHost` nil ⇒ the production fail-dark factory, over the scratch
-    /// socket and a recording audit.
+    /// socket, a recording audit and a counted, scripted database.
     init(makeHost: ((String, @escaping @Sendable (ApprovalAuditEvent) -> Void) -> ApprovalSeamHost)? = nil) throws {
         scratch = try ApprovalsScratch()
         let audits = self.audits
         let record: @Sendable (ApprovalAuditEvent) -> Void = { audits.put($0.code) }
+        let asks = databaseAsks
+        let scripted = database
         let factory: RemoteApprovalsController.HostFactory = { [unowned self] path in
             let host = makeHost?(path, record)
-                ?? RemoteApprovalsController.failDarkHost(socketPath: path, secrets: { @Sendable in [] }, audit: record)
+                ?? RemoteApprovalsController.failDarkHost(socketPath: path, secrets: { @Sendable in [] },
+                                                          database: { @Sendable in
+                                                              asks.put(())
+                                                              return scripted
+                                                          }, audit: record)
             builtHosts.append(host)
             return host
         }
@@ -529,14 +540,31 @@ struct RemoteApprovalsControllerTests {
         #expect(Set([ApprovalAuditEvent.listening, .listenFailed, .stopped, .connectionLimit].map(\.code)) == Self.toggleCodes)
     }
 
-    /// The production sink writes nothing — and the production host never
-    /// asks it to (never armed).
-    @Test func theFailDarkSinkIsInert() throws {
-        let sink = FailDarkApprovalRecords()
-        let id = try #require(PromptID(high: 1, low: 2))
-        sink.save(id, tool: .bash, inputPreview: "{}", expiresAt: 0)
-        sink.retract(id)
-        sink.supersedeWaitingAlert(id)
-        #expect(Mirror(reflecting: sink).children.isEmpty, "no state to write to")
+    /// The production call (#299): the record store over a counted
+    /// database, behind the never-armed host. Twenty forwardable prompts
+    /// over the real socket, across a stop and a start, are each kept on the
+    /// Mac, and the record path never asks for its database, so nothing is
+    /// submitted and nothing of iCloud is built.
+    @Test func theProductionHostAsksForNoDatabase() throws {
+        let world = try ApprovalsWorld()
+        let letters: [Character] = Array("abcdefghij")
+        var kept: Set<PromptID> = []
+        for (round, stem) in ["aaaa", "bbbb"].enumerated() {
+            world.controller.setEnabled(true)
+            for letter in letters { world.prompt(stem + String(letter)) }
+            for _ in letters {
+                kept.insert(try #require(world.nextPrompt(endingIn: "suppressed.notArmed"), "every prompt is kept, unarmed"))
+            }
+            if round == 0 {
+                world.controller.setEnabled(false)
+                #expect(world.waitForNote(.seamClosed), "the stop disconnects the server")
+            }
+        }
+        #expect(kept.count == 20)
+        _ = world.host?.withIntake { _ in }
+        #expect(world.databaseAsks.all.isEmpty, "the database is never asked for")
+        #expect(world.database.submitted.isEmpty, "nothing is submitted")
+        #expect(!world.audits.all.contains { $0.hasSuffix(" forwarded") || $0.hasSuffix(" forwardFailed") })
+        world.controller.setEnabled(false)
     }
 }

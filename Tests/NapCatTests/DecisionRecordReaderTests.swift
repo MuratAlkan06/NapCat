@@ -72,7 +72,8 @@ struct DecisionRecordReaderTests {
         // #146: the intake's record store takes a claim and hands nothing
         // back; the claim's record only joins its prompt's retraction.
         let database = ScriptedApprovalDatabase()
-        let store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database, audit: { _ in }))
+        let store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { database }, audit: { _ in }),
+                                            onSaveOutcome: { _, _ in })
         store.save(Self.promptID, tool: .bash, inputPreview: #"{"command":"git status"}"#, expiresAt: 0)
         store.noteRead(claim)
         #expect(database.submitted.count == 1, "a claim writes nothing")
@@ -176,7 +177,7 @@ struct DecisionRecordReaderTests {
             return
         }
         let database = ScriptedApprovalDatabase()
-        ApprovalRecordWriter(database: database, audit: { _ in }).retract(claim.promptID, decisions: [claim.recordName]) { _ in }
+        ApprovalRecordWriter(database: { database }, audit: { _ in }).retract(claim.promptID, decisions: [claim.recordName]) { _ in }
         let deleted = try #require(database.submitted.first?.recordIDsToDelete)
         #expect(deleted.last == record.recordID)
     }

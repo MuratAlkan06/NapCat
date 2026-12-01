@@ -124,7 +124,10 @@ struct RemoteApprovalsStructureTests {
     static func secretsFailures(intake: String, toggle: String) -> [String] {
         func flat(_ text: String) -> String { MenuPanelStructureTests.flat(text) }
         var failures: [String] = []
-        if !flat(toggle).contains("makeHost: { Self.failDarkHost(socketPath: $0, secrets: { @Sendable in lidGuard.approvalSecrets }) }") {
+        // #299: the same call, now also handing the record path its live
+        // database's factory (one argument more, the secrets unchanged).
+        if !flat(toggle).contains("makeHost: { Self.failDarkHost(socketPath: $0, secrets: { @Sendable in lidGuard.approvalSecrets }, "
+                                  + "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) }") {
             failures.append("the production host must look for the lid guard's fail-closed secrets")
         }
         let fold = "let known = secrets() let classification = ApprovalGate.classify(toolName: request.toolName, "

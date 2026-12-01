@@ -1,6 +1,7 @@
 import Foundation
 import NapCatSeam
 import NapCatWire
+import os
 
 // F4 slice S2: the Mac toggle for remote approvals, a THIN SHELL around the
 // pure `RemoteApprovalsState`: it reads and writes the stored toggle,
@@ -8,29 +9,20 @@ import NapCatWire
 // Design: design/remote-approvals.md.
 //
 // BEHIND THE TOGGLE ONLY (lint-locked, ApprovalChannelStructureTests): the
-// seam host is built in exactly one place, `failDarkHost`, and started only
-// by `listen()`, which runs for a switched-on toggle alone; the managed-
-// settings probe runs only as the state machine's `.probe` effect, which it
-// returns only while on. Off — the default — nothing exists: no socket, no
-// listener, no probe, no timer.
+// seam host is built in exactly one place, `approvalsHost`, called only by
+// `failDarkHost`, and started only by `listen()`, which runs for a
+// switched-on toggle alone; the managed-settings probe runs only as the
+// state machine's `.probe` effect, which it returns only while on. Off —
+// the default — nothing exists: no socket, no listener, no probe, no timer.
 //
-// FAIL-DARK: the host is built never armed and its record sink writes
-// nothing, so a prompt heard here is classified, audited and kept on this
-// Mac. No CloudKit record operation exists in this slice; forwarding becomes
-// possible only when the Mac arms it (the Mac's decision alone, not the
-// iPhone's), which waits on the Mac's live record path and the seam's check
-// of which program listens (still owed; #221 holds every answer until then),
-// among the items owed before arming (a later slice amends this file and
-// its lint deliberately).
-
-/// The seam's record sink in this slice: it writes NOTHING. No prompt record
-/// is written before the Mac's live record path exists — and since the host
-/// is never armed, the intake never asks this sink to save anyway.
-final class FailDarkApprovalRecords: ApprovalRecordSink {
-    func save(_ id: PromptID, tool: ApprovalTool, inputPreview: String, expiresAt: Int) {}
-    func retract(_ id: PromptID) {}
-    func supersedeWaitingAlert(_ id: PromptID) {}
-}
+// UNARMED: the host is built never armed, so a prompt heard here is
+// classified, audited and kept on this Mac, and its record store (#299: the
+// record path's, over the live database) is asked to save nothing, so
+// nothing of iCloud is built for approvals. Forwarding becomes possible only
+// when the Mac arms it (the Mac's decision alone, not the iPhone's), which
+// waits on the seam's check of which program listens (still owed; #221
+// holds every answer until then), among the items owed before arming (a
+// later slice amends this file and its lint deliberately).
 
 extension WaitingPromptCounts {
     /// Counts per kind. Exhaustive on purpose: a new gate tool does not
@@ -51,7 +43,7 @@ extension WaitingPromptCounts {
 
 @MainActor
 final class RemoteApprovalsController {
-    /// Builds the seam host for a socket path (the production factory is
+    /// Builds the seam host for a socket path (the production factory calls
     /// `failDarkHost`; tests inject their own).
     typealias HostFactory = (_ socketPath: String) -> ApprovalSeamHost
 
@@ -98,7 +90,9 @@ final class RemoteApprovalsController {
     /// no I/O: nothing listens until a read of the stored toggle finds
     /// it on. The socket path comes from the user database, like the
     /// channel server's, so both land on the same socket. The toggle is
-    /// read from the app's own domain (`storedToggle`).
+    /// read from the app's own domain (`storedToggle`). The record store's
+    /// database is the live one, asked for only on a first save or
+    /// retraction (#299), which the unarmed host never makes.
     static func makeIfEnabled(debugBattery: Bool, lidGuard: LidGuardController?,
                               defaults: UserDefaults = .standard) -> RemoteApprovalsController? {
         guard RemoteApprovalsPolicy.remoteApprovalsMayBeConstructed(debugBattery: debugBattery) else { return nil }
@@ -107,7 +101,8 @@ final class RemoteApprovalsController {
             socketPath: SeamPaths.socketPath(home: home),
             readStored: { Self.storedToggle(defaults, domain: Bundle.main.bundleIdentifier ?? "") },
             writeStored: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsEnabled) },
-            makeHost: { Self.failDarkHost(socketPath: $0, secrets: { @Sendable in lidGuard.approvalSecrets }) },
+            makeHost: { Self.failDarkHost(socketPath: $0, secrets: { @Sendable in lidGuard.approvalSecrets },
+                                          database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },
             probe: { ChannelPolicyProbe.probe() })
     }
 
@@ -124,17 +119,50 @@ final class RemoteApprovalsController {
                                       searched: defaults.object(forKey: DefaultsKey.remoteApprovalsEnabled))
     }
 
-    /// The ONE construction of the seam host: never armed, and its record
-    /// sink writes nothing (fail-dark until the Mac arms forwarding, which
-    /// waits on, among other items, its live record path and the seam's
-    /// check of which program listens).
-    /// Its closures run on the seam's queue, hence `@Sendable`.
+    /// The app's one host: the ONE call of the wiring (`approvalsHost`),
+    /// never armed (fail-dark until the Mac arms forwarding, which waits on,
+    /// among other items, the seam's check of which program listens), so
+    /// its record store is asked to save nothing and `database` is never
+    /// asked for. Its closures run on the seam's queue, hence `@Sendable`.
     nonisolated static func failDarkHost(socketPath: String, secrets: @escaping @Sendable () -> [String]?,
+                                         database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,
                                          audit: @escaping @Sendable (ApprovalAuditEvent) -> Void = ApprovalAuditLog.record,
                                          peerReader: @escaping @Sendable (Int32) -> SeamPeer? = SeamSocket.peer(of:))
         -> ApprovalSeamHost {
-        ApprovalSeamHost(socketPath: socketPath, armed: { false }, secrets: secrets,
-                         records: FailDarkApprovalRecords(), audit: audit, peerReader: peerReader)
+        approvalsHost(socketPath: socketPath, armed: { false }, secrets: secrets, database: database, audit: audit,
+                      peerReader: peerReader)
+    }
+
+    /// The ONE construction of the seam host, and its wiring (#299): the
+    /// record store over the writer over `database` (asked for on the
+    /// first save or retraction, never before), `armed` passed through, and
+    /// each save's outcome handed, from whatever queue CloudKit answers on,
+    /// through the host's door (`withIntakeLater`) to the seam's queue,
+    /// where the store settles it and the prompt's lifecycle hears it
+    /// (`.saveAccepted` or `.saveFailed`), always after the save call has
+    /// returned. Nothing here holds the host strongly: a host released by
+    /// then drops the outcome; the stopped host the toggle keeps still takes
+    /// it, so a record that lands after the kill switch is deleted by its
+    /// prompt's own lifecycle. Called by `failDarkHost` alone (lint-locked);
+    /// tests call it with their own `armed`, database and clock.
+    nonisolated static func approvalsHost(socketPath: String, armed: @escaping () -> Bool,
+                                          secrets: @escaping @Sendable () -> [String]?,
+                                          database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,
+                                          audit: @escaping @Sendable (ApprovalAuditEvent) -> Void,
+                                          now: @escaping @Sendable () -> Int = ApprovalSources.monotonicSeconds,
+                                          peerReader: @escaping @Sendable (Int32) -> SeamPeer?) -> ApprovalSeamHost {
+        // The store is built before the host it is handed to, so the
+        // outcome's road is set once both exist (nothing is saved before).
+        let outcomes = OSAllocatedUnfairLock<@Sendable (PromptID, ApprovalRecordOutcome) -> Void>(initialState: { _, _ in })
+        let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),
+                                              onSaveOutcome: { id, outcome in outcomes.withLock { $0 }(id, outcome) })
+        let host = ApprovalSeamHost(socketPath: socketPath, armed: armed, secrets: secrets, records: records, audit: audit,
+                                    now: now, peerReader: peerReader)
+        outcomes.withLock { $0 = { [weak host, weak records] id, outcome in
+            guard let records else { return }
+            host?.withIntakeLater { intake in intake.apply(records.settle(outcome, for: id) ? .saveAccepted : .saveFailed, to: id) }
+        } }
+        return host
     }
 
     // MARK: - What the menu and Settings render

@@ -20,7 +20,10 @@ import Testing
 ///    record store, so it names the intake's record-sink protocol exactly
 ///    once — that store's own conformance, which carries the gate's forward
 ///    answer in and nothing back out; the store is a record-path type, so
-///    the app still builds none of it;
+///    the app still builds none of it. AMENDED (deliberate, #299): the app's
+///    one host is built with the store, so outside the record path its types
+///    are named on pinned lines alone — the toggle's wiring and the
+///    container file's live database — each exactly so often;
 /// 2. the approval files hold exactly one `armed` literal, `{ false }`, in
 ///    the fail-dark factory;
 /// 3. no Mac source builds the S0 decision type or names its signature flag
@@ -37,7 +40,8 @@ import Testing
 ///    G1), no other file in the four targets importing CloudKit in any form
 ///    (G2; since #241 the other three targets' files are matched by path,
 ///    so none passes under a sanctioned name), and nothing in the app
-///    conforms to its database seam;
+///    conforms to its database seam — AMENDED (deliberate, #299): but the
+///    one live database, on its declaration's line in the container's file;
 /// 5. the S3 test files touch nothing live;
 /// 6. the prompt record is written only through the wire;
 /// 7. (#146) the record store writes the gate's forward answer exactly as
@@ -128,7 +132,10 @@ struct ApprovalRecordPathStructureTests {
     /// The ONE place the record path names the intake's record-sink protocol
     /// (#146): the record store's own conformance. The protocol carries the
     /// gate's forward answer and the withdrawals in, and nothing back out.
-    static let recordStoreConformance = "final class CloudKitApprovalRecords: ApprovalRecordSink {"
+    /// AMENDED (#299): the head as it now reads, `@unchecked Sendable` (the
+    /// store is confined to the seam's queue, where the wiring hands each
+    /// save's outcome back to it).
+    static let recordStoreConformance = "final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {"
 
     static func text(_ name: String, in sources: Sources) -> String {
         ApprovalChannelStructureTests.text(name, in: sources)
@@ -140,6 +147,25 @@ struct ApprovalRecordPathStructureTests {
 
     // MARK: - 1. The record path never reaches the verdict API
 
+    /// AMENDED (#299, deliberate): the app's one host is built with the
+    /// record store, so outside the record path its types are named on
+    /// these lines alone, each exactly so often (the types matched as they
+    /// always were, anywhere in a line): the toggle's wiring — the store over
+    /// the writer, built once, and the database closure its factory and the
+    /// wiring each take — and the container's file, where the seam's one
+    /// live database is built (its factory's head and its class's head).
+    /// Every other line naming one of them, anywhere in the four targets,
+    /// fails, as every one did before.
+    static let recordPathTypePattern = recordPathTypes.joined(separator: "|")
+    static let wiredDatabaseParameter = "database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,"
+    static let wiredStore = "let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),"
+    static let liveDatabaseFactoryHead = "static func makeLiveApprovalsDatabase() -> (any ApprovalRecordDatabase)? {"
+    static let liveSeamConformer = "private final class LivePromptRecordDatabase: ApprovalRecordDatabase, @unchecked Sendable {"
+    static let recordPathTypeSites: [String: [String: Int]] = [
+        ApprovalChannelStructureTests.toggleFile: [wiredDatabaseParameter: 2, wiredStore: 2],
+        "CloudKitMessageSender.swift": [liveDatabaseFactoryHead: 1, liveSeamConformer: 1],
+    ]
+
     static func verdictReachFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
         for (name, text) in sources where name == recordPathFile {
@@ -148,9 +174,11 @@ struct ApprovalRecordPathStructureTests {
             }
         }
         for (name, text) in sources where name != recordPathFile {
-            for token in recordPathTypes where text.contains(token) {
-                failures.append("'\(token)' in \(name) — in this slice nothing outside the record path reaches it")
-            }
+            failures += siteFailures(recordPathTypePattern, in: text, file: name, allowed: recordPathTypeSites[name] ?? [:],
+                                     rule: "outside the record path, its types are named by the toggle's wiring and the live database alone")
+        }
+        for file in recordPathTypeSites.keys where !sources.contains(where: { $0.name == file }) {
+            failures.append("\(file) is not where the record-path type pin looks — it would be vacuous")
         }
         let file = text(recordPathFile, in: sources)
         if ApprovalChannelStructureTests.count("ApprovalRecordSink", in: file) != 1 || !file.contains(recordStoreConformance) {
@@ -200,19 +228,42 @@ struct ApprovalRecordPathStructureTests {
             ("a second record sink in the record path", Self.mutate(withFile, Self.recordPathFile) {
                 $0 + "\nextension ApprovalRecordWriter: ApprovalRecordSink {}" }),
             ("the record store's conformance dropped", Self.mutate(withFile, Self.recordPathFile) {
-                $0.replacingOccurrences(of: Self.recordStoreConformance, with: "final class CloudKitApprovalRecords {") }),
-            ("the toggle's host handed the record store", Self.mutate(withFile, ApprovalChannelStructureTests.toggleFile) {
-                $0.replacingOccurrences(of: "records: FailDarkApprovalRecords()",
-                                        with: "records: CloudKitApprovalRecords(writer: w)") }),
-            ("the host builds the record store", Self.mutate(withFile, ApprovalChannelStructureTests.hostFile) {
+                $0.replacingOccurrences(of: Self.recordStoreConformance, with: "final class CloudKitApprovalRecords: @unchecked Sendable {") }),
+            // #299: the toggle's one wiring builds the store; a second
+            // construction, there or in another file, is a new site.
+            ("a second construction of the record store", Self.mutate(withFile, ApprovalChannelStructureTests.toggleFile) {
+                $0 + "\nlet r = CloudKitApprovalRecords(writer: w, onSaveOutcome: { _, _ in })" }),
+            ("the wiring's own line, twice", Self.mutate(withFile, ApprovalChannelStructureTests.toggleFile) {
+                $0 + "\n" + Self.wiredStore + "\n    onSaveOutcome: { _, _ in })" }),
+            ("a construction in another file", Self.mutate(withFile, ApprovalChannelStructureTests.hostFile) {
                 $0 + "\nlet r = CloudKitApprovalRecords(writer: w)" }),
+            ("the record store built by the app", Self.mutate(withFile, "NapCatApp.swift") {
+                $0 + "\nlet r = CloudKitApprovalRecords(writer: w, onSaveOutcome: { _, _ in })" }),
+            ("the writer held by the toggle", Self.mutate(withFile, ApprovalChannelStructureTests.toggleFile) {
+                $0 + "\nlet zz: ApprovalRecordWriter? = nil" }),
+            ("the live database held by the model", Self.mutate(withFile, "MenuStateModel.swift") {
+                $0 + "\nlet zz: (any ApprovalRecordDatabase)? = nil" }),
+            ("a second live database in the container's file", Self.mutate(withFile, "CloudKitMessageSender.swift") {
+                $0 + "\nprivate final class SpareDatabase: ApprovalRecordDatabase, @unchecked Sendable {}" }),
+            ("the reader reached from the toggle", Self.mutate(withFile, ApprovalChannelStructureTests.toggleFile) {
+                $0 + "\nlet zz = DecisionRecordReader.self" }),
         ]
         for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != withFile.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.verdictReachFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
         }
-        // The toggle canary must really apply (its anchor is the S2 factory).
-        #expect(Self.text(ApprovalChannelStructureTests.toggleFile, in: withFile).contains("records: FailDarkApprovalRecords()"),
-                "vacuity: the fail-dark sink is the toggle's host's record store")
+        // The pinned lines are where the wiring and the live database are.
+        let toggle: String = Self.text(ApprovalChannelStructureTests.toggleFile, in: withFile)
+        let sender: String = Self.text("CloudKitMessageSender.swift", in: withFile)
+        #expect(toggle.contains(Self.wiredStore) && toggle.contains(Self.wiredDatabaseParameter)
+                && sender.contains(Self.liveDatabaseFactoryHead) && sender.contains(Self.liveSeamConformer),
+                "vacuity: the record store is the toggle's host's, and the live database the container file's")
+        // Over-match controls: names that only contain a type's name differ
+        // from it in no line the pin reads, and a whole-line comment.
+        #expect(Self.verdictReachFailures(Self.mutate(withFile, "MenuStateModel.swift") {
+            $0 + "\nlet approvalRecordWriterCount = 0, cloudKitApprovalRecordsName = \"x\""
+                + LidGuardStructureTests.codeOnly("\n/// never CloudKitApprovalRecords(writer:), never ApprovalRecordWriter")
+        }).isEmpty)
     }
 
     // MARK: - 2. Armed stays false
@@ -1506,6 +1557,15 @@ struct ApprovalRecordPathStructureTests {
     static let seamConformance =
         #"\b(class|struct|actor|enum|extension)\b[^{\n]*:[^{\n]*\bApprovalRecordDatabase\b"#
 
+    /// AMENDED (#299, deliberate): the seam has ONE app conformer, the live
+    /// database, on its declaration's exact line in the container's file
+    /// (`liveSeamConformer`). REPLACED by a tighter reading: an adoption
+    /// however it is declared — a type, an extension or a refining protocol
+    /// naming the seam in its clause, over any number of lines, or a
+    /// typealias of it (lock 10's `adoptionPattern`) — in every scan copy,
+    /// beside the original one-line pattern, which still reads every file.
+    static let seamConformerSites: [String: [String: Int]] = ["CloudKitMessageSender.swift": [liveSeamConformer: 1]]
+
     /// `sources`: `iCloudSources()` (#241: `uncutSources()`, read before,
     /// names the other three targets' files by file name alone, so one there
     /// under a sanctioned name passed the import check). The original checks
@@ -1518,9 +1578,21 @@ struct ApprovalRecordPathStructureTests {
         for token in iCloudTokens where file.contains(token) {
             failures.append("'\(token)' in \(recordPathFile) — the record path cannot reach iCloud by itself")
         }
-        for (name, text) in sources
-        where LidGuardStructureTests.codeOnly(text).range(of: seamConformance, options: .regularExpression) != nil {
-            failures.append("\(name) conforms to ApprovalRecordDatabase — in this slice only test fakes may")
+        for (name, text) in sources {
+            let lines = LidGuardStructureTests.codeOnly(text).split(separator: "\n")
+                .filter { $0.range(of: seamConformance, options: .regularExpression) != nil }
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            if lines != (seamConformerSites[name].map { Array($0.keys) } ?? []) {
+                failures.append("\(name) conforms to ApprovalRecordDatabase off its pin: \(lines) — the live database alone, once")
+            }
+            for copy in LidGuardStructureTests.constructorScanCopies(text)
+            where siteTally(adoptionPattern("ApprovalRecordDatabase"), in: copy) != seamConformerSites[name] ?? [:] {
+                failures.append("\(name) adopts ApprovalRecordDatabase off its pin: "
+                                + "\(siteTally(adoptionPattern("ApprovalRecordDatabase"), in: copy))")
+            }
+        }
+        for file in seamConformerSites.keys where !sources.contains(where: { $0.name == file }) {
+            failures.append("\(file) is not where the seam's conformer pin looks — it would be vacuous")
         }
         let named = Set(matches(#"\bCK\w*"#, in: uncut))
         for identifier in named.subtracting(recordPathCloudKitIdentifiers).sorted() {
@@ -1572,10 +1644,30 @@ struct ApprovalRecordPathStructureTests {
                 $0 + "\nfinal class LiveApprovalRecords: ApprovalRecordDatabase { func submit(_ o: Op) {} }" }),
             ("a live seam elsewhere", Self.mutate(withFile, "CloudKitMessageSender.swift") {
                 $0 + "\nextension LiveCloudKitAlertStore: ApprovalRecordDatabase {}" }),
+            // #299: the one live database, and nothing beside it.
+            ("a second conformer in the container's file", Self.mutate(withFile, "CloudKitMessageSender.swift") {
+                $0 + "\nprivate final class SpareDatabase: ApprovalRecordDatabase, @unchecked Sendable {}" }),
+            ("a conformer whose clause starts on the next line", Self.mutate(withFile, "CloudKitMessageSender.swift") {
+                $0 + "\nprivate final class SpareDatabase:\n    ApprovalRecordDatabase, @unchecked Sendable {}" }),
+            ("an alias of the seam", Self.mutate(withFile, "CloudKitMessageSender.swift") {
+                $0 + "\ntypealias SpareSeam = ApprovalRecordDatabase" }),
+            ("a refining protocol in the app", Self.mutate(withFile, "NapCatApp.swift") {
+                $0 + "\nprotocol SpareSeam: ApprovalRecordDatabase {}" }),
+            ("the live database's conformance moved off its line", Self.mutate(withFile, "CloudKitMessageSender.swift") {
+                $0.replacingOccurrences(of: Self.liveSeamConformer,
+                                        with: "private final class LivePromptRecordDatabase: @unchecked Sendable, ApprovalRecordDatabase {") }),
         ]
         for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != withFile.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.iCloudFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
         }
+        // Over-match controls: the seam's own declaration, a protocol
+        // extension of it, a held value of its type and a whole-line comment
+        // adopt nothing.
+        #expect(Self.iCloudFailures(Self.mutate(withFile, "MenuStateModel.swift") {
+            $0 + "\nextension ApprovalRecordDatabase where Self: AnyObject {}\nlet zzSeams: [any ApprovalRecordDatabase] = []"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never class X: ApprovalRecordDatabase")
+        }).isEmpty)
     }
 
     /// Security review 2 (#146): G1 (an allow-listed operation run without
@@ -1738,8 +1830,20 @@ struct ApprovalRecordPathStructureTests {
     /// tool and the copy the intake handed it, never trimmed, relabelled or
     /// re-read — and the writer is reached once to write that prompt and
     /// once to retract it with the decisions read for it. A read claim only
-    /// joins its own pending prompt's retraction.
+    /// joins its own pending prompt's retraction. AMENDED (#299,
+    /// deliberate): the write hands its outcome on, with that prompt's ID,
+    /// to the handler the store was built with — the one site that calls it
+    /// (the behaviour is ApprovalSaveOutcomeTests').
     static let gateAnswerConformance = #"\b(class|struct|actor|enum|extension)\b[^{\n]*:[^{\n]*\bGateApprovedPrompt\b"#
+
+    /// #299: the store's outcome handler, named at its holder, its
+    /// initializer and the one write that calls it, with that prompt's ID.
+    static let saveOutcomeSites: [(String, [String: Int])] = [
+        (#"\bonSaveOutcome\b"#, ["private let onSaveOutcome: @Sendable (PromptID, ApprovalRecordOutcome) -> Void": 1,
+                                  "onSaveOutcome: @escaping @Sendable (PromptID, ApprovalRecordOutcome) -> Void) {": 1,
+                                  "self.onSaveOutcome = onSaveOutcome": 2, "let report = onSaveOutcome": 1]),
+        (#"\breport\b"#, ["let report = onSaveOutcome": 1, "writer.write(prompt) { report(id, $0) }": 1]),
+    ]
 
     static func recordStoreFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
@@ -1758,8 +1862,16 @@ struct ApprovalRecordPathStructureTests {
                               + "createdAt: createdAt, ") {
             failures.append("the gate's answer is built once, in the store's save, from the tool and the copy it was handed")
         }
-        if ApprovalChannelStructureTests.count("writer.write(", in: file) != 1 || !flat.contains("writer.write(prompt) { _ in }") {
-            failures.append("the store writes exactly the prompt it built, once")
+        // AMENDED (#299, deliberate): the write's completion hands the
+        // outcome to the store's handler, with that prompt's ID — the one
+        // site that calls it (`saveOutcomeSites`).
+        if ApprovalChannelStructureTests.count("writer.write(", in: file) != 1
+            || !flat.contains("let report = onSaveOutcome writer.write(prompt) { report(id, $0) }") {
+            failures.append("the store writes exactly the prompt it built, once, and hands on that prompt's outcome")
+        }
+        for (pattern, allowed) in saveOutcomeSites {
+            failures += siteFailures(pattern, in: file, file: recordPathFile, allowed: allowed,
+                                     rule: "the store's outcome handler is held, and called at the one write")
         }
         if ApprovalChannelStructureTests.count("writer.retract(", in: file) != 1
             || !flat.contains("let decisions = pending.removeValue(forKey: id) ?? [] "
@@ -1807,6 +1919,17 @@ struct ApprovalRecordPathStructureTests {
                 $0.replacingOccurrences(of: "decisions: decisions.sorted()", with: "decisions: []") }),
             ("a claim kept for a prompt never written", Self.mutate(sources, file) {
                 $0.replacingOccurrences(of: "pending[claim.promptID]?.insert(", with: "pending[claim.promptID, default: []].insert(") }),
+            // #299: the outcome handed on with its own prompt's ID, at the
+            // one write, and nowhere else.
+            ("the outcome handed on under another prompt's ID", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "{ report(id, $0) }", with: "{ report(pending.keys.first ?? id, $0) }") }),
+            ("the outcome dropped", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "writer.write(prompt) { report(id, $0) }", with: "writer.write(prompt) { _ in }") }),
+            ("the handler called from another member", Self.mutate(sources, file) {
+                $0 + "\nextension CloudKitApprovalRecords { func zz(_ id: PromptID) { onSaveOutcome(id, .confirmed) } }" }),
+            ("the handler kept a second time", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "        let report = onSaveOutcome\n",
+                                        with: "        let report = onSaveOutcome\n        let spare = onSaveOutcome\n") }),
             // #153: a second construction behind backticks or a block comment.
             ("a backticked second construction", Self.mutate(sources, file) {
                 $0 + "\nlet p = `ForwardedPrompt`(promptID: i, toolName: t, inputPreview: raw, createdAt: c, expiresAt: e)" }),
@@ -2407,13 +2530,17 @@ struct ApprovalRecordPathStructureTests {
     // MARK: - 5. The S3 tests touch nothing live
 
     /// The S3 Mac test files that run anything (this file only reads sources).
+    /// #299 adds the two that run the record path's live wiring and its live
+    /// database's check.
     static let s3TestFiles = ["ApprovalRecordFakes.swift", "ApprovalRecordWriterTests.swift", "DecisionRecordReaderTests.swift",
-                              "ApprovalRecordRoutingTests.swift"]
+                              "ApprovalRecordRoutingTests.swift", "ApprovalSaveOutcomeTests.swift", "ApprovalRecordGuardTests.swift"]
 
     /// S2's list (defaults, keychain, the real home, processes, the probe,
-    /// the toggle's production factory), plus CloudKit's live doors.
+    /// the toggle's production factory), plus CloudKit's live doors and
+    /// (#299) the record path's live database's factory.
     static let liveTokens = RemoteApprovalsStructureTests.liveTokens
-        + ["CKContainer", "privateCloudDatabase", "makeLiveStore", "CloudKitEntitlementProbe", "accountStatus("]
+        + ["CKContainer", "privateCloudDatabase", "makeLiveStore", "CloudKitEntitlementProbe", "accountStatus(",
+           "makeLiveApprovalsDatabase"]
 
     static func liveFailures(_ tests: Sources) -> [String] {
         tests.flatMap { name, text in
@@ -2430,7 +2557,7 @@ struct ApprovalRecordPathStructureTests {
         #expect(Self.liveFailures(tests).isEmpty, "\(Self.liveFailures(tests))")
         for planted in ["let c = CKContainer(identifier: i)", "let d = UserDefaults.standard",
                         "let s = CloudKitMessageSender.makeLiveStore()", "let k = KeychainTopicStore." + "login" + "Keychain",
-                        "let db = container.privateCloudDatabase"] {
+                        "let db = container.privateCloudDatabase", "let d = CloudKitMessageSender.makeLiveApprovalsDatabase()"] {
             let mutant = tests.map { ($0.name, $0.text + "\n" + planted) }
             #expect(!Self.liveFailures(mutant).isEmpty, "canary '\(planted)' was NOT caught")
         }
