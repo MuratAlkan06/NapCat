@@ -15,17 +15,20 @@ import Testing
 /// kept with a floor code, when the floor names something in the text that
 /// never leaves the Mac (the model-written description) and nothing in the
 /// gate's copy. A kept prompt's code changes only to a floor code, and on
-/// the catalogue's rows only as `codeChanges` lists. Under each of the
-/// nine effective sets, only listed commands forward, and nothing the floor
-/// keeps does. Every forward's copy is one the floor finds nothing in.
+/// the catalogue's rows only as `codeChanges` lists. Under the listed
+/// commands alone only listed commands forward; under each of the nine
+/// effective sets nothing the floor keeps does. Every forward's copy is one
+/// the floor finds nothing in.
 ///
 /// The second frozen oracle (`FrozenApprovalGateB`, #266): a copy of the
 /// gate as it stood before it ran the floor over its own copy, pinned by its
-/// digest. Against it, under the listed commands alone and under each of the
-/// nine sets, the gate gives the same answer and the same copy on the
-/// catalogue, the floor's spellings, the seeded corpus and the relay's
-/// captures, and keeps a prompt whose own copy the floor names, with the
-/// floor's code for that copy.
+/// digest. Against it, under the listed commands alone, the gate gives the
+/// same answer and the same copy on the catalogue, the floor's spellings,
+/// the seeded corpus and the relay's captures, and keeps a prompt whose own
+/// copy the floor names, with the floor's code for that copy. Under each of
+/// the eight wider sets it gives the answer of a predicate written apart
+/// from the gate (`ApprovalShellKindTests.predicate`): the oracle's, but
+/// for a Bash prompt of the shell kind (#297).
 /// Fixtures are synthetic: made-up topics, no real home folder.
 struct ApprovalGateOracleTests {
     // MARK: - Inputs
@@ -357,11 +360,19 @@ struct ApprovalGateOracleTests {
 
     /// The floor's answer for the gate's copy alone, with the strings of that
     /// copy as the gate would hand them over: the tool name, the copy's text,
-    /// every decoded string, and the command and paths as names.
+    /// every decoded string, and as names each line of the command (split at
+    /// each line feed alone) and each path. Written here, apart from the
+    /// gate's own reading of a row's names.
     static func floorOnCopy(tool: String, copy: String, topic: ApprovalFloorTopic) -> ApprovalFloorOutcome {
         guard let members = ApprovalPreview.parseObject(copy) else { return .unreadable(.notPrintableASCII) }
-        let names: [ApprovalFloorString] = ApprovalGate.toolTable.first { $0.tool.rawValue == tool }
-            .map { ApprovalGate.namingStrings(members, $0).map { .naming($0) } } ?? []
+        let names: [ApprovalFloorString] = members.flatMap { member -> [ApprovalFloorString] in
+            guard case .string(let text) = member.value else { return [] }
+            switch member.key {
+            case "command": return ApprovalShellKindTests.lines(text).map { .naming($0) }
+            case "file_path", "notebook_path": return [.naming(text)]
+            default: return []
+            }
+        }
         let strings: [ApprovalFloorString] = [.naming(tool), .freeText(copy)] + ApprovalPreview.strings(in: members).map { .freeText($0) }
         return ApprovalFloor.outcome(of: strings + names, topic: topic)
     }
@@ -659,21 +670,28 @@ struct ApprovalGateOracleTests {
                                            topic: nil, note: "a listed command, the credential mask in its description")
 
     /// What one set makes of `inputs`, with the listed-only answers beside
-    /// them: whether each forwards, and every rule it breaks.
+    /// them: whether each forwards, and every rule it breaks. Under the
+    /// listed commands alone only a listed Bash command forwards, never past
+    /// the oracle (a prompt of the shell kind forwards only under a wider
+    /// set, as the differential below says); under every set a floor keep
+    /// is final.
     static func underSet(_ name: String, _ set: ApprovalForwardingSet, _ inputs: [Input],
                          _ listedOnly: [ApprovalClassification]) -> (forwards: [Bool], broken: [String]) {
         var forwards: [Bool] = []
         var broken: [String] = []
         for (input, app) in zip(inputs, listedOnly) {
             let answer = live(input, set)
-            if case .forward(let tool) = answer {
+            if case .forward(let tool) = answer, set == .listedOnly {
                 let command = ApprovalPreview.parseObject(input.preview)?.first { $0.key == "command" }?.value
                 if tool != .bash || !ApprovalGate.bashCommands.contains(where: { command == .string($0) }) {
                     broken.append("\(name): \(input.note) forwards a prompt that is not a listed command")
                 }
-                if oracle(input) != .forward(.bash), !(set.riskyKinds.contains(.secrets) && input.preview.lowercased().contains("[redacted]")) {
+                if oracle(input) != .forward(.bash) {
                     broken.append("\(name): \(input.note) forwards past the oracle")
                 }
+            }
+            if case .forward(let tool) = answer, tool != .bash {
+                broken.append("\(name): \(input.note) forwards a tool other than Bash")
             }
             if case .suppress(let kept) = app, isFloorCode(kept), answer != app {
                 broken.append("\(name): \(input.note): a floor keep is final under every set")
@@ -683,12 +701,13 @@ struct ApprovalGateOracleTests {
         return (forwards, broken)
     }
 
-    /// Under each of the nine sets: only listed Bash commands forward; one
-    /// forwards beyond what the oracle forwards only when it carries the
-    /// credential mask and the set admits the secrets kind; nothing the floor
-    /// keeps forwards; a wider set forwards everything a narrower one does;
-    /// and the listed-only set gives the app's answer.
-    @Test func underEveryEffectiveSetOnlyListedCommandsForward() async {
+    /// Under the listed commands alone only listed Bash commands forward,
+    /// never past the oracle, and the set gives the app's answer; under each
+    /// of the nine sets only Bash forwards, nothing the floor keeps
+    /// forwards, a wider set forwards everything a narrower one does, and
+    /// the listed command holding the credential mask forwards exactly where
+    /// the secrets kind is admitted.
+    @Test func underEveryEffectiveSetTheFloorIsFinalAndAWiderSetForwardsMore() async {
         let sets = Self.nineSets
         #expect(sets.count == 9 && Set(sets.map(\.set.riskyKinds)).count == 8, "vacuity: the nine sets")
         let inputs: [Input] = Self.catalogueInputs + Self.floorInputs + [Self.maskedListedCommand] + (0..<1_000).map(Self.corpusInput)
@@ -981,34 +1000,141 @@ struct ApprovalGateOracleTests {
         #expect(Self.copyVerdict(oracle: kept, gate: kept, oracleCopy: nil, gateCopy: nil, copyFloor: none) == .agree)
     }
 
-    /// Under each of the nine effective sets: on the catalogue, the floor's
-    /// spellings, the captures, the masked listed command and the corpus's
-    /// first thousand inputs, the gate gives the second oracle's answer and
-    /// copy; with a topic from `copyTopics`, a prompt whose own copy the
-    /// floor names is kept with the floor's code for that copy, and every
-    /// other answer and copy is the oracle's.
-    @Test func underEveryEffectiveSetTheGateGivesTheSecondOraclesAnswers() async {
-        let sets = Self.nineSets
-        #expect(sets.count == 9, "vacuity: the nine sets")
-        let inputs: [Input] = Self.catalogueInputs + Self.floorInputs + Self.captureInputs + [Self.maskedListedCommand]
-            + (0..<1_000).map(Self.corpusInput)
-        let topicInputs: [Input] = (0..<1_000).map(Self.copyTopicInput)
-        let results: [Int: (same: CopyCounts, topics: CopyCounts)] = await withTaskGroup(of: (Int, CopyCounts, CopyCounts).self) { group in
-            for (index, entry) in sets.enumerated() {
-                group.addTask {
-                    (index, Self.judgeCopies(inputs.indices, { inputs[$0] }, entry.set, label: "\(entry.name): input"),
-                     Self.judgeCopies(topicInputs.indices, { topicInputs[$0] }, entry.set, label: "\(entry.name): copy-topic input"))
-                }
+    // MARK: - The shell kind under every set (#297)
+
+    typealias Shell = ApprovalShellKindTests
+
+    /// The nine-set inputs: the catalogue, the floor's spellings, the
+    /// captures, the described and masked listed commands, the corpus's
+    /// first thousand, its first thousand with a topic from `copyTopics`,
+    /// and the shell kind's rows.
+    static var nineSetInputs: [Input] {
+        let fixed: [Input] = catalogueInputs + floorInputs + captureInputs + describedInputs + [maskedListedCommand]
+        return fixed + (0..<1_000).map(corpusInput) + (0..<1_000).map(copyTopicInput) + Shell.rows.map(\.input)
+    }
+
+    /// One set's run over the inputs: the predicate's path for each input
+    /// (wider sets), whether each forwards, and every rule it breaks.
+    struct SetRun: Sendable {
+        var tally: [Shell.Path: Int] = [:]
+        var forwards: [Bool] = []
+        var broken: [String] = []
+    }
+
+    /// Why a forwarded copy may not leave: it must be the predicate's, one
+    /// the floor finds nothing in, without a description, made only of
+    /// strings of the relayed preview, and no longer, in code points, than
+    /// the relayed preview.
+    static func copyFailures(_ copy: String?, expected: String?, _ input: Input) -> [String] {
+        guard let copy, copy == expected else { return ["the copy is not the predicate's"] }
+        guard let members = ApprovalPreview.parseObject(copy), let relayed = ApprovalPreview.parseObject(input.preview) else {
+            return ["a copy or a preview the strict reader refuses"]
+        }
+        var failures: [String] = []
+        if floorOnCopy(tool: input.tool, copy: copy, topic: floorTopic(input)) != .noMatch { failures.append("the floor names the copy") }
+        if members.contains(where: { $0.key == "description" }) { failures.append("the copy holds a description") }
+        let strings: Set<String> = Set(ApprovalPreview.strings(in: relayed))
+        if !ApprovalPreview.strings(in: members).allSatisfy(strings.contains) { failures.append("the copy holds a string not relayed") }
+        if copy.unicodeScalars.count > input.preview.unicodeScalars.count { failures.append("the copy is longer than the relayed preview") }
+        return failures
+    }
+
+    /// `inputs` under one set: under the listed commands alone the second
+    /// oracle's answer and copy (a prompt whose own copy the floor names
+    /// kept with the floor's code for it); under a wider set the predicate's
+    /// answer, exactly, and for a forward its copy. A failure names the set,
+    /// the input's index and its note (the corpus's notes name nothing of
+    /// the input).
+    static func setRun(_ name: String, _ set: ApprovalForwardingSet, _ inputs: [Input]) -> SetRun {
+        var run = SetRun()
+        for (index, input) in inputs.enumerated() {
+            let answer: ApprovalClassification = live(input, set)
+            run.forwards.append(answer == .forward(.bash))
+            let label = "\(name): input \(index) (\(input.note))"
+            guard set != .listedOnly else {
+                if case .failure(let rule) = copyVerdict(input, set) { run.broken.append("\(label): \(rule)") }
+                continue
             }
-            var all: [Int: (same: CopyCounts, topics: CopyCounts)] = [:]
-            for await (index, same, topics) in group { all[index] = (same, topics) }
+            let expected = Shell.predicate(input, set)
+            run.tally[expected.path, default: 0] += 1
+            guard answer == expected.answer else {
+                run.broken.append("\(label): \(answer), the predicate \(expected.answer)")
+                continue
+            }
+            guard case .forward = answer else { continue }
+            let copy: String? = ApprovalGate.forwardedPreview(toolName: input.tool, inputPreview: input.preview)
+            run.broken += copyFailures(copy, expected: expected.copy, input).map { "\(label): \($0)" }
+        }
+        return run
+    }
+
+    /// The predicate's paths over `nineSetInputs` under each wider set, in
+    /// `ApprovalShellKindTests.Path` order: the oracle's answer, a member
+    /// the row does not allow, a command the reading does not take, a kept
+    /// run, an every-kind byte kept and forwarded, a matcher kind kept and
+    /// forwarded, the copy kept, and the other forwards.
+    static let widerTallies: [String: [Int]] = [
+        "developer, mask 0": [2_764, 96, 25, 20, 43, 0, 14, 0, 4, 277],
+        "developer, mask 1": [2_701, 97, 27, 20, 44, 0, 7, 66, 4, 277],
+        "developer, mask 2": [2_703, 101, 31, 23, 43, 0, 10, 51, 4, 277],
+        "developer, mask 3": [2_636, 102, 33, 25, 44, 0, 3, 119, 4, 277],
+        "developer, mask 4": [2_696, 100, 25, 23, 52, 0, 12, 53, 4, 278],
+        "developer, mask 5": [2_633, 101, 27, 23, 53, 0, 4, 120, 4, 278],
+        "developer, mask 6": [2_635, 105, 31, 26, 52, 0, 8, 104, 4, 278],
+        "developer, mask 7": [2_568, 106, 33, 28, 0, 53, 0, 173, 4, 278],
+    ]
+
+    /// THE SHELL KIND'S DIFFERENTIAL. Under the listed commands alone the
+    /// gate gives the second oracle's answer and copy on every input (a
+    /// prompt whose own copy the floor names is kept with the floor's code
+    /// for it). Under each of the eight wider sets it gives the predicate's
+    /// answer (`ApprovalShellKindTests.predicate`, written apart from the
+    /// gate), exactly, and its copy; every forwarded copy is one the floor
+    /// finds nothing in, holds no description, holds only strings of the
+    /// relayed preview and is no longer than it; a wider set forwards
+    /// everything a narrower one does; and in each wider set prompts of the
+    /// shell kind forward, and others are kept by a kept run, by an
+    /// every-kind byte (forwarded where all three kinds are admitted), for a
+    /// kind the matcher names (forwarded where it is admitted) and for the
+    /// copy. The tally of each wider set is pinned.
+    @Test func underEveryEffectiveSetTheGateGivesTheOracleOrThePredicatesAnswer() async {
+        let sets = Self.nineSets
+        #expect(sets.count == 9 && sets[0].set == .listedOnly, "vacuity: the nine sets")
+        let inputs: [Input] = Self.nineSetInputs
+        let runs: [Int: SetRun] = await withTaskGroup(of: (Int, SetRun).self) { group in
+            for (index, entry) in sets.enumerated() {
+                group.addTask { (index, Self.setRun(entry.name, entry.set, inputs)) }
+            }
+            var all: [Int: SetRun] = [:]
+            for await (index, run) in group { all[index] = run }
             return all
         }
-        for (index, entry) in sets.enumerated() {
-            let same = results[index]?.same ?? CopyCounts(), topics = results[index]?.topics ?? CopyCounts()
-            #expect(same.agree == inputs.count && same.forwarded > 0, "\(entry.name): \(same)")
-            #expect(topics.failures == 0 && topics.agree + topics.copyKept == topicInputs.count, "\(entry.name): \(topics)")
-            #expect(topics.copyKept > 0, "vacuity: \(entry.name): the pass over the copy keeps some")
+        for index in sets.indices {
+            for rule in (runs[index]?.broken ?? []).prefix(40) { Issue.record(Comment(rawValue: rule)) }
+            #expect(runs[index]?.broken.isEmpty == true, "\(sets[index].name): \(runs[index]?.broken.count ?? -1) broken")
+        }
+        let forwards: [[Bool]] = sets.indices.map { runs[$0]?.forwards ?? [] }
+        for (wide, wideSet) in sets.enumerated() {
+            for (narrow, narrowSet) in sets.enumerated() where narrowSet.set.riskyKinds.isSubset(of: wideSet.set.riskyKinds)
+                && (narrow == 0 || wide != 0) {
+                #expect(zip(forwards[narrow], forwards[wide]).allSatisfy { !$0 || $1 }, "\(wideSet.name) forwards all \(narrowSet.name) does")
+            }
+        }
+        for (index, entry) in sets.enumerated().dropFirst() {
+            let tally: [Shell.Path: Int] = runs[index]?.tally ?? [:]
+            let counts: [Int] = Shell.Path.allCases.map { tally[$0] ?? 0 }
+            #expect(counts.reduce(0, +) == inputs.count, "\(entry.name): every input")
+            #expect(Self.widerTallies[entry.name] == counts, "\(entry.name): the tally \(counts)")
+            let every = entry.set.riskyKinds.count == ApprovalRiskyKind.allCases.count
+            let vacuity: [(String, Int)] = [
+                ("shell forwards", (tally[.forward] ?? 0) + (tally[.everyKindForward] ?? 0) + (tally[.namedForward] ?? 0)),
+                ("kept runs", tally[.keptRun] ?? 0), ("copy keeps", tally[.copyKept] ?? 0),
+                (every ? "every-kind forwards" : "every-kind keeps", tally[every ? .everyKindForward : .everyKindKept] ?? 0),
+                (every ? "matcher-named forwards" : "matcher-kind keeps", tally[every ? .namedForward : .namedKept] ?? 0),
+            ]
+            for (what, count) in vacuity {
+                #expect(count > 0, "vacuity: \(entry.name): \(what)")
+            }
         }
     }
 }

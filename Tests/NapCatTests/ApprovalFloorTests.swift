@@ -1285,9 +1285,12 @@ struct ApprovalFloorTests {
     /// names the floor, line by line: the gate's file, which holds the
     /// floor's codes, calls the floor four times in `classify` (the raw
     /// text, the decoded strings, the strings its row reads as names, and
-    /// the gate's own copy right before its forward, #266) and reads its
-    /// outcome and its topic; and the intake, which maps the lid guard's
-    /// answer to a topic. No phone source names it.
+    /// the gate's own copy right before its forward, #266), reads its
+    /// outcome and its topic, reads the readings of its name scan for two
+    /// dots in a row in a command of the shell kind, and hands the
+    /// risky-name matcher strings in the floor's form (#297); and the
+    /// intake, which maps the lid guard's answer to a topic. No phone source
+    /// names it.
     static let callSites: [String: [String: Int]] = [
         "ApprovalClassification.swift": [
             "case floor(ApprovalFloorGroup)": 1,
@@ -1301,6 +1304,8 @@ struct ApprovalFloorTests {
             "if let floor = floorRefusal(ApprovalFloor.outcome(of: sent, topic: topic)) {": 1,
             "static func floorRefusal(_ outcome: ApprovalFloorOutcome) -> ApprovalSuppression? {": 1,
             "static func topicBytes(_ topic: ApprovalFloorTopic) -> [[UInt8]] {": 1,
+            "static func matcherStrings(_ command: String, names: [String]) -> [ApprovalFloorString] {": 1,
+            "return !ApprovalFloor.readings(command).contains { contains($0, dotDot) }": 1,
         ],
         "ApprovalIntake.swift": ["static func floorTopic(_ secrets: [String]?) -> ApprovalFloorTopic {": 1],
         // The risky-name matcher (#267): it takes the floor's strings and

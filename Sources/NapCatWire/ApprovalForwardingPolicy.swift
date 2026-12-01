@@ -19,7 +19,8 @@
 /// What a permission prompt is, for forwarding. A prompt is exactly one of
 /// these kinds, and may also carry any of the risky kinds
 /// (`ApprovalRiskyKind`). The gate's rows name the kind each forwards; only
-/// the Bash row forwards, and only a listed command.
+/// the Bash row forwards: a listed command, or a prompt of the shell kind
+/// (#297), which only a wider set than the listed commands alone admits.
 public enum ApprovalPromptKind: CaseIterable, Sendable {
     /// A Bash prompt whose whole command is one of the listed commands
     /// (`ApprovalGate.bashCommands`): the one kind that can be sent today.
