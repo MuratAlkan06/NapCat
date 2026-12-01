@@ -11,8 +11,9 @@ import Testing
 /// location and substring of the gate's tables in each spelling below, in
 /// both letter cases and through both look-alike letters; ordinary text
 /// names no kind; a string it cannot read counts as every kind; its names
-/// are the gate's tables and no others; and nothing calls it yet. Fixtures
-/// are synthetic: made-up topics, no real home folder.
+/// are the gate's tables and no others; and the gate alone calls it, once,
+/// about the command of a prompt of the shell kind (#297). Fixtures are
+/// synthetic: made-up topics, no real home folder.
 struct ApprovalRiskyNamesTests {
     typealias Gate = ApprovalClassificationTests
     typealias Oracle = ApprovalGateOracleTests
@@ -584,30 +585,72 @@ struct ApprovalRiskyNamesTests {
         }
     }
 
-    // MARK: - Nothing calls it yet
+    // MARK: - The gate alone calls it, once
 
     static let matcherPattern = #"\bApprovalRiskyNames\b"#
+    /// The call's shape: `kinds(in:`, however it is spaced.
+    static let callShapePattern = #"\bkinds\s*\(\s*in\s*:"#
+    /// An alias of the matcher, in any source.
+    static let aliasPattern = #"\btypealias\b[^\n=]*=[^\n]*\bApprovalRiskyNames\b"#
+
+    /// The one line outside the matcher's own file that names it: the
+    /// gate's one call, about the command of a prompt of the shell kind
+    /// (#297).
+    static let callSites: [String: [String: Int]] = [
+        ApprovalForwardingPolicyTests.gatePath: [ApprovalClassificationTests.matcherCall: 1],
+    ]
 
     /// No source of the four Mac targets or the phone app, other than the
-    /// matcher's own file (by path), names the matcher.
+    /// matcher's own file (by path), names the matcher but the gate's one
+    /// call; the gate's file, by path, names it once and calls it once, on
+    /// every scan copy, flattened (a call over lines, behind a block comment
+    /// or backticked is counted too); and no source aliases it.
     static func callerFailures(_ sources: Sources) -> [String] {
-        var failures = PairingStructureTests.appSiteFailures(matcherPattern, in: sources.filter { $0.name != matcherPath }, allowed: [:],
-                                                             rule: "nothing calls the risky-name matcher yet (#267)")
+        var failures = PairingStructureTests.appSiteFailures(matcherPattern, in: sources.filter { $0.name != matcherPath },
+                                                             allowed: callSites, rule: "the gate alone calls the risky-name matcher, once")
+        let gatePath = ApprovalForwardingPolicyTests.gatePath
+        let gate = ApprovalChannelStructureTests.text(gatePath, in: sources)
+        if gate.isEmpty { failures.append("\(gatePath) is not read — the call count would be vacuous") }
+        for copy in LidGuardStructureTests.constructorScanCopies(gate) {
+            let flat = MenuPanelStructureTests.flat(copy)
+            for pattern in [Self.matcherPattern, Self.callShapePattern] {
+                let found = ApprovalRecordPathStructureTests.matches(pattern, in: flat).count
+                if found != 1 { failures.append("\(found) of '\(pattern)' in \(gatePath), expected the one call") }
+            }
+        }
+        for (name, text) in sources where !ApprovalRecordPathStructureTests.matches(Self.aliasPattern, in: text).isEmpty {
+            failures.append("an alias of the matcher in \(name)")
+        }
         if !ApprovalChannelStructureTests.text(matcherPath, in: sources).contains("enum ApprovalRiskyNames {") {
             failures.append("enum ApprovalRiskyNames is not declared in \(matcherPath) — the lock would be vacuous")
         }
-        return failures
+        return ApprovalRecordPathStructureTests.unique(failures)
     }
 
-    @Test func nothingCallsTheMatcher() throws {
+    @Test func theGateAloneCallsTheMatcherOnce() throws {
         let sources = try ApprovalForwardingPolicyTests.sources()
         #expect(Self.callerFailures(sources).isEmpty, "\(Self.callerFailures(sources))")
         #expect(sources.contains { $0.name == Self.matcherPath }, "vacuity: the matcher's file is read, by path")
         #expect(sources.contains { $0.name.hasPrefix("ios/NapCatPhone/NapCatPhone/") }, "vacuity: the phone app is read")
         #expect(sources.contains { $0.name == "Sources/NapCat/ApprovalIntake.swift" }, "vacuity: the app is read")
+        let gate = ApprovalChannelStructureTests.text(ApprovalForwardingPolicyTests.gatePath, in: sources)
+        #expect(ApprovalChannelStructureTests.count(ApprovalClassificationTests.matcherCall, in: gate) == 1, "vacuity: the one call")
         let call = "\nlet zz = ApprovalRiskyNames.kinds(in: [])\n"
+        let gatePath = ApprovalForwardingPolicyTests.gatePath
         let mutants: [(String, Sources)] = [
-            ("the gate calls it", ApprovalForwardingPolicyTests.mutate(sources, ApprovalForwardingPolicyTests.gatePath) { $0 + call }),
+            ("a second call in the gate", ApprovalForwardingPolicyTests.mutate(sources, gatePath) { $0 + call }),
+            ("a second call in the gate, over lines", ApprovalForwardingPolicyTests.mutate(sources, gatePath) {
+                $0.replacingOccurrences(of: ApprovalClassificationTests.matcherCall, with: ApprovalClassificationTests.matcherCall
+                                        + "\n            let zz = ApprovalRiskyNames\n                .kinds(\n                    in: [])") }),
+            ("a second call in the gate, through the one line", ApprovalForwardingPolicyTests.mutate(sources, gatePath) {
+                $0.replacingOccurrences(of: ApprovalClassificationTests.matcherCall, with: ApprovalClassificationTests.matcherCall
+                                        + "; let zz = kinds(in: [])") }),
+            ("the gate's call dropped", ApprovalForwardingPolicyTests.mutate(sources, gatePath) {
+                $0.replacingOccurrences(of: ApprovalClassificationTests.matcherCall, with: "let named: Set<Int> = []") }),
+            ("an alias in the matcher's file", ApprovalForwardingPolicyTests.mutate(sources, Self.matcherPath) {
+                $0 + "\ntypealias ZZNames = ApprovalRiskyNames\n" }),
+            ("an alias in the gate", ApprovalForwardingPolicyTests.mutate(sources, gatePath) {
+                $0 + "\ntypealias ZZNames = NapCatWire.ApprovalRiskyNames\n" }),
             ("the intake calls it", ApprovalForwardingPolicyTests.mutate(sources, ApprovalForwardingPolicyTests.intakePath) { $0 + call }),
             ("the floor calls it", ApprovalForwardingPolicyTests.mutate(sources, "Sources/NapCatWire/ApprovalFloor.swift") { $0 + call }),
             ("the seam names it, module-qualified", ApprovalForwardingPolicyTests.mutate(sources, "Sources/NapCatSeam/SeamSocket.swift") {

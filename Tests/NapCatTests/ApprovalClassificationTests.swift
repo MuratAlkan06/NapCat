@@ -1649,14 +1649,15 @@ struct ApprovalClassificationTests {
         #expect(named >= 300, "vacuity: \(named) strings name the floor")
     }
 
-    /// The strings a row reads as names: its command and its paths, as
-    /// strings, in the preview's order; nothing else.
+    /// The strings a row reads as names: its command, line by line, and its
+    /// paths, as strings, in the preview's order; nothing else.
     @Test func aRowsNamesAreItsCommandAndItsPaths() throws {
         func names(_ tool: String, _ preview: String) throws -> [String] {
             let row = try #require(ApprovalGate.toolTable.first { $0.tool.rawValue == tool })
             return ApprovalGate.namingStrings(try #require(ApprovalPreview.parseObject(preview)), row)
         }
         #expect(try names("Bash", #"{"description":"d","command":"git status","timeout":5}"#) == ["git status"])
+        #expect(try names("Bash", #"{"command":"ls -la\npwd","description":"d\ne"}"#) == ["ls -la", "pwd"], "a command, line by line")
         #expect(try names("Write", #"{"file_path":"/tmp/a","content":"c"}"#) == ["/tmp/a"])
         #expect(try names("Edit", #"{"file_path":"/tmp/a","old_string":"o","new_string":"n","replace_all":true}"#) == ["/tmp/a"])
         #expect(try names("NotebookEdit", #"{"notebook_path":"/tmp/n.ipynb","new_source":"s","cell_id":"c"}"#) == ["/tmp/n.ipynb"])
@@ -1692,25 +1693,35 @@ struct ApprovalClassificationTests {
     }
 
     /// Kept for good under every set, with the code the gate has always
-    /// logged: an unsandboxed run, a background run, and a listed command
-    /// with an unknown argument. A listed command kept only for the
-    /// credential mask is logged with the first reason the set does not
-    /// admit, and every set admits the listed commands.
+    /// logged: an unsandboxed run, a listed command with an unknown
+    /// argument, a Bash prompt whose other arguments the row does not allow,
+    /// and a command the reading of the shell kind keeps (a byte outside
+    /// printable ASCII and the line feed, a blank command, more than 2,048
+    /// bytes, `$'` or `$"`, a backslash before a line feed, two dots in a
+    /// row). A listed command kept only for the credential mask is logged
+    /// with the first reason the set does not admit, and every set admits
+    /// the listed commands.
     @Test func whatIsFinalStaysFinalUnderEverySet() {
         let sets = ApprovalGateOracleTests.nineSets
-        let finals: [(String, ApprovalClassification)] = [
+        var finals: [(String, ApprovalClassification)] = [
             (#"{"command":"git status","dangerouslyDisableSandbox":true}"#, Self.forbidden(.privilegeEscalation)),
-            (#"{"command":"git status","run_in_background":true}"#, Self.unclassifiable(.argumentValue)),
             (#"{"command":"git status","shell":"zsh"}"#, Self.unclassifiable(.unknownArgument)),
-            (#"{"command":"git status","description":"[REDACTED] \u200b"}"#, Self.forbidden(.secretAccess)),
         ]
+        // Typed lets and typed closures keep these quick to type-check.
+        let keptPreviews: [String] = ApprovalShellKindTests.keptCommands.map { (command: String) -> String in Self.bashPreview(command) }
+        let shell: [String] = ApprovalShellKindTests.refusedArguments + keptPreviews
+        finals += shell.map { (preview: String) -> (String, ApprovalClassification) in (preview, Self.gate("Bash", preview)) }
+        let masked = #"{"command":"git status","description":"[REDACTED] \u200b"}"#
         for (name, set) in sets {
             #expect(set.kinds.contains(.listedCommand), "\(name) admits the listed commands")
-            for (preview, listedOnly) in finals.dropLast() {
+            for (preview, listedOnly) in finals {
                 #expect(Self.gate("Bash", preview, policy: set) == listedOnly, "\(name): \(preview)")
+                if case .forward = listedOnly { Issue.record("\(preview) forwards") }
             }
-            let masked = Self.gate("Bash", finals[3].0, policy: set)
-            #expect(masked == (set.riskyKinds.contains(.secrets) ? Self.unclassifiable(.hiddenText) : finals[3].1), "\(name): \(masked)")
+            let answer = Self.gate("Bash", masked, policy: set)
+            let expected: ApprovalClassification = set.riskyKinds.contains(.secrets)
+                ? Self.unclassifiable(.hiddenText) : Self.forbidden(.secretAccess)
+            #expect(answer == expected, "\(name): \(answer)")
         }
     }
 
@@ -1734,17 +1745,19 @@ struct ApprovalClassificationTests {
     /// The gate's last steps, in one block, the single forward last: a row
     /// with a local-only code keeps its prompt with that code, read from the
     /// table (never a code fixed here); then the policy, which forwards only
-    /// when the set admits the row's kind and every risky kind found; then
-    /// the gate's own copy, read back with the strict reader; then the floor
-    /// over that copy (`copyStrings`, #266), final, directly before the
-    /// forward.
-    static let localOnlyRefusal = "if let localOnly = row.localOnly {\n            return kept(localOnly)\n        }\n"
-        + "        guard policy.admits(row.kind, carrying: found.riskyKinds) else {\n"
-        + "            return kept(.unclassifiable(.commandNotInTable))\n        }\n"
+    /// when the set admits the prompt's kind (the row's, or its lifted kind,
+    /// #297) and every risky kind found, and keeps a prompt of the lifted
+    /// kind with the code it had before; then the gate's own copy, read back
+    /// with the strict reader; then the floor over that copy (`copyStrings`,
+    /// #266, and `copyNames`, #297), final, directly before the forward.
+    static let localOnlyRefusal: String = "if let localOnly = row.localOnly {\n            return kept(localOnly)\n        }\n"
+        + "        guard policy.admits(kind, carrying: found.riskyKinds) else {\n"
+        + "            return kept(lifted ?? .unclassifiable(.commandNotInTable))\n        }\n"
         + "        guard let copy = forwardedPreview(toolName: toolName, inputPreview: inputPreview),\n"
         + "              let copyMembers = ApprovalPreview.parseObject(copy) else {\n"
         + "            return kept(.unclassifiable(.previewNotStrictJSON))\n        }\n"
         + "        " + copyStrings + "\n"
+        + "            " + copyNames + "\n"
         + "        " + floorPass("sent") + "\n"
         + "        return .forward(row.tool)"
     /// What the floor's pass over the copy reads (#266): the tool name, as a
@@ -1752,6 +1765,9 @@ struct ApprovalClassificationTests {
     /// each read back from the copy itself, never from the relayed text.
     static let copyStrings = "let sent: [ApprovalFloorString] = [.naming(toolName), .freeText(copy)] "
         + "+ ApprovalPreview.strings(in: copyMembers).map { .freeText($0) }"
+    /// And the strings the row reads as names in the copy (#297): its
+    /// command's lines, read back from the copy itself.
+    static let copyNames = "+ namingStrings(copyMembers, row).map { .naming($0) }"
     /// The gate's signature: the tool name, the preview, the topic and the
     /// effective set, none with a default (the description is never an
     /// input).
@@ -1765,8 +1781,11 @@ struct ApprovalClassificationTests {
     /// directly after it the floor over the tool name and the raw preview;
     /// the strict reader; hidden text and directly after it the floor over
     /// every decoded string; the MCP tools; the table's miss; the row's
-    /// refusal and directly after it the floor's ASCII rule over the row's
-    /// names; and the last steps (`localOnlyRefusal`).
+    /// refusal, the prompt's kind and, for the lifted kind, the set asked
+    /// first (#297); the reading of the shell kind; the every-kind table;
+    /// the matcher's one call, about the command alone, and directly after
+    /// the shell kind's steps the floor's ASCII rule over the row's names;
+    /// and the last steps (`localOnlyRefusal`).
     static let orderAnchors: [String] = [
         "return .suppress(.unclassifiable(.previewTooLarge))\n        }\n        "
             + floorPass("[.naming(toolName), .freeText(inputPreview)]"),
@@ -1774,17 +1793,28 @@ struct ApprovalClassificationTests {
         "return kept(.unclassifiable(.hiddenText))\n        }\n        " + floorPass("strings.map { .freeText($0) }"),
         "if name.starts(with: mcpPrefix.utf8) {",
         missRefusal,
-        "if let refusal = refusal(members, row, &found) {\n            return kept(refusal)\n        }\n"
+        "var lifted: ApprovalSuppression?\n        if let refusal = refusal(members, row, &found, lifted: &lifted) {\n"
+            + "            return kept(refusal)\n        }\n        let kind = lifted == nil ? row.kind : row.liftedKind\n"
+            + "        if let lifted {\n            guard policy.admits(kind, carrying: found.riskyKinds) else {\n"
+            + "                return kept(lifted)\n            }\n",
+        "guard let command = command(members, row), readsAsShell(Array(command.utf8)) else {\n                return kept(lifted)\n            }\n",
+        "if carriesEveryKind(Array(command.utf8)) {\n                for family in ForbiddenFamily.allCases { found.note(family) }\n            }\n",
+        matcherCall + "\n            for family in ForbiddenFamily.allCases where named.contains(family.riskyKind) { found.note(family) }\n        }\n"
             + "        let names: [ApprovalFloorString] = ([toolName] + namingStrings(members, row)).map { .naming($0) }\n        "
             + floorPass("names"),
         localOnlyRefusal,
     ]
+    /// The gate's one call to the risky-name matcher (#297): the command of
+    /// a prompt of the shell kind, whole as free text and line by line as
+    /// names (`matcherStrings`), never the description or another member.
+    static let matcherCall = "let named = ApprovalRiskyNames.kinds(in: matcherStrings(command, names: namingStrings(members, row)))"
     /// Where the gate reads the set it is handed: its signature, the code a
-    /// kept prompt is logged with, and the policy's one guard.
+    /// kept prompt is logged with, and the policy's guard, asked once early
+    /// for a prompt of the lifted kind (#297) and once before the copy.
     static let policySites: [String: Int] = [
         "policy: ApprovalForwardingSet) -> ApprovalClassification {": 1,
         ".suppress(found.firstUnadmitted(by: policy) ?? reason)": 1,
-        "guard policy.admits(row.kind, carrying: found.riskyKinds) else {": 1,
+        "guard policy.admits(kind, carrying: found.riskyKinds) else {": 2,
         "func firstUnadmitted(by policy: ApprovalForwardingSet) -> ApprovalSuppression? {": 1,
         "families.first { !policy.riskyKinds.contains($0.riskyKind) }.map { .forbidden($0) }": 1,
     ]
@@ -1848,7 +1878,7 @@ struct ApprovalClassificationTests {
     /// The lock can fail: each planted default-forward is caught.
     @Test func theDefaultForwardLockCatchesMutants() throws {
         let code = try Self.gateCode()
-        let mutants = [
+        let mutants: [String] = [
             code.replacingOccurrences(of: "return kept(.unclassifiable(.unknownTool))", with: "return .forward(.bash)"),
             code.replacingOccurrences(of: "        case (.path, _),", with: "        default: return nil\n        case (.path, _),"),
             code + "\nlet x = y ?? .forward(.bash)\n",
@@ -1873,10 +1903,24 @@ struct ApprovalClassificationTests {
                                         + "inputPreview.unicodeScalars.count <= maxPreviewScalars else {\n"
                                         + "            return .suppress(.unclassifiable(.previewTooLarge))\n        }\n        var found = Findings()\n"),
             code.replacingOccurrences(of: "        " + Self.floorPass("strings.map { .freeText($0) }") + "\n", with: ""),
-            code.replacingOccurrences(of: "        guard policy.admits(row.kind, carrying: found.riskyKinds) else {\n"
-                                        + "            return kept(.unclassifiable(.commandNotInTable))\n        }\n", with: ""),
-            code.replacingOccurrences(of: "guard policy.admits(row.kind, carrying: found.riskyKinds) else {",
-                                      with: "guard ApprovalForwardingSet.listedOnly.admits(row.kind, carrying: found.riskyKinds) else {"),
+            code.replacingOccurrences(of: "        guard policy.admits(kind, carrying: found.riskyKinds) else {\n"
+                                        + "            return kept(lifted ?? .unclassifiable(.commandNotInTable))\n        }\n", with: ""),
+            code.replacingOccurrences(of: "guard policy.admits(kind, carrying: found.riskyKinds) else {",
+                                      with: "guard ApprovalForwardingSet.listedOnly.admits(kind, carrying: found.riskyKinds) else {"),
+            // #297: the prompt's kind read as the row's whatever was lifted,
+            // in the early guard or the last one; the early guard dropped;
+            // a lifted prompt kept with a code of its own; the matcher asked
+            // before the set, or handed the description; and the pass over
+            // the copy without the copy's names.
+            code.replacingOccurrences(of: "let kind = lifted == nil ? row.kind : row.liftedKind", with: "let kind = row.kind"),
+            code.replacingOccurrences(of: "            guard policy.admits(kind, carrying: found.riskyKinds) else {\n"
+                                        + "                return kept(lifted)\n            }\n", with: ""),
+            code.replacingOccurrences(of: "return kept(lifted ?? .unclassifiable(.commandNotInTable))",
+                                      with: "return kept(.unclassifiable(.commandNotInTable))"),
+            code.replacingOccurrences(of: "        if let lifted {\n", with: "        " + Self.matcherCall + "\n        if let lifted {\n"),
+            code.replacingOccurrences(of: "matcherStrings(command, names: namingStrings(members, row))",
+                                      with: "matcherStrings(command, names: ApprovalPreview.strings(in: members))"),
+            code.replacingOccurrences(of: "\n            " + Self.copyNames, with: ""),
             code.replacingOccurrences(of: "topic: ApprovalFloorTopic,\n", with: "topic: ApprovalFloorTopic = .absent,\n"),
             code.replacingOccurrences(of: "policy: ApprovalForwardingSet) -> ApprovalClassification {",
                                       with: "policy: ApprovalForwardingSet = .listedOnly) -> ApprovalClassification {"),
@@ -1934,6 +1978,66 @@ struct ApprovalClassificationTests {
                 + "struct ZZ { var localOnlyNote: ApprovalSuppression? = nil }\n")
         #expect(controls != code, "the controls applied")
         #expect(Self.defaultForwardFailures(controls).isEmpty, "over-match: \(Self.defaultForwardFailures(controls))")
+    }
+
+    /// THE WORD `forward` (#297): in the gate's file, read by path, it
+    /// stands on two lines only, the case's declaration and the one return,
+    /// counted line by line on every scan copy of the file (as written,
+    /// without backticks, without block comments), comments aside.
+    static let forwardSites: [String: Int] = ["case forward(ApprovalTool)": 1, "return .forward(row.tool)": 1]
+    static let forwardWord = #"\bforward\b"#
+
+    static func forwardWordFailures(_ sources: ApprovalChannelStructureTests.Sources) -> [String] {
+        let path = ApprovalChannelStructureTests.classificationPath
+        let gate = ApprovalChannelStructureTests.text(path, in: sources)
+        guard !gate.isEmpty else { return ["\(path) is not read — the site pin would be vacuous"] }
+        var failures: [String] = []
+        for copy in LidGuardStructureTests.constructorScanCopies(gate) {
+            failures += ApprovalRecordPathStructureTests.siteFailures(Self.forwardWord, in: copy, file: path, allowed: Self.forwardSites,
+                                                                      rule: "the gate names `forward` at its case and its one return alone")
+        }
+        return ApprovalRecordPathStructureTests.unique(failures)
+    }
+
+    @Test func theWordForwardStandsAtTheCaseAndTheOneReturnAlone() throws {
+        let sources = try ApprovalChannelStructureTests.pathSources()
+        let path = ApprovalChannelStructureTests.classificationPath
+        #expect(Self.forwardWordFailures(sources).isEmpty, "\(Self.forwardWordFailures(sources))")
+        let mutate: ((String) -> String) -> ApprovalChannelStructureTests.Sources = { transform in
+            ApprovalChannelStructureTests.mutate(sources, path, transform)
+        }
+        // The lock can fail: a construction spaced, split over lines,
+        // backticked or behind a block comment; the case unapplied; a second
+        // return; and the file read only under another target's name.
+        let mutants: [(String, ApprovalChannelStructureTests.Sources)] = [
+            ("spaced", mutate { $0 + "\nlet zz = ApprovalClassification . forward (.bash)\n" }),
+            ("over lines", mutate { $0 + "\nlet zz = ApprovalClassification.\n    forward(\n        .bash)\n" }),
+            ("backticked", mutate { $0 + "\nlet zz = ApprovalClassification.`forward`(.bash)\n" }),
+            ("behind a block comment", mutate { $0 + "\nlet zz = ApprovalClassification./* x */forward(.bash)\n" }),
+            ("unapplied", mutate { $0 + "\nlet zz = ApprovalClassification.forward\n" }),
+            ("a second return", mutate {
+                $0.replacingOccurrences(of: "        return .forward(row.tool)\n",
+                                        with: "        if found.families.isEmpty { return .forward(row.tool) }\n        return .forward(row.tool)\n") }),
+            ("under another target's name", ApprovalChannelStructureTests.inserting(
+                sources.filter { $0.name != path }, "ApprovalClassification.swift", ApprovalChannelStructureTests.text(path, in: sources))),
+        ]
+        typealias File = (name: String, text: String)
+        let texts: [String] = sources.map { (file: File) -> String in file.text }
+        let names: [String] = sources.map { (file: File) -> String in file.name }
+        for (name, mutant) in mutants {
+            // Typed lets keep this quick to type-check.
+            let textsChanged: Bool = mutant.map { (file: File) -> String in file.text } != texts
+            let namesChanged: Bool = mutant.map { (file: File) -> String in file.name } != names
+            #expect(textsChanged || namesChanged, "canary '\(name)' did not apply")
+            #expect(!Self.forwardWordFailures(mutant).isEmpty, "the lock must flag canary '\(name)'")
+        }
+        // Over-match controls: names that only contain the word, and a
+        // comment naming it.
+        let controls = mutate {
+            $0 + "\nlet zzForward = 1, forwards_zz = 2, zz_forwarded = 3\nfunc zzForwardedCopy() -> Int { 0 }\n"
+                + LidGuardStructureTests.codeOnly("// A second .forward(row.tool) would be read here.\n")
+        }
+        #expect(Self.forwardWordFailures(controls).isEmpty, "over-match: \(Self.forwardWordFailures(controls))")
     }
 
     /// A shell, an interpreter, a wrapper that runs its arguments, or a

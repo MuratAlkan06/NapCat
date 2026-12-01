@@ -602,9 +602,9 @@ struct ApprovalForwardingPolicyTests {
 
     /// Where a source other than the model's own file names its types, line
     /// by line: the gate alone, which takes the effective set, gives its
-    /// families their risky kinds and its rows their kinds. Nothing else
-    /// may: no source reads a stored policy, a switch or the effective
-    /// function.
+    /// families their risky kinds and its rows their kinds (and, #297, the
+    /// kind a row lifts a prompt to). Nothing else may: no source reads a
+    /// stored policy, a switch or the effective function.
     static let wiredSites: [String: [String: Int]] = [
         gatePath: [
             "var riskyKind: ApprovalRiskyKind {": 1,
@@ -612,6 +612,7 @@ struct ApprovalForwardingPolicyTests {
             "var riskyKinds: Set<ApprovalRiskyKind> { Set(families.map(\\.riskyKind)) }": 1,
             "func firstUnadmitted(by policy: ApprovalForwardingSet) -> ApprovalSuppression? {": 1,
             "let kind: ApprovalPromptKind": 1,
+            "let liftedKind: ApprovalPromptKind": 1,
         ],
         // The risky-name matcher (#267) gives the risky kinds it finds, and
         // reads nothing else of the model.
@@ -661,8 +662,8 @@ struct ApprovalForwardingPolicyTests {
                 $0 + "\nlet zzSet = ApprovalForwardingPolicy.effective(stored: nil, pairingInForce: nil, mainSwitchOn: true, "
                     + "peerCodeConfirmed: true, promptsMacSigned: true, protectedStoreAvailable: true)" }),
             ("the gate picks its own set", Self.mutate(sources, Self.gatePath) {
-                $0.replacingOccurrences(of: "guard policy.admits(row.kind, carrying: found.riskyKinds) else {",
-                                        with: "guard ApprovalForwardingSet.listedOnly.admits(row.kind, carrying: found.riskyKinds) else {") }),
+                $0.replacingOccurrences(of: "guard policy.admits(kind, carrying: found.riskyKinds) else {",
+                                        with: "guard ApprovalForwardingSet.listedOnly.admits(kind, carrying: found.riskyKinds) else {") }),
             ("the phone names a risky kind", Self.mutate(sources, "ios/NapCatPhone/NapCatPhone/Model/RequestInbox.swift") {
                 $0 + "\nlet zzKind: ApprovalRiskyKind = .secrets" }),
             ("the seam names the stored policy, module-qualified", Self.mutate(sources, "Sources/NapCatSeam/SeamSocket.swift") {
