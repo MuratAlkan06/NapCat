@@ -14,7 +14,8 @@ import os
 // listen at the path; this build's channel server, version 3, passes no
 // verdict back to Claude Code, #221). The S2 host is built never armed
 // (fail-dark). Its queue is the intake's: every frame, close and event runs
-// there.
+// there, CloudKit's answer for a save included (#299: it arrives through
+// `withIntakeLater`, always after the save call has returned).
 
 /// The audit trail's log category (`approvals`): one closed-vocabulary line
 /// per event, never prompt text, a request ID, a session ID or the topic.
@@ -112,8 +113,9 @@ final class ApprovalSeamHost: @unchecked Sendable {
         }
     }
 
-    /// Runs `body` with the intake on the seam's queue (how the later slices
-    /// deliver CloudKit's answers and the phone's decisions). The intake is
+    /// Runs `body` with the intake on the seam's queue, and waits for it (how
+    /// the toggle reads the waiting prompts, and a later slice delivers the
+    /// phone's decisions; CloudKit's answers take `withIntakeLater`). The intake is
     /// bound plainly, never through a member call on the optional, so no
     /// extension can stand in at this door (pinned whole:
     /// DecisionSinkStructureTests).
@@ -122,6 +124,21 @@ final class ApprovalSeamHost: @unchecked Sendable {
         return queue.sync {
             guard let intake else { return nil }
             return body(intake)
+        }
+    }
+
+    /// Runs `body` with the intake on the seam's queue LATER (#299: how
+    /// CloudKit's answer for a save reaches the prompt's lifecycle). Callable
+    /// from any queue, that one included: it never waits, so `body` always
+    /// runs after the call has returned. The host is held weakly until then
+    /// (a host released by then runs nothing), and the intake is bound
+    /// plainly, as `withIntake` binds it (pinned whole:
+    /// DecisionSinkStructureTests).
+    func withIntakeLater(_ body: @escaping @Sendable (ApprovalIntake) -> Void) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            guard let intake else { return }
+            body(intake)
         }
     }
 

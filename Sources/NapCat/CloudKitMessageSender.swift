@@ -30,11 +30,12 @@ import Security
 /// not return an error in a process that lacks the iCloud entitlement — it
 /// TRAPS (SIGTRAP, exit 133). Ad-hoc `make` builds are unentitled by design
 /// (AMFI kills ad-hoc + restricted entitlements), so a container is built
-/// in exactly TWO places, both in this file and each behind
+/// in exactly THREE places, all in this file and each behind
 /// `CloudKitEntitlementProbe.isEntitled`, which reads the running process's
 /// own entitlements and needs none itself: `makeLiveStore()` for the alert
-/// lane and, since S-PAIR-C1.5 (#170), `makeLivePairingDatabase()` for the
-/// pairing record. An unentitled process never constructs a container.
+/// lane, since S-PAIR-C1.5 (#170) `makeLivePairingDatabase()` for the
+/// pairing record and, since #299, `makeLiveApprovalsDatabase()` for the
+/// record path. An unentitled process never constructs a container.
 ///
 /// OUTCOMES (frozen F3 ADR), in the shared `MessageSendOutcome` vocabulary:
 /// - save committed → `accepted` (durably in iCloud; the push is async) — and
@@ -64,6 +65,15 @@ import Security
 /// fetch by ID, a deletion of that record) and builds nothing itself — and,
 /// since the C1.5 security review's R2, it checks what it is handed
 /// (`PairingRecordGuard`) and refuses anything else.
+///
+/// THE RECORD PATH'S DATABASE (#299): the same, for approval prompts
+/// (`makeLiveApprovalsDatabase`, behind the same probe). It runs only the two
+/// operations the record path builds for a prompt — one new PromptRequest
+/// record, saved create-only, and a deletion of that prompt's record, alone
+/// or with its decision record — once its own check (`ApprovalRecordGuard`)
+/// has passed them, and refuses anything else. It is asked for only on the
+/// record path's first save or retraction, which an unarmed host never
+/// makes.
 ///
 /// UNPRIVILEGED — no sudo, no PLAN §4 command, no subprocess.
 final class CloudKitMessageSender: MessageSender, @unchecked Sendable {
@@ -108,17 +118,17 @@ final class CloudKitMessageSender: MessageSender, @unchecked Sendable {
         self.makeStore = makeStore
     }
 
-    /// One of the TWO places a CKContainer is constructed (the other is
-    /// `makeLivePairingDatabase()`, below) — and only after the probe
-    /// confirmed this process is entitled (an unentitled construction traps).
-    /// `PhoneTransportStructureTests` locks both sites and the guard in front
-    /// of each.
+    /// One of the THREE places a CKContainer is constructed (the others are
+    /// `makeLivePairingDatabase()` and `makeLiveApprovalsDatabase()`, below)
+    /// — and only after the probe confirmed this process is entitled (an
+    /// unentitled construction traps). `PhoneTransportStructureTests` locks
+    /// the three sites and the guard in front of each.
     static func makeLiveStore() -> (any CloudKitAlertStore)? {
         guard CloudKitEntitlementProbe.isEntitled else { return nil }
         return LiveCloudKitAlertStore(container: CKContainer(identifier: AlertWire.containerIdentifier))
     }
 
-    /// S-PAIR-C1.5 (#170): the OTHER place a CKContainer is constructed —
+    /// S-PAIR-C1.5 (#170): the SECOND place a CKContainer is constructed —
     /// for the pairing record's live database, behind the same probe guard
     /// (an unentitled build gets nil: its ceremony shows its code and waits,
     /// "iCloud is unreachable", until the window ends). Called only by the
@@ -127,6 +137,18 @@ final class CloudKitMessageSender: MessageSender, @unchecked Sendable {
     static func makeLivePairingDatabase() -> (any PairingRecordDatabase)? {
         guard CloudKitEntitlementProbe.isEntitled else { return nil }
         return LivePairingRecordDatabase(container: CKContainer(identifier: ApprovalWire.containerIdentifier))
+    }
+
+    /// #299: the THIRD place a CKContainer is constructed — for the record
+    /// path's live database, behind the same probe guard (an unentitled
+    /// build gets nil: the record path refuses every save before anything is
+    /// submitted, and the prompt stays on the Mac). Named only by the
+    /// toggle's production factory, as the closure the record path's writer
+    /// asks on its first save or retraction (`PhoneTransportStructureTests`
+    /// locks the three factories alike).
+    static func makeLiveApprovalsDatabase() -> (any ApprovalRecordDatabase)? {
+        guard CloudKitEntitlementProbe.isEntitled else { return nil }
+        return LivePromptRecordDatabase(container: CKContainer(identifier: ApprovalWire.containerIdentifier))
     }
 
     // MARK: - Record construction (pure — unit-tested without iCloud)
@@ -560,6 +582,74 @@ enum PairingRecordGuard {
 
     static func refuse(_ operation: CKFetchRecordsOperation) {
         operation.fetchRecordsResultBlock?(.failure(CKError(.invalidArguments)))
+    }
+
+    static func refuse(_ operation: CKModifyRecordsOperation) {
+        operation.modifyRecordsResultBlock?(.failure(CKError(.invalidArguments)))
+    }
+}
+
+/// The record path's live database (#299): the owner's private database,
+/// running the operations the record path's writer hands it — one new
+/// prompt record saved, or one prompt's record deleted, alone or with its
+/// decision record — as handed (each already configured there), once its
+/// own check has passed them (`ApprovalRecordGuard`). It builds no record and
+/// no operation of its own, and nothing but the writer holds it
+/// (lint-locked).
+private final class LivePromptRecordDatabase: ApprovalRecordDatabase, @unchecked Sendable {
+    private let container: CKContainer
+    private let database: CKDatabase
+
+    init(container: CKContainer) {
+        self.container = container
+        self.database = container.privateCloudDatabase
+    }
+
+    func submit(_ operation: CKModifyRecordsOperation) {
+        guard ApprovalRecordGuard.admits(operation) else { return ApprovalRecordGuard.refuse(operation) }
+        database.add(operation)
+    }
+}
+
+/// The record path's live database's own check (#299). Whatever hands it an
+/// operation, it runs only two:
+/// - a prompt's save: nothing to delete and exactly one record to save,
+///   under `.ifServerRecordUnchanged` (create-only: a record that exists is
+///   refused, never overwritten); a PromptRequest, NEW (no change tag), in
+///   this account's approvals zone, named by a prompt ID's one spelling (32
+///   lowercase hex digits, not all zero);
+/// - a prompt's retraction: nothing to save and one or two records to
+///   delete, all in this account's approvals zone: exactly one named by a
+///   prompt ID, and the other, if any, that prompt's decision record
+///   (`ApprovalWire.decisionRecordName(for:)`).
+/// Anything else is refused: never added to the database, and its own result
+/// block is told `invalidArguments`, which the record path reads as refused.
+/// Pure — unit-tested over the real operations (ApprovalRecordGuardTests) —
+/// and pinned whole, with the `submit` that calls it
+/// (PhoneTransportStructureTests).
+enum ApprovalRecordGuard {
+    static func admits(_ operation: CKModifyRecordsOperation) -> Bool {
+        let saving: [CKRecord] = operation.recordsToSave ?? []
+        let doomed: [CKRecord.ID] = operation.recordIDsToDelete ?? []
+        guard doomed.isEmpty else { return saving.isEmpty && isRetraction(doomed) }
+        return saving.count == 1 && operation.savePolicy == .ifServerRecordUnchanged && isNewPrompt(saving[0])
+    }
+
+    static func isNewPrompt(_ record: CKRecord) -> Bool {
+        record.recordType == ApprovalWire.RecordType.prompt.rawValue && record.recordChangeTag == nil
+            && isInApprovalsZone(record.recordID) && PromptID(hex: record.recordID.recordName) != nil
+    }
+
+    static func isRetraction(_ doomed: [CKRecord.ID]) -> Bool {
+        let prompts: [PromptID] = doomed.compactMap { PromptID(hex: $0.recordName) }
+        guard doomed.count <= 2, doomed.allSatisfy(isInApprovalsZone), prompts.count == 1, let prompt = prompts.first else {
+            return false
+        }
+        return doomed.allSatisfy { $0.recordName == prompt.hex || $0.recordName == ApprovalWire.decisionRecordName(for: prompt) }
+    }
+
+    static func isInApprovalsZone(_ id: CKRecord.ID) -> Bool {
+        id.zoneID.zoneName == ApprovalWire.zoneName && id.zoneID.ownerName == CKCurrentUserDefaultName
     }
 
     static func refuse(_ operation: CKModifyRecordsOperation) {

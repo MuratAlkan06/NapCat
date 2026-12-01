@@ -29,8 +29,8 @@ final class RoutedIntake {
     var readings: [String] = []
     var refusals: [String] = []
 
-    lazy var store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database, audit: { _ in }),
-                                             now: { Self.wallClock })
+    lazy var store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { [database = self.database] in database }, audit: { _ in }),
+                                             now: { Self.wallClock }, onSaveOutcome: { _, _ in })
     lazy var intake = ApprovalIntake(
         armed: { [unowned self] in armed }, secrets: { [unowned self] in secrets },
         newPromptID: { [unowned self] in nextIDs.isEmpty ? nil : nextIDs.removeFirst() },

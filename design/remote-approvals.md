@@ -133,8 +133,8 @@ interactive Claude Code sessions, away from the keyboard.
   with the 10-minute TTL and builds none with a longer window; the phone
   honours the window a record states, up to 1 hour (a record stating a
   longer one is not shown). The owner's TTL ruling sets a 30-minute
-  default, adjustable on the Mac; it is not built yet and is owed with the
-  live record path.
+  default, adjustable on the Mac; it is not built yet, and is owed before a
+  release.
 - Records live in a dedicated custom zone of the private database, with their
   content fields encrypted.
 - Preview posture: build on Claude Code's development flag for channels (set
@@ -146,7 +146,7 @@ interactive Claude Code sessions, away from the keyboard.
 
 - **Opt-in.** Dark by default. Forwarding needs the Mac's switch on, a
   paired iPhone (pairing is the iPhone's Mac-visible opt-in) and a live
-  record path, which no build has yet. The iPhone's own switch only pauses
+  record path; no build arms it yet. The iPhone's own switch only pauses
   that iPhone (it stops showing and answering, and its pushes end once its
   prompt subscription is deleted: see "Kill switch") and tells the Mac
   nothing: while it is off, the Mac would still forward.
@@ -501,8 +501,9 @@ It builds controls only: nothing can be forwarded yet.
   while on (at enable, and when the menu or Settings opens) and Settings ›
   Claude shows its reading, there only: in this slice no reading changes what
   NapCat does, so none is a problem the panel must show. A lock replaces S1's
-  dark-by-default lock: the host is built in one place, never armed, with a
-  record sink that writes nothing; it stays private to the toggle, its
+  dark-by-default lock: the host is built in one place, never armed, with
+  the record store, which is asked to save nothing while the host is
+  unarmed (#299); it stays private to the toggle, its
   listener and intake are built only inside it, and only the toggle's state
   machine starts it or runs the probe.
 - **Fail-dark.** On, NapCat hears a wired session's prompts, classifies them,
@@ -549,8 +550,8 @@ It builds controls only: nothing can be forwarded yet.
   minimum, so a short wait has a push too, and that push is what is dropped.
   A waiting push that does go out leaves the prompts with evidence out
   of its count. Nothing in the app sets that evidence yet (the record path
-  that will is not live, and the host is never armed), so no push is dropped
-  and every push reads as before.
+  does not look for the phone's prompt subscription, and the host is never
+  armed), so no push is dropped and every push reads as before.
 - **Hardening.** An alert-topic item that exists reads as unreadable unless
   it holds a valid value, exactly the value the alerts are sent to, read
   from the item itself at launch or saved to it since; a launch that could
@@ -591,15 +592,16 @@ this section points at them.
   signature over exactly that decision (below). Each record's own
   result decides an operation's outcome (issue #139). The file may name
   CloudKit's record vocabulary only (a deliberate lint amendment); it holds
-  no container or database, and only test fakes conform to its database
-  seam. Since the revised gate (S-GATE), the intake's record store
+  no container or database. Its database seam's one app conformer is the
+  live database in the container's file, since #299 (see "The Mac's record
+  path, unarmed"). Since the revised gate (S-GATE), the intake's record store
   (`CloudKitApprovalRecords`) routes the intake to the writer: it is handed
   the gate's forward answer (the tool and the gate's own copy of the
   preview, never the relayed text) and writes exactly that, through the one
   conformer of `GateApprovedPrompt`; every withdrawal (the session's end,
   the kill switch, the TTL) retracts the record with the decision records
-  read for it, and a read claim does nothing else. Only tests build the
-  store: the app's host keeps the sink that writes nothing.
+  read for it, and a read claim does nothing else. Since #299 the store is
+  the app's host's, which stays unarmed.
 - **The phone** (`ios/NapCatPhone`). `RequestInbox` holds each request's
   window: until the Mac's expiry, and never longer than the record's own
   window after the phone first saw it (since #194; before it, the TTL). A
@@ -653,9 +655,8 @@ this section points at them.
   record types, encrypted fields exactly as `ApprovalWire` lists them, no
   indexes, no other schema object changed). No operation of this slice ran
   against either CloudKit environment.
-- **Next.** Before any forward is real: a database for the store (the
-  schema is deployed), the writer's outcome reaching the prompt's lifecycle (the
-  prompt stays `saving` until then, so no decision can count), the
+- **Next.** Before any forward is real: a database for the store and the
+  writer's outcome reaching the prompt's lifecycle (both done, #299), the
   evidence the alert lane needs before it drops a waiting push (that
   outcome, and the Mac finding the phone's prompt subscription as it saves
   the record; the alert lane's side is wired, see the waiting buzz bullet),
@@ -1386,13 +1387,13 @@ arms anything.
     raw-memory writes into a live object stay the pairing locks' accepted
     residual.
   - *The pairing guard's refusal (#180).* The live pairing database's own
-    check refuses with `invalidArguments`, which the record path's batch
-    reading calls unconfirmed. No Mac consumer tells the two apart: a
-    refused fetch reads unreachable like every other fetch error, a refused
-    deletion is not done like an unconfirmed one (the remembered name stays
-    for the next launch's cleanup), the prompt writer's outcomes are only
-    audited, and the decision path issues no CloudKit operation. The live
-    path that hands the writer's outcome to the lifecycle decides it.
+    check refuses with `invalidArguments`. Decided in #299 (see "The Mac's
+    record path, unarmed"): the record path's batch reading calls it
+    refused, a definite failure, as it does the record path's own live
+    database's refusal. Pairing reads it as before: a refused fetch reads
+    unreachable like every other fetch error, and a refused deletion is
+    not done like an unconfirmed one (the remembered name stays for the
+    next launch's cleanup).
   - *Verification split.* CI plays the phone's part with software keys and
     CloudKit's with records built in memory, over the real store, verifier
     and intake, and an in-memory slot: no test touches the keychain, the
@@ -1406,6 +1407,41 @@ arms anything.
   forwarded prompt with an NFD file name and non-ASCII text verifies end
   to end on real CloudKit, which also proves the whole-second time's round
   trip.
+
+## The Mac's record path, unarmed (#299)
+
+#299 gives the record path its database and sends each save's
+outcome to the prompt's lifecycle. Nothing is armed: the app's one
+host is still built with `armed: { false }`, so no prompt is saved
+and nothing of iCloud is built for approvals.
+
+- **The live database** (`LivePromptRecordDatabase`, in the container's
+  file). The record path's seam has one app conformer, built behind the
+  entitlement probe on the first save or retraction and never
+  before. It checks what it is handed (`ApprovalRecordGuard`) and runs
+  exactly two operations: one new PromptRequest record, saved
+  create-only in this account's approvals zone and named by a
+  prompt ID; and a deletion that saves nothing, of one prompt's
+  record alone or with that prompt's decision record. Anything
+  else is never added: its own result block is told
+  `invalidArguments`, which the record path reads as refused.
+- **The outcome.** CloudKit's answer for a save reaches the
+  prompt's lifecycle on the seam's queue, always after the save
+  call has returned. Confirmed: the prompt is forwarded. Refused,
+  or not fit to write: the prompt stays on the Mac. Not confirmed
+  either way: the prompt stays on the Mac and its record is
+  deleted once, by its ID. A decision counts only for a prompt
+  whose save was confirmed, and an outcome that arrives after its
+  prompt was withdrawn deletes the late record.
+- **No iCloud entitlement.** Such a build has no database: a save
+  is refused before anything is submitted, and the prompt stays on
+  the Mac.
+- **Locks.** The store and its writer are built once, by the
+  toggle's factory, whose one production call passes
+  `armed: { false }`; the seam's conformer and its check are
+  pinned whole; the third container site sits behind the same
+  probe guard; and the outcome reaches the lifecycle at one site,
+  through one door of the host, pinned whole.
 
 ## Slice I1a: the registration rails
 

@@ -42,7 +42,10 @@ import Testing
 ///    its one use, and its type is named at today's sites alone in the four
 ///    targets; the host names its intake at today's lines and binds it
 ///    plainly at that door (`withIntake`, pinned whole), so no extension
-///    member can stand in there, and nothing in the four targets extends
+///    member can stand in there (#299: and at its later door,
+///    `withIntakeLater`, pinned whole too, declared once and used once, by
+///    the toggle's wiring of a save's outcome, the one site in the four
+///    targets that applies a save's events), and nothing in the four targets extends
 ///    `Optional` (by its name, its `?` or an alias declared there); inside
 ///    the intake every `apply` and `perform` is pinned at its sites, both
 ///    bodies are pinned whole, `receive` is pinned whole (#198: the strict
@@ -272,6 +275,30 @@ struct DecisionSinkStructureTests {
         "intake?.killSwitch()": 1, "guard let intake else { return nil }": 1, "return body(intake)": 1,
         "self?.intake?.receive($0, from: key)": 1,
         "self?.intake?.connectionClosed(key)": 1, "intake?.tick()": 1, "if intake?.holdsOpenPrompt(from: key) == true {": 1,
+        // #299: the later door binds it plainly too (`doorLaterPin`).
+        "guard let intake else { return }": 1, "body(intake)": 1,
+    ]
+    /// #299: the host's later door, by name: its declaration, and its one
+    /// use, the toggle's wiring of a save's outcome.
+    static let saveOutcomeLine: String =
+        "host?.withIntakeLater { intake in intake.apply(records.settle(outcome, for: id) ? .saveAccepted : .saveFailed, to: id) }"
+    static let withIntakeLaterSites: [String: [String: Int]] = [
+        ApprovalChannelStructureTests.hostFile: ["func withIntakeLater(_ body: @escaping @Sendable (ApprovalIntake) -> Void) {": 1],
+        ApprovalChannelStructureTests.toggleFile: [saveOutcomeLine: 1],
+    ]
+    /// #299: a save's two events, named at the state machine's own lines and
+    /// the one wiring site that applies them (and the pairing ceremony's own
+    /// `saveFailed`, another type's, at its lines as they are).
+    static let saveEventPattern: String = #"\bsave(?:Accepted|Failed)\b"#
+    static let saveEventSites: [String: [String: Int]] = [
+        declaringFile: ["case saveAccepted": 1, "case saveFailed": 1, "case .saveAccepted: return saveAccepted(now: now)": 2,
+                        "case .saveFailed: return saveFailed()": 2,
+                        "private mutating func saveAccepted(now: Int) -> ApprovalTransition {": 1,
+                        "private mutating func saveFailed() -> ApprovalTransition {": 1],
+        ApprovalChannelStructureTests.toggleFile: [saveOutcomeLine: 2],
+        PairingStructureTests.ceremonyFile: [
+            "case saveFailed": 1, "guard saved else { return finish(.ended(.saveFailed), audit: .ended(.saveFailed)) }": 2],
+        "PairingSheet.swift": ["case .saveFailed:": 1],
     ]
     static let intakeDoorSites: [String: Int] = [
         "perform(opened.transition, for: id, classified: (classification, copy))": 1,
@@ -298,6 +325,10 @@ struct DecisionSinkStructureTests {
                                          rule: "the verifier's result is built once, after its check, and read once, in decide")
                 failures += siteFailures(#"\bwithIntake\b"#, in: copy, file: name, allowed: withIntakeSites[name] ?? [:],
                                          rule: "the intake is reached from outside the host at withIntake's one use")
+                failures += siteFailures(#"\bwithIntakeLater\b"#, in: copy, file: name, allowed: withIntakeLaterSites[name] ?? [:],
+                                         rule: "the host's later door is declared once and used once, for a save's outcome")
+                failures += siteFailures(saveEventPattern, in: copy, file: name, allowed: saveEventSites[name] ?? [:],
+                                         rule: "a save's events are applied at the one wiring site alone")
                 let flat = MenuPanelStructureTests.flat(LidGuardStructureTests.codeOnly(copy))
                 switch name {
                 case intake:
@@ -624,6 +655,13 @@ struct DecisionSinkStructureTests {
         (ApprovalChannelStructureTests.intakeFile, #"\bfunc\s+perform\b"#, performWhole),
     ]
     static let doorPin: WholePin = (ApprovalChannelStructureTests.hostFile, #"\bfunc\s+withIntake\b"#, doorWhole)
+    /// #299: the host's later door, whole: never waits (one `async`), holds
+    /// the host weakly, binds the intake plainly, then hands it to `body`.
+    static let doorLaterWhole: String = [
+        "} func withIntakeLater(_ body: @escaping @Sendable (ApprovalIntake) -> Void) {", "queue.async { [weak self] in",
+        "guard let self else { return }", "guard let intake else { return }", "body(intake)", "}", "}",
+    ].joined(separator: " ")
+    static let doorLaterPin: WholePin = (ApprovalChannelStructureTests.hostFile, #"\bfunc\s+withIntakeLater\b"#, doorLaterWhole)
     static let slotReadPin: WholePin = (PairingStructureTests.slotFile, #"\bfunc\s+read\b"#, slotReadWhole)
 
     /// `sources`: `uncutSources()`. In every scan copy of each pin's file,
@@ -962,6 +1000,7 @@ struct DecisionSinkStructureTests {
             "private var intake: ApprovalIntake?": 1,
             "intake = ApprovalIntake(armed: armed, secrets: secrets, newPromptID: newPromptID, now: now, records: records,": 1,
             "func withIntake<Result>(_ body: (ApprovalIntake) -> Result) -> Result? {": 1,
+            "func withIntakeLater(_ body: @escaping @Sendable (ApprovalIntake) -> Void) {": 1,
             "private func armIdleTimer(_ key: ApprovalIntake.ConnectionKey) {": 1,
             "private func idleTimerFired(_ key: ApprovalIntake.ConnectionKey) {": 1],
     ]
@@ -1135,6 +1174,74 @@ struct DecisionSinkStructureTests {
         for (pattern, probe) in probes {
             #expect(Self.hits(pattern, in: probe), "'\(pattern)' does not match '\(probe)'")
         }
+    }
+
+    // MARK: - f, continued. The host's later door, and a save's events (#299)
+
+    /// The door as it is, the anchor its canaries replace.
+    static let doorLaterBinding: String = """
+                queue.async { [weak self] in
+                    guard let self else { return }
+                    guard let intake else { return }
+                    body(intake)
+                }
+
+        """
+
+    /// #299: CloudKit's answer for a save reaches the lifecycle through the
+    /// host's later door, pinned whole (it never waits, holds the host
+    /// weakly and binds the intake plainly), declared once and used once, by
+    /// the toggle's wiring, which applies a save's two events at that one
+    /// site: no other file applies either.
+    @Test func theHostsLaterDoorIsPinnedWholeAndUsedOnce() throws {
+        let sources = try Self.uncutSources()
+        let door: [WholePin] = [Self.doorLaterPin]
+        #expect(Self.wholeFailures(sources, door).isEmpty, "\(Self.wholeFailures(sources, door))")
+        #expect(Self.sinkFailures(sources).isEmpty, "\(Self.sinkFailures(sources))")
+        let host: String = ApprovalChannelStructureTests.hostFile
+        let toggle: String = ApprovalChannelStructureTests.toggleFile
+        #expect(Self.text(host, in: sources).contains(Self.doorLaterBinding), "vacuity: the door is where its canaries plant")
+        #expect(Self.text(toggle, in: sources).contains(Self.saveOutcomeLine), "vacuity: the one use is the wiring's")
+        let tapped: String = Self.doorLaterBinding.replacingOccurrences(of: "            body(intake)\n",
+                                                                        with: "            zzTap()\n            body(intake)\n")
+        let mutants: [(String, Sources, (Sources) -> [String])] = [
+            ("a second use of the door", Self.mutate(sources, toggle) {
+                $0 + "\nextension RemoteApprovalsController {\n    nonisolated static func zz(_ h: ApprovalSeamHost) { h.withIntakeLater { _ in } }\n}" },
+             Self.sinkFailures),
+            ("the door used from another file", Self.mutate(sources, "NapCatApp.swift") {
+                $0 + "\nfunc zz(_ h: ApprovalSeamHost) { h.withIntakeLater { _ in } }" }, Self.sinkFailures),
+            ("a statement added inside it", Self.mutate(sources, host) { $0.replacingOccurrences(of: Self.doorLaterBinding, with: tapped) },
+             { Self.wholeFailures($0, door) }),
+            ("the door made to wait", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "queue.async { [weak self] in", with: "queue.sync { [weak self] in") }, { Self.wholeFailures($0, door) }),
+            ("the host held strongly", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "queue.async { [weak self] in", with: "queue.async { [self] in") }, { Self.wholeFailures($0, door) }),
+            ("a save's event applied from another file", Self.mutate(sources, "NapCatApp.swift") {
+                $0 + "\nfunc zz(_ i: ApprovalIntake, _ id: PromptID) { i.apply(.saveAccepted, to: id) }" }, Self.sinkFailures),
+            ("a save's event applied at the save, in the host", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "self?.intake?.receive($0, from: key)\n",
+                                        with: "self?.intake?.receive($0, from: key)\n                             zzEach { self?.intake?.apply(.saveAccepted, to: $0) }\n") },
+             Self.sinkFailures),
+            ("a refusal applied as accepted", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: "? .saveAccepted : .saveFailed", with: "? .saveAccepted : .saveAccepted") }, Self.sinkFailures),
+        ]
+        for (name, mutant, pin) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!pin(mutant).isEmpty, "canary '\(name)' passed its pin")
+        }
+        // Over-match controls: the door reflowed and commented (its whole
+        // pin), and names that only contain the pinned words (the sites).
+        let reflowed: Sources = Self.mutate(sources, host) {
+            $0.replacingOccurrences(of: Self.doorLaterBinding, with: "        queue.async {  [weak self]  in // later\n"
+                + "            guard let self else { return }\n\n            guard  let  intake  else  {  return  }\n            body(intake)\n        }\n")
+        }
+        let near: Sources = Self.mutate(sources, "MenuStateModel.swift") {
+            $0 + "\nlet withIntakeLaterCount = 0, saveAcceptedCount = 1, wasSaveFailed = false"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never withIntakeLater { }, never .saveAccepted")
+        }
+        #expect(reflowed.map { $0.text } != sources.map { $0.text } && near.map { $0.text } != sources.map { $0.text }, "the controls applied")
+        #expect(Self.wholeFailures(reflowed, door).isEmpty, "over-match: \(Self.wholeFailures(reflowed, door))")
+        #expect(Self.sinkFailures(near).isEmpty, "over-match: \(Self.sinkFailures(near))")
     }
 
     // MARK: - f, continued. The toggle's one door line (#216)
@@ -2972,6 +3079,7 @@ struct DecisionSinkStructureTests {
     static let allWholePins: [WholePin] = {
         var pins: [WholePin] = roadPins
         pins.append(doorPin)
+        pins.append(doorLaterPin)
         pins.append(slotReadPin)
         pins.append(contentsOf: seamPins)
         pins.append(receivePin)
