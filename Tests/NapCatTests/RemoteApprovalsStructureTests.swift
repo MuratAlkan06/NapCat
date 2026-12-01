@@ -523,6 +523,94 @@ struct RemoteApprovalsStructureTests {
                 "over-match: \(Self.toggleKeyFailures(controls))")
     }
 
+    // MARK: - Who calls the owner's switch (#213)
+
+    /// The owner's switch is the toggle's `setEnabled`: called by the
+    /// model's forwarder and by Unpair's kill switch (off), and the
+    /// forwarder by the two switch bindings, the panel's and Settings'. The
+    /// name `setEnabled` is shared with three other switches, so each of
+    /// its sites in the four targets is pinned, by path and line.
+    static let switchCallerSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
+        (#"\bsetEnabled\b"#, [
+            ApprovalChannelStructureTests.toggleFile: [setEnabledHead: 1],
+            "MenuStateModel.swift": ["remoteApprovals?.setEnabled(enabled)": 1, "loginItem?.setEnabled(enabled)": 1,
+                                     "func setLimitEnabled(_ enabled: Bool) { limiter.setEnabled(enabled) }": 1],
+            "PairingController.swift": ["killSwitch: { [weak remoteApprovals] in remoteApprovals?.setEnabled(false) })": 1],
+            "MenuContentView.swift": ["lidGuard.setEnabled(enabled)": 1],
+            "ChargeLimiter.swift": ["func setEnabled(_ newValue: Bool) {": 1],
+            "LidGuardController.swift": ["func setEnabled(_ enabled: Bool) {": 1],
+            "LoginItemController.swift": ["func setEnabled(_ enabled: Bool) {": 1]],
+         "the owner's switch is called by the model's forwarder and Unpair's off alone; every other site is another switch's"),
+        (#"\bsetRemoteApprovalsEnabled\b"#, [
+            "MenuStateModel.swift": ["func setRemoteApprovalsEnabled(_ enabled: Bool) {": 1],
+            "MenuPanelView.swift": ["set: { model.setRemoteApprovalsEnabled($0) }": 1],
+            "SettingsPanes.swift": ["set: { model.setRemoteApprovalsEnabled($0) }": 1]],
+         "the model's forwarder is called by the two switch bindings alone"),
+    ]
+
+    static func switchCallerFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = []
+        for (pattern, allowed, rule) in switchCallerSites {
+            failures += PairingStructureTests.appSiteFailures(pattern, in: sources, allowed: allowed, rule: rule)
+        }
+        return ApprovalRecordPathStructureTests.unique(failures)
+    }
+
+    @Test func theOwnersSwitchCallersArePinned() throws {
+        let sources = try ApprovalChannelStructureTests.pathSources()
+        #expect(Self.switchCallerFailures(sources).isEmpty, "\(Self.switchCallerFailures(sources))")
+        let toggle: String = ApprovalChannelStructureTests.toggleFile
+        let model: String = "MenuStateModel.swift"
+        let app: String = "NapCatApp.swift"
+        let call: String = "func zz(_ t: RemoteApprovalsController) { t.setEnabled(true) }"
+        let mutants: [(String, Sources)] = [
+            ("a call in the app delegate after the launch read", Self.mutate(sources, app) {
+                $0.replacingOccurrences(of: "approvals?.reconcile()\n", with: "approvals?.reconcile()\n        approvals?.setEnabled(true)\n") }),
+            ("the forwarder called in the app delegate", Self.mutate(sources, app) {
+                $0.replacingOccurrences(of: "approvals?.reconcile()\n", with: "approvals?.reconcile()\n        zzModel.setRemoteApprovalsEnabled(true)\n") }),
+            ("a call in a new file", sources + [("RemoteApprovalsAutoOn.swift", call)]),
+            ("a call in a new file of another target", sources + [("Sources/NapCatChannel/ZZ.swift", call)]),
+            ("a call through an alias of the toggle", Self.mutate(sources, model) {
+                $0 + "\nfunc zz() {\n    let t = remoteApprovals\n    t?.setEnabled(true)\n}" }),
+            ("the switch taken as a value", Self.mutate(sources, model) {
+                $0 + "\nfunc zz() {\n    let f = remoteApprovals?.setEnabled\n    f?(true)\n}" }),
+            ("the forwarder taken as a value", Self.mutate(sources, "PairingController.swift") {
+                $0 + "\nfunc zz(_ m: MenuStateModel) {\n    let f = m.setRemoteApprovalsEnabled\n    f(true)\n}" }),
+            ("a backticked call", Self.mutate(sources, model) { $0 + "\nfunc zz() { remoteApprovals?.`setEnabled`(true) }" }),
+            ("a call inside the toggle", Self.mutate(sources, toggle) {
+                $0 + "\nextension RemoteApprovalsController { func zz() { setEnabled(true) } }" }),
+            ("Unpair's off turned on", Self.mutate(sources, "PairingController.swift") {
+                $0.replacingOccurrences(of: "remoteApprovals?.setEnabled(false)", with: "remoteApprovals?.setEnabled(true)") }),
+            ("the forwarder's value fixed on", Self.mutate(sources, model) {
+                $0.replacingOccurrences(of: "remoteApprovals?.setEnabled(enabled)", with: "remoteApprovals?.setEnabled(true)") }),
+            ("a third binding", Self.mutate(sources, "SettingsPanes.swift") {
+                $0 + "\nlet zz = Binding(get: { true },\n    set: { model.setRemoteApprovalsEnabled($0) })" }),
+            ("another switch's call line, twice", Self.mutate(sources, "MenuContentView.swift") {
+                $0 + "\nfunc zz() {\n    lidGuard.setEnabled(enabled)\n}" }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.switchCallerFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        // Vacuity: the launch read the first canary follows, and the switch
+        // and its forwarder, are where the lock reads them.
+        let appText: String = ApprovalChannelStructureTests.text(app, in: sources)
+        let toggleText: String = ApprovalChannelStructureTests.text(toggle, in: sources)
+        let modelText: String = ApprovalChannelStructureTests.text(model, in: sources)
+        let launchRead: Int = ApprovalChannelStructureTests.count("approvals?.reconcile()\n", in: appText)
+        #expect(launchRead == 1, "vacuity: the launch read is in the app delegate once")
+        #expect(toggleText.contains(Self.setEnabledHead), "vacuity: the switch is in the toggle's file")
+        #expect(modelText.contains("func setRemoteApprovalsEnabled(_ enabled: Bool) {"), "vacuity: the forwarder is in the model")
+        // Over-match controls: names that only contain the pinned words, and
+        // comments naming the calls.
+        let words: Sources = Self.mutate(sources, model) {
+            $0 + "\nlet setEnabledCount = 1, isSetEnabled = 2, setRemoteApprovalsEnabledLater = 3"
+                + LidGuardStructureTests.codeOnly("\n// remoteApprovals?.setEnabled(true), model.setRemoteApprovalsEnabled(true)")
+        }
+        #expect(words.map { $0.text } != sources.map { $0.text } && Self.switchCallerFailures(words).isEmpty,
+                "over-match: \(Self.switchCallerFailures(words))")
+    }
+
     // MARK: - The S2 tests touch nothing live
 
     /// The S2 test files that run anything (this file only reads sources).

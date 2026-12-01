@@ -383,9 +383,9 @@ struct RemoteApprovalsPolicyTests {
         #expect(!state.offKept)
     }
 
-    /// A stored off is the kill switch, as ever, and is not kept: a stored
-    /// `true` turns it on again.
-    @Test func aStoredOffIsNotKept() {
+    /// A stored off is the kill switch, as ever; only the owner's off is
+    /// kept, and the stored toggle read after it applies as before.
+    @Test func onlyTheOwnersOffIsKept() {
         var state = Self.state(.listening)
         #expect(state.apply(.toggle(false)) == [.stopListening])
         #expect(!state.offKept)
