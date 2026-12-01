@@ -952,8 +952,9 @@ public enum ApprovalGate {
 
     /// The byte runs that make a command of the shell kind carry every risky
     /// kind, wherever they stand (inside quotes too): `$`, a backquote, `*`,
-    /// `?`, `[`, `{`, `(`, and a `<` right before a digit or a hyphen.
-    static let everyKindRuns: [[UInt8]] = ["$", "`", "*", "?", "[", "{", "("].map { Array($0.utf8) }
+    /// `?`, `[`, `{`, `(`, `~`, `!`, `^`, `#`, and a `<` right before a digit
+    /// or a hyphen.
+    static let everyKindRuns: [[UInt8]] = ["$", "`", "*", "?", "[", "{", "(", "~", "!", "^", "#"].map { Array($0.utf8) }
         + Array("0123456789-".utf8).map { [UInt8(ascii: "<"), $0] }
 
     /// Whether the gate reads `command` as a command of the shell kind, with

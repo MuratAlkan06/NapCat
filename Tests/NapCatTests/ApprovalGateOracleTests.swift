@@ -1074,14 +1074,14 @@ struct ApprovalGateOracleTests {
     /// run, an every-kind byte kept and forwarded, a matcher kind kept and
     /// forwarded, the copy kept, and the other forwards.
     static let widerTallies: [String: [Int]] = [
-        "developer, mask 0": [2_764, 96, 25, 20, 43, 0, 14, 0, 4, 277],
-        "developer, mask 1": [2_701, 97, 27, 20, 44, 0, 7, 66, 4, 277],
-        "developer, mask 2": [2_703, 101, 31, 23, 43, 0, 10, 51, 4, 277],
-        "developer, mask 3": [2_636, 102, 33, 25, 44, 0, 3, 119, 4, 277],
-        "developer, mask 4": [2_696, 100, 25, 23, 52, 0, 12, 53, 4, 278],
-        "developer, mask 5": [2_633, 101, 27, 23, 53, 0, 4, 120, 4, 278],
-        "developer, mask 6": [2_635, 105, 31, 26, 52, 0, 8, 104, 4, 278],
-        "developer, mask 7": [2_568, 106, 33, 28, 0, 53, 0, 173, 4, 278],
+        "developer, mask 0": [2_764, 96, 25, 20, 65, 0, 14, 0, 4, 265],
+        "developer, mask 1": [2_701, 97, 27, 20, 66, 0, 7, 66, 4, 265],
+        "developer, mask 2": [2_703, 101, 31, 23, 67, 0, 10, 49, 4, 265],
+        "developer, mask 3": [2_636, 102, 33, 25, 68, 0, 3, 117, 4, 265],
+        "developer, mask 4": [2_696, 100, 25, 23, 78, 0, 11, 50, 4, 266],
+        "developer, mask 5": [2_633, 101, 27, 23, 79, 0, 4, 116, 4, 266],
+        "developer, mask 6": [2_635, 105, 31, 26, 80, 0, 7, 99, 4, 266],
+        "developer, mask 7": [2_568, 106, 33, 28, 0, 81, 0, 167, 4, 266],
     ]
 
     /// THE SHELL KIND'S DIFFERENTIAL. Under the listed commands alone the

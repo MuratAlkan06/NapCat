@@ -89,14 +89,15 @@ struct ApprovalShellKindTests {
     /// set forwards each.
     static let ordinaryCommands: [String] = [
         "ls -la", "git status | head -n 5", "make test 2>&1 | tee build.log", "echo hello > out.txt", "ls\npwd", "cat <<EOF",
-        "cat < in.txt", "ls a//b", "echo !!", "FOO=bar ls", String(repeating: "a", count: 2_048),
+        "cat < in.txt", "ls a//b", "FOO=bar ls", String(repeating: "a", count: 2_048),
     ]
 
     /// Commands holding a byte of the every-kind table: kept for the first
     /// kind a set does not admit, forwarded where all three are admitted.
     static let everyKindCommands: [String] = [
         "echo $HOME", "echo `date`", "echo '$HOME'", "ls *.txt", "ls a?.txt", "ls [ab].txt", "echo {a,b}", "(cd x && make)",
-        "ls <1-9>", "ls <-9>", "cat <<-EOF",
+        "ls <1-9>", "ls <-9>", "cat <<-EOF", "echo !!", "ls ~/Downloads", "ls ~", "cat 'a~b'", "echo a#b", "ls # list",
+        "git diff HEAD^", "echo 'a^b'", "echo done!", "echo 'a!b'", "touch ~/x#y^z!",
     ]
 
     /// Commands only the matcher finds a privileged name in.
@@ -240,7 +241,8 @@ struct ApprovalShellKindTests {
     /// from the table: each holds that run and no other.
     static let everyKindRunRows: [(run: String, command: String)] = [
         ("$", "echo $HOME"), ("`", "echo `date`"), ("*", "ls *.txt"), ("?", "ls a?.txt"), ("[", "ls [ab].txt"), ("{", "echo {a,b}"),
-        ("(", "(cd x && make)"), ("<0", "ls <0-9>"), ("<1", "ls <1-9>"), ("<2", "ls <2-9>"), ("<3", "ls <3-9>"), ("<4", "ls <4-9>"),
+        ("(", "(cd x && make)"), ("~", "ls ~/Downloads"), ("!", "echo !!"), ("^", "git diff HEAD^"), ("#", "echo a#b"),
+        ("<0", "ls <0-9>"), ("<1", "ls <1-9>"), ("<2", "ls <2-9>"), ("<3", "ls <3-9>"), ("<4", "ls <4-9>"),
         ("<5", "ls <5-9>"), ("<6", "ls <6-9>"), ("<7", "ls <7-9>"), ("<8", "ls <8-9>"), ("<9", "ls <9-10>"), ("<-", "ls <-9>"),
     ]
 
@@ -248,7 +250,7 @@ struct ApprovalShellKindTests {
         let kept: [String] = ApprovalGate.shellKeptRuns.map { String(decoding: $0, as: UTF8.self) }
         let every: [String] = ApprovalGate.everyKindRuns.map { String(decoding: $0, as: UTF8.self) }
         #expect(kept.count == 3 && Set(kept) == Set(Self.keptRunRows.map(\.run)), "\(kept)")
-        #expect(every.count == 18 && Set(every) == Set(Self.everyKindRunRows.map(\.run)), "\(every)")
+        #expect(every.count == 22 && Set(every) == Set(Self.everyKindRunRows.map(\.run)), "\(every)")
         let sets = Oracle.nineSets
         for (run, command) in Self.keptRunRows {
             let input = Oracle.Input(tool: "Bash", preview: Gate.bashPreview(command), topic: nil)
@@ -385,7 +387,7 @@ struct ApprovalShellKindTests {
         if keptRuns.contains(where: { holds(bytes, $0) }) || ApprovalFloor.readings(bytes).contains(where: { holds($0, [0x2E, 0x2E]) }) {
             return (oracle, nil, .keptRun)
         }
-        let everyKindBytes: [UInt8] = Array("$`*?[{(".utf8)
+        let everyKindBytes: [UInt8] = Array("$`*?[{(~!^#".utf8)
         let everyKind: Bool = bytes.contains { everyKindBytes.contains($0) }
             || zip(bytes, bytes.dropFirst()).contains { $0 == 0x3C && (($1 >= 0x30 && $1 <= 0x39) || $1 == 0x2D) }
         let named: Set<ApprovalRiskyKind> = ApprovalRiskyNames.kinds(in: [.freeText(command)] + lines(command).map { .naming($0) })
