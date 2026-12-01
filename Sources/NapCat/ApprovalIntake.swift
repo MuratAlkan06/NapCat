@@ -228,6 +228,7 @@ final class ApprovalIntake {
     private let sendFrame: (ConnectionKey, String) -> Void
     private let closeConnection: (ConnectionKey) -> Void
     private let audit: (ApprovalAuditEvent) -> Void
+    private let promptLifetime: () -> Int
 
     /// Every held prompt. A finished one stays until its TTL ends, so a
     /// late or duplicate decision is ignored by its own lifecycle (and
@@ -242,9 +243,12 @@ final class ApprovalIntake {
     /// item exists that holds no valid value NapCat could read, or the launch
     /// could not finish moving the topic into the keychain, and then every
     /// prompt stays local (fail closed). `now`: monotonic seconds.
+    /// `promptLifetime`: the window each prompt opens with, read once as it
+    /// opens (#303; the lifecycle keeps it between the wire's bounds).
     init(armed: @escaping () -> Bool, secrets: @escaping () -> [String]?, newPromptID: @escaping () -> PromptID?,
          now: @escaping () -> Int, records: ApprovalRecordSink, sendFrame: @escaping (ConnectionKey, String) -> Void,
-         closeConnection: @escaping (ConnectionKey) -> Void, audit: @escaping (ApprovalAuditEvent) -> Void) {
+         closeConnection: @escaping (ConnectionKey) -> Void, audit: @escaping (ApprovalAuditEvent) -> Void,
+         promptLifetime: @escaping () -> Int = { ApprovalWire.promptTimeToLiveSeconds }) {
         self.armed = armed
         self.secrets = secrets
         self.newPromptID = newPromptID
@@ -253,6 +257,7 @@ final class ApprovalIntake {
         self.sendFrame = sendFrame
         self.closeConnection = closeConnection
         self.audit = audit
+        self.promptLifetime = promptLifetime
     }
 
     /// One frame from a channel server. Only a prompt frame the strict reader
@@ -297,7 +302,7 @@ final class ApprovalIntake {
         let classification = ApprovalGate.classify(toolName: request.toolName, inputPreview: request.inputPreview,
                                                    topic: Self.floorTopic(known), policy: .listedOnly).failingClosed(secretsKnown: known != nil)
                                                    .requiringCopy(copy)
-        let opened = ApprovalLifecycle.open(id: id, classification: classification, armed: armed(), now: now())
+        let opened = ApprovalLifecycle.open(id: id, classification: classification, armed: armed(), now: now(), timeToLive: promptLifetime())
         prompts[id] = Entry(connection: connection, request: request.requestID, lifecycle: opened.lifecycle,
                             forwardable: classification.forwardedTool)
         perform(opened.transition, for: id, classified: (classification, copy))

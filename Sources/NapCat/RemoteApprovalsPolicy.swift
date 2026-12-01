@@ -161,4 +161,22 @@ enum RemoteApprovalsPolicy {
     static func enabled(stored: Any?, searched: Any?) -> Bool {
         (stored as? Bool) == true && (searched as? Bool) == true
     }
+
+    /// The prompt lifetime's choices in seconds, ascending (#303): how long
+    /// a prompt sent to the iPhone stays answerable there — 5, 10, 15, 30,
+    /// 45 or 60 minutes. Every one lies inside the wire's bounds, and the
+    /// longest is the wire's longest.
+    static let promptLifetimeChoices: [Int] = [300, 600, 900, 1_800, 2_700, 3_600]
+
+    /// The lifetime when nothing on the list is stored: 30 minutes.
+    static let defaultPromptLifetimeSeconds: Int = 1_800
+
+    /// `remoteApprovalsPromptLifetimeSeconds` as the app's own domain holds
+    /// it: an Int on the list is the lifetime; anything else — unset, text,
+    /// a fraction, a number off the list — reads as the default, never as
+    /// the nearest choice, so a junk value never selects the longest.
+    static func promptLifetimeSeconds(stored: Any?) -> Int {
+        guard let seconds = stored as? Int, promptLifetimeChoices.contains(seconds) else { return defaultPromptLifetimeSeconds }
+        return seconds
+    }
 }

@@ -126,7 +126,10 @@ struct RemoteApprovalsStructureTests {
         var failures: [String] = []
         // #299: the same call, now also handing the record path its live
         // database's factory (one argument more, the secrets unchanged).
+        // #303: and the lifetime in force, read from its cell (one argument
+        // more, between the secrets and the database).
         if !flat(toggle).contains("makeHost: { Self.failDarkHost(socketPath: $0, secrets: { @Sendable in lidGuard.approvalSecrets }, "
+                                  + "promptLifetime: { @Sendable in lifetime.currentSeconds }, "
                                   + "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) }") {
             failures.append("the production host must look for the lid guard's fail-closed secrets")
         }
@@ -267,6 +270,145 @@ struct RemoteApprovalsStructureTests {
         for (name, host, toggle, seam) in mutants {
             #expect(!Self.lifetimeFailures(host: host, toggle: toggle, seam: seam).isEmpty, "canary '\(name)' was NOT caught")
         }
+    }
+
+    // MARK: - The prompt lifetime (#303)
+
+    static let toggleFile: String = ApprovalChannelStructureTests.toggleFile
+    static let keysFile: String = "DefaultsKeys.swift"
+
+    /// The lifetime in force, whole: one Int under the lock, its first value
+    /// handed in, one read that takes the lock for one load and waits on no
+    /// queue, and one write, on the main actor.
+    static let lifetimeCellWhole: String = [
+        "final class PromptLifetimeInForce: Sendable {", "private let seconds: OSAllocatedUnfairLock<Int>",
+        "init(_ initial: Int) {", "seconds = OSAllocatedUnfairLock(initialState: initial)", "}",
+        "var currentSeconds: Int { seconds.withLock { $0 } }",
+        "@MainActor func adoptSeconds(_ value: Int) {", "seconds.withLock { $0 = value }", "}", "}",
+    ].joined(separator: " ")
+
+    /// The stored lifetime's one reader, and the key's one read and one write.
+    static let lifetimeReaderHead: String =
+        "nonisolated static func storedPromptLifetime(_ defaults: UserDefaults, domain: String) -> Int {"
+    static let lifetimeReaderCall: String =
+        "readPromptLifetime: { Self.storedPromptLifetime(defaults, domain: Bundle.main.bundleIdentifier ?? \"\") },"
+    static let lifetimeKeyWrite: String =
+        "writePromptLifetime: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsPromptLifetimeSeconds) },"
+
+    /// Every site, across the four targets, of the cell, its write, its read,
+    /// the stored value's reader and its key, and no whole defaults domain
+    /// written anywhere.
+    static let lifetimeSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
+        (#"\bPromptLifetimeInForce\b"#, [toggleFile: [
+            "final class PromptLifetimeInForce: Sendable {": 1, "private let promptLifetime: PromptLifetimeInForce": 1,
+            "promptLifetime: PromptLifetimeInForce, readPromptLifetime: @escaping () -> Int,": 1,
+            "let lifetime = PromptLifetimeInForce(RemoteApprovalsPolicy.defaultPromptLifetimeSeconds)": 1]],
+         "the lifetime in force is declared once, held by the toggle and built once, in its factory"),
+        (#"\badoptSeconds\b"#, [toggleFile: ["@MainActor func adoptSeconds(_ value: Int) {": 1,
+                                             "promptLifetime.adoptSeconds(readPromptLifetime())": 1]],
+         "the lifetime in force is written at one site: the toggle's apply step, from its store"),
+        (#"\bcurrentSeconds\b"#, [toggleFile: ["var currentSeconds: Int { seconds.withLock { $0 } }": 1,
+                                               "promptLifetime: { @Sendable in lifetime.currentSeconds },": 1,
+                                               "var promptLifetimeSeconds: Int { promptLifetime.currentSeconds }": 1]],
+         "the lifetime in force is read by the production factory's host and the toggle's getter alone"),
+        (#"\bstoredPromptLifetime\b"#, [toggleFile: [lifetimeReaderHead: 1, lifetimeReaderCall: 1]],
+         "the stored lifetime has one reader, called by the toggle's factory alone"),
+        (#"\bremoteApprovalsPromptLifetimeSeconds\b"#, [
+            keysFile: ["static let remoteApprovalsPromptLifetimeSeconds = \"remoteApprovalsPromptLifetimeSeconds\"": 2],
+            toggleFile: [PairingStructureTests.lifetimeReadLine: 1, lifetimeKeyWrite: 1]],
+         "the lifetime's key is named at its declaration, its one read and its one keyed write"),
+        (#"\bset(?:Persistent|Volatile)Domain\b"#, [:], "nothing writes a whole defaults domain"),
+    ]
+
+    /// The toggle's lines naming the lifetime it holds and hands on: its
+    /// member, the init's parameter and store, the factory's cell and its
+    /// read, the host factories' parameter and argument, the getter and the
+    /// apply step.
+    static let toggleLifetimeLines: [String: Int] = [
+        "private let promptLifetime: PromptLifetimeInForce": 1,
+        "promptLifetime: PromptLifetimeInForce, readPromptLifetime: @escaping () -> Int,": 1,
+        "self.promptLifetime = promptLifetime": 2, "promptLifetime: lifetime,": 1,
+        "promptLifetime: { @Sendable in lifetime.currentSeconds },": 1,
+        "promptLifetime: @escaping @Sendable () -> Int,": 2,
+        "promptLifetime: promptLifetime, peerReader: peerReader)": 2,
+        "now: now, promptLifetime: promptLifetime, peerReader: peerReader)": 2,
+        "var promptLifetimeSeconds: Int { promptLifetime.currentSeconds }": 1,
+        "promptLifetime.adoptSeconds(readPromptLifetime())": 1,
+    ]
+
+    static func lifetimeFailures(_ sources: Sources) -> [String] {
+        let toggle: String = ApprovalChannelStructureTests.text(toggleFile, in: sources)
+        guard toggle.contains("final class RemoteApprovalsController") else {
+            return ["the toggle is missing — the lifetime lock would be vacuous"]
+        }
+        var failures: [String] = []
+        if ApprovalChannelStructureTests.count(lifetimeCellWhole, in: MenuPanelStructureTests.flat(toggle)) != 1 {
+            failures.append("the lifetime in force is one Int under a lock, read from any queue and written on the main actor — "
+                            + "exactly as pinned")
+        }
+        for (pattern, allowed, rule) in lifetimeSites {
+            failures += PairingStructureTests.appSiteFailures(pattern, in: sources, allowed: allowed, rule: rule)
+        }
+        failures += ApprovalRecordPathStructureTests.siteFailures(#"\bpromptLifetime\b"#, in: toggle, file: toggleFile,
+                                                                  allowed: toggleLifetimeLines,
+                                                                  rule: "the toggle holds the lifetime and hands it on at today's lines")
+        return ApprovalRecordPathStructureTests.unique(failures)
+    }
+
+    /// The lifetime in force is written at one site, from the store through
+    /// its one reader on the app's own domain, and read by the production
+    /// factory's host and the toggle's getter alone; the key has one read
+    /// and one keyed write; nothing writes a whole defaults domain.
+    @Test func thePromptLifetimeHasOneWriteAndOneReader() throws {
+        let sources: Sources = try ApprovalChannelStructureTests.sources()
+        #expect(Self.lifetimeFailures(sources).isEmpty, "\(Self.lifetimeFailures(sources))")
+        let toggle: String = Self.toggleFile
+        let failDarkCall: String = "approvalsHost(socketPath: socketPath, armed: { false }, secrets: secrets,"
+        let readLine: String = "stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsPromptLifetimeSeconds])"
+        let toggleText: String = ApprovalChannelStructureTests.text(toggle, in: sources)
+        for anchor in [failDarkCall, readLine, Self.lifetimeKeyWrite] {
+            #expect(ApprovalChannelStructureTests.count(anchor, in: toggleText) == 1, "vacuity: '\(anchor.prefix(40))' in the toggle once")
+        }
+        let mutants: [(String, Sources)] = [
+            ("a second write", Self.mutate(sources, toggle) {
+                $0 + "\nextension RemoteApprovalsController { func zz() { promptLifetime.adoptSeconds(3_600) } }" }),
+            ("a read in the production call's armed", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: failDarkCall, with: "approvalsHost(socketPath: socketPath, armed: { promptLifetime() > 3_600 }, "
+                                            + "secrets: secrets,") }),
+            ("the reader called from the model", Self.mutate(sources, "MenuStateModel.swift") {
+                $0 + "\nlet zz = RemoteApprovalsController.storedPromptLifetime(.standard, domain: \"x\")" }),
+            ("the key read through the search list", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: readLine, with: "stored: defaults.object(forKey: DefaultsKey.remoteApprovalsPromptLifetimeSeconds))") }),
+            ("a second key write", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: Self.lifetimeKeyWrite, with: Self.lifetimeKeyWrite
+                                            + "\n            zz: { defaults.set(3_600, forKey: DefaultsKey.remoteApprovalsPromptLifetimeSeconds) },") }),
+            ("a whole-domain write", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: Self.lifetimeKeyWrite,
+                                        with: "writePromptLifetime: { defaults.setPersistentDomain([\"k\": $0], forName: \"x\") },") }),
+            ("the cell's read made to wait", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: "var currentSeconds: Int { seconds.withLock { $0 } }",
+                                        with: "var currentSeconds: Int { DispatchQueue.main.sync { seconds.withLock { $0 } } }") }),
+            ("the cell's write off the main actor", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: "@MainActor func adoptSeconds(", with: "func adoptSeconds(") }),
+            ("a second cell built", Self.mutate(sources, "MenuStateModel.swift") {
+                $0 + "\nlet zz = PromptLifetimeInForce(3_600)" }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.lifetimeFailures(mutant).isEmpty, "canary '\(name)' passed the lifetime lock")
+        }
+        // Over-match controls: words that only contain the pinned names, and
+        // a comment naming them.
+        let words: Sources = Self.mutate(sources, "MenuStateModel.swift") {
+            $0 + "\nlet adoptSecondsCount = 0, currentSecondsTotal = 1, storedPromptLifetimes = 2"
+                + LidGuardStructureTests.codeOnly("\n// never lifetime.adoptSeconds(3_600), never storedPromptLifetime(d, domain: x)")
+        }
+        #expect(words.map { $0.text } != sources.map { $0.text } && Self.lifetimeFailures(words).isEmpty,
+                "over-match: \(Self.lifetimeFailures(words))")
+    }
+
+    static func mutate(_ sources: Sources, _ name: String, _ transform: (String) -> String) -> Sources {
+        ApprovalChannelStructureTests.mutate(sources, name, transform)
     }
 
     // MARK: - The S2 tests touch nothing live

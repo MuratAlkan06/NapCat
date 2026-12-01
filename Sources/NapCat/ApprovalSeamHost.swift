@@ -75,6 +75,7 @@ final class ApprovalSeamHost: @unchecked Sendable {
          records: ApprovalRecordSink, audit: @escaping (ApprovalAuditEvent) -> Void = ApprovalAuditLog.record,
          newPromptID: @escaping () -> PromptID? = ApprovalSources.randomPromptID,
          now: @escaping () -> Int = ApprovalSources.monotonicSeconds,
+         promptLifetime: @escaping () -> Int = { ApprovalWire.promptTimeToLiveSeconds },
          peerReader: @escaping (Int32) -> SeamPeer? = SeamSocket.peer(of:), limits: Limits = .standard) {
         listener = SeamListener(socketPath: socketPath, queue: queue, peerReader: peerReader,
                                 stallTimeout: limits.stallSeconds)
@@ -83,7 +84,7 @@ final class ApprovalSeamHost: @unchecked Sendable {
         intake = ApprovalIntake(armed: armed, secrets: secrets, newPromptID: newPromptID, now: now, records: records,
                                 sendFrame: { [weak self] key, line in self?.connections[key]?.send(line) },
                                 closeConnection: { [weak self] key in self?.connections[key]?.close() },
-                                audit: audit)
+                                audit: audit, promptLifetime: promptLifetime)
     }
 
     /// Starts listening (from any queue but the host's own: it waits on

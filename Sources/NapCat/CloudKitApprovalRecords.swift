@@ -68,7 +68,8 @@ protocol GateApprovedPrompt: Sendable {
     /// The originating project's label.
     var projectLabel: String { get }
     var createdAt: Date { get }
-    /// `createdAt` plus at most the wire's TTL.
+    /// `createdAt` plus what is left of the prompt's lifecycle window, at
+    /// most the wire's longest.
     var expiresAt: Date { get }
 }
 
@@ -198,11 +199,11 @@ final class ApprovalRecordWriter: Sendable {
     /// `ApprovalWire.PromptField`, each stored encrypted exactly when the
     /// wire lists it in `encryptedPromptFields`. nil when the prompt is not
     /// fit to write: an empty tool name, or a window that is not a positive
-    /// span of at most the TTL.
+    /// span of at most the wire's longest (#303).
     static func makePromptRecord(_ prompt: some GateApprovedPrompt) -> CKRecord? {
         let window = prompt.expiresAt.timeIntervalSince(prompt.createdAt)
         guard !prompt.toolName.isEmpty, window > 0,
-              window <= TimeInterval(ApprovalWire.promptTimeToLiveSeconds) else { return nil }
+              window <= TimeInterval(ApprovalWire.maxPromptTimeToLiveSeconds) else { return nil }
         let record = CKRecord(recordType: ApprovalWire.RecordType.prompt.rawValue,
                               recordID: promptRecordID(prompt.promptID))
         for field in ApprovalWire.PromptField.allCases {
@@ -306,6 +307,9 @@ final class ApprovalRecordWriter: Sendable {
 final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
     private let writer: ApprovalRecordWriter
     private let now: () -> Date
+    /// The intake's own monotonic clock: what is left of a prompt's window
+    /// as its record is written.
+    private let ticks: () -> Int
     /// Where each save's outcome goes, from the writer's completion (any
     /// queue): the prompt's ID and what CloudKit answered.
     private let onSaveOutcome: @Sendable (PromptID, ApprovalRecordOutcome) -> Void
@@ -318,24 +322,29 @@ final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
     private var copies: [PromptID: ForwardedCopy] = [:]
 
     /// `now`: the wall clock a record states its window in.
+    /// `ticks`: the monotonic clock the intake's lifecycles end on.
     /// `onSaveOutcome`: called once for each save, with what it came to.
-    init(writer: ApprovalRecordWriter, now: @escaping () -> Date = Date.init,
+    init(writer: ApprovalRecordWriter, now: @escaping () -> Date = Date.init, ticks: @escaping () -> Int,
          onSaveOutcome: @escaping @Sendable (PromptID, ApprovalRecordOutcome) -> Void) {
         self.writer = writer
         self.now = now
+        self.ticks = ticks
         self.onSaveOutcome = onSaveOutcome
     }
 
-    /// The intake saves only as the prompt's lifecycle opens (lint-locked),
-    /// so the record's window is the whole TTL from now: `expiresAt` is that
-    /// same end on the intake's monotonic clock, which a record cannot
-    /// carry. The writer audits the outcome and hands it on
+    /// The intake saves only as the prompt's lifecycle opens (lint-locked).
+    /// `expiresAt` is the end the lifecycle fixed, on the intake's monotonic
+    /// clock, which a record cannot carry: the record states that same end
+    /// on the wall clock — what is left of the lifecycle's window
+    /// (`expiresAt` less `ticks()`), added to the time of writing. A window
+    /// already over, or longer than the wire's longest, is not fit to write
+    /// (`makePromptRecord`). The writer audits the outcome and hands it on
     /// (`onSaveOutcome`); until it is settled (`settle`) and the lifecycle
     /// hears it, the prompt stays `saving`, and no decision can count.
     func save(_ id: PromptID, tool: ApprovalTool, inputPreview: String, expiresAt: Int) {
         let createdAt = now()
         let prompt = ForwardedPrompt(promptID: id, toolName: tool.rawValue, inputPreview: inputPreview, createdAt: createdAt,
-                                     expiresAt: createdAt.addingTimeInterval(TimeInterval(ApprovalWire.promptTimeToLiveSeconds)))
+                                     expiresAt: createdAt.addingTimeInterval(TimeInterval(expiresAt - ticks())))
         pending[id] = []
         copies[id] = ForwardedCopy(promptID: id, toolName: prompt.toolName, inputPreview: prompt.inputPreview,
                                    projectLabel: prompt.projectLabel)

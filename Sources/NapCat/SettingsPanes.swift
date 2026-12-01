@@ -274,6 +274,24 @@ struct SettingsRowView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        case let .promptLifetime(label, seconds, choices, caption):
+            // #303: the minimum-run row's shape — its popup forwards to the
+            // model, and the caption under it wraps rather than truncate.
+            VStack(alignment: .leading, spacing: PanelMetrics.tight) {
+                Picker(label, selection: Binding(
+                    get: { seconds },
+                    set: { model.setPromptLifetimeSeconds($0) }
+                )) {
+                    ForEach(choices, id: \.self) { choice in
+                        Text(MenuStateModel.promptLifetimeText(seconds: choice)).tag(choice)
+                    }
+                }
+                .accessibilityLabel(MenuStateModel.promptLifetimeAccessibilityLabel)
+                Text(caption)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         case let .approvalsAdvanced(title, intro, unavailable, switches, phone, never):
             // #252: no model here — nothing in the section can act.
             SettingsAdvancedSection(title: title, intro: intro, unavailable: unavailable, switches: switches,

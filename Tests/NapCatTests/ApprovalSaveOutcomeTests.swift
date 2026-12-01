@@ -86,21 +86,39 @@ final class ArmedApprovals {
     let world: ApprovalsWorld
 
     /// `live` false: the database closure answers nil, as in a build with no
-    /// iCloud entitlement.
-    init(database: HeldApprovalDatabase = HeldApprovalDatabase(), secrets: [String]? = [], live: Bool = true) throws {
+    /// iCloud entitlement. `lifetime` (#303): what the wiring's host reads
+    /// as each prompt opens — the world's cell, which its toggle applies,
+    /// and what the world's store holds; the wire's default unless given.
+    init(database: HeldApprovalDatabase = HeldApprovalDatabase(), secrets: [String]? = [], live: Bool = true,
+         lifetime: Int = ApprovalWire.promptTimeToLiveSeconds) throws {
         let clock = self.clock
         let asks = self.asks
+        let cell = PromptLifetimeInForce(lifetime)
         self.database = database
-        world = try ApprovalsWorld(makeHost: { path, audit in
+        world = try ApprovalsWorld(lifetime: cell, makeHost: { path, audit in
             RemoteApprovalsController.approvalsHost(socketPath: path, armed: { true }, secrets: { @Sendable in secrets },
                                                     database: { @Sendable in
                                                         asks.put(())
                                                         return live ? database : nil
-                                                    }, audit: audit, now: { @Sendable in clock.now },
+                                                    }, audit: audit, promptLifetime: { @Sendable in cell.currentSeconds },
+                                                    now: { @Sendable in clock.now },
                                                     peerReader: SeamSocket.peer(of:))
         })
+        world.lifetimeStored = lifetime
         world.controller.setEnabled(true)
     }
+
+    /// #303: the prompt record a save wrote, and the span it states
+    /// (`expiresAt` less `createdAt`, in whole seconds).
+    static func statedSpan(of operation: CKModifyRecordsOperation) -> Int? {
+        guard let record = operation.recordsToSave?.first,
+              let created = record[ApprovalWire.PromptField.createdAt.rawValue] as? Date,
+              let expires = record[ApprovalWire.PromptField.expiresAt.rawValue] as? Date else { return nil }
+        return Int(expires.timeIntervalSince(created).rounded())
+    }
+
+    /// The window `id`'s lifecycle opened with.
+    func window(_ id: PromptID) -> Int? { world.window(id) }
 
     /// The next save the record path submits, and its prompt.
     func nextSave() throws -> PromptID {
@@ -316,6 +334,95 @@ struct ApprovalSaveOutcomeTests {
         #expect(armed.lines(endingIn: "forwarded") == ["prompt=\(second.hex) forwarded"])
         armed.world.controller.setEnabled(false)
     }
+
+    // MARK: - The prompt lifetime, through the wiring (#303)
+
+    /// 30 minutes in force: one save, whose record states exactly the
+    /// window the lifecycle opened with; confirmed, the prompt is
+    /// forwarded.
+    @Test func theRecordStatesTheLifecyclesWindow() throws {
+        let armed = try ArmedApprovals(lifetime: 1_800)
+        armed.world.prompt("abcde")
+        let id: PromptID = try armed.nextSave()
+        #expect(armed.database.saves.count == 1, "one save")
+        let save: CKModifyRecordsOperation = try #require(armed.database.saves.first)
+        #expect(ArmedApprovals.statedSpan(of: save) == 1_800)
+        #expect(armed.window(id) == 1_800)
+        armed.database.answer(save: 0, ArmedApprovals.saved)
+        #expect(armed.heard(id, "forwarded"))
+        armed.settled()
+        #expect(armed.phase(id) == .forwarded)
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// Each choice: the record states exactly that many seconds.
+    @Test(arguments: RemoteApprovalsPolicy.promptLifetimeChoices)
+    func eachChoiceIsTheSpanTheRecordStates(_ seconds: Int) throws {
+        let armed = try ArmedApprovals(lifetime: seconds)
+        armed.world.prompt("abcde")
+        let id: PromptID = try armed.nextSave()
+        let save: CKModifyRecordsOperation = try #require(armed.database.saves.first)
+        #expect(ArmedApprovals.statedSpan(of: save) == seconds)
+        #expect(armed.window(id) == seconds)
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// A lifetime outside the wire's bounds, handed in: the lifecycle keeps
+    /// the nearer bound, and the record follows the lifecycle.
+    @Test(arguments: [(60, 300), (7_200, 3_600)])
+    func theRecordFollowsTheLifecyclesBounds(_ handed: Int, _ window: Int) throws {
+        let armed = try ArmedApprovals(lifetime: handed)
+        armed.world.prompt("abcde")
+        let id: PromptID = try armed.nextSave()
+        let save: CKModifyRecordsOperation = try #require(armed.database.saves.first)
+        #expect(armed.window(id) == window)
+        #expect(ArmedApprovals.statedSpan(of: save) == window)
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// Forwarded with 30 minutes: one second short of its end nothing
+    /// happens; at its end it expires and its record is deleted once.
+    @Test func aForwardedPromptExpiresAtItsOwnEnd() throws {
+        let armed = try ArmedApprovals(lifetime: 1_800)
+        armed.world.prompt("abcde")
+        let id: PromptID = try armed.nextSave()
+        armed.database.answer(save: 0, ArmedApprovals.saved)
+        #expect(armed.heard(id, "forwarded"))
+        armed.clock.advance(1_799)
+        _ = armed.world.host?.withIntake { $0.tick() }
+        armed.settled()
+        #expect(armed.phase(id) == .forwarded, "one second short: still open")
+        #expect(armed.database.deletions.isEmpty)
+        armed.clock.advance(1)
+        _ = armed.world.host?.withIntake { $0.tick() }
+        #expect(armed.heard(id, "expired"))
+        armed.settled()
+        #expect(armed.database.deletions == [[id.hex]], "one deletion, of that prompt's record")
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// Lowered after a prompt opened: that prompt's record is neither
+    /// written again nor deleted, and its lifecycle is unchanged; the next
+    /// prompt's record states the new lifetime.
+    @Test func aLoweredLifetimeLeavesTheOpenPromptsRecordAlone() throws {
+        let armed = try ArmedApprovals(lifetime: 1_800)
+        armed.world.prompt("abcde")
+        let first: PromptID = try armed.nextSave()
+        let before: ApprovalLifecycle = try #require(armed.world.lifecycle(first))
+        armed.world.controller.setPromptLifetime(300)
+        #expect(armed.world.lifetime.currentSeconds == 300, "the wiring's host reads the toggle's cell")
+        armed.world.prompt("bcdef")
+        let second: PromptID = try armed.nextSave()
+        armed.settled()
+        #expect(armed.database.saves.count == 2, "the first record is not written again")
+        #expect(armed.database.deletions.isEmpty, "nor deleted")
+        #expect(armed.world.lifecycle(first) == before)
+        let saves: [CKModifyRecordsOperation] = armed.database.saves
+        let spans: [Int?] = saves.map { ArmedApprovals.statedSpan(of: $0) }
+        #expect(spans == [1_800, 300])
+        #expect(armed.window(second) == 300)
+        armed.world.controller.setEnabled(false)
+    }
 }
 
 /// The wiring holds nothing it should not: a host released without
@@ -327,7 +434,8 @@ struct ApprovalSaveOutcomeLifetimeTests {
         let audits = ApprovalsInbox<String>()
         var host: ApprovalSeamHost? = RemoteApprovalsController.approvalsHost(
             socketPath: scratch.socketPath, armed: { true }, secrets: { @Sendable in [] }, database: { @Sendable in database },
-            audit: { @Sendable in audits.put($0.code) }, peerReader: SeamSocket.peer(of:))
+            audit: { @Sendable in audits.put($0.code) }, promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds },
+            peerReader: SeamSocket.peer(of:))
         weak var watched = host
         _ = host?.withIntake { $0.receive(IntakeHarness.prompt("abcde"), from: 1) }
         let save = try #require(database.handed.next())
@@ -365,12 +473,13 @@ struct ApprovalRecordStoreSettleTests {
         let reported = ApprovalsInbox<ApprovalRecordOutcome>()
         let ids = ApprovalsInbox<PromptID>()
         let store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { database }, audit: { _ in }),
+                                            ticks: { 0 },
                                             onSaveOutcome: { id, outcome in
                                                 ids.put(id)
                                                 reported.put(outcome)
                                             })
         let id = try #require(PromptID(high: 0xC0, low: 1))
-        store.save(id, tool: .bash, inputPreview: #"{"command":"git status"}"#, expiresAt: 0)
+        store.save(id, tool: .bash, inputPreview: #"{"command":"git status"}"#, expiresAt: ApprovalWire.promptTimeToLiveSeconds)
         database.answer(save: 0, [.saved(0), .batchSucceeded])
         #expect(ids.all == [id] && reported.all == [.confirmed], "the handler hears the prompt's ID and its outcome")
         #expect(store.settle(row.outcome, for: id) == row.accepted)

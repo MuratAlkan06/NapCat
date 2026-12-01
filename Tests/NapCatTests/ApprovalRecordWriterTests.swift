@@ -104,10 +104,10 @@ struct ApprovalRecordWriterTests {
         var noTool = TestPrompt(); noTool.toolName = ""
         var instant = TestPrompt(); instant.expiresAt = instant.createdAt
         var backwards = TestPrompt(); backwards.expiresAt = backwards.createdAt.addingTimeInterval(-1)
-        var tooLong = TestPrompt(); tooLong.expiresAt = tooLong.createdAt.addingTimeInterval(Double(ApprovalWire.promptTimeToLiveSeconds + 1))
+        var tooLong = TestPrompt(); tooLong.expiresAt = tooLong.createdAt.addingTimeInterval(Double(ApprovalWire.maxPromptTimeToLiveSeconds + 1))
         return [UnfitRow(name: "no tool name", prompt: noTool), UnfitRow(name: "an empty window", prompt: instant),
                 UnfitRow(name: "a window that ends first", prompt: backwards),
-                UnfitRow(name: "a window past the TTL", prompt: tooLong)]
+                UnfitRow(name: "a window past the wire's longest", prompt: tooLong)]
     }()
 
     /// An unfit prompt is never submitted, and says so.
@@ -126,6 +126,15 @@ struct ApprovalRecordWriterTests {
     @Test func aShorterWindowIsFit() {
         var prompt = TestPrompt()
         prompt.expiresAt = prompt.createdAt.addingTimeInterval(60)
+        #expect(ApprovalRecordWriter.makePromptRecord(prompt) != nil)
+    }
+
+    /// #303: a window past the wire's default, up to the wire's longest, is
+    /// fit: the record states the window its lifecycle opened with.
+    @Test(arguments: [601, 1_800, ApprovalWire.maxPromptTimeToLiveSeconds])
+    func aWindowUpToTheWiresLongestIsFit(_ seconds: Int) {
+        var prompt = TestPrompt()
+        prompt.expiresAt = prompt.createdAt.addingTimeInterval(Double(seconds))
         #expect(ApprovalRecordWriter.makePromptRecord(prompt) != nil)
     }
 

@@ -22,7 +22,7 @@ struct RemoteApprovalsPolicyTests {
 
     /// Sendable stand-ins for what `UserDefaults.object(forKey:)` can return.
     enum StoredValue: Sendable {
-        case absent, bool(Bool), int(Int), double(Double), string(String), array
+        case absent, bool(Bool), int(Int), double(Double), string(String), array, date
 
         var value: Any? {
             switch self {
@@ -32,6 +32,7 @@ struct RemoteApprovalsPolicyTests {
             case .double(let number): return NSNumber(value: number)
             case .string(let text): return text as NSString
             case .array: return [true] as NSArray
+            case .date: return NSDate(timeIntervalSince1970: 1_800_000_000)
             }
         }
     }
@@ -267,5 +268,69 @@ struct RemoteApprovalsPolicyTests {
         var off = RemoteApprovalsState()
         _ = off.apply(.probed(finding))
         #expect(off.finding == nil)
+    }
+
+    // MARK: - The prompt lifetime (#303)
+
+    static let lifetimeChoices: [Int] = [300, 600, 900, 1_800, 2_700, 3_600]
+    /// Ints off the list: zero, negatives, one either side of a choice, a
+    /// day, and the extremes.
+    static let offTheList: [Int] = [0, -600, 299, 301, 1_200, 3_601, 86_400, Int.max, Int.min]
+    /// What else a stored value can be: text, a fraction, an array, a date
+    /// and a Bool.
+    static let notAnInt: [StoredValue] = [.string("600"), .double(900.5), .array, .date, .bool(true)]
+
+    /// Unset reads as 30 minutes.
+    @Test func anUnsetLifetimeIsThirtyMinutes() {
+        #expect(RemoteApprovalsPolicy.promptLifetimeSeconds(stored: nil) == 1_800)
+    }
+
+    /// Each choice reads as itself.
+    @Test(arguments: lifetimeChoices)
+    func eachChoiceReadsAsItself(_ seconds: Int) {
+        #expect(RemoteApprovalsPolicy.promptLifetimeSeconds(stored: seconds) == seconds)
+    }
+
+    /// Any other Int reads as 30 minutes, never as the nearest choice.
+    @Test(arguments: offTheList)
+    func anIntOffTheListIsThirtyMinutes(_ seconds: Int) {
+        #expect(RemoteApprovalsPolicy.promptLifetimeSeconds(stored: seconds) == 1_800)
+    }
+
+    /// Anything that is not an Int reads as 30 minutes.
+    @Test(arguments: notAnInt)
+    func aValueThatIsNotAnIntIsThirtyMinutes(_ stored: StoredValue) {
+        #expect(RemoteApprovalsPolicy.promptLifetimeSeconds(stored: stored.value) == 1_800)
+    }
+
+    /// The list: ascending, no repeat, holding the default, from the wire's
+    /// shortest window to its longest (the iPhone's ceiling).
+    @Test func theChoicesLieInsideTheWiresBounds() {
+        let choices: [Int] = RemoteApprovalsPolicy.promptLifetimeChoices
+        #expect(choices == Self.lifetimeChoices)
+        let ascending: Bool = choices == choices.sorted()
+        let distinct: Bool = Set(choices).count == choices.count
+        #expect(ascending && distinct, "ascending, no repeat")
+        #expect(RemoteApprovalsPolicy.defaultPromptLifetimeSeconds == 1_800)
+        #expect(choices.contains(RemoteApprovalsPolicy.defaultPromptLifetimeSeconds))
+        #expect(choices.first == ApprovalWire.minPromptTimeToLiveSeconds)
+        #expect(choices.last == ApprovalWire.maxPromptTimeToLiveSeconds)
+    }
+
+    /// Whatever is stored, the answer is on the list.
+    @Test func everyAnswerIsOnTheList() {
+        let choices: Set<Int> = Set(RemoteApprovalsPolicy.promptLifetimeChoices)
+        var inputs: [Any?] = [nil]
+        inputs += Self.lifetimeChoices.map { $0 as Any? }
+        inputs += Self.offTheList.map { $0 as Any? }
+        inputs += Self.notAnInt.map(\.value)
+        let expected: Int = 1 + Self.lifetimeChoices.count + Self.offTheList.count + Self.notAnInt.count
+        #expect(inputs.count == expected && expected == 21, "vacuity: every input of the rows above")
+        // A whole real number equal to a choice, as a store holds it.
+        inputs.append(StoredValue.double(600).value)
+        for input in inputs {
+            let read: Int = RemoteApprovalsPolicy.promptLifetimeSeconds(stored: input)
+            #expect(choices.contains(read), "\(String(describing: input)) read as \(read)")
+        }
     }
 }

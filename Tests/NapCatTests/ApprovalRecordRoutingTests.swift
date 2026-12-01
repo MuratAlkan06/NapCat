@@ -28,16 +28,26 @@ final class RoutedIntake {
     lazy var keys = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: FakeTopicStore()))
     var readings: [String] = []
     var refusals: [String] = []
+    /// #303: the lifetime the intake opens each prompt with (the wire's
+    /// default unless set); how far the store's monotonic clock runs ahead
+    /// of the intake's (none: the wiring hands both the same clock); and
+    /// the writer's audit lines.
+    var lifetime = ApprovalWire.promptTimeToLiveSeconds
+    var storeClockAhead = 0
+    let recordLog = RecordPathLog()
 
-    lazy var store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { [database = self.database] in database }, audit: { _ in }),
-                                             now: { Self.wallClock }, onSaveOutcome: { _, _ in })
+    lazy var store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { [database = self.database] in database },
+                                                                          audit: { [log = recordLog] in log.audit($0) }),
+                                             now: { Self.wallClock }, ticks: { [unowned self] in now + storeClockAhead },
+                                             onSaveOutcome: { _, _ in })
     lazy var intake = ApprovalIntake(
         armed: { [unowned self] in armed }, secrets: { [unowned self] in secrets },
         newPromptID: { [unowned self] in nextIDs.isEmpty ? nil : nextIDs.removeFirst() },
         now: { [unowned self] in now }, records: store,
         sendFrame: { [unowned self] in frames.append(($0, $1)) },
         closeConnection: { _ in },
-        audit: { [unowned self] in audits.append($0) })
+        audit: { [unowned self] in audits.append($0) },
+        promptLifetime: { [unowned self] in lifetime })
 
     static func id(_ n: UInt64) -> PromptID { PromptID(high: 0xB0, low: n)! }
 
@@ -392,5 +402,67 @@ struct ApprovalRecordRoutingTests {
         withdrawn.intake.killSwitch()
         withdrawn.arrive(try Self.phoneDecision(for: prompt))
         #expect(withdrawn.frames.isEmpty && withdrawn.refusals == ["prompt=\(out.hex) decision.unverified.noForwardedCopy"])
+    }
+
+    // MARK: - The prompt lifetime (#303)
+
+    /// The record states the end the lifecycle fixed, on the wall clock:
+    /// with the store's clock the intake's, the whole lifetime.
+    @Test func theRecordStatesTheLifetimeOnTheWallClock() throws {
+        let routed = RoutedIntake()
+        routed.lifetime = 1_800
+        routed.receive("abcde")
+        let record: CKRecord = try #require(routed.written(RoutedIntake.id(1)))
+        #expect(record[Field.createdAt.rawValue] as? Date == RoutedIntake.wallClock)
+        #expect(record[Field.expiresAt.rawValue] as? Date == RoutedIntake.wallClock.addingTimeInterval(1_800))
+    }
+
+    /// The store's clock a second past the open: the record states what is
+    /// left, one second short, and is written.
+    @Test func theRecordStatesWhatIsLeftOfTheWindow() throws {
+        let routed = RoutedIntake()
+        routed.lifetime = 1_800
+        routed.storeClockAhead = 1
+        routed.receive("abcde")
+        #expect(routed.database.submitted.count == 1)
+        let record: CKRecord = try #require(routed.written(RoutedIntake.id(1)))
+        #expect(record[Field.expiresAt.rawValue] as? Date == RoutedIntake.wallClock.addingTimeInterval(1_799))
+    }
+
+    /// The store's clock at or past the end the lifecycle fixed: no window
+    /// is left, so nothing is submitted and the write is rejected.
+    @Test(arguments: [1_800, 1_801])
+    func noRecordIsWrittenOnceTheWindowIsOver(_ ahead: Int) {
+        let routed = RoutedIntake()
+        routed.lifetime = 1_800
+        routed.storeClockAhead = ahead
+        routed.receive("abcde")
+        #expect(routed.database.submitted.isEmpty, "nothing submitted")
+        #expect(routed.recordLog.audits == ["prompt=\(RoutedIntake.id(1).hex) record.write.rejected"])
+    }
+
+    /// The paired phone's signed Allow counts one second before the window
+    /// ends; at its end the prompt expires, the decision is ignored and
+    /// nothing answers the session.
+    @Test(arguments: [1_800, 3_600])
+    func aSignedDecisionCountsOnlyInsideTheLifetime(_ window: Int) throws {
+        let inside = RoutedIntake()
+        inside.lifetime = window
+        try inside.pair(Self.phone)
+        let (id, prompt) = try Self.forwarded(inside)
+        inside.now += window - 1
+        inside.arrive(try Self.phoneDecision(for: prompt))
+        #expect(inside.codes.last == "prompt=\(id.hex) decided.remote.allow")
+        #expect(inside.frames.count == 1)
+
+        let atEnd = RoutedIntake()
+        atEnd.lifetime = window
+        try atEnd.pair(Self.phone)
+        let (late, latePrompt) = try Self.forwarded(atEnd)
+        atEnd.now += window
+        atEnd.arrive(try Self.phoneDecision(for: latePrompt))
+        let tail: [String] = Array(atEnd.codes.suffix(2))
+        #expect(tail == ["prompt=\(late.hex) expired", "prompt=\(late.hex) ignored.expired"])
+        #expect(atEnd.frames.isEmpty, "no frame")
     }
 }

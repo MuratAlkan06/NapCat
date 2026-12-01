@@ -111,6 +111,12 @@ final class ApprovalsWorld {
     /// While true the store keeps reading what it held: a write it does not
     /// take (#205).
     var readIgnoresWrites = false
+    /// #303: what the app's own domain holds for the prompt lifetime, every
+    /// value the toggle wrote there, and the lifetime in force — the cell
+    /// handed to the toggle and read by its production factory's host.
+    var lifetimeStored: Any?
+    private(set) var lifetimeWrites: [Int] = []
+    let lifetime: PromptLifetimeInForce
     var probes = 0
     var finding = ChannelPolicyFinding.noFilePolicy
     let audits = ApprovalsInbox<String>()
@@ -133,8 +139,12 @@ final class ApprovalsWorld {
 
     /// `makeHost` nil ⇒ the production fail-dark factory, over the scratch
     /// socket, a recording audit and a counted, scripted database.
-    init(makeHost: ((String, @escaping @Sendable (ApprovalAuditEvent) -> Void) -> ApprovalSeamHost)? = nil) throws {
+    /// `lifetime`: the cell the toggle applies (#303; a test-built host may
+    /// read it too); the default starts at the policy's default.
+    init(lifetime: PromptLifetimeInForce = PromptLifetimeInForce(RemoteApprovalsPolicy.defaultPromptLifetimeSeconds),
+         makeHost: ((String, @escaping @Sendable (ApprovalAuditEvent) -> Void) -> ApprovalSeamHost)? = nil) throws {
         scratch = try ApprovalsScratch()
+        self.lifetime = lifetime
         let audits = self.audits
         let record: @Sendable (ApprovalAuditEvent) -> Void = { audits.put($0.code) }
         let asks = databaseAsks
@@ -142,6 +152,7 @@ final class ApprovalsWorld {
         let factory: RemoteApprovalsController.HostFactory = { [unowned self] path in
             let host = makeHost?(path, record)
                 ?? RemoteApprovalsController.failDarkHost(socketPath: path, secrets: { @Sendable in [] },
+                                                          promptLifetime: { @Sendable in lifetime.currentSeconds },
                                                           database: { @Sendable in
                                                               asks.put(())
                                                               return scripted
@@ -155,6 +166,12 @@ final class ApprovalsWorld {
             writeStored: { [unowned self] in
                 writes.append($0)
                 if !readIgnoresWrites { stored = $0 }
+            },
+            promptLifetime: lifetime,
+            readPromptLifetime: { [unowned self] in RemoteApprovalsPolicy.promptLifetimeSeconds(stored: lifetimeStored) },
+            writePromptLifetime: { [unowned self] in
+                lifetimeWrites.append($0)
+                lifetimeStored = $0
             },
             makeHost: factory,
             probe: { [unowned self] in
@@ -208,6 +225,16 @@ final class ApprovalsWorld {
     }
 
     var socketExists: Bool { scratch.exists(scratch.socketPath) }
+
+    /// #303: `id`'s held lifecycle, read through the host's door.
+    func lifecycle(_ id: PromptID) -> ApprovalLifecycle? {
+        host?.withIntake { $0.prompts[id]?.lifecycle } ?? nil
+    }
+
+    /// The window `id`'s lifecycle opened with: its end less its start.
+    func window(_ id: PromptID) -> Int? {
+        lifecycle(id).map { $0.expiresAt - $0.createdAt }
+    }
 }
 
 /// F4 slice S2: the Mac toggle drives the seam host and the policy probe.
@@ -562,6 +589,183 @@ struct RemoteApprovalsControllerTests {
         }
         #expect(kept.count == 20)
         _ = world.host?.withIntake { _ in }
+        #expect(world.databaseAsks.all.isEmpty, "the database is never asked for")
+        #expect(world.database.submitted.isEmpty, "nothing is submitted")
+        #expect(!world.audits.all.contains { $0.hasSuffix(" forwarded") || $0.hasSuffix(" forwardFailed") })
+        world.controller.setEnabled(false)
+    }
+
+    // MARK: - The prompt lifetime (#303)
+
+    /// Nothing stored: the store is read at the launch's reconcile, and a
+    /// prompt opens with 30 minutes.
+    @Test func aPromptOpensWithThirtyMinutesWhenNothingIsStored() throws {
+        let world = try ApprovalsWorld()
+        world.controller.reconcile()
+        #expect(world.controller.promptLifetimeSeconds == 1_800)
+        world.controller.setEnabled(true)
+        world.prompt("abcde")
+        let id: PromptID = try #require(world.nextPrompt(endingIn: "suppressed.notArmed"))
+        #expect(world.window(id) == 1_800)
+        world.controller.setEnabled(false)
+    }
+
+    /// A stored choice is read before the toggle is applied, and the next
+    /// prompt opens with it.
+    @Test func aStoredLifetimeIsReadAtReconcile() throws {
+        let world = try ApprovalsWorld()
+        world.lifetimeStored = 600
+        #expect(world.controller.promptLifetimeSeconds == 1_800, "nothing is read until NapCat looks")
+        world.controller.reconcile()
+        #expect(world.controller.promptLifetimeSeconds == 600)
+        world.controller.setEnabled(true)
+        world.prompt("abcde")
+        let id: PromptID = try #require(world.nextPrompt(endingIn: "suppressed.notArmed"))
+        #expect(world.window(id) == 600)
+        world.controller.setEnabled(false)
+    }
+
+    /// A change while listening: written as handed, applied at once, and
+    /// taken by the next prompt. The prompt already open keeps its own
+    /// lifecycle and stays held; nothing is stopped, withdrawn or rebuilt,
+    /// and the menu is not told (the model refreshes after its own action).
+    @Test func aChangeAppliesToTheNextPromptAndLeavesTheOpenOneAlone() throws {
+        let world = try ApprovalsWorld()
+        world.controller.setEnabled(true)
+        #expect(world.audits.next() == "seam.listening")
+        world.prompt("abcde")
+        let first: PromptID = try #require(world.nextPrompt(endingIn: "suppressed.notArmed"))
+        let before: ApprovalLifecycle = try #require(world.lifecycle(first))
+        #expect(world.window(first) == 1_800)
+        let changes: Int = world.changes
+        world.controller.setPromptLifetime(900)
+        #expect(world.lifetimeWrites == [900])
+        #expect(world.controller.promptLifetimeSeconds == 900)
+        world.prompt("bcdef")
+        let second: PromptID = try #require(world.nextPrompt(endingIn: "suppressed.notArmed"))
+        #expect(world.window(second) == 900)
+        #expect(world.lifecycle(first) == before, "the open prompt keeps its lifecycle, and is still held")
+        let stopped: Bool = world.audits.all.contains("seam.stopped")
+        #expect(!stopped, "no kill switch")
+        #expect(world.socketExists && world.controller.phase == .listening)
+        #expect(world.builtHosts.count == 1, "no new host")
+        #expect(world.changes == changes)
+        world.controller.setEnabled(false)
+    }
+
+    /// A value written outside NapCat takes effect at the next menu or
+    /// Settings open, never before.
+    @Test func anOutsideLifetimeAppliesAtTheNextRefresh() throws {
+        let world = try ApprovalsWorld()
+        world.controller.setEnabled(true)
+        world.lifetimeStored = 2_700
+        world.prompt("abcde")
+        let first: PromptID = try #require(world.nextPrompt(endingIn: "suppressed.notArmed"))
+        #expect(world.window(first) == 1_800, "not read yet")
+        world.controller.refresh()
+        #expect(world.controller.promptLifetimeSeconds == 2_700)
+        world.prompt("bcdef")
+        let second: PromptID = try #require(world.nextPrompt(endingIn: "suppressed.notArmed"))
+        #expect(world.window(second) == 2_700)
+        #expect(world.lifetimeWrites.isEmpty, "reading never writes")
+        world.controller.setEnabled(false)
+    }
+
+    /// A stored value off the list reads as 30 minutes at the next refresh;
+    /// a value written as handed off the list too.
+    @Test func aValueOffTheListReadsAsThirtyMinutes() throws {
+        let world = try ApprovalsWorld()
+        world.lifetimeStored = 600
+        world.controller.refresh()
+        #expect(world.controller.promptLifetimeSeconds == 600)
+        world.lifetimeStored = "600"
+        world.controller.refresh()
+        #expect(world.controller.promptLifetimeSeconds == 1_800, "text")
+        world.controller.setPromptLifetime(1_234)
+        #expect(world.lifetimeWrites == [1_234], "written as handed")
+        #expect(world.lifetimeStored as? Int == 1_234)
+        #expect(world.controller.promptLifetimeSeconds == 1_800, "and read as 30 minutes")
+    }
+
+    /// Off: a change is stored and applied, and nothing is built, probed or
+    /// listened for; switched on, the first prompt takes it.
+    @Test func aChangeWhileOffIsStoredAndBuildsNothing() throws {
+        let world = try ApprovalsWorld()
+        world.controller.setPromptLifetime(300)
+        #expect(world.lifetimeWrites == [300])
+        #expect(world.controller.promptLifetimeSeconds == 300)
+        #expect(world.builtHosts.isEmpty && world.probes == 0, "no host, no probe")
+        #expect(!world.scratch.exists(world.scratch.directoryPath), "not even the socket's directory exists")
+        #expect(world.controller.phase == .off && world.audits.all.isEmpty)
+        world.controller.setEnabled(true)
+        world.prompt("abcde")
+        let id: PromptID = try #require(world.nextPrompt(endingIn: "suppressed.notArmed"))
+        #expect(world.window(id) == 300)
+        world.controller.setEnabled(false)
+    }
+
+    /// After the quit: a change is still stored, and nothing starts.
+    @Test func aChangeAfterTheQuitStartsNothing() throws {
+        let world = try ApprovalsWorld()
+        world.controller.shutdown()
+        world.controller.setPromptLifetime(600)
+        #expect(world.lifetimeWrites == [600])
+        #expect(world.controller.promptLifetimeSeconds == 600)
+        #expect(world.builtHosts.isEmpty && world.probes == 0, "nothing built")
+        #expect(world.controller.phase == .off && !world.socketExists)
+        #expect(world.audits.all.isEmpty, "nothing started or stopped")
+    }
+
+    /// Fifty changes on the main actor while one reader on the host's queue
+    /// and one on a global queue read the cell: nothing traps, every value
+    /// read is a choice, and afterwards each queue reads the last one.
+    @Test func theLifetimeIsReadFromAnyQueueWhileItChanges() throws {
+        let world = try ApprovalsWorld()
+        world.controller.setEnabled(true)
+        let host: ApprovalSeamHost = try #require(world.host)
+        let cell: PromptLifetimeInForce = world.lifetime
+        let choices: [Int] = RemoteApprovalsPolicy.promptLifetimeChoices
+        let seen = ApprovalsInbox<Set<Int>>()
+        let done = DispatchGroup()
+        for queue in [host.queue, DispatchQueue.global()] {
+            done.enter()
+            queue.async {
+                var values: Set<Int> = []
+                for _ in 0..<2_000 { values.insert(cell.currentSeconds) }
+                seen.put(values)
+                done.leave()
+            }
+        }
+        for change in 0..<50 { world.controller.setPromptLifetime(choices[change % choices.count]) }
+        #expect(done.wait(timeout: .now() + ApprovalsInbox<Int>.arrivalSeconds) == .success, "both readers finished")
+        let last: Int = choices[49 % choices.count]
+        let onHost: Int? = host.withIntake { _ in cell.currentSeconds }
+        let onGlobal: Int = DispatchQueue.global().sync { cell.currentSeconds }
+        #expect(onHost == last && onGlobal == last && world.controller.promptLifetimeSeconds == last)
+        let read: Set<Int> = seen.all.reduce(into: []) { $0.formUnion($1) }
+        #expect(seen.all.count == 2 && read.isSubset(of: Set(choices)), "\(read)")
+        world.controller.setEnabled(false)
+    }
+
+    /// The production factory with the longest lifetime in force: twenty
+    /// forwardable prompts over the real socket, each kept on the Mac with
+    /// that window, and the record path never asks for its database.
+    @Test func theLongestLifetimeStillForwardsNothing() throws {
+        let world = try ApprovalsWorld()
+        world.lifetimeStored = 3_600
+        world.controller.reconcile()
+        #expect(world.controller.promptLifetimeSeconds == 3_600)
+        world.controller.setEnabled(true)
+        let letters: [Character] = Array("abcdefghij")
+        for stem in ["aaaa", "bbbb"] {
+            for letter in letters { world.prompt(stem + String(letter)) }
+        }
+        var kept: [PromptID] = []
+        for _ in 0..<20 {
+            kept.append(try #require(world.nextPrompt(endingIn: "suppressed.notArmed"), "every prompt is kept, unarmed"))
+        }
+        #expect(Set(kept).count == 20)
+        for id in kept { #expect(world.window(id) == 3_600) }
         #expect(world.databaseAsks.all.isEmpty, "the database is never asked for")
         #expect(world.database.submitted.isEmpty, "nothing is submitted")
         #expect(!world.audits.all.contains { $0.hasSuffix(" forwarded") || $0.hasSuffix(" forwardFailed") })

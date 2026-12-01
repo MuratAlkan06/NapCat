@@ -1833,7 +1833,10 @@ struct ApprovalRecordPathStructureTests {
     /// joins its own pending prompt's retraction. AMENDED (#299,
     /// deliberate): the write hands its outcome on, with that prompt's ID,
     /// to the handler the store was built with — the one site that calls it
-    /// (the behaviour is ApprovalSaveOutcomeTests').
+    /// (the behaviour is ApprovalSaveOutcomeTests'). AMENDED (#303): the
+    /// record's end is the one its lifecycle fixed, restated on the wall
+    /// clock at one site from the store's own monotonic clock
+    /// (`stampSites`).
     static let gateAnswerConformance = #"\b(class|struct|actor|enum|extension)\b[^{\n]*:[^{\n]*\bGateApprovedPrompt\b"#
 
     /// #299: the store's outcome handler, named at its holder, its
@@ -1843,6 +1846,19 @@ struct ApprovalRecordPathStructureTests {
                                   "onSaveOutcome: @escaping @Sendable (PromptID, ApprovalRecordOutcome) -> Void) {": 1,
                                   "self.onSaveOutcome = onSaveOutcome": 2, "let report = onSaveOutcome": 1]),
         (#"\breport\b"#, ["let report = onSaveOutcome": 1, "writer.write(prompt) { report(id, $0) }": 1]),
+    ]
+
+    /// #303: the record's end, built at one site — in `save`, after the
+    /// construction prefix — from the end the lifecycle fixed (`expiresAt`,
+    /// on the intake's monotonic clock) less the store's own monotonic
+    /// clock (`ticks`), added to the time of writing; the clock named at its
+    /// holder, its parameter and its store.
+    static let stampLine = "expiresAt: createdAt.addingTimeInterval(TimeInterval(expiresAt - ticks())))"
+    static let stampSites: [(String, [String: Int])] = [
+        (#"\bticks\b"#, ["private let ticks: () -> Int": 1,
+                         "init(writer: ApprovalRecordWriter, now: @escaping () -> Date = Date.init, ticks: @escaping () -> Int,": 1,
+                         "self.ticks = ticks": 2, stampLine: 1]),
+        (#"\baddingTimeInterval\b"#, [stampLine: 1]),
     ]
 
     static func recordStoreFailures(_ sources: Sources) -> [String] {
@@ -1872,6 +1888,12 @@ struct ApprovalRecordPathStructureTests {
         for (pattern, allowed) in saveOutcomeSites {
             failures += siteFailures(pattern, in: file, file: recordPathFile, allowed: allowed,
                                      rule: "the store's outcome handler is held, and called at the one write")
+        }
+        // #303: the record states the end its lifecycle fixed, restated on
+        // the wall clock at one site, from the store's own monotonic clock.
+        for (pattern, allowed) in stampSites {
+            failures += siteFailures(pattern, in: file, file: recordPathFile, allowed: allowed,
+                                     rule: "the record's end is the lifecycle's own, built once from the store's clock")
         }
         if ApprovalChannelStructureTests.count("writer.retract(", in: file) != 1
             || !flat.contains("let decisions = pending.removeValue(forKey: id) ?? [] "
@@ -1930,6 +1952,16 @@ struct ApprovalRecordPathStructureTests {
             ("the handler kept a second time", Self.mutate(sources, file) {
                 $0.replacingOccurrences(of: "        let report = onSaveOutcome\n",
                                         with: "        let report = onSaveOutcome\n        let spare = onSaveOutcome\n") }),
+            // #303: the record's end stamped from the wire's default or its
+            // longest, or from a store clock that never moves.
+            ("the record stamped with the wire's default", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "TimeInterval(expiresAt - ticks())",
+                                        with: "TimeInterval(ApprovalWire.promptTimeToLiveSeconds)") }),
+            ("the record stamped with the wire's longest", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "TimeInterval(expiresAt - ticks())",
+                                        with: "TimeInterval(ApprovalWire.maxPromptTimeToLiveSeconds)") }),
+            ("the store's clock a constant", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "        self.ticks = ticks\n", with: "        self.ticks = { 0 }\n") }),
             // #153: a second construction behind backticks or a block comment.
             ("a backticked second construction", Self.mutate(sources, file) {
                 $0 + "\nlet p = `ForwardedPrompt`(promptID: i, toolName: t, inputPreview: raw, createdAt: c, expiresAt: e)" }),

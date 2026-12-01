@@ -40,6 +40,10 @@ final class IntakeHarness {
     /// How many times the intake read the secrets: once for each prompt the
     /// gate classifies.
     var secretReads = 0
+    /// #303: the lifetime the intake opens each prompt with (the wire's
+    /// default unless set), and how many times it read it.
+    var lifetime = ApprovalWire.promptTimeToLiveSeconds
+    var lifetimeReads = 0
 
     lazy var intake = ApprovalIntake(
         armed: { [unowned self] in armed }, secrets: { [unowned self] in
@@ -50,7 +54,11 @@ final class IntakeHarness {
         now: { [unowned self] in now }, records: sink,
         sendFrame: { [unowned self] in frames.append(($0, $1)) },
         closeConnection: { [unowned self] in closed.append($0) },
-        audit: { [unowned self] in audits.append($0) })
+        audit: { [unowned self] in audits.append($0) },
+        promptLifetime: { [unowned self] in
+            lifetimeReads += 1
+            return lifetime
+        })
 
     static func id(_ n: UInt64) -> PromptID { PromptID(high: 0xA0, low: n)! }
 
@@ -358,6 +366,46 @@ struct ApprovalIntakeTests {
         harness.intake.apply(.saveFailed, to: id)
         #expect(harness.sink.superseded.isEmpty)
         #expect(harness.codes == ["prompt=\(id.hex) forwardFailed"])
+    }
+
+    // MARK: - The prompt lifetime (#303)
+
+    /// Built with 30 minutes, a prompt's held lifecycle opens with that
+    /// window and the record sink is handed that end; built with none, the
+    /// window is the wire's default, as before.
+    @Test func aPromptOpensWithTheLifetimeTheIntakeWasBuiltWith() throws {
+        let harness = IntakeHarness()
+        harness.lifetime = 1_800
+        harness.receive("abcde")
+        let saved: RecordingApprovalSink.Saved = try #require(harness.sink.saved.first)
+        let lifecycle: ApprovalLifecycle = try #require(harness.intake.prompts[saved.id]?.lifecycle)
+        #expect(lifecycle.expiresAt - lifecycle.createdAt == 1_800)
+        #expect(saved.expiresAt == 1_000 + 1_800, "the sink is handed the lifecycle's own end")
+
+        let sink = RecordingApprovalSink()
+        let plain = ApprovalIntake(armed: { true }, secrets: { [] }, newPromptID: { IntakeHarness.id(1) }, now: { 1_000 },
+                                   records: sink, sendFrame: { _, _ in }, closeConnection: { _ in }, audit: { _ in })
+        plain.receive(IntakeHarness.prompt("abcde"), from: 1)
+        let unset: ApprovalLifecycle = try #require(plain.prompts[IntakeHarness.id(1)]?.lifecycle)
+        #expect(unset.expiresAt - unset.createdAt == ApprovalWire.promptTimeToLiveSeconds)
+        #expect(sink.saved.first?.expiresAt == 1_000 + ApprovalWire.promptTimeToLiveSeconds)
+    }
+
+    /// The lifetime is read once for each prompt that opens, and never for
+    /// a frame refused, a request repeated or a prompt past a limit.
+    @Test func theLifetimeIsReadOnceForEachPromptThatOpens() {
+        let harness = IntakeHarness()
+        harness.lifetime = 1_800
+        for request in ["abcde", "bcdef", "cdefg"] { harness.receive(request) }
+        #expect(harness.lifetimeReads == 3)
+        harness.intake.receive(Array("not json".utf8), from: 7)
+        harness.receive("abcde")
+        #expect(harness.codes.suffix(2) == ["seam.frameRefused", "seam.duplicateRequest"])
+        #expect(harness.lifetimeReads == 3, "a refused frame and a repeated request read nothing")
+        let requests: [String] = IntakeHarness.requestIDs(ApprovalIntake.maxPromptsPerConnection + 1)
+        for request in requests { harness.receive(request, from: 2) }
+        #expect(harness.codes.last == "seam.connectionPromptLimit")
+        #expect(harness.lifetimeReads == 3 + ApprovalIntake.maxPromptsPerConnection, "the prompt past the limit read nothing")
     }
 
     // MARK: - What the seam may send
