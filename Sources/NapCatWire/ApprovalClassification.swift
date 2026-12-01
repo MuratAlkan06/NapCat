@@ -16,16 +16,27 @@
 // shape; the never-sent floor (`ApprovalFloor`) over the tool name and the
 // raw preview; readability; the floor again over every decoded key and
 // string; the tool's row, whose forbidden families are collected as the
-// risky kinds the prompt carries; the policy (`ApprovalForwardingSet`): a
-// prompt is forwarded only when the set admits its kind and every risky
-// kind it carries; the gate's own copy; and, right before the one forward,
-// the floor over that copy (the tool name, the copy's text and every string
-// in it), never over the relayed text. A floor outcome is final under every
-// set.
+// risky kinds the prompt carries, and which gives the prompt's kind: a
+// Bash prompt is a listed command, or, when the only refusals its
+// arguments give are ones they lift, of the shell kind; for the shell
+// kind, the set is asked first, and only a set that admits it has the
+// command read with no grammar (a short table keeps it under every set,
+// another makes it carry every risky kind) and the risky-name matcher
+// (`ApprovalRiskyNames`) asked once, about the command alone, its kinds
+// added to the gate's own; the floor's ASCII rule over the strings the row
+// reads as names (a command line by line); the policy
+// (`ApprovalForwardingSet`): a prompt is forwarded only when the set admits
+// its kind and every risky kind it carries; the gate's own copy; and,
+// right before the one forward, the floor over that copy (the tool name,
+// the copy's text, every string in it and its command's lines), never over
+// the relayed text. A floor outcome is final under every set. NapCat hands
+// the gate the listed commands alone, which do not admit the shell kind.
 
 /// The tools the gate classifies (one row each in the tool table). Only the
-/// rows marked `forwards` may leave the Mac, and that is Bash alone: the
-/// file-edit tools (Write, Edit, NotebookEdit) and Read are local-only.
+/// rows marked `forwards` may leave the Mac, and that is Bash alone (a
+/// listed command, or a prompt of the shell kind under a set that admits
+/// it): the file-edit tools (Write, Edit, NotebookEdit) and Read are
+/// local-only.
 public enum ApprovalTool: String, CaseIterable, Sendable {
     case bash = "Bash"
     case write = "Write"
@@ -158,17 +169,25 @@ public enum ApprovalGate {
     /// over the tool name and the raw preview; the relay's placeholders,
     /// one strict JSON object and hidden text; the floor over every decoded
     /// key and string; the tool's row (an MCP tool and a tool the table does
-    /// not list have none) and its arguments; the floor's ASCII rule over
-    /// the strings the row read as names; the row's local-only code; the
-    /// policy; the gate's own copy; and, right before the one forward, the
-    /// floor over that copy as it would leave the Mac (the tool name, the
-    /// copy's text and every string in it). A floor outcome is final,
-    /// whatever was found before it. Every other check either keeps the
-    /// prompt for good or, for a forbidden family (and the relay's credential
-    /// mask), notes a risky kind the prompt carries. A prompt kept for any
-    /// reason is logged with the first reason, in that order, that `policy`
-    /// does not admit; the families a row finds come before its other
-    /// refusals.
+    /// not list have none) and its arguments, which give the prompt's kind;
+    /// for a prompt of the row's lifted kind (`ToolRow.liftedKind`, the
+    /// shell kind): the set, then the command read with no grammar
+    /// (`readsAsShell`, `everyKindRuns`, `everyKindReadingRuns`,
+    /// `everyKindNames`) and the risky-name matcher, asked once about the
+    /// command alone (`matcherStrings`); the floor's ASCII rule over the
+    /// strings the row reads as names; the row's local-only
+    /// code; the policy; the gate's own copy; and, right before the one
+    /// forward, the floor over that copy as it would leave the Mac (the tool
+    /// name, the copy's text, every string in it and the strings the row
+    /// reads in it as names). A floor outcome is final, whatever was found
+    /// before it. Every other check either keeps the prompt for good or, for
+    /// a forbidden family (and the relay's credential mask), notes a risky
+    /// kind the prompt carries. A prompt kept for any reason is logged with
+    /// the first reason, in that order, that `policy` does not admit; the
+    /// families a row finds come before its other refusals. A prompt of the
+    /// shell kind that a set keeps is logged with the first family found
+    /// that the set does not admit, else with the code it had before: its
+    /// first refusal.
     public static func classify(toolName: String, inputPreview: String, topic: ApprovalFloorTopic,
                                 policy: ApprovalForwardingSet) -> ApprovalClassification {
         let name = Array(toolName.utf8)
@@ -215,8 +234,23 @@ public enum ApprovalGate {
         guard let row = toolTable.first(where: { $0.tool.rawValue.utf8.elementsEqual(name) }) else {
             return kept(.unclassifiable(.unknownTool))
         }
-        if let refusal = refusal(members, row, &found) {
+        var lifted: ApprovalSuppression?
+        if let refusal = refusal(members, row, &found, lifted: &lifted) {
             return kept(refusal)
+        }
+        let kind = lifted == nil ? row.kind : row.liftedKind
+        if let lifted {
+            guard policy.admits(kind, carrying: found.riskyKinds) else {
+                return kept(lifted)
+            }
+            guard let command = command(members, row), readsAsShell(Array(command.utf8)) else {
+                return kept(lifted)
+            }
+            if carriesEveryKind(Array(command.utf8)) {
+                for family in ForbiddenFamily.allCases { found.note(family) }
+            }
+            let named = ApprovalRiskyNames.kinds(in: matcherStrings(command, names: namingStrings(members, row)))
+            for family in ForbiddenFamily.allCases where named.contains(family.riskyKind) { found.note(family) }
         }
         let names: [ApprovalFloorString] = ([toolName] + namingStrings(members, row)).map { .naming($0) }
         if let floor = floorRefusal(ApprovalFloor.outcome(of: names, topic: topic)) {
@@ -225,14 +259,15 @@ public enum ApprovalGate {
         if let localOnly = row.localOnly {
             return kept(localOnly)
         }
-        guard policy.admits(row.kind, carrying: found.riskyKinds) else {
-            return kept(.unclassifiable(.commandNotInTable))
+        guard policy.admits(kind, carrying: found.riskyKinds) else {
+            return kept(lifted ?? .unclassifiable(.commandNotInTable))
         }
         guard let copy = forwardedPreview(toolName: toolName, inputPreview: inputPreview),
               let copyMembers = ApprovalPreview.parseObject(copy) else {
             return kept(.unclassifiable(.previewNotStrictJSON))
         }
         let sent: [ApprovalFloorString] = [.naming(toolName), .freeText(copy)] + ApprovalPreview.strings(in: copyMembers).map { .freeText($0) }
+            + namingStrings(copyMembers, row).map { .naming($0) }
         if let floor = floorRefusal(ApprovalFloor.outcome(of: sent, topic: topic)) {
             return .suppress(floor)
         }
@@ -273,18 +308,45 @@ public enum ApprovalGate {
         }
     }
 
-    /// The strings `row` reads as names, in the preview's order: its
-    /// command and its paths, where each is a string.
+    /// The strings `row` reads as names, in the preview's order: each line
+    /// of its command (a command of one line is itself) and each of its
+    /// paths, where each is a string.
     static func namingStrings(_ members: [PreviewMember], _ row: ToolRow) -> [String] {
-        members.compactMap { member in
+        members.flatMap { member -> [String] in
             guard case .string(let text) = member.value,
                   let argument = (row.required + row.optional).first(where: { $0.name.utf8.elementsEqual(member.key.utf8) })
-            else { return nil }
+            else { return [] }
             switch argument.kind {
-            case .path, .command: return text
-            case .text, .withheld, .pageRange, .wholeNumber, .milliseconds, .bool, .falseOnly: return nil
+            case .command: return lines(text)
+            case .path: return [text]
+            case .text, .withheld, .pageRange, .wholeNumber, .milliseconds, .bool, .falseOnly: return []
             }
         }
+    }
+
+    /// `text` split at every line feed (0x0A), an empty line included: one
+    /// line when it holds none.
+    static func lines(_ text: String) -> [String] {
+        text.utf8.split(separator: lineFeed, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// The command `row` reads in `members`: the string of its command
+    /// argument, if it has one.
+    static func command(_ members: [PreviewMember], _ row: ToolRow) -> String? {
+        for member in members {
+            guard case .string(let text) = member.value,
+                  let argument = (row.required + row.optional).first(where: { $0.name.utf8.elementsEqual(member.key.utf8) }),
+                  case .command = argument.kind else { continue }
+            return text
+        }
+        return nil
+    }
+
+    /// What the risky-name matcher is handed for a prompt of the shell
+    /// kind: the whole command as free text, then each of `names` (the
+    /// strings the row reads as names: the command's lines) as a name.
+    static func matcherStrings(_ command: String, names: [String]) -> [ApprovalFloorString] {
+        [.freeText(command)] + names.map { .naming($0) }
     }
 
     /// The copy of a prompt's preview that may leave the Mac: the members its
@@ -341,16 +403,21 @@ public enum ApprovalGate {
     struct Argument: Sendable {
         let name: String
         let kind: ArgumentKind
-        init(_ name: String, _ kind: ArgumentKind) {
+        /// The refusals of this argument that do not keep a prompt for good:
+        /// a prompt whose every refusal is one its own argument lifts is of
+        /// its row's lifted kind (`ToolRow.liftedKind`). None by default.
+        let lifts: [ApprovalSuppression]
+        init(_ name: String, _ kind: ArgumentKind, lifts: [ApprovalSuppression] = []) {
             self.name = name
             self.kind = kind
+            self.lifts = lifts
         }
     }
 
     struct ToolRow: Sendable {
         let tool: ApprovalTool
-        /// What a prompt this row may forward is, for the policy: the
-        /// Bash row forwards only a listed command.
+        /// What a prompt this row may forward is, for the policy, when its
+        /// arguments give no refusal: for the Bash row, a listed command.
         let kind: ApprovalPromptKind
         /// Nil when a prompt that passes every check may leave the Mac;
         /// otherwise the code such a prompt stays on the Mac with. A row
@@ -359,6 +426,10 @@ public enum ApprovalGate {
         let localOnly: ApprovalSuppression?
         let required: [Argument]
         let optional: [Argument]
+        /// What a prompt is when the only refusals its arguments give are
+        /// ones they lift (`Argument.lifts`): for the Bash row, the shell
+        /// kind. A row whose arguments lift none names its own kind.
+        let liftedKind: ApprovalPromptKind
 
         /// Whether a prompt that passes every check may leave the Mac.
         var forwards: Bool { localOnly == nil }
@@ -367,24 +438,32 @@ public enum ApprovalGate {
     /// The classified tools and their EXACT argument sets: an argument not
     /// listed, a missing required one, or a value of the wrong JSON type
     /// refuses the prompt. Only Bash forwards; the file-edit tools and Read
-    /// are local-only, each with its own code.
+    /// are local-only, each with its own code. Bash lifts a command that is
+    /// not listed (`commandNotInTable`, `commandOutsideGrammar`) and a run
+    /// in the background: such a prompt is of the shell kind.
     static let toolTable: [ToolRow] = [
-        ToolRow(tool: .bash, kind: .listedCommand, localOnly: nil, required: [Argument("command", .command)],
+        ToolRow(tool: .bash, kind: .listedCommand, localOnly: nil, required: [Argument("command", .command, lifts: shellLifts)],
                 optional: [Argument("description", .withheld), Argument("timeout", .milliseconds),
-                           Argument("run_in_background", .falseOnly(.unclassifiable(.argumentValue))),
-                           Argument("dangerouslyDisableSandbox", .falseOnly(.forbidden(.privilegeEscalation)))]),
+                           Argument("run_in_background", .falseOnly(.unclassifiable(.argumentValue)),
+                                    lifts: [.unclassifiable(.argumentValue)]),
+                           Argument("dangerouslyDisableSandbox", .falseOnly(.forbidden(.privilegeEscalation)))],
+                liftedKind: .shell),
         ToolRow(tool: .write, kind: .fileEdit, localOnly: .localOnlyFileEdit, required: [Argument("file_path", .path), Argument("content", .text)],
-                optional: []),
+                optional: [], liftedKind: .fileEdit),
         ToolRow(tool: .edit, kind: .fileEdit, localOnly: .localOnlyFileEdit,
                 required: [Argument("file_path", .path), Argument("old_string", .text), Argument("new_string", .text)],
-                optional: [Argument("replace_all", .bool)]),
+                optional: [Argument("replace_all", .bool)], liftedKind: .fileEdit),
         ToolRow(tool: .notebookEdit, kind: .fileEdit, localOnly: .localOnlyFileEdit,
                 required: [Argument("notebook_path", .path), Argument("new_source", .text)],
-                optional: [Argument("cell_id", .text), Argument("cell_type", .text), Argument("edit_mode", .text)]),
+                optional: [Argument("cell_id", .text), Argument("cell_type", .text), Argument("edit_mode", .text)], liftedKind: .fileEdit),
         ToolRow(tool: .read, kind: .outsideRead, localOnly: .localOnlyRead, required: [Argument("file_path", .path)],
                 optional: [Argument("offset", .wholeNumber(0...maxReadOffset)), Argument("limit", .wholeNumber(1...maxReadLimit)),
-                           Argument("pages", .pageRange)]),
+                           Argument("pages", .pageRange)], liftedKind: .outsideRead),
     ]
+
+    /// The command's refusals the Bash row lifts: a command the grammar
+    /// cannot read, and one it reads that is not listed.
+    static let shellLifts: [ApprovalSuppression] = [.unclassifiable(.commandOutsideGrammar), .unclassifiable(.commandNotInTable)]
 
     enum PathPattern: Sendable {
         /// Some component equals this.
@@ -571,9 +650,11 @@ public enum ApprovalGate {
         Needle(.secretAccess, "id_ed25519"),
     ]
 
-    /// THE BASH LIST (CL-2, tightened by slice S-GATE). A Bash prompt is
-    /// forwarded only when its WHOLE command is one of these, byte for byte:
-    /// no operand, option, joiner or extra space of its own. Each entry is
+    /// THE BASH LIST (CL-2, tightened by slice S-GATE). Under the set NapCat
+    /// hands the gate, a Bash prompt is forwarded only when its WHOLE
+    /// command is one of these, byte for byte: no operand, option, joiner or
+    /// extra space of its own (any other command is of the shell kind, which
+    /// that set does not admit). Each entry is
     /// split-audited in ApprovalClassificationTests (every reading of each
     /// space it shows is harmless on macOS). The needles, the grammar and the
     /// families still run first, as refusal filters only.
@@ -599,8 +680,13 @@ public enum ApprovalGate {
     /// the row does not list, a missing required one, then, of the values, a
     /// refusal that is a family (an unsandboxed Bash run), else the first
     /// other one, in the preview's order. Every forbidden family the values
-    /// name is noted in `found`, in that order: those are risky kinds.
-    private static func refusal(_ members: [PreviewMember], _ row: ToolRow, _ found: inout Findings) -> ApprovalSuppression? {
+    /// name is noted in `found`, in that order: those are risky kinds. Every
+    /// value is judged: when each refusal the values give is one its own
+    /// argument lifts (`Argument.lifts`), none keeps the prompt for good, so
+    /// the answer is nil and `lifted` is that same code, the one the prompt
+    /// had before its row lifted it.
+    private static func refusal(_ members: [PreviewMember], _ row: ToolRow, _ found: inout Findings,
+                                lifted: inout ApprovalSuppression?) -> ApprovalSuppression? {
         var checked: [(Argument, PreviewValue)] = []
         for member in members {
             guard let argument = (row.required + row.optional).first(where: { $0.name.utf8.elementsEqual(member.key.utf8) }) else {
@@ -613,15 +699,19 @@ public enum ApprovalGate {
         }
         var firstFamily: ApprovalSuppression?
         var firstRefusal: ApprovalSuppression?
+        var eachLifted = true
         for (argument, value) in checked {
             guard let refused = refusal(value, argument.kind, &found) else { continue }
+            eachLifted = eachLifted && argument.lifts.contains(refused)
             if case .forbidden = refused {
                 firstFamily = firstFamily ?? refused
             } else {
                 firstRefusal = firstRefusal ?? refused
             }
         }
-        return firstFamily ?? firstRefusal
+        guard eachLifted, let code = firstFamily ?? firstRefusal else { return firstFamily ?? firstRefusal }
+        lifted = code
+        return nil
     }
 
     private static func refusal(_ value: PreviewValue, _ kind: ArgumentKind, _ found: inout Findings) -> ApprovalSuppression? {
@@ -854,9 +944,65 @@ public enum ApprovalGate {
         return nil
     }
 
+    // MARK: - The shell kind
+
+    /// The byte runs that keep a command of the shell kind under every set,
+    /// with the code it had before: `$'` and `$"` quoting, and a backslash
+    /// right before a line break.
+    static let shellKeptRuns: [[UInt8]] = ["$'", "$\"", "\\\n"].map { Array($0.utf8) }
+
+    /// The byte runs that make a command of the shell kind carry every risky
+    /// kind, wherever they stand (inside quotes too): `$`, a backquote, `*`,
+    /// `?`, `[`, `{`, `(`, `~`, `!`, `^`, `#`, and a `<` right before a digit
+    /// or a hyphen.
+    static let everyKindRuns: [[UInt8]] = ["$", "`", "*", "?", "[", "{", "(", "~", "!", "^", "#"].map { Array($0.utf8) }
+        + Array("0123456789-".utf8).map { [UInt8(ascii: "<"), $0] }
+
+    /// The names, in lower case, that make a command of the shell kind carry
+    /// every risky kind when it names one in any reading of the floor's name
+    /// scan (`nameScanReadings`), with ASCII letters in either case and
+    /// inside a longer word too: `histchars` and `nullcmd`.
+    static let everyKindNames: [[UInt8]] = ["histchars", "nullcmd"].map { Array($0.utf8) }
+
+    /// The byte runs that make a command of the shell kind carry every risky
+    /// kind when one stands in any reading of the floor's name scan
+    /// (`nameScanReadings`): a `+` right before an `=`.
+    static let everyKindReadingRuns: [[UInt8]] = ["+="].map { Array($0.utf8) }
+
+    /// The readings of `command` the floor's name scan reads
+    /// (`ApprovalFloor.readings`: as written, without quotes and
+    /// backslashes, percent-decoded), for the shell kind's two-dots rule,
+    /// `everyKindReadingRuns` and `everyKindNames`.
+    static func nameScanReadings(_ command: [UInt8]) -> [[UInt8]] {
+        ApprovalFloor.readings(command)
+    }
+
+    /// Whether the gate reads `command` as a command of the shell kind, with
+    /// no grammar: every byte printable ASCII or a line break, some byte
+    /// neither a space nor a line break, at most `maxCommandBytes`; none of
+    /// `shellKeptRuns`; and no two dots in a row in any reading of the
+    /// floor's name scan (`nameScanReadings`). Any other command is kept.
+    static func readsAsShell(_ command: [UInt8]) -> Bool {
+        guard command.count <= maxCommandBytes, command.allSatisfy({ ($0 >= 0x20 && $0 <= 0x7E) || $0 == lineFeed }),
+              command.contains(where: { $0 != space && $0 != lineFeed }) else { return false }
+        guard !shellKeptRuns.contains(where: { contains(command, $0) }) else { return false }
+        return !nameScanReadings(command).contains { contains($0, dotDot) }
+    }
+
+    /// Whether `command` holds one of `everyKindRuns`, or, in any reading of
+    /// the floor's name scan, holds one of `everyKindReadingRuns` or names
+    /// one of `everyKindNames` (ASCII letters in either case).
+    static func carriesEveryKind(_ command: [UInt8]) -> Bool {
+        guard !everyKindRuns.contains(where: { contains(command, $0) }) else { return true }
+        let readings: [[UInt8]] = nameScanReadings(command)
+        guard !readings.contains(where: { reading in everyKindReadingRuns.contains { contains(reading, $0) } }) else { return true }
+        return readings.map(lowercased).contains { reading in everyKindNames.contains { contains(reading, $0) } }
+    }
+
     // MARK: - Bytes
 
     private static let space = UInt8(ascii: " ")
+    private static let lineFeed = UInt8(ascii: "\n")
     private static let slash = UInt8(ascii: "/")
     private static let backslash = UInt8(ascii: "\\")
     private static let dash = UInt8(ascii: "-")

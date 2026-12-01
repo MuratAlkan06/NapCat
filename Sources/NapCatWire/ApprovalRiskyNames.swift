@@ -1,8 +1,10 @@
 // NapCatWire — F4 remote approvals: the risky-name matcher. Design:
 // design/remote-approvals.md ("The risky-name matcher (#267)").
 //
-// PURE — no imports, no I/O, no clock, no logging. Nothing calls it yet
-// (ApprovalRiskyNamesTests locks that).
+// PURE — no imports, no I/O, no clock, no logging. The gate alone calls it,
+// once, about the command of a prompt of the shell kind (#297), and only
+// under a set that admits that kind (ApprovalRiskyNamesTests locks the one
+// call).
 //
 // It reads the strings of one prompt, in the form the never-sent floor
 // takes them (`ApprovalFloorString`), and gives the risky kinds of the
