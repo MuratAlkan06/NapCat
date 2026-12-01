@@ -1286,9 +1286,10 @@ struct ApprovalFloorTests {
     /// floor's codes, calls the floor four times in `classify` (the raw
     /// text, the decoded strings, the strings its row reads as names, and
     /// the gate's own copy right before its forward, #266), reads its
-    /// outcome and its topic, reads the readings of its name scan for two
-    /// dots in a row in a command of the shell kind, and hands the
-    /// risky-name matcher strings in the floor's form (#297); and the
+    /// outcome and its topic, reads the readings of its name scan on one
+    /// line (`nameScanReadings`) for two dots in a row and the every-kind
+    /// names in a command of the shell kind, and hands the risky-name
+    /// matcher strings in the floor's form (#297); and the
     /// intake, which maps the lid guard's answer to a topic. No phone source
     /// names it.
     static let callSites: [String: [String: Int]] = [
@@ -1305,7 +1306,7 @@ struct ApprovalFloorTests {
             "static func floorRefusal(_ outcome: ApprovalFloorOutcome) -> ApprovalSuppression? {": 1,
             "static func topicBytes(_ topic: ApprovalFloorTopic) -> [[UInt8]] {": 1,
             "static func matcherStrings(_ command: String, names: [String]) -> [ApprovalFloorString] {": 1,
-            "return !ApprovalFloor.readings(command).contains { contains($0, dotDot) }": 1,
+            "ApprovalFloor.readings(command)": 1,
         ],
         "ApprovalIntake.swift": ["static func floorTopic(_ secrets: [String]?) -> ApprovalFloorTopic {": 1],
         // The risky-name matcher (#267): it takes the floor's strings and
@@ -1345,12 +1346,16 @@ struct ApprovalFloorTests {
             }
         }
         #expect(phoneFiles > 0, "vacuity: the phone's sources were read")
-        // The lock can fail: a fifth pass in the gate, a call elsewhere in
-        // the wire, a call in the app, a pass dropped, and the topic built in
-        // another file are each seen.
+        // The lock can fail: a fifth pass in the gate, the readings read on
+        // a second line of the gate, a call elsewhere in the wire, a call in
+        // the app, a pass dropped, and the topic built in another file are
+        // each seen.
         let mutants: [(String, ApprovalChannelStructureTests.Sources)] = [
             ("a fifth pass", ApprovalChannelStructureTests.mutate(sources, "ApprovalClassification.swift") {
                 $0 + "\nlet zz = ApprovalFloor.outcome(of: [], topic: .absent)" }),
+            ("the readings read on a second line", ApprovalChannelStructureTests.mutate(sources, "ApprovalClassification.swift") {
+                $0.replacingOccurrences(of: "return !nameScanReadings(command).contains { contains($0, dotDot) }",
+                                        with: "return !ApprovalFloor.readings(command).contains { contains($0, dotDot) }") }),
             ("the pass over the copy dropped", ApprovalChannelStructureTests.mutate(sources, "ApprovalClassification.swift") {
                 $0.replacingOccurrences(of: "if let floor = floorRefusal(ApprovalFloor.outcome(of: sent, topic: topic)) {",
                                         with: "if let floor = floorRefusal(.noMatch) {") }),

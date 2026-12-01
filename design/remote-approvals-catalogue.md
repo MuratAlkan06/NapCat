@@ -304,7 +304,7 @@ lets it through.
 | :- | :- |
 | Read without a grammar | a byte outside printable ASCII and the line break, a blank command, more than 2,048 bytes |
 | Kept under every setting | `$'…'` and `$"…"`, a backslash before a line break, a tab, a carriage return, two dots in a row (`ls ..`, `cat a/../b`, also written `.'.'` or `%2e%2e`) |
-| Every risky kind | `$`, a backquote, `*`, `?`, `[`, `{`, `(`, `~`, `!`, `^`, `#`, a `<` right before a digit or a hyphen: kept unless the set admits all three risky kinds |
+| Every risky kind | `$`, a backquote, `*`, `?`, `[`, `{`, `(`, `~`, `!`, `^`, `#`, a `<` right before a digit or a hyphen; a command naming `histchars` or `nullcmd`, in either case and in every reading the floor's name scan reads (`histchars=x`, `echo NULLCMD`, `echo hist''chars`): kept unless the set admits all three risky kinds |
 | A risky kind | a name of a forbidden family anywhere in the command, in every reading the floor's name scan reads (`/usr/bin/su x`, `launchctl load x 2>/dev/null`, `git -C . config -l`): kept unless the set admits that kind |
 | Arguments | a timeout outside its bound, an argument the row does not list or of the wrong type, an unsandboxed run: kept under every setting, as for a listed command |
 | The floor | anything the never-sent floor names, in the prompt or in the gate's own copy: kept under every setting |

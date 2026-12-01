@@ -1753,7 +1753,9 @@ the code it had before. A wider set is built only in tests.
 - **Every risky kind.** A command holding `$`, a backquote, `*`, `?`,
   `[`, `{`, `(`, `~`, `!`, `^`, `#`, or a `<` right before a digit or
   a hyphen carries all three risky kinds: only a set that admits all
-  three forwards it.
+  three forwards it. A command naming `histchars` or `nullcmd`, in
+  either case and in every reading the floor's name scan reads,
+  carries all three risky kinds.
 - **The risky-name matcher.** For a shell prompt the gate asks the
   matcher once, about the command: the whole command, and each of
   its lines as a name. The kinds it names are added to the ones the

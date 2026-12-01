@@ -172,9 +172,10 @@ public enum ApprovalGate {
     /// not list have none) and its arguments, which give the prompt's kind;
     /// for a prompt of the row's lifted kind (`ToolRow.liftedKind`, the
     /// shell kind): the set, then the command read with no grammar
-    /// (`readsAsShell`, `everyKindRuns`) and the risky-name matcher, asked
-    /// once about the command alone (`matcherStrings`); the floor's ASCII
-    /// rule over the strings the row reads as names; the row's local-only
+    /// (`readsAsShell`, `everyKindRuns`, `everyKindNames`) and the
+    /// risky-name matcher, asked once about the command alone
+    /// (`matcherStrings`); the floor's ASCII rule over the strings the row
+    /// reads as names; the row's local-only
     /// code; the policy; the gate's own copy; and, right before the one
     /// forward, the floor over that copy as it would leave the Mac (the tool
     /// name, the copy's text, every string in it and the strings the row
@@ -957,22 +958,38 @@ public enum ApprovalGate {
     static let everyKindRuns: [[UInt8]] = ["$", "`", "*", "?", "[", "{", "(", "~", "!", "^", "#"].map { Array($0.utf8) }
         + Array("0123456789-".utf8).map { [UInt8(ascii: "<"), $0] }
 
+    /// The names, in lower case, that make a command of the shell kind carry
+    /// every risky kind when it names one in any reading of the floor's name
+    /// scan (`nameScanReadings`), with ASCII letters in either case and
+    /// inside a longer word too: `histchars` and `nullcmd`.
+    static let everyKindNames: [[UInt8]] = ["histchars", "nullcmd"].map { Array($0.utf8) }
+
+    /// The readings of `command` the floor's name scan reads
+    /// (`ApprovalFloor.readings`: as written, without quotes and
+    /// backslashes, percent-decoded), for the shell kind's two-dots rule
+    /// and `everyKindNames`.
+    static func nameScanReadings(_ command: [UInt8]) -> [[UInt8]] {
+        ApprovalFloor.readings(command)
+    }
+
     /// Whether the gate reads `command` as a command of the shell kind, with
     /// no grammar: every byte printable ASCII or a line break, some byte
     /// neither a space nor a line break, at most `maxCommandBytes`; none of
     /// `shellKeptRuns`; and no two dots in a row in any reading of the
-    /// floor's name scan (`ApprovalFloor.readings`: as written, without
-    /// quotes and backslashes, percent-decoded). Any other command is kept.
+    /// floor's name scan (`nameScanReadings`). Any other command is kept.
     static func readsAsShell(_ command: [UInt8]) -> Bool {
         guard command.count <= maxCommandBytes, command.allSatisfy({ ($0 >= 0x20 && $0 <= 0x7E) || $0 == lineFeed }),
               command.contains(where: { $0 != space && $0 != lineFeed }) else { return false }
         guard !shellKeptRuns.contains(where: { contains(command, $0) }) else { return false }
-        return !ApprovalFloor.readings(command).contains { contains($0, dotDot) }
+        return !nameScanReadings(command).contains { contains($0, dotDot) }
     }
 
-    /// Whether `command` holds one of `everyKindRuns`.
+    /// Whether `command` holds one of `everyKindRuns`, or names one of
+    /// `everyKindNames` (ASCII letters in either case) in any reading of the
+    /// floor's name scan.
     static func carriesEveryKind(_ command: [UInt8]) -> Bool {
-        everyKindRuns.contains { contains(command, $0) }
+        guard !everyKindRuns.contains(where: { contains(command, $0) }) else { return true }
+        return nameScanReadings(command).map(lowercased).contains { reading in everyKindNames.contains { contains(reading, $0) } }
     }
 
     // MARK: - Bytes
