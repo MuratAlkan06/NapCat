@@ -13,8 +13,10 @@ import os
 // CloudKitMessageSender.swift alone. The operation built here COULD reach
 // iCloud if it ran: one run with no database set targets the user's private
 // database. So nothing here runs it — no start, no queue, no database `add` —
-// it only goes to the database seam, which only test fakes conform to
-// (LidGuardStructureTests, ApprovalRecordPathStructureTests lock 4).
+// it only goes to the database seam, whose one app conformer is the live
+// database in the container's file, built behind the entitlement probe and
+// checking every operation it is handed (#299; LidGuardStructureTests,
+// ApprovalRecordPathStructureTests lock 4).
 //
 // - The WRITER saves one PromptRequest record per prompt the category gate
 //   already forwarded (`GateApprovedPrompt`: the writer never classifies),
@@ -32,18 +34,22 @@ import os
 //   gate's forward answer as it is handed (the tool and the gate's own copy
 //   of the preview), keeps its own copy of what it wrote (S-PAIR-C2), and
 //   every withdrawal retracts the record together with the decisions read
-//   for it.
+//   for it. Since #299 it hands each save's outcome on, and settles it on
+//   the seam's queue before the prompt's lifecycle hears it: confirmed, the
+//   record was accepted; refused or not fit to write, the prompt is
+//   forgotten; not confirmed either way, its record is deleted once.
 // - The PAIRING RESPONSE READER (S-PAIR-C1, #168) reads a PairingResponse
 //   record strictly, field by field, into its bytes or a closed fault. It
 //   holds no key and checks no MAC or proof (the ceremony does, with its
 //   nonce), and in this slice only tests hand it a record: no CloudKit
 //   operation for the pairing record exists yet.
 //
-// FAIL-DARK (lint-locked): in this slice nothing in the app builds the
-// writer or the record store, or reads a decision; only test fakes conform
-// to the database seam; and this file names nothing of the verdict API (the
-// seam, the intake, the lifecycle, the channel's verdict wire, the gate)
-// but the intake's record-sink protocol, once, as the record store's own
+// UNARMED (lint-locked): the app builds the record store and its writer
+// once, in the toggle's wiring of its one host, which is never armed, so no
+// prompt is saved and the database is never asked for; nothing reads a
+// decision; and this file names nothing of the verdict API (the seam, the
+// intake, the lifecycle, the channel's verdict wire, the gate) but the
+// intake's record-sink protocol, once, as the record store's own
 // conformance.
 // UNPRIVILEGED — no sudo, no PLAN §4 command, no subprocess.
 
@@ -70,7 +76,12 @@ protocol GateApprovedPrompt: Sendable {
 /// against the owner's private database. It is the only thing that runs an
 /// operation built here: this file never starts or runs one itself, on a
 /// receiver or on `self`, never queues one and never adds one to a database;
-/// and in this slice ONLY test fakes conform (both lint-locked).
+/// and its ONE app conformer is the live database
+/// `CloudKitMessageSender.makeLiveApprovalsDatabase()` builds (#299: the
+/// container's own file, behind the entitlement probe), which runs only a
+/// prompt record's create-only save and a prompt's retraction (its own
+/// check, `ApprovalRecordGuard`) and is asked for only by the writer (both
+/// lint-locked).
 protocol ApprovalRecordDatabase: AnyObject, Sendable {
     func submit(_ operation: CKModifyRecordsOperation)
 }
@@ -100,22 +111,38 @@ enum ApprovalRecordAction: String, Sendable {
 
 /// Writes and retracts PromptRequest records through the database seam.
 final class ApprovalRecordWriter: Sendable {
-    private let database: any ApprovalRecordDatabase
+    private let database: @Sendable () -> (any ApprovalRecordDatabase)?
     private let audit: @Sendable (ApprovalRecordAudit) -> Void
+    /// Whether the database was asked for yet, and what it gave.
+    private let resolution = OSAllocatedUnfairLock<(asked: Bool, live: (any ApprovalRecordDatabase)?)>(initialState: (false, nil))
 
-    init(database: any ApprovalRecordDatabase,
+    /// `database` is asked once, on the first write or retraction
+    /// (construction does no I/O); nil — a build with no iCloud entitlement —
+    /// refuses every write and retraction before anything is submitted
+    /// (`noDatabase`).
+    init(database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,
          audit: @escaping @Sendable (ApprovalRecordAudit) -> Void = ApprovalRecordLog.record) {
         self.database = database
         self.audit = audit
     }
 
+    /// What a write or a retraction comes to with no database: refused,
+    /// with CloudKit's own code for a build with no iCloud entitlement.
+    static let noDatabase = ApprovalRecordOutcome.refused(CloudKitMessageSender.diagnosticCode(CKError(.missingEntitlement)))
+
     /// Saves the prompt's record. An unfit prompt (`makePromptRecord`) is
-    /// rejected before anything is submitted.
+    /// rejected, and with no database the save is refused, before anything
+    /// is submitted.
     func write(_ prompt: some GateApprovedPrompt, completion: @escaping @Sendable (ApprovalRecordOutcome) -> Void) {
         let id = prompt.promptID
         guard let record = Self.makePromptRecord(prompt) else {
             audit(.prompt(id, .write, .rejected))
             completion(.rejected)
+            return
+        }
+        guard let database = resolvedDatabase() else {
+            audit(.prompt(id, .write, Self.noDatabase))
+            completion(Self.noDatabase)
             return
         }
         let audit = self.audit
@@ -127,15 +154,32 @@ final class ApprovalRecordWriter: Sendable {
 
     /// Deletes the prompt's record and the decision records read for it (in
     /// the approvals zone; any other ID is dropped). A record that is
-    /// already gone counts as deleted.
+    /// already gone counts as deleted. With no database nothing is
+    /// submitted, and the retraction is refused.
     func retract(_ id: PromptID, decisions: [String] = [],
                  completion: @escaping @Sendable (ApprovalRecordOutcome) -> Void) {
+        guard let database = resolvedDatabase() else {
+            audit(.prompt(id, .retract, Self.noDatabase))
+            completion(Self.noDatabase)
+            return
+        }
         let doomed = [Self.promptRecordID(id)] + decisions.map { CKRecord.ID(recordName: $0, zoneID: Self.zoneID) }
         let audit = self.audit
         database.submit(Self.makeOperation(saving: [], deleting: doomed) { outcome in
             audit(.prompt(id, .retract, outcome))
             completion(outcome)
         })
+    }
+
+    /// The database, asked for once (as `CloudKitPairingRecords` asks for
+    /// its own): the first write or retraction asks, every later one reuses
+    /// the answer, nil included.
+    private func resolvedDatabase() -> (any ApprovalRecordDatabase)? {
+        let ask = database
+        return resolution.withLock { state in
+            if !state.asked { state = (true, ask()) }
+            return state.live
+        }
     }
 
     // MARK: - The record (pure, unit-tested without iCloud)
@@ -226,7 +270,9 @@ final class ApprovalRecordWriter: Sendable {
     /// A BATCH failure with no record failure, as the alert lane judges one
     /// (issue #139): a timeout-class transport error underneath →
     /// `unconfirmed`; a code in the alert lane's definitive table →
-    /// `refused`; anything else → `unconfirmed`.
+    /// `refused`; `invalidArguments` → `refused` (#299: a request refused
+    /// before it ran, the live database's own check's refusal among them);
+    /// anything else → `unconfirmed`. The alert lane's table is unchanged.
     static func batchOutcome(_ error: any Error) -> ApprovalRecordOutcome {
         let nsError = CloudKitMessageSender.recordLevelError(error as NSError)
         if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError,
@@ -235,7 +281,7 @@ final class ApprovalRecordWriter: Sendable {
             return .unconfirmed
         }
         guard nsError.domain == CKErrorDomain, let code = CKError.Code(rawValue: nsError.code),
-              CloudKitMessageSender.definitiveFailureText(code) != nil else {
+              code == .invalidArguments || CloudKitMessageSender.definitiveFailureText(code) != nil else {
             return .unconfirmed
         }
         return .refused(CloudKitMessageSender.diagnosticCode(nsError))
@@ -250,14 +296,19 @@ final class ApprovalRecordWriter: Sendable {
 /// decision records read for it. It is handed the gate's forward answer —
 /// the tool and the gate's own copy of the preview, never the relayed text —
 /// and writes exactly that: it never classifies, and it holds no way back to
-/// the dialog. Confined to the seam's queue, like the intake.
+/// the dialog. Confined to the seam's queue, like the intake (hence
+/// `@unchecked Sendable`: the wiring hands each save's outcome back to it
+/// there, through the host's door, and nowhere else).
 ///
-/// In this slice only tests build it (lint-locked): the app's host keeps the
-/// sink that writes nothing, and only test fakes conform to the database
-/// seam.
-final class CloudKitApprovalRecords: ApprovalRecordSink {
+/// Built once, by the toggle's wiring of the app's one host (#299,
+/// lint-locked), which is never armed: the intake then asks it to save
+/// nothing.
+final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
     private let writer: ApprovalRecordWriter
     private let now: () -> Date
+    /// Where each save's outcome goes, from the writer's completion (any
+    /// queue): the prompt's ID and what CloudKit answered.
+    private let onSaveOutcome: @Sendable (PromptID, ApprovalRecordOutcome) -> Void
     /// Every prompt written and not yet retracted, with the names of the
     /// decision records read for it.
     private var pending: [PromptID: Set<String>] = [:]
@@ -267,17 +318,20 @@ final class CloudKitApprovalRecords: ApprovalRecordSink {
     private var copies: [PromptID: ForwardedCopy] = [:]
 
     /// `now`: the wall clock a record states its window in.
-    init(writer: ApprovalRecordWriter, now: @escaping () -> Date = Date.init) {
+    /// `onSaveOutcome`: called once for each save, with what it came to.
+    init(writer: ApprovalRecordWriter, now: @escaping () -> Date = Date.init,
+         onSaveOutcome: @escaping @Sendable (PromptID, ApprovalRecordOutcome) -> Void) {
         self.writer = writer
         self.now = now
+        self.onSaveOutcome = onSaveOutcome
     }
 
     /// The intake saves only as the prompt's lifecycle opens (lint-locked),
     /// so the record's window is the whole TTL from now: `expiresAt` is that
     /// same end on the intake's monotonic clock, which a record cannot
-    /// carry. The writer audits the outcome; telling the lifecycle is a later
-    /// slice's (until then the prompt stays `saving`, and no decision can
-    /// count).
+    /// carry. The writer audits the outcome and hands it on
+    /// (`onSaveOutcome`); until it is settled (`settle`) and the lifecycle
+    /// hears it, the prompt stays `saving`, and no decision can count.
     func save(_ id: PromptID, tool: ApprovalTool, inputPreview: String, expiresAt: Int) {
         let createdAt = now()
         let prompt = ForwardedPrompt(promptID: id, toolName: tool.rawValue, inputPreview: inputPreview, createdAt: createdAt,
@@ -285,7 +339,28 @@ final class CloudKitApprovalRecords: ApprovalRecordSink {
         pending[id] = []
         copies[id] = ForwardedCopy(promptID: id, toolName: prompt.toolName, inputPreview: prompt.inputPreview,
                                    projectLabel: prompt.projectLabel)
-        writer.write(prompt) { _ in }
+        let report = onSaveOutcome
+        writer.write(prompt) { report(id, $0) }
+    }
+
+    /// A save's outcome, on the seam's queue, before the prompt's lifecycle
+    /// hears it: whether CloudKit accepted the record. Confirmed: accepted,
+    /// and nothing else changes. Refused, or not fit to write: not accepted,
+    /// and the store forgets the prompt (nothing was committed, so nothing
+    /// is deleted). Not confirmed either way: not accepted, and the record
+    /// is deleted once, by its ID (`retract`).
+    func settle(_ outcome: ApprovalRecordOutcome, for id: PromptID) -> Bool {
+        switch outcome {
+        case .confirmed:
+            return true
+        case .refused, .rejected:
+            pending[id] = nil
+            copies[id] = nil
+            return false
+        case .unconfirmed:
+            retract(id)
+            return false
+        }
     }
 
     func retract(_ id: PromptID) {

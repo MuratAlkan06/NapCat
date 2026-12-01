@@ -35,7 +35,7 @@ struct ApprovalSeamHostLifetimeTests {
         let scratch = try ApprovalsScratch()
         let audits = ApprovalsInbox<String>()
         var host: ApprovalSeamHost? = ApprovalSeamHost(
-            socketPath: scratch.socketPath, armed: { false }, secrets: { [] }, records: FailDarkApprovalRecords(),
+            socketPath: scratch.socketPath, armed: { false }, secrets: { [] }, records: ApprovalsRecordingSink(),
             audit: { audits.put($0.code) })
         weak var watched = host
         #expect(host?.start() == true)
@@ -70,7 +70,7 @@ struct ApprovalSeamHostLifetimeTests {
     @Test func aStoppedHostCanBeReleased() throws {
         let scratch = try ApprovalsScratch()
         var host: ApprovalSeamHost? = ApprovalSeamHost(
-            socketPath: scratch.socketPath, armed: { false }, secrets: { [] }, records: FailDarkApprovalRecords())
+            socketPath: scratch.socketPath, armed: { false }, secrets: { [] }, records: ApprovalsRecordingSink())
         weak var watched = host
         #expect(host?.start() == true)
         let link = Link(scratch.socketPath)

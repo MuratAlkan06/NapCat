@@ -62,7 +62,7 @@ struct ApprovalRecordWriterTests {
     }
 
     static func writer(_ database: ScriptedApprovalDatabase, _ log: RecordPathLog) -> ApprovalRecordWriter {
-        ApprovalRecordWriter(database: database, audit: { log.audit($0) })
+        ApprovalRecordWriter(database: { database }, audit: { log.audit($0) })
     }
 
     // MARK: - The record
@@ -180,6 +180,11 @@ struct ApprovalRecordWriterTests {
         OutcomeRow(name: "batch failure (networkFailure over a timeout)",
                    steps: [.batchFailed(ck(.networkFailure, CloudKitMessageSenderTests.url(.timedOut)))], expected: .unconfirmed),
         OutcomeRow(name: "batch failure (internalError)", steps: [.batchFailed(ck(.internalError, nil))], expected: .unconfirmed),
+        // #299: refused before it ran (the live database's own check refuses
+        // this way): definite, so the prompt stays on the Mac and nothing is
+        // deleted.
+        OutcomeRow(name: "batch failure (invalidArguments)", steps: [.batchFailed(ck(.invalidArguments, nil))],
+                   expected: .refused("invalidArguments (12)")),
         OutcomeRow(name: "saved + batch failure (internalError)", steps: [.saved(0), .batchFailed(ck(.internalError, nil))],
                    expected: .unconfirmed),
         OutcomeRow(name: "batch failure from another domain", steps: [.batchFailed(NSError(domain: "x", code: 1))],
@@ -222,6 +227,8 @@ struct ApprovalRecordWriterTests {
         OutcomeRow(name: "no per-record result + batch success", steps: [.batchSucceeded], expected: .unconfirmed),
         OutcomeRow(name: "batch failure (serverResponseLost)", steps: [.batchFailed(ck(.serverResponseLost, nil))],
                    expected: .unconfirmed),
+        OutcomeRow(name: "batch failure (invalidArguments)", steps: [.batchFailed(ck(.invalidArguments, nil))],
+                   expected: .refused("invalidArguments (12)")),
     ]
 
     @Test(arguments: retractRows)
@@ -230,6 +237,52 @@ struct ApprovalRecordWriterTests {
         Self.writer(ScriptedApprovalDatabase(ModifyOperationScript(row.steps)), log)
             .retract(TestPrompt().promptID) { log.note($0) }
         #expect(log.all == [row.expected])
+    }
+
+    // MARK: - The database, asked for once (#299)
+
+    /// Built, the writer asks for nothing; its first write asks for the
+    /// database, and every later write and retraction reuses the answer.
+    @Test func theDatabaseIsAskedForOnceOnTheFirstWrite() throws {
+        let asks = ApprovalsInbox<Void>()
+        let database = ScriptedApprovalDatabase()
+        let writer = ApprovalRecordWriter(database: {
+            asks.put(())
+            return database
+        }, audit: { _ in })
+        #expect(asks.all.isEmpty, "construction asks for nothing")
+        writer.write(TestPrompt()) { _ in }
+        #expect(asks.all.count == 1)
+        writer.write(TestPrompt()) { _ in }
+        writer.retract(TestPrompt().promptID) { _ in }
+        #expect(asks.all.count == 1, "asked once")
+        #expect(database.submitted.count == 3)
+    }
+
+    /// With no database (a build with no iCloud entitlement), a write and a
+    /// retraction are refused with their closed code before anything is
+    /// submitted; an unfit prompt is still rejected first, asking nothing.
+    @Test func noDatabaseRefusesBeforeAnythingIsSubmitted() throws {
+        let asks = ApprovalsInbox<Void>()
+        let log = RecordPathLog()
+        let writer = ApprovalRecordWriter(database: {
+            asks.put(())
+            return nil
+        }, audit: { log.audit($0) })
+        var unfit = TestPrompt()
+        unfit.toolName = ""
+        writer.write(unfit) { log.note($0) }
+        #expect(asks.all.isEmpty, "an unfit prompt asks for no database")
+        let prompt = TestPrompt()
+        writer.write(prompt) { log.note($0) }
+        writer.retract(prompt.promptID) { log.note($0) }
+        #expect(asks.all.count == 1, "asked once, and the answer kept")
+        let refused = ApprovalRecordOutcome.refused("missingEntitlement (8)")
+        #expect(ApprovalRecordWriter.noDatabase == refused)
+        #expect(log.all == [.rejected, refused, refused])
+        #expect(log.audits == ["prompt=\(prompt.promptID.hex) record.write.rejected",
+                               "prompt=\(prompt.promptID.hex) record.write.refused missingEntitlement (8)",
+                               "prompt=\(prompt.promptID.hex) record.retract.refused missingEntitlement (8)"])
     }
 
     // MARK: - The audit trail

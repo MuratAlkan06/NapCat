@@ -1063,7 +1063,13 @@ struct ApprovalChannelStructureTests {
     /// - the host is built in exactly ONE place, `failDarkHost`, never armed
     ///   (`armed: { false }`) and with the record sink that writes nothing;
     ///   that sink has empty bodies, and no CloudKit or network token is in
-    ///   any approvals file;
+    ///   any approvals file. AMENDED (#299, deliberate): the one construction
+    ///   is the wiring's (`approvalsHost`), pinned whole, named in the four
+    ///   targets by its declaration and `failDarkHost`'s one call, which
+    ///   passes the one armed literal; its sink is the record store, built
+    ///   there once and nowhere else; and in the toggle the CloudKit words
+    ///   sit on the wiring's two pinned lines alone (the host, the intake and
+    ///   the policy name none);
     /// - the stored factory is invoked in exactly one place, `listen()`, and
     ///   only after its switched-on guard, and the production factory is the
     ///   fail-dark one;
@@ -1113,9 +1119,13 @@ struct ApprovalChannelStructureTests {
         if count("ApprovalSeamHost(", in: toggleSpelled) != 1 { failures.append("the host must be built in exactly one place") }
         // The toggle's host is private and handed out by nothing (no other
         // stored, computed or returned host), and it is started in one place:
-        // listen(), after the switched-on guard.
+        // listen(), after the switched-on guard. AMENDED (#299): three
+        // signatures return a host — the factory type, `failDarkHost` and
+        // the wiring it calls, each a new host's builder, never the toggle's.
         if count("var host", in: toggle) != 1 || !flat.contains(" private var host: ApprovalSeamHost? ")
-            || count(": ApprovalSeamHost", in: toggle) != 1 || count("-> ApprovalSeamHost", in: toggle) != 2 {
+            || count(": ApprovalSeamHost", in: toggle) != 1 || count("-> ApprovalSeamHost", in: toggle) != 3
+            || !flat.contains("typealias HostFactory = (_ socketPath: String) -> ApprovalSeamHost ")
+            || !flat.contains(" -> ApprovalSeamHost { approvalsHost(") || !flat.contains(" -> ApprovalSeamHost { let outcomes = ") {
             failures.append("the toggle's host must stay private — handed out, it could be started behind the switch")
         }
         if count(".start(", in: toggleSpelled) != 1
@@ -1123,21 +1133,38 @@ struct ApprovalChannelStructureTests {
                               + "let host = self.host ?? makeHost(socketPath) self.host = host let started = host.start() ") {
             failures.append("the host must be started only in listen(), after its switched-on guard")
         }
-        if !flat.contains("-> ApprovalSeamHost { ApprovalSeamHost(socketPath: socketPath, armed: { false }, secrets: secrets, "
-                          + "records: FailDarkApprovalRecords(), audit: audit, peerReader: peerReader) }") {
-            failures.append("the one host must be built never armed, with the sink that writes nothing")
+        // AMENDED (#299, deliberate): the one host is built by the wiring,
+        // whose one caller in Sources is `failDarkHost`, passing the one
+        // armed literal; the wiring is pinned whole (the record store over
+        // the writer over the database closure, built once; `armed` passed
+        // through; each save's outcome through the host's later door); and
+        // the record store is built nowhere else.
+        if !flat.contains(failDarkBody) {
+            failures.append("the one host must be built never armed: failDarkHost calls the wiring with armed: { false }, and nothing else")
         }
-        if !flat.contains("final class FailDarkApprovalRecords: ApprovalRecordSink { "
-                          + "func save(_ id: PromptID, tool: ApprovalTool, inputPreview: String, expiresAt: Int) {} "
-                          + "func retract(_ id: PromptID) {} func supersedeWaitingAlert(_ id: PromptID) {} }") {
-            failures.append("the fail-dark sink must write nothing")
+        if PhoneTransportStructureTests.body(after: wiringHead, in: toggle).map(MenuPanelStructureTests.flat) != wiringBody {
+            failures.append("the wiring builds the store, the host and the outcome's road to the lifecycle exactly as pinned")
         }
-        for name in [toggleFile, hostFile, intakeFile, "RemoteApprovalsPolicy.swift"] {
-            for token in ["CloudKit", "CKContainer", "CKDatabase", "CKRecord", "URLSession", "MessageSender"]
-            where text(name, in: sources).contains(token) {
-                failures.append("'\(token)' in \(name) — nothing in this slice can send a prompt anywhere")
+        failures += PairingStructureTests.appSiteFailures(#"\bapprovalsHost\b"#, in: sources, allowed: wiringNameSites,
+                                                          rule: "the wiring is declared once and called by failDarkHost alone")
+        for (name, text) in spelled where name != toggleFile && text.contains("CloudKitApprovalRecords(") {
+            failures.append("\(name) builds the record store — only the toggle's wiring may")
+        }
+        if count("CloudKitApprovalRecords(", in: toggleSpelled) != 1 || count("ApprovalRecordWriter(", in: toggleSpelled) != 1 {
+            failures.append("the wiring builds the record store and its writer once each")
+        }
+        // Nothing in the host, the intake or the policy can send a prompt
+        // anywhere; in the toggle (#299) the CloudKit words sit on the
+        // wiring's pinned lines alone: the store's construction and the
+        // production factory's live database closure.
+        for name in [hostFile, intakeFile, "RemoteApprovalsPolicy.swift"] {
+            for token in sendTokens where text(name, in: sources).contains(token) {
+                failures.append("'\(token)' in \(name) — nothing here can send a prompt anywhere")
             }
         }
+        failures += ApprovalRecordPathStructureTests.siteFailures(sendTokens.joined(separator: "|"), in: toggle, file: toggleFile,
+                                                                  allowed: toggleSendTokenSites,
+                                                                  rule: "the toggle names CloudKit on the wiring's pinned lines alone")
         if count("failDarkHost(", in: toggleSpelled) != 2 || count("failDarkHost", in: toggle) != 2
             || !flat.contains("makeHost: { Self.failDarkHost(socketPath: $0, ") {
             failures.append("the production factory must be the fail-dark one, and nothing else may call it")
@@ -1164,6 +1191,44 @@ struct ApprovalChannelStructureTests {
         return failures
     }
 
+    /// #299: the app's one host, `failDarkHost`'s whole body — the wiring
+    /// called with the one armed literal — from the return type on.
+    static let failDarkBody: String = "-> ApprovalSeamHost { approvalsHost(socketPath: socketPath, armed: { false }, secrets: secrets, "
+        + "database: database, audit: audit, peerReader: peerReader) }"
+    /// The wiring, whole: its signature after the head's line, then the
+    /// record store over the writer over the database closure, the host
+    /// with `armed` passed through, and each save's outcome handed, through
+    /// the host's later door, to the store's step and the prompt's
+    /// lifecycle — nothing holding the host or the store strongly.
+    static let wiringHead: String = "nonisolated static func approvalsHost(socketPath: String, armed: @escaping () -> Bool,"
+    static let wiringBody: String = [
+        "secrets: @escaping @Sendable () -> [String]?,", "database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,",
+        "audit: @escaping @Sendable (ApprovalAuditEvent) -> Void,",
+        "now: @escaping @Sendable () -> Int = ApprovalSources.monotonicSeconds,",
+        "peerReader: @escaping @Sendable (Int32) -> SeamPeer?) -> ApprovalSeamHost {",
+        "let outcomes = OSAllocatedUnfairLock<@Sendable (PromptID, ApprovalRecordOutcome) -> Void>(initialState: { _, _ in })",
+        "let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),",
+        "onSaveOutcome: { id, outcome in outcomes.withLock { $0 }(id, outcome) })",
+        "let host = ApprovalSeamHost(socketPath: socketPath, armed: armed, secrets: secrets, records: records, audit: audit,",
+        "now: now, peerReader: peerReader)",
+        "outcomes.withLock { $0 = { [weak host, weak records] id, outcome in", "guard let records else { return }",
+        "host?.withIntakeLater { intake in intake.apply(records.settle(outcome, for: id) ? .saveAccepted : .saveFailed, to: id) }",
+        "} }", "return host",
+    ].joined(separator: " ")
+    /// The wiring's name in the four targets: its declaration and
+    /// `failDarkHost`'s one call.
+    static let wiringNameSites: [String: [String: Int]] = [toggleFile: [
+        wiringHead: 1, "approvalsHost(socketPath: socketPath, armed: { false }, secrets: secrets, database: database, audit: audit,": 1,
+    ]]
+    /// What could send a prompt anywhere, by name.
+    static let sendTokens: [String] = ["CloudKit", "CKContainer", "CKDatabase", "CKRecord", "URLSession", "MessageSender"]
+    /// #299: the toggle's lines naming them — the wiring's store, and the
+    /// production factory's closure for the live database — each match.
+    static let toggleSendTokenSites: [String: Int] = [
+        "let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),": 1,
+        "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },": 2,
+    ]
+
     /// A construction token however it is spelled: `T.init(` and `T (`
     /// (whitespace before the parenthesis, or around `.init`) read as `T(`.
     /// For the construction checks only — the shape checks match the source
@@ -1184,11 +1249,36 @@ struct ApprovalChannelStructureTests {
             // S2's.
             ("armed", Self.mutate(sources, Self.toggleFile) {
                 $0.replacingOccurrences(of: "armed: { false }", with: "armed: { true }") }),
-            ("a sink that saves", Self.mutate(sources, Self.toggleFile) {
-                $0.replacingOccurrences(of: "records: FailDarkApprovalRecords()", with: "records: CloudKitApprovalRecords()") }),
-            ("the fail-dark sink writes", Self.mutate(sources, Self.toggleFile) {
-                $0.replacingOccurrences(of: "    func retract(_ id: PromptID) {}",
-                                        with: "    func retract(_ id: PromptID) { store.delete(id) }") }),
+            // #299: the wiring, its one caller and the record store.
+            ("the host handed another sink", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "records: records, audit: audit,", with: "records: SpareRecords(), audit: audit,") }),
+            ("armed rebound in the wiring", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "armed: armed, secrets: secrets,", with: "armed: { true }, secrets: secrets,") }),
+            ("the outcome applied as accepted whatever it was", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "? .saveAccepted : .saveFailed", with: "? .saveAccepted : .saveAccepted") }),
+            ("the outcome applied with no hop", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "host?.withIntakeLater { intake in", with: "host?.withIntake { intake in") }),
+            ("the host held strongly by the wiring", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "[weak host, weak records]", with: "[host, weak records]") }),
+            ("the database asked for as the wiring runs", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "ApprovalRecordWriter(database: database),",
+                                        with: "ApprovalRecordWriter(database: { [asked = database()] in asked }),") }),
+            ("the wiring called by a second factory", Self.mutate(sources, Self.toggleFile) {
+                $0 + "\nextension RemoteApprovalsController { nonisolated static func zz(_ p: String) -> ApprovalSeamHost {\n"
+                    + "        approvalsHost(socketPath: p, armed: { true }, secrets: { [] }, database: { nil }, audit: { _ in },\n"
+                    + "                      peerReader: SeamSocket.peer(of:)) } }" }),
+            ("the wiring named in another file", Self.mutate(sources, "NapCatApp.swift") {
+                $0 + "\nlet zz = RemoteApprovalsController.approvalsHost" }),
+            ("the record store built in another file", Self.mutate(sources, "MenuStateModel.swift") {
+                $0 + "\nlet zz = CloudKitApprovalRecords(writer: w, onSaveOutcome: { _, _ in })" }),
+            ("a second record store in the toggle", Self.mutate(sources, Self.toggleFile) {
+                $0 + "\nlet zz = CloudKitApprovalRecords(writer: w, onSaveOutcome: { _, _ in })" }),
+            ("a CloudKit word on another toggle line", Self.mutate(sources, Self.toggleFile) {
+                $0 + "\nlet zz: (any MessageSender)? = nil" }),
+            ("the live database's factory called twice", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },",
+                                        with: "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },\n"
+                                            + "            database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },") }),
             ("a second host", Self.mutate(sources, Self.toggleFile) {
                 $0 + "\nlet h = ApprovalSeamHost(socketPath: p, armed: { false }, secrets: { [] }, records: r)" }),
             ("CloudKit in the toggle", Self.mutate(sources, Self.toggleFile) { $0 + "\nlet c = CKContainer.default()" }),
@@ -1245,8 +1335,19 @@ struct ApprovalChannelStructureTests {
                     + "probe: q)" }),
         ]
         for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.armedGateFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
         }
+        // #299: the pinned texts are the toggle's own.
+        let toggle: String = Self.text(Self.toggleFile, in: sources)
+        #expect(toggle.contains(Self.wiringHead) && MenuPanelStructureTests.flat(toggle).contains(Self.failDarkBody),
+                "vacuity: the wiring and its one caller are where the lock reads them")
+        // Over-match controls: names that only contain the pinned words, and
+        // whole-line comments naming them.
+        #expect(Self.armedGateFailures(Self.mutate(sources, "MenuStateModel.swift") {
+            $0 + "\nlet approvalsHostCount = 0, zzCloudKitApprovalRecordsCount = 1"
+                + LidGuardStructureTests.codeOnly("\n/// never approvalsHost(socketPath:), never CloudKitApprovalRecords(writer:)")
+        }).isEmpty)
     }
 
     // MARK: - The S1 tests touch nothing live
