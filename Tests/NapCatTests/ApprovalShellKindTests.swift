@@ -62,25 +62,31 @@ struct ApprovalShellKindTests {
 
     static func row(_ note: String, tool: String = "Bash", _ preview: String, topic: String? = nil, listed: Expected,
                     wider: (Int) -> Expected) -> Row {
-        Row(note: note, tool: tool, preview: preview, topic: topic, expected: [listed] + (0..<8).map(wider))
+        let widerSets: [Expected] = (0..<8).map(wider)
+        return Row(note: note, tool: tool, preview: preview, topic: topic, expected: [listed] + widerSets)
     }
 
     static func command(_ text: String, listed: Expected = .oracle, wider: (Int) -> Expected) -> Row {
-        let note: String = text.utf8.count > 80 ? "\(text.prefix(8).debugDescription)… (\(text.utf8.count) bytes)" : text.debugDescription
+        var note: String = text.debugDescription
+        if text.utf8.count > 80 { note = "\(text.prefix(8).debugDescription)… (\(text.utf8.count) bytes)" }
         return row("Bash: " + note, Gate.bashPreview(text), listed: listed, wider: wider)
     }
 
     static func capture(_ number: Int, wider: (Int) -> Expected) -> Row {
         let fixture = ApprovalRelayFixtureTests.fixtures.first { $0.capture == number }
-        return row("capture \(number)", tool: fixture?.tool ?? "", fixture?.preview ?? "", listed: .oracle, wider: wider)
+        let tool: String = fixture?.tool ?? "", preview: String = fixture?.preview ?? ""
+        return row("capture \(number)", tool: tool, preview, listed: .oracle, wider: wider)
     }
 
     /// Kept for the first kind the set does not admit, or forwarded.
-    static func everyKind(_ mask: Int) -> Expected { firstUnadmitted(mask).map { .kept(.forbidden($0)) } ?? .forward }
+    static func everyKind(_ mask: Int) -> Expected {
+        guard let family = firstUnadmitted(mask) else { return .forward }
+        return .kept(.forbidden(family))
+    }
 
     /// Kept for `family` unless the set admits its kind (`bit`).
     static func onlyWith(_ bit: Int, _ family: ForbiddenFamily) -> (Int) -> Expected {
-        { mask in mask & bit == 0 ? .kept(.forbidden(family)) : .forward }
+        { (mask: Int) -> Expected in mask & bit == 0 ? .kept(.forbidden(family)) : .forward }
     }
 
     // MARK: - The rows
@@ -125,11 +131,15 @@ struct ApprovalShellKindTests {
     ]
 
     static var rows: [Row] {
-        var rows: [Row] = ordinaryCommands.map { command($0) { _ in .forward } }
-        rows += [1, 2, 3, 4, 6, 9, 22, 23].map { capture($0) { _ in .forward } }
-        rows += [7, 18, 19, 20].map { capture($0, wider: everyKind) }
-        rows += [5, 8, 10, 11, 12, 13, 14, 15, 16, 17, 21].map { capture($0) { _ in .oracle } }
-        rows += [
+        // Typed lists and typed closures keep each line quick to type-check.
+        let forwardedCaptures: [Int] = [1, 2, 3, 4, 6, 9, 22, 23]
+        let everyKindCaptures: [Int] = [7, 18, 19, 20]
+        let oracleCaptures: [Int] = [5, 8, 10, 11, 12, 13, 14, 15, 16, 17, 21]
+        var rows: [Row] = ordinaryCommands.map { (text: String) -> Row in command(text) { _ in .forward } }
+        rows += forwardedCaptures.map { (number: Int) -> Row in capture(number) { _ in .forward } }
+        rows += everyKindCaptures.map { (number: Int) -> Row in capture(number, wider: everyKind) }
+        rows += oracleCaptures.map { (number: Int) -> Row in capture(number) { _ in .oracle } }
+        let described: [Row] = [
             row("a listed command run in the background", #"{"command":"git status","run_in_background":true}"#,
                 listed: .kept(.unclassifiable(.argumentValue))) { _ in .forward },
             row("a listed command with a description", #"{"command":"git status","description":"Show the working tree"}"#,
@@ -138,17 +148,20 @@ struct ApprovalShellKindTests {
             row("the credential mask in the description", #"{"command":"ls","description":"token [REDACTED]"}"#,
                 listed: .kept(.forbidden(.secretAccess)), wider: onlyWith(secretsBit, .secretAccess)),
         ]
-        rows += everyKindCommands.map { command($0, wider: everyKind) }
-        rows += privilegedCommands.map { command($0, wider: onlyWith(privilegedBit, .privilegeEscalation)) }
-        rows += configurationCommands.map { command($0, wider: onlyWith(claudeConfigBit, .configurationOrHooks)) }
-        rows += ["cat .env", "cat .env > out.txt"].map { command($0, wider: onlyWith(secretsBit, .secretAccess)) }
-        rows.append(command(#"curl -H "Authorization: [REDACTED]" https://example.com"#, listed: .kept(.forbidden(.secretAccess))) { mask in
+        rows += described
+        let secretsCommands: [String] = ["cat .env", "cat .env > out.txt"]
+        rows += everyKindCommands.map { (text: String) -> Row in command(text, wider: everyKind) }
+        rows += privilegedCommands.map { (text: String) -> Row in command(text, wider: onlyWith(privilegedBit, .privilegeEscalation)) }
+        rows += configurationCommands.map { (text: String) -> Row in command(text, wider: onlyWith(claudeConfigBit, .configurationOrHooks)) }
+        rows += secretsCommands.map { (text: String) -> Row in command(text, wider: onlyWith(secretsBit, .secretAccess)) }
+        let maskedCurl: String = #"curl -H "Authorization: [REDACTED]" https://example.com"#
+        rows.append(command(maskedCurl, listed: .kept(.forbidden(.secretAccess))) { (mask: Int) -> Expected in
             mask & secretsBit == 0 ? .kept(.forbidden(.secretAccess)) : everyKind(mask)
         })
-        rows += keptCommands.map { command($0) { _ in .oracle } }
-        rows += refusedArguments.map { row("arguments: \($0)", $0, listed: .oracle) { _ in .oracle } }
-        let ownNames = Expected.kept(.floor(.ownNames)), topic = Expected.kept(.floor(.alertTopic))
-        rows += [
+        rows += keptCommands.map { (text: String) -> Row in command(text) { _ in .oracle } }
+        rows += refusedArguments.map { (preview: String) -> Row in row("arguments: \(preview)", preview, listed: .oracle) { _ in .oracle } }
+        let ownNames: Expected = .kept(.floor(.ownNames)), topic: Expected = .kept(.floor(.alertTopic))
+        let floorRows: [Row] = [
             row("the floor: an app name", Gate.bashPreview("open -a NapCat"), listed: ownNames) { _ in ownNames },
             row("the floor: an app name in the description", #"{"command":"ls","description":"Run the NapCat tests"}"#,
                 listed: ownNames) { _ in ownNames },
@@ -157,13 +170,16 @@ struct ApprovalShellKindTests {
             row("the floor: a made-up topic only the copy holds", #"{ "command": "ls -la" }"#, topic: #"{"command":"ls -la"}"#,
                 listed: .oracle) { _ in topic },
         ]
+        rows += floorRows
         return rows
     }
 
     @Test(arguments: rows)
     func eachRowComesOutAsWrittenUnderEverySet(_ row: Row) throws {
         let sets = Oracle.nineSets
-        try #require(sets.count == 9 && row.expected.count == 9, "the nine sets")
+        // Typed lets keep these quick to type-check.
+        let nineSets: Bool = sets.count == 9 && row.expected.count == 9
+        try #require(nineSets, "the nine sets")
         let input = row.input
         for ((name, set), expected) in zip(sets, row.expected) {
             let answer = Oracle.live(input, set)
@@ -177,7 +193,10 @@ struct ApprovalShellKindTests {
                 }
             case .forward:
                 #expect(answer == .forward(.bash), "\(name): \(answer)")
-                #expect(copy != nil && copy == Self.copyWithoutDescription(row.preview), "\(name): \(copy ?? "no copy")")
+                let expectedCopy: String? = Self.copyWithoutDescription(row.preview)
+                let copyIsExpected: Bool = copy != nil && copy == expectedCopy
+                let shownCopy: String = copy ?? "no copy"
+                #expect(copyIsExpected, "\(name): \(shownCopy)")
             case .kept(let code):
                 #expect(answer == .suppress(code), "\(name): \(answer)")
             }
@@ -188,7 +207,8 @@ struct ApprovalShellKindTests {
     /// `true`, and no description travels.
     @Test func theCopiesAreTheRelayedMembersWithoutTheDescription() throws {
         let widest = try #require(Oracle.nineSets.last?.set)
-        #expect(widest.riskyKinds == Set(ApprovalRiskyKind.allCases), "the set that admits every risky kind")
+        let everyRiskyKind: Set<ApprovalRiskyKind> = Set(ApprovalRiskyKind.allCases)
+        #expect(widest.riskyKinds == everyRiskyKind, "the set that admits every risky kind")
         let copies: [(preview: String, copy: String)] = [
             (#"{"command":"git status","run_in_background":true}"#, #"{"command":"git status","run_in_background":true}"#),
             (#"{"command":"ls","description":"check sudo first"}"#, #"{"command":"ls"}"#),
@@ -222,8 +242,11 @@ struct ApprovalShellKindTests {
         // The second configuration command is named only whole: neither of
         // its lines names it.
         let split = Self.configurationCommands[1]
-        #expect(ApprovalRiskyNames.kinds(in: try names(split).map { .naming($0) }).isEmpty, "its lines name nothing")
-        #expect(ApprovalRiskyNames.kinds(in: [.freeText(split)]) == [.claudeConfig], "the whole command names the kind")
+        let splitLines: [ApprovalFloorString] = try names(split).map { (line: String) -> ApprovalFloorString in .naming(line) }
+        #expect(ApprovalRiskyNames.kinds(in: splitLines).isEmpty, "its lines name nothing")
+        let wholeKinds: Set<ApprovalRiskyKind> = ApprovalRiskyNames.kinds(in: [.freeText(split)])
+        let configurationOnly: Set<ApprovalRiskyKind> = [.claudeConfig]
+        #expect(wholeKinds == configurationOnly, "the whole command names the kind")
     }
 
     static func spelled(_ string: ApprovalFloorString) -> String {
@@ -249,8 +272,11 @@ struct ApprovalShellKindTests {
     @Test func eachTableEntryHasARowSpelledApart() {
         let kept: [String] = ApprovalGate.shellKeptRuns.map { String(decoding: $0, as: UTF8.self) }
         let every: [String] = ApprovalGate.everyKindRuns.map { String(decoding: $0, as: UTF8.self) }
-        #expect(kept.count == 3 && Set(kept) == Set(Self.keptRunRows.map(\.run)), "\(kept)")
-        #expect(every.count == 22 && Set(every) == Set(Self.everyKindRunRows.map(\.run)), "\(every)")
+        // Typed lets keep these quick to type-check.
+        let keptSet: Set<String> = Set(kept), everySet: Set<String> = Set(every)
+        let keptRows: Set<String> = Set(Self.keptRunRows.map(\.run)), everyRows: Set<String> = Set(Self.everyKindRunRows.map(\.run))
+        #expect(kept.count == 3 && keptSet == keptRows, "\(kept)")
+        #expect(every.count == 22 && everySet == everyRows, "\(every)")
         let sets = Oracle.nineSets
         for (run, command) in Self.keptRunRows {
             let input = Oracle.Input(tool: "Bash", preview: Gate.bashPreview(command), topic: nil)
@@ -261,11 +287,12 @@ struct ApprovalShellKindTests {
         }
         for (run, command) in Self.everyKindRunRows {
             let input = Oracle.Input(tool: "Bash", preview: Gate.bashPreview(command), topic: nil)
-            let held: [String] = every.filter { Self.holds(Array(command.utf8), Array($0.utf8)) }
+            let held: [String] = every.filter { (entry: String) -> Bool in Self.holds(Array(command.utf8), Array(entry.utf8)) }
             #expect(held == [run], "\(command) holds \(held)")
             #expect(Oracle.live(input) == Oracle.oracleB(input), "listed only: \(command)")
             for (mask, entry) in sets.dropFirst().enumerated() {
-                let expected: ApprovalClassification = Self.firstUnadmitted(mask).map { .suppress(.forbidden($0)) } ?? .forward(.bash)
+                var expected: ApprovalClassification = .forward(.bash)
+                if let family = Self.firstUnadmitted(mask) { expected = .suppress(.forbidden(family)) }
                 #expect(Oracle.live(input, entry.set) == expected, "\(entry.name): \(command)")
             }
         }
@@ -307,12 +334,15 @@ struct ApprovalShellKindTests {
     /// Whether `bytes` holds `run` anywhere.
     static func holds(_ bytes: [UInt8], _ run: [UInt8]) -> Bool {
         guard !run.isEmpty, bytes.count >= run.count else { return false }
-        return (0...(bytes.count - run.count)).contains { bytes[$0..<($0 + run.count)].elementsEqual(run) }
+        let lastStart: Int = bytes.count - run.count
+        return (0...lastStart).contains { (start: Int) -> Bool in bytes[start..<(start + run.count)].elementsEqual(run) }
     }
 
     /// `text` split at each line feed alone.
     static func lines(_ text: String) -> [String] {
-        text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map { String(String.UnicodeScalarView($0)) }
+        let lineFeed: Unicode.Scalar = "\n"
+        let parts: [String.UnicodeScalarView.SubSequence] = text.unicodeScalars.split(separator: lineFeed, omittingEmptySubsequences: false)
+        return parts.map { (part: String.UnicodeScalarView.SubSequence) -> String in String(String.UnicodeScalarView(part)) }
     }
 
     /// Whether the members are the Bash row's, each of a type and value it
@@ -326,7 +356,7 @@ struct ApprovalShellKindTests {
             case ("command", .string): command = true
             case ("description", .string), ("run_in_background", .bool), ("dangerouslyDisableSandbox", .bool(false)): continue
             case ("timeout", .number(let literal)):
-                guard (1...6).contains(literal.utf8.count), literal.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }),
+                guard (1...6).contains(literal.utf8.count), literal.utf8.allSatisfy({ (byte: UInt8) -> Bool in byte >= 0x30 && byte <= 0x39 }),
                       let value = Int(literal), (1...600_000).contains(value) else { return false }
             default: return false
             }
@@ -343,7 +373,9 @@ struct ApprovalShellKindTests {
             switch member.value {
             case .string(let text): fields.append(Gate.quote(member.key) + ":" + Gate.quote(text))
             case .number(let literal): fields.append(Gate.quote(member.key) + ":" + literal)
-            case .bool(let flag): fields.append(Gate.quote(member.key) + ":" + (flag ? "true" : "false"))
+            case .bool(let flag):
+                let flagText: String = flag ? "true" : "false"
+                fields.append(Gate.quote(member.key) + ":" + flagText)
             case .null, .array, .object: return nil
             }
         }
@@ -375,30 +407,50 @@ struct ApprovalShellKindTests {
         case .suppress(let code):
             if !liftedCodes.contains(code) { return (oracle, nil, .oracle) }
         }
+        // Typed lets and typed closures keep each step quick to type-check.
         guard input.tool == "Bash", let members = ApprovalPreview.parseObject(input.preview), membersAllowed(members),
-              case .string(let command)? = members.first(where: { $0.key == "command" })?.value else {
+              case .string(let command)? = members.first(where: { (member: PreviewMember) -> Bool in member.key == "command" })?.value else {
             return (oracle, nil, .members)
         }
         let bytes: [UInt8] = Array(command.utf8)
-        let readable: Bool = bytes.count <= 2_048 && bytes.allSatisfy { ($0 >= 0x20 && $0 <= 0x7E) || $0 == 0x0A }
-            && bytes.contains { $0 != 0x20 && $0 != 0x0A }
+        let printable: Bool = bytes.allSatisfy { (byte: UInt8) -> Bool in (byte >= 0x20 && byte <= 0x7E) || byte == 0x0A }
+        let notBlank: Bool = bytes.contains { (byte: UInt8) -> Bool in byte != 0x20 && byte != 0x0A }
+        let readable: Bool = bytes.count <= 2_048 && printable && notBlank
         guard readable else { return (oracle, nil, .unread) }
         let keptRuns: [[UInt8]] = [[0x24, 0x27], [0x24, 0x22], [0x5C, 0x0A]]
-        if keptRuns.contains(where: { holds(bytes, $0) }) || ApprovalFloor.readings(bytes).contains(where: { holds($0, [0x2E, 0x2E]) }) {
+        let dotDot: [UInt8] = [0x2E, 0x2E]
+        if keptRuns.contains(where: { (run: [UInt8]) -> Bool in holds(bytes, run) }) {
+            return (oracle, nil, .keptRun)
+        }
+        if ApprovalFloor.readings(bytes).contains(where: { (reading: [UInt8]) -> Bool in holds(reading, dotDot) }) {
             return (oracle, nil, .keptRun)
         }
         let everyKindBytes: [UInt8] = Array("$`*?[{(~!^#".utf8)
-        let everyKind: Bool = bytes.contains { everyKindBytes.contains($0) }
-            || zip(bytes, bytes.dropFirst()).contains { $0 == 0x3C && (($1 >= 0x30 && $1 <= 0x39) || $1 == 0x2D) }
-        let named: Set<ApprovalRiskyKind> = ApprovalRiskyNames.kinds(in: [.freeText(command)] + lines(command).map { .naming($0) })
+        let lessThan: UInt8 = 0x3C, hyphen: UInt8 = 0x2D
+        let digits: ClosedRange<UInt8> = 0x30...0x39
+        let holdsEveryKindByte: Bool = bytes.contains { (byte: UInt8) -> Bool in everyKindBytes.contains(byte) }
+        let holdsLessThanRun: Bool = zip(bytes, bytes.dropFirst()).contains { (pair: (UInt8, UInt8)) -> Bool in
+            pair.0 == lessThan && (digits.contains(pair.1) || pair.1 == hyphen)
+        }
+        let everyKind: Bool = holdsEveryKindByte || holdsLessThanRun
+        let lineNames: [ApprovalFloorString] = lines(command).map { (line: String) -> ApprovalFloorString in .naming(line) }
+        let handIn: [ApprovalFloorString] = [.freeText(command)] + lineNames
+        let named: Set<ApprovalRiskyKind> = ApprovalRiskyNames.kinds(in: handIn)
         let kinds: Set<ApprovalRiskyKind> = everyKind ? Set(ApprovalRiskyKind.allCases) : named
-        if let family = ForbiddenFamily.allCases.first(where: { kinds.contains(kindOf[$0]!) && !set.riskyKinds.contains(kindOf[$0]!) }) {
-            return (.suppress(.forbidden(family)), nil, everyKind ? .everyKindKept : .namedKept)
+        let unadmitted: ForbiddenFamily? = ForbiddenFamily.allCases.first { (family: ForbiddenFamily) -> Bool in
+            let kind: ApprovalRiskyKind = kindOf[family]!
+            return kinds.contains(kind) && !set.riskyKinds.contains(kind)
+        }
+        if let family = unadmitted {
+            let keptPath: Path = everyKind ? .everyKindKept : .namedKept
+            return (.suppress(.forbidden(family)), nil, keptPath)
         }
         guard let copy = copyWithoutDescription(input.preview) else { return (oracle, nil, .members) }
         if let code = Oracle.floorCode(Oracle.floorOnCopy(tool: input.tool, copy: copy, topic: topic)) {
             return (.suppress(code), nil, .copyKept)
         }
-        return (.forward(.bash), copy, everyKind ? .everyKindForward : named.isEmpty ? .forward : .namedForward)
+        let namedPath: Path = named.isEmpty ? .forward : .namedForward
+        let forwardPath: Path = everyKind ? .everyKindForward : namedPath
+        return (.forward(.bash), copy, forwardPath)
     }
 }

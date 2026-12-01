@@ -1707,8 +1707,10 @@ struct ApprovalClassificationTests {
             (#"{"command":"git status","dangerouslyDisableSandbox":true}"#, Self.forbidden(.privilegeEscalation)),
             (#"{"command":"git status","shell":"zsh"}"#, Self.unclassifiable(.unknownArgument)),
         ]
-        let shell: [String] = ApprovalShellKindTests.refusedArguments + ApprovalShellKindTests.keptCommands.map(Self.bashPreview)
-        finals += shell.map { ($0, Self.gate("Bash", $0)) }
+        // Typed lets and typed closures keep these quick to type-check.
+        let keptPreviews: [String] = ApprovalShellKindTests.keptCommands.map { (command: String) -> String in Self.bashPreview(command) }
+        let shell: [String] = ApprovalShellKindTests.refusedArguments + keptPreviews
+        finals += shell.map { (preview: String) -> (String, ApprovalClassification) in (preview, Self.gate("Bash", preview)) }
         let masked = #"{"command":"git status","description":"[REDACTED] \u200b"}"#
         for (name, set) in sets {
             #expect(set.kinds.contains(.listedCommand), "\(name) admits the listed commands")
@@ -1717,8 +1719,9 @@ struct ApprovalClassificationTests {
                 if case .forward = listedOnly { Issue.record("\(preview) forwards") }
             }
             let answer = Self.gate("Bash", masked, policy: set)
-            #expect(answer == (set.riskyKinds.contains(.secrets) ? Self.unclassifiable(.hiddenText) : Self.forbidden(.secretAccess)),
-                    "\(name): \(answer)")
+            let expected: ApprovalClassification = set.riskyKinds.contains(.secrets)
+                ? Self.unclassifiable(.hiddenText) : Self.forbidden(.secretAccess)
+            #expect(answer == expected, "\(name): \(answer)")
         }
     }
 
@@ -1747,7 +1750,7 @@ struct ApprovalClassificationTests {
     /// kind with the code it had before; then the gate's own copy, read back
     /// with the strict reader; then the floor over that copy (`copyStrings`,
     /// #266, and `copyNames`, #297), final, directly before the forward.
-    static let localOnlyRefusal = "if let localOnly = row.localOnly {\n            return kept(localOnly)\n        }\n"
+    static let localOnlyRefusal: String = "if let localOnly = row.localOnly {\n            return kept(localOnly)\n        }\n"
         + "        guard policy.admits(kind, carrying: found.riskyKinds) else {\n"
         + "            return kept(lifted ?? .unclassifiable(.commandNotInTable))\n        }\n"
         + "        guard let copy = forwardedPreview(toolName: toolName, inputPreview: inputPreview),\n"
@@ -1875,7 +1878,7 @@ struct ApprovalClassificationTests {
     /// The lock can fail: each planted default-forward is caught.
     @Test func theDefaultForwardLockCatchesMutants() throws {
         let code = try Self.gateCode()
-        let mutants = [
+        let mutants: [String] = [
             code.replacingOccurrences(of: "return kept(.unclassifiable(.unknownTool))", with: "return .forward(.bash)"),
             code.replacingOccurrences(of: "        case (.path, _),", with: "        default: return nil\n        case (.path, _),"),
             code + "\nlet x = y ?? .forward(.bash)\n",
@@ -2018,9 +2021,14 @@ struct ApprovalClassificationTests {
             ("under another target's name", ApprovalChannelStructureTests.inserting(
                 sources.filter { $0.name != path }, "ApprovalClassification.swift", ApprovalChannelStructureTests.text(path, in: sources))),
         ]
+        typealias File = (name: String, text: String)
+        let texts: [String] = sources.map { (file: File) -> String in file.text }
+        let names: [String] = sources.map { (file: File) -> String in file.name }
         for (name, mutant) in mutants {
-            #expect(mutant.map { $0.text } != sources.map { $0.text } || mutant.map { $0.name } != sources.map { $0.name },
-                    "canary '\(name)' did not apply")
+            // Typed lets keep this quick to type-check.
+            let textsChanged: Bool = mutant.map { (file: File) -> String in file.text } != texts
+            let namesChanged: Bool = mutant.map { (file: File) -> String in file.name } != names
+            #expect(textsChanged || namesChanged, "canary '\(name)' did not apply")
             #expect(!Self.forwardWordFailures(mutant).isEmpty, "the lock must flag canary '\(name)'")
         }
         // Over-match controls: names that only contain the word, and a

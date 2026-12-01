@@ -365,10 +365,10 @@ struct ApprovalGateOracleTests {
     /// gate's own reading of a row's names.
     static func floorOnCopy(tool: String, copy: String, topic: ApprovalFloorTopic) -> ApprovalFloorOutcome {
         guard let members = ApprovalPreview.parseObject(copy) else { return .unreadable(.notPrintableASCII) }
-        let names: [ApprovalFloorString] = members.flatMap { member -> [ApprovalFloorString] in
+        let names: [ApprovalFloorString] = members.flatMap { (member: PreviewMember) -> [ApprovalFloorString] in
             guard case .string(let text) = member.value else { return [] }
             switch member.key {
-            case "command": return ApprovalShellKindTests.lines(text).map { .naming($0) }
+            case "command": return ApprovalShellKindTests.lines(text).map { (line: String) -> ApprovalFloorString in .naming(line) }
             case "file_path", "notebook_path": return [.naming(text)]
             default: return []
             }
@@ -1009,8 +1009,13 @@ struct ApprovalGateOracleTests {
     /// first thousand, its first thousand with a topic from `copyTopics`,
     /// and the shell kind's rows.
     static var nineSetInputs: [Input] {
-        let fixed: [Input] = catalogueInputs + floorInputs + captureInputs + describedInputs + [maskedListedCommand]
-        return fixed + (0..<1_000).map(corpusInput) + (0..<1_000).map(copyTopicInput) + Shell.rows.map(\.input)
+        // One typed list of the parts, joined in order, keeps this quick to
+        // type-check.
+        let corpus: [Input] = (0..<1_000).map(corpusInput)
+        let topics: [Input] = (0..<1_000).map(copyTopicInput)
+        let shellRows: [Input] = Shell.rows.map(\.input)
+        let parts: [[Input]] = [catalogueInputs, floorInputs, captureInputs, describedInputs, [maskedListedCommand], corpus, topics, shellRows]
+        return parts.flatMap { (part: [Input]) -> [Input] in part }
     }
 
     /// One set's run over the inputs: the predicate's path for each input
@@ -1032,9 +1037,14 @@ struct ApprovalGateOracleTests {
         }
         var failures: [String] = []
         if floorOnCopy(tool: input.tool, copy: copy, topic: floorTopic(input)) != .noMatch { failures.append("the floor names the copy") }
-        if members.contains(where: { $0.key == "description" }) { failures.append("the copy holds a description") }
+        if members.contains(where: { (member: PreviewMember) -> Bool in member.key == "description" }) {
+            failures.append("the copy holds a description")
+        }
         let strings: Set<String> = Set(ApprovalPreview.strings(in: relayed))
-        if !ApprovalPreview.strings(in: members).allSatisfy(strings.contains) { failures.append("the copy holds a string not relayed") }
+        let sentStrings: [String] = ApprovalPreview.strings(in: members)
+        if !sentStrings.allSatisfy({ (string: String) -> Bool in strings.contains(string) }) {
+            failures.append("the copy holds a string not relayed")
+        }
         if copy.unicodeScalars.count > input.preview.unicodeScalars.count { failures.append("the copy is longer than the relayed preview") }
         return failures
     }
@@ -1050,7 +1060,7 @@ struct ApprovalGateOracleTests {
         for (index, input) in inputs.enumerated() {
             let answer: ApprovalClassification = live(input, set)
             run.forwards.append(answer == .forward(.bash))
-            let label = "\(name): input \(index) (\(input.note))"
+            let label: String = "\(name): input \(index) (\(input.note))"
             guard set != .listedOnly else {
                 if case .failure(let rule) = copyVerdict(input, set) { run.broken.append("\(label): \(rule)") }
                 continue
@@ -1063,7 +1073,10 @@ struct ApprovalGateOracleTests {
             }
             guard case .forward = answer else { continue }
             let copy: String? = ApprovalGate.forwardedPreview(toolName: input.tool, inputPreview: input.preview)
-            run.broken += copyFailures(copy, expected: expected.copy, input).map { "\(label): \($0)" }
+            let failures: [String] = copyFailures(copy, expected: expected.copy, input).map { (failure: String) -> String in
+                "\(label): \(failure)"
+            }
+            run.broken += failures
         }
         return run
     }
@@ -1099,7 +1112,10 @@ struct ApprovalGateOracleTests {
     /// copy. The tally of each wider set is pinned.
     @Test func underEveryEffectiveSetTheGateGivesTheOracleOrThePredicatesAnswer() async {
         let sets = Self.nineSets
-        #expect(sets.count == 9 && sets[0].set == .listedOnly, "vacuity: the nine sets")
+        // Typed lets and typed closures below keep each step quick to
+        // type-check.
+        let nineSetsListedFirst: Bool = sets.count == 9 && sets[0].set == ApprovalForwardingSet.listedOnly
+        #expect(nineSetsListedFirst, "vacuity: the nine sets")
         let inputs: [Input] = Self.nineSetInputs
         let runs: [Int: SetRun] = await withTaskGroup(of: (Int, SetRun).self) { group in
             for (index, entry) in sets.enumerated() {
@@ -1110,27 +1126,40 @@ struct ApprovalGateOracleTests {
             return all
         }
         for index in sets.indices {
-            for rule in (runs[index]?.broken ?? []).prefix(40) { Issue.record(Comment(rawValue: rule)) }
-            #expect(runs[index]?.broken.isEmpty == true, "\(sets[index].name): \(runs[index]?.broken.count ?? -1) broken")
+            let broken: [String] = runs[index]?.broken ?? []
+            let brokenCount: Int = runs[index]?.broken.count ?? -1
+            let noneBroken: Bool = runs[index]?.broken.isEmpty == true
+            for rule in broken.prefix(40) { Issue.record(Comment(rawValue: rule)) }
+            #expect(noneBroken, "\(sets[index].name): \(brokenCount) broken")
         }
-        let forwards: [[Bool]] = sets.indices.map { runs[$0]?.forwards ?? [] }
+        let forwards: [[Bool]] = sets.indices.map { (index: Int) -> [Bool] in runs[index]?.forwards ?? [] }
         for (wide, wideSet) in sets.enumerated() {
-            for (narrow, narrowSet) in sets.enumerated() where narrowSet.set.riskyKinds.isSubset(of: wideSet.set.riskyKinds)
-                && (narrow == 0 || wide != 0) {
-                #expect(zip(forwards[narrow], forwards[wide]).allSatisfy { !$0 || $1 }, "\(wideSet.name) forwards all \(narrowSet.name) does")
+            for (narrow, narrowSet) in sets.enumerated() {
+                let narrower: Bool = narrowSet.set.riskyKinds.isSubset(of: wideSet.set.riskyKinds)
+                let listedOrWider: Bool = narrow == 0 || wide != 0
+                guard narrower && listedOrWider else { continue }
+                let narrowForwards: [Bool] = forwards[narrow], wideForwards: [Bool] = forwards[wide]
+                let forwardsAll: Bool = zip(narrowForwards, wideForwards).allSatisfy { (pair: (Bool, Bool)) -> Bool in !pair.0 || pair.1 }
+                #expect(forwardsAll, "\(wideSet.name) forwards all \(narrowSet.name) does")
             }
         }
         for (index, entry) in sets.enumerated().dropFirst() {
             let tally: [Shell.Path: Int] = runs[index]?.tally ?? [:]
-            let counts: [Int] = Shell.Path.allCases.map { tally[$0] ?? 0 }
-            #expect(counts.reduce(0, +) == inputs.count, "\(entry.name): every input")
-            #expect(Self.widerTallies[entry.name] == counts, "\(entry.name): the tally \(counts)")
-            let every = entry.set.riskyKinds.count == ApprovalRiskyKind.allCases.count
+            func pathCount(_ path: Shell.Path) -> Int { tally[path] ?? 0 }
+            let counts: [Int] = Shell.Path.allCases.map { (path: Shell.Path) -> Int in pathCount(path) }
+            let counted: Int = counts.reduce(0, +)
+            let pinned: [Int]? = Self.widerTallies[entry.name]
+            #expect(counted == inputs.count, "\(entry.name): every input")
+            #expect(pinned == counts, "\(entry.name): the tally \(counts)")
+            let every: Bool = entry.set.riskyKinds.count == ApprovalRiskyKind.allCases.count
+            let shellForwards: Int = pathCount(.forward) + pathCount(.everyKindForward) + pathCount(.namedForward)
+            let everyKindWhat: String = every ? "every-kind forwards" : "every-kind keeps"
+            let everyKindPath: Shell.Path = every ? .everyKindForward : .everyKindKept
+            let namedWhat: String = every ? "matcher-named forwards" : "matcher-kind keeps"
+            let namedPath: Shell.Path = every ? .namedForward : .namedKept
             let vacuity: [(String, Int)] = [
-                ("shell forwards", (tally[.forward] ?? 0) + (tally[.everyKindForward] ?? 0) + (tally[.namedForward] ?? 0)),
-                ("kept runs", tally[.keptRun] ?? 0), ("copy keeps", tally[.copyKept] ?? 0),
-                (every ? "every-kind forwards" : "every-kind keeps", tally[every ? .everyKindForward : .everyKindKept] ?? 0),
-                (every ? "matcher-named forwards" : "matcher-kind keeps", tally[every ? .namedForward : .namedKept] ?? 0),
+                ("shell forwards", shellForwards), ("kept runs", pathCount(.keptRun)), ("copy keeps", pathCount(.copyKept)),
+                (everyKindWhat, pathCount(everyKindPath)), (namedWhat, pathCount(namedPath)),
             ]
             for (what, count) in vacuity {
                 #expect(count > 0, "vacuity: \(entry.name): \(what)")
