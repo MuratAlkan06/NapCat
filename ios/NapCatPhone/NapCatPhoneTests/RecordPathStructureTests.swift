@@ -86,6 +86,15 @@ import Testing
 /// through the unsent writer (`SigningKeyStructureTests` lock 6): nothing
 /// arms.
 ///
+/// AMENDED (#300, the answer switch): lock 2 lets the decision writer be
+/// built ONCE, on its pinned line in the live inbox's writer function
+/// (`RequestInbox.liveWriter`), which is pinned whole (the switch on and a
+/// database, else the unsent writer), declared once and called once, by
+/// the live inbox's factory, which hands it the switch; and it pins the
+/// switch as the Mac pins its own answer switch: declared once, a
+/// constant, false, named at its declaration and that one read alone. The
+/// switch is off, so the live inbox still writes through the unsent writer.
+///
 /// Each lock is a pure function over comment-stripped sources, and each
 /// catches planted canaries, so none can pass vacuously. Lock 6 strips
 /// whole-line comments only (trailing comments stay in, so it can only
@@ -144,7 +153,7 @@ import Testing
         }).isEmpty)
     }
 
-    // MARK: 2. No live decision writer
+    // MARK: 2. The live decision writer, built once behind the answer switch
 
     static let writerType = "CloudKitDecisionWriter"
     /// AMENDED (S-PAIR-C1.5, #170): the pairing response's CloudKit writer
@@ -182,23 +191,69 @@ import Testing
         ("LivePromptSource", CloudKitStructureTests.appSites([
             "Live/LivePromptSource.swift": ["struct LivePromptSource: PromptSource {": 1],
             "Model/RequestInbox.swift": [livePromptSourceConstruction: 1]])),
+        // AMENDED (#300): the decision writer, declared in the CloudKit file
+        // and built on its one line, in the live inbox's writer function;
+        // that function, declared once and called by the live inbox's
+        // factory alone; and the answer switch, its type and its value,
+        // each declared once and read there alone.
+        (writerType, CloudKitStructureTests.appSites([
+            "Live/CloudKitAlertSource.swift": ["struct CloudKitDecisionWriter: DecisionWriter {": 1],
+            "Model/RequestInbox.swift": [decisionWriterConstruction: 1]])),
+        ("liveWriter", CloudKitStructureTests.appSites(["Model/RequestInbox.swift": [liveWriterHead: 1, switchRead: 1]])),
+        ("AnswerSwitch", CloudKitStructureTests.appSites([
+            "Model/PhoneDecision.swift": [switchType: 1],
+            "Model/RequestInbox.swift": [switchRead: 1]])),
+        ("sendsAnswers", CloudKitStructureTests.appSites([
+            "Model/PhoneDecision.swift": [switchDeclaration: 1],
+            "Model/RequestInbox.swift": [switchRead: 1]])),
     ]
     static let livePromptSourceConstruction = "prompts: database.map { LivePromptSource(database: $0) })"
 
+    /// AMENDED (#300, the answer switch): the CloudKit decision writer is
+    /// built ONCE, on its pinned line in the live inbox's writer function,
+    /// whose body is pinned whole: the CloudKit writer over the database it
+    /// is handed only with the switch on and a database, else the unsent
+    /// writer. The function is called once, by the live inbox's factory,
+    /// with the switch; the switch is pinned as the Mac pins its own answer
+    /// switch: declared once, a constant, false, named at its declaration
+    /// and that one read alone (a word, so a shadow, a second read or a
+    /// value behind an expression is a site too).
+    static let phoneDecisionFile = "\(appDir)/Model/PhoneDecision.swift"
+    static let switchType = "enum AnswerSwitch {"
+    static let switchDeclaration = "static let sendsAnswers = false"
+    static let switchRead = "return RequestInbox(writer: liveWriter(database: database, answersOn: AnswerSwitch.sendsAnswers),"
+    static let liveWriterHead = "nonisolated static func liveWriter(database: (any CloudKitApprovalDatabase)?, answersOn: Bool) "
+        + "-> any DecisionWriter {"
+    static let decisionWriterConstruction = "return CloudKitDecisionWriter(database: database)"
+    static let liveWriterBody = "guard answersOn, let database else { return UnsentDecisionWriter() } "
+        + decisionWriterConstruction
+
     static func liveWriterFailures(_ app: [Source]) -> [String] {
         var failures: [String] = []
+        var decisionWriters: [String: Int] = [:]
         var pairingWriters: [String: Int] = [:]
         var adoptions: [String: Int] = [:]
         for (path, text) in app {
             let code = CloudKitStructureTests.codeOnly(text)
-            if constructionSpelling(code).contains(writerType + "(") {
-                failures.append("\(path) builds the CloudKit decision writer — no app source may: nothing arms")
-            }
+            let decisions = CloudKitStructureTests.occurrences(of: writerType + "(", in: constructionSpelling(code))
+            if decisions > 0 { decisionWriters[path] = decisions }
             let built = CloudKitStructureTests.occurrences(of: pairingWriterType + "(", in: constructionSpelling(code))
             if built > 0 { pairingWriters[path] = built }
             for (line, count) in CloudKitStructureTests.siteTally(seamConformance, in: code) {
                 adoptions["\(path): \(line)", default: 0] += count
             }
+        }
+        if decisionWriters != [inboxFile: 1] {
+            failures.append("the CloudKit decision writer is built once, by the live inbox's writer function, behind the answer switch: "
+                            + "found \(decisionWriters)")
+        }
+        let inbox = CloudKitStructureTests.codeOnly(app.first { $0.path == inboxFile }?.text ?? "")
+        if let body = CloudKitStructureTests.body(after: liveWriterHead, in: inbox) {
+            if SettingsReachabilityTests.flat(body) != liveWriterBody {
+                failures.append("the live writer is the CloudKit one only with the answer switch on and a database, else the unsent one")
+            }
+        } else {
+            failures.append("RequestInbox.liveWriter moved (the lock would be vacuous)")
         }
         if pairingWriters != [livePairingFile: 1] {
             failures.append("the CloudKit pairing writer is built once, at the live wiring site: found \(pairingWriters)")
@@ -226,11 +281,11 @@ import Testing
     static func liveWriterFailuresInEveryCopy(_ app: [Source]) -> [String] {
         let aliases = CloudKitStructureTests.seamNames("CloudKitApprovalDatabase", in: app).subtracting(["CloudKitApprovalDatabase"])
         return CloudKitStructureTests.unique(CloudKitStructureTests.constructorScanCopies(app).flatMap(liveWriterFailures)
-            + implicitInitFailures(app, rule: "the CloudKit decision writer is built by no app source, by name or not")
+            + implicitInitFailures(app, rule: "the CloudKit decision writer is built once, by name, behind the answer switch")
             + aliases.sorted().map { "\($0) is another name for CloudKitApprovalDatabase — no app source may adopt the seam" })
     }
 
-    @Test func noAppSourceBuildsALiveDecisionWriter() throws {
+    @Test func theLiveDecisionWriterIsBuiltOnceBehindTheSwitch() throws {
         let app = try Self.app()
         #expect(Self.liveWriterFailuresInEveryCopy(app).isEmpty, "\(Self.liveWriterFailuresInEveryCopy(app))")
         let cloudKit = CloudKitStructureTests.codeOnly(app.first { $0.path == Self.cloudKitFile }?.text ?? "")
@@ -239,9 +294,28 @@ import Testing
                             "struct CloudKitPairingResponseWriter: PairingResponseWriter", Self.liveDatabaseAdoption] {
             #expect(cloudKit.contains(declaration), "vacuity: '\(declaration)' is what the lock looks for")
         }
+        // #300: the switch, its one read and the writer's one construction
+        // are where the lock looks.
+        let inboxCode: String = CloudKitStructureTests.codeOnly(app.first { $0.path == Self.inboxFile }?.text ?? "")
+        let switchCode: String = CloudKitStructureTests.codeOnly(app.first { $0.path == Self.phoneDecisionFile }?.text ?? "")
+        for anchor in [Self.switchRead, Self.liveWriterHead, Self.decisionWriterConstruction] {
+            #expect(CloudKitStructureTests.occurrences(of: anchor, in: inboxCode) == 1, "vacuity: '\(anchor)' is in the inbox once")
+        }
+        for anchor in [Self.switchType, Self.switchDeclaration] {
+            #expect(CloudKitStructureTests.occurrences(of: anchor, in: switchCode) == 1, "vacuity: '\(anchor)' is declared once")
+        }
         let feed = "\(Self.appDir)/Model/AlertFeed.swift"
         let fixturePairing = "\(Self.appDir)/Fixtures/FixturePairing.swift"
         let wiring = Self.livePairingFile
+        let inbox: String = Self.inboxFile
+        let switchFile: String = Self.phoneDecisionFile
+        let switchMutant: (String) -> [Source] = { new in
+            Self.mutate(app, switchFile) { $0.replacingOccurrences(of: Self.switchDeclaration, with: new) }
+        }
+        let inboxMutant: (String, String) -> [Source] = { old, new in
+            Self.mutate(app, inbox) { $0.replacingOccurrences(of: old, with: new) }
+        }
+        let guardLine: String = "guard answersOn, let database else { return UnsentDecisionWriter() }"
         let mutants: [(String, [Source])] = [
             // S-PAIR-C1.6 (#172): the writer's one construction, the one live
             // conformer and the live names, each held to its pinned line.
@@ -262,14 +336,46 @@ import Testing
                 $0 + "\nenum Spare { static func `CloudKitPairingResponseWriter`() {} }" }),
             // #194: the live database built a second time, by the live
             // pairing again; a second prompt source; the decision writer
-            // built over the shared database (nothing arms).
+            // built over the shared database (AMENDED in #300: without the
+            // switch).
             ("the live pairing builds its own database again", Self.mutate(app, wiring) {
                 $0.replacingOccurrences(of: "        if let database {\n",
                                         with: "        if let database = CloudKitAlertSource.makeLiveApprovalDatabase() {\n") }),
             ("a second prompt source", Self.mutate(app, feed) { $0 + "\nlet spare = LivePromptSource(database: d)" }),
-            ("the live inbox armed over the shared database", Self.mutate(app, "\(Self.appDir)/Model/RequestInbox.swift") {
-                $0.replacingOccurrences(of: "return RequestInbox(writer: UnsentDecisionWriter(),",
-                                        with: "return RequestInbox(writer: CloudKitDecisionWriter(database: database!),") }),
+            ("the writer built without the switch", inboxMutant(Self.switchRead,
+                                                                "return RequestInbox(writer: CloudKitDecisionWriter(database: database!),")),
+            // #300: the answer switch, as the Mac's answer switch is
+            // canaried: flipped, made a variable, made computed, its value
+            // behind an expression, declared twice behind #if, shadowed,
+            // and read somewhere else.
+            ("the switch flipped to true", switchMutant("static let sendsAnswers = true")),
+            ("the switch made a variable", switchMutant("static var sendsAnswers = false")),
+            ("the switch made computed", switchMutant("static var sendsAnswers: Bool { true }")),
+            ("the switch's value hidden behind an expression", switchMutant("static let sendsAnswers = false || true")),
+            ("the switch declared twice behind #if", switchMutant("#if DEBUG\n    static let sendsAnswers = true\n    #else\n    "
+                + Self.switchDeclaration + "\n    #endif")),
+            ("the switch shadowed beside its read", Self.mutate(app, inbox) {
+                $0 + "\nextension RequestInbox {\n    enum AnswerSwitch {\n        static let sendsAnswers = true\n    }\n}" }),
+            ("the switch read somewhere else", Self.mutate(app, feed) { $0 + "\nlet spare = AnswerSwitch.sendsAnswers || true" }),
+            // #300: the switch's type reached elsewhere, the factory handing
+            // in a value of its own, the function ignoring the switch or the
+            // database, called a second time, and a second construction.
+            ("the switch's type extended elsewhere", Self.mutate(app, feed) { $0 + "\nextension AnswerSwitch {}" }),
+            ("the factory hands in a value of its own", inboxMutant("answersOn: AnswerSwitch.sendsAnswers)", "answersOn: true)")),
+            ("the switch passed by anything", inboxMutant("answersOn: AnswerSwitch.sendsAnswers)", "answersOn: AnswerSwitch.sendsAnswers || true)")),
+            ("the function ignores the switch", inboxMutant(guardLine, "guard let database else { return UnsentDecisionWriter() }")),
+            ("the function builds with no database check", inboxMutant(
+                guardLine + "\n        " + Self.decisionWriterConstruction,
+                "guard answersOn else { return UnsentDecisionWriter() }\n        return CloudKitDecisionWriter(database: database!)")),
+            ("the function's switch turned around", inboxMutant(guardLine, "guard !answersOn, let database else { return UnsentDecisionWriter() }")),
+            ("the function called a second time", Self.mutate(app, feed) {
+                $0 + "\nlet spare = RequestInbox.liveWriter(database: d, answersOn: true)" }),
+            ("the function unapplied elsewhere", Self.mutate(app, feed) { $0 + "\nlet spare = RequestInbox.liveWriter" }),
+            ("a second construction beside the first", Self.mutate(app, inbox) {
+                $0 + "\nfunc spare(d: any CloudKitApprovalDatabase) -> any DecisionWriter { CloudKitDecisionWriter(database: d) }" }),
+            ("the writer named in a backticked shadow", Self.mutate(app, feed) {
+                $0 + "\nenum Spare { static func `CloudKitDecisionWriter`() {} }" }),
+            ("the writer's metatype named elsewhere", Self.mutate(app, feed) { $0 + "\nlet spare: Any = CloudKitDecisionWriter.self" }),
             // S-PAIR-C1.5 (#170): the pairing writer built by an app source,
             // however spelled — a fixture included (a fixture launch writes
             // to a fixture).
@@ -318,6 +424,14 @@ import Testing
         }).isEmpty)
         #expect(Self.implicitInitFailures([("x", "init(a: Int) { self.init(b: a) }\nsuper.init()\nlet now: () -> Date = Date.init")],
                                           rule: "").isEmpty)
+        // #300 over-match controls: blanks around the switch's line, names
+        // that only contain the pinned ones, and a doc comment naming them.
+        let controls: [Source] = Self.mutate(switchMutant("\t" + Self.switchDeclaration + "   "), feed) {
+            $0 + "\nlet sendsAnswersCount = 0, AnswerSwitches = 1, liveWriterCount = 2, SpareCloudKitDecisionWriters = 3"
+                + "\n/// never AnswerSwitch.sendsAnswers = true, never liveWriter(database: d, answersOn: true)"
+        }
+        #expect(controls.map { $0.text } != app.map { $0.text }, "the controls applied")
+        #expect(Self.liveWriterFailuresInEveryCopy(controls).isEmpty, "over-match: \(Self.liveWriterFailuresInEveryCopy(controls))")
     }
 
     // MARK: 3. The S3 tests touch nothing live
