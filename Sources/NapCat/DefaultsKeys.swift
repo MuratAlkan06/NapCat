@@ -93,16 +93,20 @@ enum DefaultsKey {
     /// past), it no longer counts as an update.
     static let updateCheckLatestTag = "updateCheckLatestTag"
 
-    // MARK: F4 slice S2 — remote approvals (the only key it adds)
+    // MARK: F4 — the remote approvals switch (#316; its one key)
 
-    /// The Mac's remote-approvals toggle (Bool, default false). Only a stored
-    /// `true` (or a 1, which bridges to it) reads as on
-    /// (`RemoteApprovalsPolicy.enabled(stored:searched:)`); turning it off is
-    /// the kill switch. On, NapCat listens for wired sessions' permission
-    /// prompts; nothing is forwarded unless forwarding is armed, which needs
-    /// this toggle, a paired iPhone and a live record path, read as each
-    /// prompt opens (#316). The iPhone's own switch tells the Mac nothing.
-    static let remoteApprovalsEnabled = "remoteApprovalsEnabled"
+    /// The Mac's remote-approvals switch (Bool, default false), since the
+    /// switch can send listed prompts to the paired iPhone (#316). Only a
+    /// stored `true` (or a 1, which bridges to it) reads as on
+    /// (`RemoteApprovalsPolicy.enabled(stored:searched:)`); anything else
+    /// reads as off. Turning it off is the kill switch. On, NapCat listens
+    /// for wired sessions' permission prompts; nothing is forwarded unless
+    /// forwarding is armed, which needs this switch, a paired iPhone and a
+    /// live record path, read as each prompt opens (#316). The iPhone's own
+    /// switch tells the Mac nothing. The key the switch used before is
+    /// retired (`RetiredDefaultsKey`): a switch-on stored there is never
+    /// read.
+    static let remoteApprovalsSendingEnabled = "remoteApprovalsSendingEnabled"
 
     // MARK: F4 slice S-PAIR-C1 — the pairing ceremony (the only key it adds;
     // the paired key itself is a keychain item, `KeychainItemName.pairedPhone`)
@@ -176,9 +180,15 @@ enum RetiredDefaultsKey {
     /// own persistent domain (#285).
     static let lidGuardNtfyTopic = "lidGuardNtfyTopic"
 
+    /// The remote approvals switch's key before the switch could send
+    /// listed prompts to the paired iPhone. Retired by #316: nothing reads
+    /// it, and it is deleted at launch with the others in `all`, its value
+    /// never read. Not sensitive.
+    static let remoteApprovalsEnabled = "remoteApprovalsEnabled"
+
     /// Everything `DefaultsMigration.removeRetiredKeys` deletes outright.
     /// Never add `lidGuardNtfyTopic` here (lint-locked in PersistenceTests).
-    static let all = [lidGuardRecipient, menuPanelStyle]
+    static let all = [lidGuardRecipient, menuPanelStyle, remoteApprovalsEnabled]
 }
 
 /// One-time startup cleanup of retired keys (PLAN.md §11).

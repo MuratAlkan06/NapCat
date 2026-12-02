@@ -112,9 +112,10 @@ final class RemoteApprovalsController {
     private var relayMark: PromptRelayMark?
 
     /// `readStored` / `writeStored` are the stored toggle
-    /// (`DefaultsKey.remoteApprovalsEnabled` in the app): the read is the
-    /// toggle as `RemoteApprovalsPolicy.enabled` reads it (`storedToggle`).
-    /// `latch` is written by this toggle alone.
+    /// (`DefaultsKey.remoteApprovalsSendingEnabled` in the app, #316; the
+    /// key it used before is retired, `RetiredDefaultsKey`, and never
+    /// read): the read is the toggle as `RemoteApprovalsPolicy.enabled`
+    /// reads it (`storedToggle`). `latch` is written by this toggle alone.
     /// `promptLifetime` is the lifetime in force, the cell the host factory
     /// reads; `readPromptLifetime` / `writePromptLifetime` are its store
     /// (`DefaultsKey.remoteApprovalsPromptLifetimeSeconds` in the app, read
@@ -185,7 +186,7 @@ final class RemoteApprovalsController {
             socketPath: SeamPaths.socketPath(home: home),
             latch: latch,
             readStored: { Self.storedToggle(defaults, domain: Bundle.main.bundleIdentifier ?? "") },
-            writeStored: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsEnabled) },
+            writeStored: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsSendingEnabled) },
             promptLifetime: lifetime,
             readPromptLifetime: { Self.storedPromptLifetime(defaults, domain: Bundle.main.bundleIdentifier ?? "") },
             writePromptLifetime: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsPromptLifetimeSeconds) },
@@ -209,9 +210,11 @@ final class RemoteApprovalsController {
     /// on, since only the app's own domain is read for that; one that
     /// outranks the app's domain (a launch argument, a managed setting, a
     /// per-host value written with `defaults -currentHost`) can turn it off.
+    /// #316: only the switch's own key is read; the key it used before
+    /// (`RetiredDefaultsKey`) never is.
     nonisolated static func storedToggle(_ defaults: UserDefaults, domain: String) -> Bool {
-        RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsEnabled],
-                                      searched: defaults.object(forKey: DefaultsKey.remoteApprovalsEnabled))
+        RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsSendingEnabled],
+                                      searched: defaults.object(forKey: DefaultsKey.remoteApprovalsSendingEnabled))
     }
 
     /// The prompt lifetime as NapCat reads it (#303): what the app's OWN

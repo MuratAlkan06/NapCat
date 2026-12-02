@@ -41,8 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Retired keys first: `lidGuardRecipient` held the user's own phone
         // number / Apple ID before the B4 ntfy swap, and `menuPanelStyle` was
         // the redesign's curation-only variant picker (retired at the design
-        // freeze). Nothing reads either any more, so they are deleted rather
-        // than left sitting in the preferences plist. Names only are logged —
+        // freeze). Nothing reads them any more, so they are deleted rather
+        // than left sitting in the preferences plist. The remote approvals
+        // switch's key from before it could send is swept too, never read
+        // (#316). Names only are logged —
         // never the value. The retired ntfy-topic key is NOT in this sweep:
         // it is deleted only by its keychain move, after a verified write,
         // when the lid guard is built below — after the crash-failsafe

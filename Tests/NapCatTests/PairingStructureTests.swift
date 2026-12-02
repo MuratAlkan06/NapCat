@@ -885,8 +885,10 @@ struct PairingStructureTests {
     /// persistent domain too — by its one reader, which its factory alone
     /// calls, on the app's own domain name — so a launch argument, the global
     /// domain or a registered default can never turn it on.
+    /// AMENDED (#316): the line names the switch's own key; the key it used
+    /// before is retired and never read.
     static let toggleReadLine: String =
-        "RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsEnabled],"
+        "RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsSendingEnabled],"
     static let toggleReaderHead: String = "nonisolated static func storedToggle(_ defaults: UserDefaults, domain: String) -> Bool {"
     static let toggleReaderCall: String = "readStored: { Self.storedToggle(defaults, domain: Bundle.main.bundleIdentifier ?? \"\") },"
     /// AMENDED (#303): the prompt lifetime is read from the app's own
@@ -1042,8 +1044,8 @@ struct PairingStructureTests {
             // global domain, or by a second caller; and a third reader of the
             // persistent domain beside the two, in the toggle or the model.
             ("the toggle read through the search list alone", Self.mutate(sources, toggle) {
-                $0.replacingOccurrences(of: "stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsEnabled],",
-                                        with: "stored: defaults.object(forKey: DefaultsKey.remoteApprovalsEnabled),") }),
+                $0.replacingOccurrences(of: "stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsSendingEnabled],",
+                                        with: "stored: defaults.object(forKey: DefaultsKey.remoteApprovalsSendingEnabled),") }),
             ("the toggle read from the global domain", Self.mutate(sources, toggle) {
                 $0.replacingOccurrences(of: "domain: Bundle.main.bundleIdentifier ?? \"\") },", with: "domain: UserDefaults.globalDomain) },") }),
             ("the toggle's reader called again", Self.mutate(sources, "MenuStateModel.swift") {

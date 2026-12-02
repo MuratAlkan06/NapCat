@@ -90,8 +90,13 @@ struct RemoteApprovalsPolicyTests {
         #expect(RemoteApprovalsPolicy.enabled(stored: row.stored.value, searched: row.searched.value) == row.enabled)
     }
 
+    /// #316: the switch's own key, apart from the key it used before, which
+    /// is retired.
     @Test func theKeyIsItsOwn() {
-        #expect(DefaultsKey.remoteApprovalsEnabled == "remoteApprovalsEnabled")
+        #expect(DefaultsKey.remoteApprovalsSendingEnabled == "remoteApprovalsSendingEnabled")
+        #expect(RetiredDefaultsKey.remoteApprovalsEnabled == "remoteApprovalsEnabled")
+        #expect(RetiredDefaultsKey.all.contains(RetiredDefaultsKey.remoteApprovalsEnabled))
+        #expect(!RetiredDefaultsKey.all.contains(DefaultsKey.remoteApprovalsSendingEnabled))
     }
 
     // MARK: - What holds remote answers (#205)

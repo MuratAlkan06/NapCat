@@ -2074,6 +2074,14 @@ dialog is answered in the terminal. A preview, off by default.
   Any false term keeps the prompt on the Mac, logged
   `suppressed.notArmed`. Nothing is cached: each prompt reads each
   fact. The debug simulator builds no host at all.
+- **A fresh switch-on.** The switch is stored under a key of its own,
+  `DefaultsKey.remoteApprovalsSendingEnabled`. The key it used while it
+  could not send is retired (`RetiredDefaultsKey`): nothing reads it,
+  and the launch's retired-key sweep deletes it, so a switch-on stored
+  before the switch could send is not carried over and the first launch
+  starts off. Only the owner's switch writes the new key; a later launch
+  reads it as the switch was read before, from the app's own domain with
+  the search list agreeing (lint-locked).
 - **What is sent.** The category gate classifies each prompt before the
   check is read, as before: the never-sent floor first, then the listed
   commands alone. With every term true, only a Bash prompt whose whole

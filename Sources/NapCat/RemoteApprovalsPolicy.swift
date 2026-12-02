@@ -173,7 +173,8 @@ enum RemoteApprovalsPolicy {
         return nil
     }
 
-    /// `remoteApprovalsEnabled` as stored, read twice (#205): `stored` is
+    /// The switch's key (`DefaultsKey.remoteApprovalsSendingEnabled`, #316)
+    /// as stored, read twice (#205): `stored` is
     /// what the app's OWN persistent domain holds, `searched` what the
     /// defaults search list reads — where a launch argument, a managed
     /// setting or a per-host value (`defaults -currentHost`) outranks the

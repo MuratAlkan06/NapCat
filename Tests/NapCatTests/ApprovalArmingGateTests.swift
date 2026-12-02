@@ -245,8 +245,9 @@ final class GatedApprovals {
 
     /// `recordPath`: the record path's fact. `toggleOn`: a scripted switch
     /// read in place of the toggle's latch (nil: the latch, as the app
-    /// hands it). The toggle is switched on.
-    init(recordPath: Bool = true, toggleOn script: ScriptedSwitch? = nil) throws {
+    /// hands it). `switchedOn`: the toggle is switched on (#316: false
+    /// leaves it as built, with nothing stored, for a launch to read).
+    init(recordPath: Bool = true, toggleOn script: ScriptedSwitch? = nil, switchedOn: Bool = true) throws {
         let path = CountedFact(recordPath)
         self.recordPath = path
         let keys = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: record))
@@ -284,8 +285,18 @@ final class GatedApprovals {
                                                        return database
                                                    }, audit: audit)
         })
+        if switchedOn { switchOn() }
+    }
+
+    /// The owner's switch-on, then the seam's queue marked.
+    func switchOn() {
         world.controller.setEnabled(true)
-        if let host = world.host { mark.mark(host.queue) }
+        markHostQueue()
+    }
+
+    /// The host the toggle built, its queue marked as the seam's.
+    func markHostQueue() {
+        if let host = world.host { seamQueue.mark(host.queue) }
     }
 
     /// The phone becomes the paired one, as Codes Match commits it.
@@ -517,5 +528,56 @@ struct ApprovalArmingFactoryTests {
         let database = ScriptedApprovalDatabase(deletions: ModifyOperationScript(RoutedIntake.deleted))
         RememberedPromptList(stored, write: { _ in }).withdrawAll(database: { database }, audit: { _ in })
         #expect(database.submitted.map { ($0.recordIDsToDelete ?? []).map(\.recordName) } == [ArmedApprovals.retraction(id)])
+    }
+
+    /// #316: the first launch of a build that can send, paired and able to
+    /// reach iCloud. The switch's key holds no on (the key it used before
+    /// is never read: PersistenceTests), so the launch read finds the
+    /// switch off: no host is built, a listed prompt stays in the terminal,
+    /// and nothing is read for arming, remembered or sent. The owner's
+    /// switch-on then stores true, and one listed prompt is saved once.
+    @Test func theFirstLaunchSendsNothingUntilTheSwitchIsTurnedOn() throws {
+        let gated = try GatedApprovals(switchedOn: false)
+        try gated.pair()
+        gated.world.controller.reconcile()
+        #expect(gated.world.controller.phase == .off, "the launch read finds the switch off")
+        #expect(gated.world.builtHosts.isEmpty, "no host is built")
+        gated.promptListed("abcde")
+        #expect(gated.world.waitForNote(.heldNoSeam), "nothing listens: the prompt stays in the terminal")
+        #expect(gated.nothingSent)
+        #expect(gated.slotReads.all.isEmpty, "the slot is never read for arming")
+        #expect(gated.recordPath.reads == 0, "the record path is never read")
+        #expect(gated.world.writes.isEmpty, "the launch writes nothing")
+
+        gated.switchOn()
+        let stored: Bool? = gated.world.stored as? Bool
+        #expect(gated.world.writes == [true] && stored == true, "the owner's switch-on is stored")
+        #expect(gated.world.controller.phase == .listening)
+        let (id, _) = try gated.forward("bcdef")
+        gated.settled()
+        let saved: [String] = gated.database.saves.flatMap { ($0.recordsToSave ?? []).map(\.recordID.recordName) }
+        #expect(saved == [id.hex], "one listed prompt, saved once")
+        #expect(gated.slotReads.all == [GatedApprovals.SlotRead(onSeamQueue: true, latched: true)])
+        #expect(gated.recordPath.reads == 1 && gated.asks.all.count == 1)
+        gated.world.controller.setEnabled(false)
+    }
+
+    /// #316: a later launch, with the switch's own key holding the on the
+    /// owner gave: the launch read finds it on, and a listed prompt is
+    /// saved once.
+    @Test func aLaterLaunchWithTheSwitchStoredOnSendsAListedPrompt() throws {
+        let gated = try GatedApprovals(switchedOn: false)
+        try gated.pair()
+        gated.world.stored = true
+        gated.world.controller.reconcile()
+        #expect(gated.world.controller.phase == .listening, "the launch read finds the switch on")
+        gated.markHostQueue()
+        #expect(gated.world.writes.isEmpty, "the launch writes nothing")
+        let (id, _) = try gated.forward()
+        gated.settled()
+        let saved: [String] = gated.database.saves.flatMap { ($0.recordsToSave ?? []).map(\.recordID.recordName) }
+        #expect(saved == [id.hex], "one listed prompt, saved once")
+        #expect(gated.slotReads.all == [GatedApprovals.SlotRead(onSeamQueue: true, latched: true)])
+        gated.world.controller.setEnabled(false)
     }
 }
