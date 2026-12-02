@@ -496,7 +496,9 @@ What is refused before the gate ever sees a prompt, or after:
   already answered, or open on a link that has since closed is dropped,
   and so is one for an open request whose prompt the server's own reading
   of the gate did not mark as a listed command (`relay: verdictNotListed`,
-  #314). On NapCat's side only a valid, signed decision inside the TTL for
+  #314). Every request that arrives first drops its ID's mark; only a
+  request that is relayed and read as a listed command is marked (#318).
+  On NapCat's side only a valid, signed decision inside the TTL for
   a forwarded prompt becomes a verdict frame; an unsigned, wrong-version,
   early, late, duplicate or retracted one is ignored and logged with its
   reason.

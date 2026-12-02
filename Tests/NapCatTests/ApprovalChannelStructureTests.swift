@@ -613,6 +613,10 @@ struct ApprovalChannelStructureTests {
     static let markLines: String = markLine + "        open.insert(request.requestID)\n        note(.relayed)\n"
     /// The link's close: the open requests and the marks cleared together.
     static let clearLines: String = "        open.removeAll()\n        listed.removeAll()\n        note(.seamClosed)\n"
+    /// The relay of a request and its first statement (#318): every request
+    /// that arrives drops its own ID's mark before any guard.
+    static let relayHead: String = "    private func relay(_ request: ChannelPermissionRequest) {\n"
+    static let dropLine: String = "        listed.remove(request.requestID)\n"
     /// The reading's two sites: its declaration and its one call.
     static let readingSites: [String: Int] = [
         "static func isListed(_ request: ChannelPermissionRequest) -> Bool {": 1,
@@ -621,10 +625,11 @@ struct ApprovalChannelStructureTests {
 
     /// `sources`: `pathSources()`. A request is marked once, as its prompt
     /// is relayed: right after its frame is sent and right before it is
-    /// held open, from the request Claude Code sent; the marks are cleared
-    /// with the open requests when the link closes; and the reading is
-    /// named in the four targets at its declaration and that one call
-    /// alone.
+    /// held open, from the request Claude Code sent; every request that
+    /// arrives drops its own ID's mark once, as the relay's first
+    /// statement, before any guard; the marks are cleared with the open
+    /// requests when the link closes; and the reading is named in the four
+    /// targets at its declaration and that one call alone.
     static func markFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
         if !sources.contains(where: { $0.name == relayPath }) {
@@ -634,6 +639,9 @@ struct ApprovalChannelStructureTests {
         if count(markLines, in: relay) != 1 || count(sentAnchor + markLines, in: relay) != 1 {
             failures.append("the relay marks a request once, right after its frame is sent and right before it is held open (#314)")
         }
+        if count(relayHead + dropLine, in: relay) != 1 || count("listed.remove(request.requestID)", in: relay) != 1 {
+            failures.append("the relay drops an arriving request's own mark once, as its first statement, before any guard (#318)")
+        }
         if count(clearLines, in: relay) != 1 {
             failures.append("the relay clears the marks with the open requests when the link closes (#314)")
         }
@@ -642,19 +650,45 @@ struct ApprovalChannelStructureTests {
         return failures
     }
 
-    @Test func theMarkIsSetAsAPromptIsRelayedAndClearedOnClose() throws {
+    @Test func theMarkIsDroppedOnArrivalSetAsAPromptIsRelayedAndClearedOnClose() throws {
         let sources = try Self.pathSources()
         #expect(Self.markFailures(sources).isEmpty, "\(Self.markFailures(sources))")
         let relay: String = Self.text(Self.relayPath, in: sources)
         let seamHead: String = "    func receive(seamLine line: [UInt8]) {\n"
-        for anchor in [Self.sentAnchor + Self.markLines, Self.clearLines, seamHead] {
+        for anchor in [Self.sentAnchor + Self.markLines, Self.clearLines, seamHead, Self.relayHead + Self.dropLine] {
             #expect(Self.count(anchor, in: relay) == 1, "vacuity: '\(anchor.prefix(50))' is in the relay once")
         }
         let edited: (String, String) -> Sources = { old, new in
             Self.mutate(sources, Self.relayPath) { $0.replacingOccurrences(of: old, with: new) }
         }
         let opened: String = "        open.insert(request.requestID)\n        note(.relayed)\n"
-        let mutants: [(String, Sources)] = [
+        // The relay's guards, in order: the drop moved below any one of
+        // them, or below the mark, is caught.
+        let body: String = relay.components(separatedBy: Self.relayHead).last?.components(separatedBy: Self.markLine).first ?? ""
+        let guards: [String] = body.components(separatedBy: "\n").filter { $0.hasPrefix("        guard ") }.map { $0 + "\n" }
+        #expect(guards.count == 7 && guards.allSatisfy { Self.count($0, in: relay) == 1 }, "vacuity: the relay's seven guards, each once")
+        let undropped: Sources = edited(Self.relayHead + Self.dropLine, Self.relayHead)
+        let moved: (String) -> Sources = { line in
+            Self.mutate(undropped, Self.relayPath) { $0.replacingOccurrences(of: line, with: line + Self.dropLine) }
+        }
+        let repeatGuard: String = "        guard seen.insert(request.requestID).inserted else { return note(.heldRepeatedID) }\n"
+        let repeatBranch: String = "        guard seen.insert(request.requestID).inserted else {\n            listed.remove(request.requestID)\n"
+            + "            return note(.heldRepeatedID)\n        }\n"
+        let movedBelowGuards: [(String, Sources)] = guards.enumerated().map { ("the drop moved below guard \($0.offset + 1)", moved($0.element)) }
+        let otherDrops: [(String, Sources)] = [
+            ("the drop removed", undropped),
+            ("the drop moved below the mark", moved(Self.markLine)),
+            ("the drop moved into the repeat's branch alone", Self.mutate(undropped, Self.relayPath) {
+                $0.replacingOccurrences(of: repeatGuard, with: repeatBranch) }),
+            ("the drop on the open requests", edited(Self.relayHead + Self.dropLine, Self.relayHead + "        open.remove(request.requestID)\n")),
+            ("the drop on the seen IDs", edited(Self.relayHead + Self.dropLine, Self.relayHead + "        seen.remove(request.requestID)\n")),
+            ("the drop handed another ID", edited(Self.dropLine, "        listed.remove(ChannelRequestID(\"zzzzz\")!)\n")),
+            ("the drop behind a condition", edited(Self.dropLine, "        if seen.contains(request.requestID) { listed.remove(request.requestID) }\n")),
+            ("a second drop in the repeat's branch", edited(repeatGuard, repeatBranch)),
+            ("a second drop after the mark", edited(Self.markLine, Self.markLine + Self.dropLine)),
+            ("a second drop in the receive from NapCat", edited(seamHead, seamHead + Self.dropLine)),
+        ]
+        let markMutants: [(String, Sources)] = [
             ("the mark ahead of the send", edited(Self.sentAnchor + Self.markLine, Self.markLine + Self.sentAnchor)),
             ("the mark after the note", edited(Self.markLines, opened + Self.markLine)),
             ("the mark dropped", edited(Self.markLine, "")),
@@ -669,6 +703,7 @@ struct ApprovalChannelStructureTests {
             ("the clear moved into the receive from NapCat", Self.mutate(edited("        listed.removeAll()\n", ""), Self.relayPath) {
                 $0.replacingOccurrences(of: seamHead, with: seamHead + "        listed.removeAll()\n") }),
         ]
+        let mutants: [(String, Sources)] = movedBelowGuards + otherDrops + markMutants
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text } || mutant.count != sources.count, "canary '\(name)' did not apply")
             #expect(!Self.markFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
