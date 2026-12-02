@@ -67,13 +67,13 @@ import Security
 /// (`PairingRecordGuard`) and refuses anything else.
 ///
 /// THE RECORD PATH'S DATABASE (#299): the same, for approval prompts
-/// (`makeLiveApprovalsDatabase`, behind the same probe). It runs only the two
+/// (`makeLiveApprovalsDatabase`, behind the same probe). It runs only the
 /// operations the record path builds for a prompt — one new PromptRequest
-/// record, saved create-only, and a deletion of that prompt's record, alone
-/// or with its decision record — once its own check (`ApprovalRecordGuard`)
-/// has passed them, and refuses anything else. It is asked for only on the
-/// record path's first save or retraction, which an unarmed host never
-/// makes.
+/// record, saved create-only; a deletion of that prompt's record, alone or
+/// with its decision record; and (#308) a fetch by ID of one to 256 decision
+/// records — once its own check (`ApprovalRecordGuard`) has passed them, and
+/// refuses anything else. It is asked for only on the record path's first
+/// save or retraction, which an unarmed host never makes.
 ///
 /// UNPRIVILEGED — no sudo, no PLAN §4 command, no subprocess.
 final class CloudKitMessageSender: MessageSender, @unchecked Sendable {
@@ -592,10 +592,10 @@ enum PairingRecordGuard {
 /// The record path's live database (#299): the owner's private database,
 /// running the operations the record path's writer hands it — one new
 /// prompt record saved, or one prompt's record deleted, alone or with its
-/// decision record — as handed (each already configured there), once its
-/// own check has passed them (`ApprovalRecordGuard`). It builds no record and
-/// no operation of its own, and nothing but the writer holds it
-/// (lint-locked).
+/// decision record, or (#308) decision records fetched by their IDs — as
+/// handed (each already configured there), once its own check has passed
+/// them (`ApprovalRecordGuard`). It builds no record and no operation of its
+/// own, and nothing but the writer holds it (lint-locked).
 private final class LivePromptRecordDatabase: ApprovalRecordDatabase, @unchecked Sendable {
     private let container: CKContainer
     private let database: CKDatabase
@@ -609,10 +609,20 @@ private final class LivePromptRecordDatabase: ApprovalRecordDatabase, @unchecked
         guard ApprovalRecordGuard.admits(operation) else { return ApprovalRecordGuard.refuse(operation) }
         database.add(operation)
     }
+
+    func submit(_ operation: CKFetchRecordsOperation) {
+        guard ApprovalRecordGuard.admits(operation) else { return ApprovalRecordGuard.refuse(operation) }
+        database.add(operation)
+    }
 }
 
 /// The record path's live database's own check (#299). Whatever hands it an
-/// operation, it runs only two:
+/// operation, it runs only three:
+/// - (#308) a fetch of decision records: one to `decisionFetchLimit` IDs,
+///   all distinct, each in this account's approvals zone and named by a
+///   decision record's one spelling — the decision name
+///   (`ApprovalWire.decisionRecordName(for:)`) of the prompt ID its first 32
+///   characters spell, compared whole;
 /// - a prompt's save: nothing to delete and exactly one record to save,
 ///   under `.ifServerRecordUnchanged` (create-only: a record that exists is
 ///   refused, never overwritten); a PromptRequest, NEW (no change tag), in
@@ -625,9 +635,20 @@ private final class LivePromptRecordDatabase: ApprovalRecordDatabase, @unchecked
 /// Anything else is refused: never added to the database, and its own result
 /// block is told `invalidArguments`, which the record path reads as refused.
 /// Pure — unit-tested over the real operations (ApprovalRecordGuardTests) —
-/// and pinned whole, with the `submit` that calls it
+/// and pinned whole, with the two `submit`s that call it
 /// (PhoneTransportStructureTests).
 enum ApprovalRecordGuard {
+    /// #308: the most decision records one fetch may name, at least
+    /// `ApprovalIntake.maxPrompts`, so every prompt held fits one round.
+    static let decisionFetchLimit = 256
+
+    static func admits(_ operation: CKFetchRecordsOperation) -> Bool {
+        guard let ids = operation.recordIDs, (1...decisionFetchLimit).contains(ids.count), Set(ids).count == ids.count else {
+            return false
+        }
+        return ids.allSatisfy(isDecisionRecord)
+    }
+
     static func admits(_ operation: CKModifyRecordsOperation) -> Bool {
         let saving: [CKRecord] = operation.recordsToSave ?? []
         let doomed: [CKRecord.ID] = operation.recordIDsToDelete ?? []
@@ -648,8 +669,19 @@ enum ApprovalRecordGuard {
         return doomed.allSatisfy { $0.recordName == prompt.hex || $0.recordName == ApprovalWire.decisionRecordName(for: prompt) }
     }
 
+    static func isDecisionRecord(_ id: CKRecord.ID) -> Bool {
+        guard isInApprovalsZone(id), let prompt = PromptID(hex: String(id.recordName.prefix(ApprovalWire.promptIDHexDigits))) else {
+            return false
+        }
+        return id.recordName == ApprovalWire.decisionRecordName(for: prompt)
+    }
+
     static func isInApprovalsZone(_ id: CKRecord.ID) -> Bool {
         id.zoneID.zoneName == ApprovalWire.zoneName && id.zoneID.ownerName == CKCurrentUserDefaultName
+    }
+
+    static func refuse(_ operation: CKFetchRecordsOperation) {
+        operation.fetchRecordsResultBlock?(.failure(CKError(.invalidArguments)))
     }
 
     static func refuse(_ operation: CKModifyRecordsOperation) {

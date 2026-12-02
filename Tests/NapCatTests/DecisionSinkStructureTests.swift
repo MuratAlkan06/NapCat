@@ -274,17 +274,22 @@ struct DecisionSinkStructureTests {
         "intake = ApprovalIntake(armed: armed, secrets: secrets, newPromptID: newPromptID, now: now, records: records,": 1,
         "intake?.killSwitch()": 1, "guard let intake else { return nil }": 1, "return body(intake)": 1,
         "self?.intake?.receive($0, from: key)": 1,
-        "self?.intake?.connectionClosed(key)": 1, "intake?.tick()": 1, "if intake?.holdsOpenPrompt(from: key) == true {": 1,
+        "self?.intake?.connectionClosed(key)": 1, "intake?.tick()": 2, "if intake?.holdsOpenPrompt(from: key) == true {": 1,
         // #299: the later door binds it plainly too (`doorLaterPin`).
         "guard let intake else { return }": 1, "body(intake)": 1,
+        // #308: the decision poll's fire lets each window run out (the
+        // second `tick`), and reads whether a held prompt is forwarded.
+        "intake?.prompts.values.contains { $0.lifecycle.phase == .forwarded } == true": 1,
     ]
     /// #299: the host's later door, by name: its declaration, and its one
-    /// use, the toggle's wiring of a save's outcome.
+    /// use, the toggle's wiring of a save's outcome. AMENDED (#308): and its
+    /// second use, the wiring of a decision round.
     static let saveOutcomeLine: String =
         "host?.withIntakeLater { intake in intake.apply(records.settle(outcome, for: id) ? .saveAccepted : .saveFailed, to: id) }"
+    static let roundLine: String = "host?.withIntakeLater { intake in"
     static let withIntakeLaterSites: [String: [String: Int]] = [
         ApprovalChannelStructureTests.hostFile: ["func withIntakeLater(_ body: @escaping @Sendable (ApprovalIntake) -> Void) {": 1],
-        ApprovalChannelStructureTests.toggleFile: [saveOutcomeLine: 1],
+        ApprovalChannelStructureTests.toggleFile: [saveOutcomeLine: 1, roundLine: 1],
     ]
     /// #299: a save's two events, named at the state machine's own lines and
     /// the one wiring site that applies them (and the pairing ceremony's own
@@ -657,9 +662,12 @@ struct DecisionSinkStructureTests {
     static let doorPin: WholePin = (ApprovalChannelStructureTests.hostFile, #"\bfunc\s+withIntake\b"#, doorWhole)
     /// #299: the host's later door, whole: never waits (one `async`), holds
     /// the host weakly, binds the intake plainly, then hands it to `body`.
+    /// AMENDED (#308): then, one statement, the decision poll is scheduled
+    /// if a held prompt is forwarded (`thePollIsScheduledAtOneSiteAndStops`
+    /// pins the rest).
     static let doorLaterWhole: String = [
         "} func withIntakeLater(_ body: @escaping @Sendable (ApprovalIntake) -> Void) {", "queue.async { [weak self] in",
-        "guard let self else { return }", "guard let intake else { return }", "body(intake)", "}", "}",
+        "guard let self else { return }", "guard let intake else { return }", "body(intake)", "schedulePollIfForwarded()", "}", "}",
     ].joined(separator: " ")
     static let doorLaterPin: WholePin = (ApprovalChannelStructureTests.hostFile, #"\bfunc\s+withIntakeLater\b"#, doorLaterWhole)
     static let slotReadPin: WholePin = (PairingStructureTests.slotFile, #"\bfunc\s+read\b"#, slotReadWhole)
@@ -1184,6 +1192,7 @@ struct DecisionSinkStructureTests {
                     guard let self else { return }
                     guard let intake else { return }
                     body(intake)
+                    schedulePollIfForwarded()
                 }
 
         """
@@ -1205,7 +1214,7 @@ struct DecisionSinkStructureTests {
         let tapped: String = Self.doorLaterBinding.replacingOccurrences(of: "            body(intake)\n",
                                                                         with: "            zzTap()\n            body(intake)\n")
         let mutants: [(String, Sources, (Sources) -> [String])] = [
-            ("a second use of the door", Self.mutate(sources, toggle) {
+            ("a third use of the door", Self.mutate(sources, toggle) {
                 $0 + "\nextension RemoteApprovalsController {\n    nonisolated static func zz(_ h: ApprovalSeamHost) { h.withIntakeLater { _ in } }\n}" },
              Self.sinkFailures),
             ("the door used from another file", Self.mutate(sources, "NapCatApp.swift") {
@@ -1216,6 +1225,17 @@ struct DecisionSinkStructureTests {
                 $0.replacingOccurrences(of: "queue.async { [weak self] in", with: "queue.sync { [weak self] in") }, { Self.wholeFailures($0, door) }),
             ("the host held strongly", Self.mutate(sources, host) {
                 $0.replacingOccurrences(of: "queue.async { [weak self] in", with: "queue.async { [self] in") }, { Self.wholeFailures($0, door) }),
+            // #308: the one epilogue statement, after the body, alone.
+            ("the epilogue before body(intake)", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "            body(intake)\n            schedulePollIfForwarded()\n",
+                                        with: "            schedulePollIfForwarded()\n            body(intake)\n") }, { Self.wholeFailures($0, door) }),
+            ("a second epilogue statement", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "            body(intake)\n            schedulePollIfForwarded()\n",
+                                        with: "            body(intake)\n            schedulePollIfForwarded()\n            zzTap()\n") },
+             { Self.wholeFailures($0, door) }),
+            ("the epilogue dropped", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "            body(intake)\n            schedulePollIfForwarded()\n", with: "            body(intake)\n") },
+             { Self.wholeFailures($0, door) }),
             ("a save's event applied from another file", Self.mutate(sources, "NapCatApp.swift") {
                 $0 + "\nfunc zz(_ i: ApprovalIntake, _ id: PromptID) { i.apply(.saveAccepted, to: id) }" }, Self.sinkFailures),
             ("a save's event applied at the save, in the host", Self.mutate(sources, host) {
@@ -1233,7 +1253,8 @@ struct DecisionSinkStructureTests {
         // pin), and names that only contain the pinned words (the sites).
         let reflowed: Sources = Self.mutate(sources, host) {
             $0.replacingOccurrences(of: Self.doorLaterBinding, with: "        queue.async {  [weak self]  in // later\n"
-                + "            guard let self else { return }\n\n            guard  let  intake  else  {  return  }\n            body(intake)\n        }\n")
+                + "            guard let self else { return }\n\n            guard  let  intake  else  {  return  }\n            body(intake)\n"
+                + "            schedulePollIfForwarded() // then the poll\n        }\n")
         }
         let near: Sources = Self.mutate(sources, "MenuStateModel.swift") {
             $0 + "\nlet withIntakeLaterCount = 0, saveAcceptedCount = 1, wasSaveFailed = false"
@@ -4602,5 +4623,165 @@ struct DecisionSinkStructureTests {
         for probe in ["`FileHandle`", "Foundation . FileHandle", ".standardInput", "type(of: h).standardError"] {
             #expect(Self.hits(Self.fileHandlePattern, in: probe), "the pattern does not match '\(probe)'")
         }
+    }
+
+    // MARK: - n. The decision entry's one caller, and the decision poll (#308)
+
+    /// #308: the intake's decision entry (`receiveDecision`, which hands a
+    /// reading to the verifier and its result to `decide`) is named at its
+    /// declaration and at ONE call, the toggle's wiring of a decision round,
+    /// inside the host's later door, after the toggle's gate — and nowhere
+    /// else in the four targets.
+    static let receiveEntry: String = "func receiveDecision(_ evidence: DecisionEvidence, copy: ForwardedCopy?, keys: PairedKeyStore,"
+    static let receiveCall: String = "intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)"
+    static let receiveSites: [String: [String: Int]] = [
+        ApprovalChannelStructureTests.intakeFile: [receiveEntry: 1],
+        ApprovalChannelStructureTests.toggleFile: [receiveCall: 1],
+    ]
+
+    /// `sources`: `uncutSources()`.
+    static func receiveFailures(_ sources: Sources) -> [String] {
+        absent(receiveSites.keys, in: sources)
+            + PairingStructureTests.appSiteFailures(#"\breceiveDecision\b"#, in: sources, allowed: receiveSites,
+                                                    rule: "the decision entry is declared once and called once, by the wiring")
+    }
+
+    @Test func theDecisionEntryHasOneCaller() throws {
+        let sources = try Self.uncutSources()
+        #expect(Self.receiveFailures(sources).isEmpty, "\(Self.receiveFailures(sources))")
+        let toggle: String = ApprovalChannelStructureTests.toggleFile
+        #expect(Self.text(toggle, in: sources).contains(Self.receiveCall), "vacuity: the one call is the wiring's")
+        let mutants: [(String, Sources)] = [
+            ("a second caller in the toggle", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: "                    " + Self.receiveCall + "\n",
+                                        with: "                    " + Self.receiveCall + "\n                    "
+                                            + Self.receiveCall + "\n") }),
+            ("a caller in the host", Self.mutate(sources, ApprovalChannelStructureTests.hostFile) {
+                $0 + "\nfunc zz(_ i: Intake, e: E, k: K) { i.receiveDecision(e, copy: nil, keys: k) }" }),
+            ("a caller in the model", Self.mutate(sources, "MenuStateModel.swift") {
+                $0 + "\nfunc zz(_ i: Intake, e: E, k: K) { i.receiveDecision(e, copy: nil, keys: k) }" }),
+            ("a caller in the record path", Self.mutate(sources, RecordPath.recordPathFile) {
+                $0 + "\nfunc zz(_ i: Intake, e: E, k: K) { i.receiveDecision(e, copy: nil, keys: k) }" }),
+            ("a call on an intake taken through withIntake", Self.mutate(sources, toggle) {
+                $0 + "\nextension RemoteApprovalsController { func zz(e: E, k: K) { _ = host?.withIntake { "
+                    + "$0.receiveDecision(e, copy: nil, keys: k) } } }" }),
+            ("the entry reached unapplied", Self.mutate(sources, "NapCatApp.swift") { $0 + "\nlet zz = Intake.receiveDecision" }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.receiveFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        // Over-match controls: names that only contain the entry's, and a
+        // whole-line comment naming it.
+        #expect(Self.receiveFailures(Self.mutate(sources, "MenuStateModel.swift") {
+            $0 + "\nlet receiveDecisionCount = 0, zzReceiveDecisions = 1"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never receiveDecision(e, copy: c, keys: k) here")
+        }).isEmpty)
+    }
+
+    /// #308: the decision poll, in the host: its trigger is named at its
+    /// parameter, its holder and its one call, the fire, and handed in by
+    /// the wiring's one line; the timer is scheduled at one site, run from
+    /// the later door's one epilogue statement, only while a held prompt is
+    /// forwarded and none is scheduled, holding the host weakly; each fire
+    /// lets each window run out first, then stops the poll when nothing is
+    /// forwarded and asks otherwise; and the timer is cancelled by the fire,
+    /// `stop()` and `deinit` alone (each pinned whole here or by
+    /// `RemoteApprovalsStructureTests.lifetimeFailures`).
+    static let pollWholes: [String] = [
+        "private var hasForwardedPrompt: Bool { intake?.prompts.values.contains { $0.lifecycle.phase == .forwarded } == true }",
+        "private func schedulePollIfForwarded() { guard decisionPoll == nil, hasForwardedPrompt else { return }"
+            + " let timer = DispatchSource.makeTimerSource(queue: queue)"
+            + " timer.setEventHandler { [weak self] in self?.decisionPollFired() }"
+            + " timer.schedule(deadline: .now() + limits.decisionPollSeconds, repeating: limits.decisionPollSeconds)"
+            + " decisionPoll = timer timer.resume() }",
+        "private func decisionPollFired() { intake?.tick() guard hasForwardedPrompt else { decisionPoll?.cancel() decisionPoll = nil return }"
+            + " pollDecisions() }",
+    ]
+    static let pollSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
+        (#"\bpollDecisions\b"#, [
+            ApprovalChannelStructureTests.hostFile: ["private let pollDecisions: () -> Void": 1, "pollDecisions: @escaping () -> Void = {},": 1,
+                                                     "self.pollDecisions = pollDecisions": 2, "pollDecisions()": 1],
+            ApprovalChannelStructureTests.toggleFile: [RecordPath.triggerLine: 1]],
+         "the poll's trigger is handed in by the wiring alone and run by the fire alone"),
+        (#"\bschedulePollIfForwarded\b"#, [
+            ApprovalChannelStructureTests.hostFile: ["schedulePollIfForwarded()": 1, "private func schedulePollIfForwarded() {": 1]],
+         "the poll is scheduled at one site, from the later door's epilogue"),
+        (#"\bdecisionPollFired\b"#, [
+            ApprovalChannelStructureTests.hostFile: ["timer.setEventHandler { [weak self] in self?.decisionPollFired() }": 1,
+                                                     "private func decisionPollFired() {": 1]],
+         "the poll's fire is its timer's alone"),
+        (#"\bdecisionPoll\b"#, [
+            ApprovalChannelStructureTests.hostFile: ["private var decisionPoll: DispatchSourceTimer?": 1, "decisionPoll?.cancel()": 3,
+                                                     "decisionPoll = nil": 2, "return queue.sync { decisionPoll != nil }": 1,
+                                                     "guard decisionPoll == nil, hasForwardedPrompt else { return }": 1,
+                                                     "decisionPoll = timer": 1]],
+         "the poll is held by the host, set at its one scheduling, and cleared by the fire and stop() alone"),
+        (#"\bhasForwardedPrompt\b"#, [
+            ApprovalChannelStructureTests.hostFile: ["private var hasForwardedPrompt: Bool {": 1,
+                                                     "guard decisionPoll == nil, hasForwardedPrompt else { return }": 1,
+                                                     "guard hasForwardedPrompt else {": 1]],
+         "whether a prompt is forwarded is read by the scheduling and the fire alone"),
+    ]
+
+    /// `sources`: `uncutSources()`.
+    static func pollFailures(_ sources: Sources) -> [String] {
+        let host: String = ApprovalChannelStructureTests.hostFile
+        var failures: [String] = absent([host, ApprovalChannelStructureTests.toggleFile], in: sources)
+        for copy in LidGuardStructureTests.constructorScanCopies(text(host, in: sources)) {
+            let flat: String = MenuPanelStructureTests.flat(LidGuardStructureTests.codeOnly(copy))
+            for whole in pollWholes where ApprovalChannelStructureTests.count(whole, in: flat) != 1 {
+                failures.append("the decision poll's '\(whole.prefix(48))…' — exactly as pinned, once")
+            }
+        }
+        for (pattern, allowed, rule) in pollSites {
+            failures += PairingStructureTests.appSiteFailures(pattern, in: sources, allowed: allowed, rule: rule)
+        }
+        return unique(failures)
+    }
+
+    @Test func thePollIsScheduledAtOneSiteAndStops() throws {
+        let sources = try Self.uncutSources()
+        #expect(Self.pollFailures(sources).isEmpty, "\(Self.pollFailures(sources))")
+        let host: String = ApprovalChannelStructureTests.hostFile
+        let mutants: [(String, Sources)] = [
+            ("the poll scheduled for a prompt not forwarded", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "$0.lifecycle.phase == .forwarded }", with: "!$0.lifecycle.phase.isTerminal }") }),
+            ("the poll scheduled from the host's frame road", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "self?.intake?.receive($0, from: key)\n",
+                                        with: "self?.intake?.receive($0, from: key)\n                             self?.schedulePollIfForwarded()\n") }),
+            ("the poll scheduled twice", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "guard decisionPoll == nil, hasForwardedPrompt else { return }",
+                                        with: "guard hasForwardedPrompt else { return }") }),
+            ("the timer holding the host", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "timer.setEventHandler { [weak self] in self?.decisionPollFired() }",
+                                        with: "timer.setEventHandler { self.decisionPollFired() }") }),
+            ("the fire's tick dropped", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "    private func decisionPollFired() {\n        intake?.tick()\n",
+                                        with: "    private func decisionPollFired() {\n") }),
+            ("the fire never stops the poll", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "        guard hasForwardedPrompt else {\n            decisionPoll?.cancel()\n            decisionPoll = nil\n",
+                                        with: "        guard hasForwardedPrompt else {\n") }),
+            ("the trigger run with nothing forwarded", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "            return\n        }\n        pollDecisions()\n",
+                                        with: "            return pollDecisions()\n        }\n        pollDecisions()\n") }),
+            ("the trigger handed to the intake", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "audit: audit, promptLifetime: promptLifetime)",
+                                        with: "audit: audit, promptLifetime: promptLifetime, onTick: pollDecisions)") }),
+            ("a second trigger handed in", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0 + "\nlet zz = ApprovalSeamHost.zz(pollDecisions: { })" }),
+            ("a second timer", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "        decisionPoll = timer\n", with: "        decisionPoll = timer\n        spare = timer\n") }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.pollFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        // Over-match controls: names that only contain the pinned ones, and a
+        // whole-line comment naming them.
+        #expect(Self.pollFailures(Self.mutate(sources, "MenuStateModel.swift") {
+            $0 + "\nlet decisionPolls = 0, pollDecisionsCount = 1, zzHasForwardedPrompts = 2"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never decisionPoll?.cancel(), never pollDecisions() here")
+        }).isEmpty)
     }
 }

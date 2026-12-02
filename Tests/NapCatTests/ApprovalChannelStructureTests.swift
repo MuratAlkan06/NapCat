@@ -1196,8 +1196,9 @@ struct ApprovalChannelStructureTests {
     /// #299: the app's one host, `failDarkHost`'s whole body — the wiring
     /// called with the one armed literal — from the return type on.
     /// AMENDED (#303): it hands the wiring the lifetime it was handed.
+    /// AMENDED (#308): and the slot and the gate it was handed.
     static let failDarkBody: String = "-> ApprovalSeamHost { approvalsHost(socketPath: socketPath, armed: { false }, secrets: secrets, "
-        + "database: database, audit: audit, promptLifetime: promptLifetime, peerReader: peerReader) }"
+        + "database: database, audit: audit, keys: keys, toggleOn: toggleOn, promptLifetime: promptLifetime, peerReader: peerReader) }"
     /// The wiring, whole: its signature after the head's line, then the
     /// record store over the writer over the database closure, the host
     /// with `armed` passed through, and each save's outcome handed, through
@@ -1205,21 +1206,37 @@ struct ApprovalChannelStructureTests {
     /// lifecycle — nothing holding the host or the store strongly.
     /// AMENDED (#303): the lifetime is passed through to the host, and the
     /// store is handed the host's own monotonic clock.
+    /// AMENDED (#308): the slot and the gate are passed in; each decision
+    /// round is handed, from a second lock-held road, through the host's
+    /// later door, where the store reads it and, for each reading, the gate
+    /// is read before the reading is handed to the intake's one decision
+    /// entry with that slot; the host's poll runs the store's ask step, the
+    /// store held weakly; and the poll's period builds the host's limits.
     static let wiringHead: String = "nonisolated static func approvalsHost(socketPath: String, armed: @escaping () -> Bool,"
     static let wiringBody: String = [
         "secrets: @escaping @Sendable () -> [String]?,", "database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,",
         "audit: @escaping @Sendable (ApprovalAuditEvent) -> Void,",
+        "keys: PairedKeyStore,", "toggleOn: @escaping @Sendable () -> Bool,",
         "promptLifetime: @escaping @Sendable () -> Int,",
         "now: @escaping @Sendable () -> Int = ApprovalSources.monotonicSeconds,",
+        "decisionPollSeconds: Double = ApprovalSeamHost.Limits.standard.decisionPollSeconds,",
         "peerReader: @escaping @Sendable (Int32) -> SeamPeer?) -> ApprovalSeamHost {",
         "let outcomes = OSAllocatedUnfairLock<@Sendable (PromptID, ApprovalRecordOutcome) -> Void>(initialState: { _, _ in })",
+        "let rounds = OSAllocatedUnfairLock<@Sendable (DecisionRound) -> Void>(initialState: { _ in })",
         "let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),",
         "ticks: now,",
+        "onDecisions: { round in rounds.withLock { $0 }(round) },",
         "onSaveOutcome: { id, outcome in outcomes.withLock { $0 }(id, outcome) })",
+        "let limits = ApprovalSeamHost.Limits(decisionPollSeconds: decisionPollSeconds)",
         "let host = ApprovalSeamHost(socketPath: socketPath, armed: armed, secrets: secrets, records: records, audit: audit,",
-        "now: now, promptLifetime: promptLifetime, peerReader: peerReader)",
+        "now: now, promptLifetime: promptLifetime, pollDecisions: { [weak records] in records?.askForDecisions() },",
+        "peerReader: peerReader, limits: limits)",
         "outcomes.withLock { $0 = { [weak host, weak records] id, outcome in", "guard let records else { return }",
         "host?.withIntakeLater { intake in intake.apply(records.settle(outcome, for: id) ? .saveAccepted : .saveFailed, to: id) }",
+        "} }",
+        "rounds.withLock { $0 = { [weak host, weak records] round in", "guard let records else { return }",
+        "host?.withIntakeLater { intake in", "for reading in records.arrive(round) where toggleOn() {",
+        "intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)", "}", "}",
         "} }", "return host",
     ].joined(separator: " ")
     /// The wiring's name in the four targets: its declaration and
@@ -1264,8 +1281,8 @@ struct ApprovalChannelStructureTests {
             // #303: the lifetime rebound in the wiring, and the store handed
             // another clock than the host's.
             ("the lifetime rebound in the wiring", Self.mutate(sources, Self.toggleFile) {
-                $0.replacingOccurrences(of: "now: now, promptLifetime: promptLifetime, peerReader:",
-                                        with: "now: now, promptLifetime: { 3_600 }, peerReader:") }),
+                $0.replacingOccurrences(of: "now: now, promptLifetime: promptLifetime, pollDecisions:",
+                                        with: "now: now, promptLifetime: { 3_600 }, pollDecisions:") }),
             ("the store handed another clock", Self.mutate(sources, Self.toggleFile) {
                 $0.replacingOccurrences(of: "ticks: now,", with: "ticks: { 0 },") }),
             ("the outcome applied as accepted whatever it was", Self.mutate(sources, Self.toggleFile) {
@@ -1274,6 +1291,29 @@ struct ApprovalChannelStructureTests {
                 $0.replacingOccurrences(of: "host?.withIntakeLater { intake in", with: "host?.withIntake { intake in") }),
             ("the host held strongly by the wiring", Self.mutate(sources, Self.toggleFile) {
                 $0.replacingOccurrences(of: "[weak host, weak records]", with: "[host, weak records]") }),
+            // #308: the decision road — through the door, the gate first,
+            // the one slot, the store held weakly by the poll.
+            ("the reading handed on with no hop", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "            host?.withIntakeLater { intake in\n                for reading",
+                                        with: "            _ = host?.withIntake { intake in\n                for reading") }),
+            ("the gate dropped", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "for reading in records.arrive(round) where toggleOn() {",
+                                        with: "for reading in records.arrive(round) {") }),
+            ("the gate read after the hand-on", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "                for reading in records.arrive(round) where toggleOn() {\n"
+                                            + "                    intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)\n",
+                                        with: "                for reading in records.arrive(round) {\n"
+                                            + "                    intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)\n"
+                                            + "                    _ = toggleOn()\n") }),
+            ("the slot rebound in the wiring", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "copy: reading.copy, keys: keys)",
+                                        with: "copy: reading.copy, keys: PairedKeyStore(items: spare, unpairs: spareRecord))") }),
+            ("the store held strongly by the trigger", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "pollDecisions: { [weak records] in records?.askForDecisions() }",
+                                        with: "pollDecisions: { records.askForDecisions() }") }),
+            ("the round handed to the store directly", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "onDecisions: { round in rounds.withLock { $0 }(round) },",
+                                        with: "onDecisions: { round in _ = spareRecords?.arrive(round) },") }),
             ("the database asked for as the wiring runs", Self.mutate(sources, Self.toggleFile) {
                 $0.replacingOccurrences(of: "ApprovalRecordWriter(database: database),",
                                         with: "ApprovalRecordWriter(database: { [asked = database()] in asked }),") }),

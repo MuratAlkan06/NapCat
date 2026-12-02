@@ -18,12 +18,13 @@ import os
 //
 // UNARMED: the host is built never armed, so a prompt heard here is
 // classified, audited and kept on this Mac, and its record store (#299: the
-// record path's, over the live database) is asked to save nothing, so
-// nothing of iCloud is built for approvals. Forwarding becomes possible only
-// when the Mac arms it (the Mac's decision alone, not the iPhone's), which
-// waits on the seam's check of which program listens (still owed; #221
-// holds every answer until then), among the items owed before arming (a
-// later slice amends this file and its lint deliberately).
+// record path's, over the live database) is asked to save nothing, so no
+// prompt is forwarded, no decision record is asked for (#308) and nothing of
+// iCloud is built for approvals. Forwarding becomes possible only when the
+// Mac arms it (the Mac's decision alone, not the iPhone's), which waits on
+// the seam's check of which program listens (still owed; #221 holds every
+// answer until then), among the items owed before arming (a later slice
+// amends this file and its lint deliberately).
 
 extension WaitingPromptCounts {
     /// Counts per kind. Exhaustive on purpose: a new gate tool does not
@@ -46,8 +47,10 @@ extension WaitingPromptCounts {
 /// can read without waiting on another (#213). Off at construction. The
 /// toggle writes it at one site, `run(_:)`, from each new state and before
 /// that state's effects run, so the kill switch turns it off before the host
-/// stops. Built once, by `makeIfEnabled`, and held by the toggle alone; its
-/// read is at its declaration alone (lint-locked).
+/// stops. Built once, by `makeIfEnabled`, and held by the toggle alone; it
+/// is read at its declaration and (#308) by the one gate closure of
+/// `makeIfEnabled`, which the wiring reads on the seam's queue before each
+/// decision reading is handed to the verifier (lint-locked).
 final class RemoteApprovalsLatch: Sendable {
     private let latched = OSAllocatedUnfairLock(initialState: false)
 
@@ -132,18 +135,23 @@ final class RemoteApprovalsController {
     /// read from the app's own domain (`storedToggle`). The record store's
     /// database is the live one, asked for only on a first save or
     /// retraction (#299), which the unarmed host never makes. The toggle's
-    /// one latch is built here and handed to the toggle alone (#213). The
+    /// one latch is built here and handed to the toggle alone (#213); #308:
+    /// its read, as a closure, is the host's gate on the decision path. The
     /// prompt lifetime (#303) is one cell, at the default until the first
     /// `reconcile()` reads the app's own domain (`storedPromptLifetime`);
-    /// the host reads the cell, never the store.
+    /// the host reads the cell, never the store. #308: `keys` is the app's
+    /// one paired-key slot, the one the pairing controller writes, handed to
+    /// the verifier at each verification and kept in no member.
     static func makeIfEnabled(debugBattery: Bool, lidGuard: LidGuardController?,
+                              keys: PairedKeyStore,
                               defaults: UserDefaults = .standard) -> RemoteApprovalsController? {
         guard RemoteApprovalsPolicy.remoteApprovalsMayBeConstructed(debugBattery: debugBattery) else { return nil }
         guard let lidGuard, let home = SeamPaths.homeDirectory() else { return nil }
         let lifetime = PromptLifetimeInForce(RemoteApprovalsPolicy.defaultPromptLifetimeSeconds)
+        let latch = RemoteApprovalsLatch()
         return RemoteApprovalsController(
             socketPath: SeamPaths.socketPath(home: home),
-            latch: RemoteApprovalsLatch(),
+            latch: latch,
             readStored: { Self.storedToggle(defaults, domain: Bundle.main.bundleIdentifier ?? "") },
             writeStored: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsEnabled) },
             promptLifetime: lifetime,
@@ -151,6 +159,8 @@ final class RemoteApprovalsController {
             writePromptLifetime: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsPromptLifetimeSeconds) },
             makeHost: { Self.failDarkHost(socketPath: $0, secrets: { @Sendable in lidGuard.approvalSecrets },
                                           promptLifetime: { @Sendable in lifetime.currentSeconds },
+                                          keys: keys,
+                                          toggleOn: { @Sendable in latch.isLatchedOn },
                                           database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },
             probe: { ChannelPolicyProbe.probe() })
     }
@@ -181,16 +191,20 @@ final class RemoteApprovalsController {
     /// The app's one host: the ONE call of the wiring (`approvalsHost`),
     /// never armed (fail-dark until the Mac arms forwarding, which waits on,
     /// among other items, the seam's check of which program listens), so
-    /// its record store is asked to save nothing and `database` is never
-    /// asked for. Its closures run on the seam's queue, hence `@Sendable`;
-    /// `promptLifetime` is read there once as each prompt opens (#303).
+    /// its record store is asked to save nothing, no decision is asked for
+    /// and `database` is never asked for. Its closures run on the seam's
+    /// queue, hence `@Sendable`; `promptLifetime` is read there once as each
+    /// prompt opens (#303); `keys` and `toggleOn` are passed through (#308).
     nonisolated static func failDarkHost(socketPath: String, secrets: @escaping @Sendable () -> [String]?,
                                          promptLifetime: @escaping @Sendable () -> Int,
+                                         keys: PairedKeyStore,
+                                         toggleOn: @escaping @Sendable () -> Bool,
                                          database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,
                                          audit: @escaping @Sendable (ApprovalAuditEvent) -> Void = ApprovalAuditLog.record,
                                          peerReader: @escaping @Sendable (Int32) -> SeamPeer? = SeamSocket.peer(of:))
         -> ApprovalSeamHost {
         approvalsHost(socketPath: socketPath, armed: { false }, secrets: secrets, database: database, audit: audit,
+                      keys: keys, toggleOn: toggleOn,
                       promptLifetime: promptLifetime, peerReader: peerReader)
     }
 
@@ -209,24 +223,49 @@ final class RemoteApprovalsController {
     /// host's intake opens each prompt with `promptLifetime`, and the store
     /// is handed the host's own monotonic clock (`now`), so each record
     /// states the end its lifecycle fixed.
+    ///
+    /// #308: the host's poll runs the store's ask step (the store held
+    /// weakly) every `decisionPollSeconds` while a prompt is forwarded. Each
+    /// round's answer is handed, from whatever queue CloudKit answers on,
+    /// through the host's later door to the seam's queue, where the store
+    /// reads each decision record once and, for each reading, `toggleOn`
+    /// (the toggle's latch) is read first: only while it reads on is the
+    /// reading handed to the verifier, with `keys`, the app's one slot. A
+    /// released host drops a late round; the stopped host the toggle keeps
+    /// still takes it, and the gate then reads off.
     nonisolated static func approvalsHost(socketPath: String, armed: @escaping () -> Bool,
                                           secrets: @escaping @Sendable () -> [String]?,
                                           database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,
                                           audit: @escaping @Sendable (ApprovalAuditEvent) -> Void,
+                                          keys: PairedKeyStore,
+                                          toggleOn: @escaping @Sendable () -> Bool,
                                           promptLifetime: @escaping @Sendable () -> Int,
                                           now: @escaping @Sendable () -> Int = ApprovalSources.monotonicSeconds,
+                                          decisionPollSeconds: Double = ApprovalSeamHost.Limits.standard.decisionPollSeconds,
                                           peerReader: @escaping @Sendable (Int32) -> SeamPeer?) -> ApprovalSeamHost {
         // The store is built before the host it is handed to, so the
         // outcome's road is set once both exist (nothing is saved before).
         let outcomes = OSAllocatedUnfairLock<@Sendable (PromptID, ApprovalRecordOutcome) -> Void>(initialState: { _, _ in })
+        let rounds = OSAllocatedUnfairLock<@Sendable (DecisionRound) -> Void>(initialState: { _ in })
         let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),
                                               ticks: now,
+                                              onDecisions: { round in rounds.withLock { $0 }(round) },
                                               onSaveOutcome: { id, outcome in outcomes.withLock { $0 }(id, outcome) })
+        let limits = ApprovalSeamHost.Limits(decisionPollSeconds: decisionPollSeconds)
         let host = ApprovalSeamHost(socketPath: socketPath, armed: armed, secrets: secrets, records: records, audit: audit,
-                                    now: now, promptLifetime: promptLifetime, peerReader: peerReader)
+                                    now: now, promptLifetime: promptLifetime, pollDecisions: { [weak records] in records?.askForDecisions() },
+                                    peerReader: peerReader, limits: limits)
         outcomes.withLock { $0 = { [weak host, weak records] id, outcome in
             guard let records else { return }
             host?.withIntakeLater { intake in intake.apply(records.settle(outcome, for: id) ? .saveAccepted : .saveFailed, to: id) }
+        } }
+        rounds.withLock { $0 = { [weak host, weak records] round in
+            guard let records else { return }
+            host?.withIntakeLater { intake in
+                for reading in records.arrive(round) where toggleOn() {
+                    intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)
+                }
+            }
         } }
         return host
     }

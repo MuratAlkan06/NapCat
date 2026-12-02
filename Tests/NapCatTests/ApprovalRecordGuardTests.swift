@@ -157,6 +157,85 @@ struct ApprovalRecordGuardTests {
         #expect(log.all == [.refused("invalidArguments (12)")])
     }
 
+    // MARK: - The read shape (#308)
+
+    struct FetchRow: CustomTestStringConvertible, Sendable {
+        let name: String
+        let admitted: Bool
+        let make: @Sendable () -> CKFetchRecordsOperation
+        var testDescription: String { name }
+    }
+
+    /// A decision record's ID, as the phone names it.
+    static func decisionID(_ id: PromptID, zone: String = ApprovalWire.zoneName,
+                           owner: String = CKCurrentUserDefaultName) -> CKRecord.ID {
+        recordID(ApprovalWire.decisionRecordName(for: id), zone: zone, owner: owner)
+    }
+
+    /// `n` distinct prompts.
+    static func prompts(_ n: Int) -> [PromptID] { (1...n).map { PromptID(high: 0xF0, low: UInt64($0))! } }
+
+    /// A fetch of exactly these IDs, as a hand-built operation would carry them.
+    static func fetch(_ ids: [CKRecord.ID]) -> CKFetchRecordsOperation { CKFetchRecordsOperation(recordIDs: ids) }
+
+    static let fetchRows: [FetchRow] = [
+        // Admitted: the writer's own fetch, of one, two and 256 decision records.
+        FetchRow(name: "one decision record", admitted: true) {
+            ApprovalRecordWriter.makeDecisionFetchOperation(promptIDs: [id]) { _ in } },
+        FetchRow(name: "two decision records", admitted: true) {
+            ApprovalRecordWriter.makeDecisionFetchOperation(promptIDs: [id, other]) { _ in } },
+        FetchRow(name: "256 decision records", admitted: true) {
+            ApprovalRecordWriter.makeDecisionFetchOperation(promptIDs: prompts(256)) { _ in } },
+        // Refused: everything else, one change each.
+        FetchRow(name: "no IDs at all", admitted: false) { CKFetchRecordsOperation() },
+        FetchRow(name: "no ID", admitted: false) { fetch([]) },
+        FetchRow(name: "257 decision records", admitted: false) { fetch(prompts(257).map { decisionID($0) }) },
+        FetchRow(name: "a duplicate", admitted: false) { fetch([decisionID(id), decisionID(id)]) },
+        FetchRow(name: "a prompt's own name", admitted: false) { fetch([recordID(id.hex)]) },
+        FetchRow(name: "a pairing record's name (64 digits)", admitted: false) { fetch([recordID(String(repeating: "ab", count: 32))]) },
+        FetchRow(name: "a decision name over uppercase hex", admitted: false) { fetch([recordID(id.hex.uppercased() + "-decision")]) },
+        FetchRow(name: "a decision name over 31 digits", admitted: false) { fetch([recordID(String(id.hex.dropLast()) + "-decision")]) },
+        FetchRow(name: "a decision name over 33 digits", admitted: false) { fetch([recordID(id.hex + "0-decision")]) },
+        FetchRow(name: "a decision name over the all-zero ID", admitted: false) {
+            fetch([recordID(String(repeating: "0", count: ApprovalWire.promptIDHexDigits) + "-decision")]) },
+        FetchRow(name: "another suffix", admitted: false) { fetch([recordID(id.hex + "-answer")]) },
+        FetchRow(name: "the suffix twice", admitted: false) { fetch([recordID(id.hex + "-decision-decision")]) },
+        FetchRow(name: "another zone", admitted: false) { fetch([decisionID(id, zone: "other-zone")]) },
+        FetchRow(name: "another owner", admitted: false) { fetch([decisionID(id, owner: "someone-else")]) },
+        FetchRow(name: "one bad name among good ones", admitted: false) {
+            fetch([decisionID(id), recordID(other.hex), decisionID(other)]) },
+    ]
+
+    @Test(arguments: fetchRows)
+    func theCheckAdmitsOnlyTheReadShape(_ row: FetchRow) {
+        #expect(ApprovalRecordGuard.admits(row.make()) == row.admitted)
+    }
+
+    /// Vacuity: the admitted fetches are the IDs the refused rows change,
+    /// and every prompt the intake can hold fits one fetch.
+    @Test func theReadShapeFixturesAreWhatTheyClaim() {
+        #expect(ApprovalRecordGuard.admits(Self.fetch([Self.decisionID(Self.id)])), "a hand-built fetch of the same ID is admitted")
+        #expect(ApprovalRecordGuard.admits(Self.fetch(Self.prompts(256).map { Self.decisionID($0) })))
+        #expect(Self.fetchRows.filter(\.admitted).count == 3 && Self.fetchRows.count == 18)
+        #expect(ApprovalIntake.maxPrompts <= ApprovalRecordGuard.decisionFetchLimit)
+    }
+
+    /// A refused fetch is never run: its own result block is told
+    /// `invalidArguments`, once, which the round reads as refused; over a
+    /// database the test holds, it is never kept.
+    @Test func aRefusedFetchReadsRefusedAndIsNeverKept() throws {
+        let rounds = ApprovalsInbox<DecisionRound>()
+        let database = HeldApprovalDatabase(checked: true, reshapeFetch: { $0.recordIDs = ($0.recordIDs ?? []) + [Self.recordID(Self.other.hex)] })
+        ApprovalRecordWriter(database: { database }, audit: { _ in }).fetchDecisions(of: [Self.id]) { rounds.put($0) }
+        #expect(database.fetches.isEmpty, "never kept")
+        let round = try #require(rounds.all.first)
+        #expect(rounds.all.count == 1 && round.readings == [Self.id: .refused])
+        // Control: the same fetch, unchanged, is kept.
+        let control = HeldApprovalDatabase(checked: true)
+        ApprovalRecordWriter(database: { control }, audit: { _ in }).fetchDecisions(of: [Self.id]) { _ in }
+        #expect(control.fetches.count == 1)
+    }
+
     /// The live database's `submit`, as it is pinned (its check, then the
     /// add), over a database the test holds: an operation off the list
     /// reaches the writer as refused with `invalidArguments`, and is never

@@ -63,6 +63,53 @@ struct ModifyOperationScript: Sendable {
     }
 }
 
+/// #308: plays CloudKit's part on a REAL `CKFetchRecordsOperation` of
+/// several IDs, as `ModifyOperationScript` does on a modify operation: each
+/// ID's own result, then the batch result, fired by hand in CloudKit's
+/// documented order. No container, no database, nothing leaves the process.
+struct DecisionFetchScript: Sendable {
+    enum Step: Sendable {
+        /// The `index`th ID asked for came back with this record.
+        case record(Int, CKRecord)
+        /// The `index`th ID asked for failed with this error.
+        case failed(Int, NSError)
+        case batchSucceeded
+        case batchFailed(NSError)
+    }
+
+    let steps: [Step]
+
+    init(_ steps: [Step]) {
+        self.steps = steps
+    }
+
+    /// Fires `steps` on `operation`; records an issue for a step that names
+    /// an ID the operation does not carry.
+    func run(on operation: CKFetchRecordsOperation) {
+        let ids = operation.recordIDs ?? []
+        for step in steps {
+            switch step {
+            case .record(let index, let record):
+                guard ids.indices.contains(index) else { Issue.record("no ID \(index) to answer"); return }
+                operation.perRecordResultBlock?(ids[index], .success(record))
+            case .failed(let index, let error):
+                guard ids.indices.contains(index) else { Issue.record("no ID \(index) to answer"); return }
+                operation.perRecordResultBlock?(ids[index], .failure(error))
+            case .batchSucceeded:
+                operation.fetchRecordsResultBlock?(.success(()))
+            case .batchFailed(let error):
+                operation.fetchRecordsResultBlock?(.failure(error))
+            }
+        }
+    }
+
+    /// A CloudKit error with this code and, optionally, iCloud's pause.
+    static func ck(_ code: CKError.Code, retryAfter: Double? = nil) -> NSError {
+        NSError(domain: CKErrorDomain, code: code.rawValue,
+                userInfo: retryAfter.map { [CKErrorRetryAfterKey: NSNumber(value: $0)] } ?? [:])
+    }
+}
+
 /// The driver itself is real: it fires exactly the callbacks it names, in
 /// order, on the operation it is handed.
 struct ModifyOperationScriptTests {

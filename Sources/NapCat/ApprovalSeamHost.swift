@@ -15,7 +15,11 @@ import os
 // verdict back to Claude Code, #221). The S2 host is built never armed
 // (fail-dark). Its queue is the intake's: every frame, close and event runs
 // there, CloudKit's answer for a save included (#299: it arrives through
-// `withIntakeLater`, always after the save call has returned).
+// `withIntakeLater`, always after the save call has returned). #308: while
+// a prompt it holds is forwarded, and never otherwise, a timer on that
+// queue lets each prompt's window run out and asks for the forwarded
+// prompts' decisions (`pollDecisions`); the door schedules it, and it stops
+// with the last forwarded prompt, the kill switch and the host's release.
 
 /// The audit trail's log category (`approvals`): one closed-vocabulary line
 /// per event, never prompt text, a request ID, a session ID or the topic.
@@ -55,6 +59,9 @@ final class ApprovalSeamHost: @unchecked Sendable {
         var idleSeconds: Double = 60
         /// Part of a frame left unfinished this long closes the connection.
         var stallSeconds: Double = SeamSocket.stallTimeoutSeconds
+        /// #308: how often, while a prompt is forwarded, its window is
+        /// checked and its decision asked for. A starting value.
+        var decisionPollSeconds: Double = 3
 
         static let standard = Limits()
     }
@@ -63,24 +70,34 @@ final class ApprovalSeamHost: @unchecked Sendable {
     private let listener: SeamListener
     private let audit: (ApprovalAuditEvent) -> Void
     private let limits: Limits
+    /// #308: asks for the forwarded prompts' decisions; run by the poll's
+    /// fire alone, on the seam's queue.
+    private let pollDecisions: () -> Void
     private var connections: [ApprovalIntake.ConnectionKey: SeamConnection] = [:]
     /// One one-shot timer per connection, re-armed by every frame: there is
     /// nothing scheduled while nobody is connected.
     private var idleTimers: [ApprovalIntake.ConnectionKey: DispatchSourceTimer] = [:]
+    /// #308: the one repeating timer that runs while a held prompt is
+    /// forwarded, and nil otherwise.
+    private var decisionPoll: DispatchSourceTimer?
     private var nextKey = 0
     private var intake: ApprovalIntake?
 
     /// `peerReader` is injectable so tests can present a foreign peer.
+    /// `pollDecisions` (#308): what the poll runs while a prompt is
+    /// forwarded; it is never handed to the intake.
     init(socketPath: String, armed: @escaping () -> Bool, secrets: @escaping () -> [String]?,
          records: ApprovalRecordSink, audit: @escaping (ApprovalAuditEvent) -> Void = ApprovalAuditLog.record,
          newPromptID: @escaping () -> PromptID? = ApprovalSources.randomPromptID,
          now: @escaping () -> Int = ApprovalSources.monotonicSeconds,
          promptLifetime: @escaping () -> Int = { ApprovalWire.promptTimeToLiveSeconds },
+         pollDecisions: @escaping () -> Void = {},
          peerReader: @escaping (Int32) -> SeamPeer? = SeamSocket.peer(of:), limits: Limits = .standard) {
         listener = SeamListener(socketPath: socketPath, queue: queue, peerReader: peerReader,
                                 stallTimeout: limits.stallSeconds)
         self.audit = audit
         self.limits = limits
+        self.pollDecisions = pollDecisions
         intake = ApprovalIntake(armed: armed, secrets: secrets, newPromptID: newPromptID, now: now, records: records,
                                 sendFrame: { [weak self] key, line in self?.connections[key]?.send(line) },
                                 closeConnection: { [weak self] key in self?.connections[key]?.close() },
@@ -99,8 +116,8 @@ final class ApprovalSeamHost: @unchecked Sendable {
     }
 
     /// The kill switch (from any queue but the host's own): every open
-    /// prompt is withdrawn, every server is disconnected, and the socket is
-    /// removed.
+    /// prompt is withdrawn, every server is disconnected, the decision poll
+    /// stops (#308), and the socket is removed.
     func stop() {
         dispatchPrecondition(condition: .notOnQueue(queue))
         queue.sync {
@@ -110,8 +127,17 @@ final class ApprovalSeamHost: @unchecked Sendable {
             for connection in open { connection.close() }
             for timer in idleTimers.values { timer.cancel() }
             idleTimers.removeAll()
+            decisionPoll?.cancel()
+            decisionPoll = nil
             listener.stop()
         }
+    }
+
+    /// #308: whether the decision poll is scheduled (from any queue but the
+    /// host's own: it waits on it).
+    var isPollingDecisions: Bool {
+        dispatchPrecondition(condition: .notOnQueue(queue))
+        return queue.sync { decisionPoll != nil }
     }
 
     /// Runs `body` with the intake on the seam's queue, and waits for it (how
@@ -129,26 +155,63 @@ final class ApprovalSeamHost: @unchecked Sendable {
     }
 
     /// Runs `body` with the intake on the seam's queue LATER (#299: how
-    /// CloudKit's answer for a save reaches the prompt's lifecycle). Callable
-    /// from any queue, that one included: it never waits, so `body` always
-    /// runs after the call has returned. The host is held weakly until then
-    /// (a host released by then runs nothing), and the intake is bound
-    /// plainly, as `withIntake` binds it (pinned whole:
-    /// DecisionSinkStructureTests).
+    /// CloudKit's answer for a save reaches the prompt's lifecycle; #308: and
+    /// each decision round). Callable from any queue, that one included: it
+    /// never waits, so `body` always runs after the call has returned. The
+    /// host is held weakly until then (a host released by then runs
+    /// nothing), and the intake is bound plainly, as `withIntake` binds it.
+    /// #308: then, as the one road to a forwarded prompt runs through here,
+    /// the decision poll is scheduled if a held prompt is forwarded and none
+    /// is (pinned whole: DecisionSinkStructureTests).
     func withIntakeLater(_ body: @escaping @Sendable (ApprovalIntake) -> Void) {
         queue.async { [weak self] in
             guard let self else { return }
             guard let intake else { return }
             body(intake)
+            schedulePollIfForwarded()
         }
     }
 
     /// A host released without `stop()` leaves nothing running: its timers
-    /// are cancelled here, its connections close as they are released, and
-    /// its listener removes the socket as it goes. (Every closure the host
-    /// hands out holds it weakly, so none can outlive it.)
+    /// are cancelled here, the decision poll with them (#308), its
+    /// connections close as they are released, and its listener removes the
+    /// socket as it goes. (Every closure the host hands out holds it weakly,
+    /// so none can outlive it.)
     deinit {
         for timer in idleTimers.values { timer.cancel() }
+        decisionPoll?.cancel()
+    }
+
+    /// #308: whether a prompt the intake holds is forwarded (its save
+    /// confirmed, its window open, not answered or withdrawn).
+    private var hasForwardedPrompt: Bool {
+        intake?.prompts.values.contains { $0.lifecycle.phase == .forwarded } == true
+    }
+
+    /// #308: the decision poll's one scheduling, from the later door: a
+    /// repeating timer on the seam's queue, every
+    /// `Limits.decisionPollSeconds`, holding the host weakly — only while a
+    /// held prompt is forwarded and none is scheduled. It never waits.
+    private func schedulePollIfForwarded() {
+        guard decisionPoll == nil, hasForwardedPrompt else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.setEventHandler { [weak self] in self?.decisionPollFired() }
+        timer.schedule(deadline: .now() + limits.decisionPollSeconds, repeating: limits.decisionPollSeconds)
+        decisionPoll = timer
+        timer.resume()
+    }
+
+    /// #308: each fire lets each prompt's window run out first; then, with
+    /// no held prompt forwarded, the poll stops, and otherwise it asks for
+    /// the forwarded prompts' decisions.
+    private func decisionPollFired() {
+        intake?.tick()
+        guard hasForwardedPrompt else {
+            decisionPoll?.cancel()
+            decisionPoll = nil
+            return
+        }
+        pollDecisions()
     }
 
     private func accept(_ connection: SeamConnection) {

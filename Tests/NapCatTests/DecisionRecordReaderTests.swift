@@ -13,14 +13,17 @@ import Testing
 struct DecisionRecordReaderTests {
     static let promptID = PromptID(high: 0xfeed_face_cafe_beef, low: 0x0000_0000_0000_0042)!
     static let decidedAt = Date(timeIntervalSince1970: 1_800_000_123)
+    /// #308: another prompt, for the name rule.
+    static let otherPromptID = PromptID(high: 0xfeed_face_cafe_beef, low: 0x0000_0000_0000_0043)!
     typealias Field = ApprovalWire.DecisionField
 
     /// A decision record exactly as the phone writes one (the wire's fields;
-    /// the content encrypted; no signature before pairing), with overrides.
+    /// the content encrypted; no signature before pairing; #308: named by
+    /// its prompt's decision name), with overrides.
     static func phoneRecord(
         type: String = ApprovalWire.RecordType.decision.rawValue,
         zone: String = ApprovalWire.zoneName,
-        name: String = "decision-record",
+        name: String = DecisionRecordReaderTests.promptID.hex + "-decision",
         wireVersion: NSObject? = ApprovalWire.wireVersion as NSNumber,
         promptID: NSObject? = DecisionRecordReaderTests.promptID.hex as NSString,
         verdict: NSObject? = "allow" as NSString,
@@ -42,7 +45,7 @@ struct DecisionRecordReaderTests {
     @Test(arguments: ApprovalWire.Verdict.allCases)
     func aPhoneDecisionIsAnUnsignedClaim(_ verdict: ApprovalWire.Verdict) {
         let reading = DecisionRecordReader.reading(of: Self.phoneRecord(verdict: verdict.rawValue as NSString))
-        #expect(reading == .claim(DecisionClaim(recordName: "decision-record", promptID: Self.promptID,
+        #expect(reading == .claim(DecisionClaim(recordName: Self.promptID.hex + "-decision", promptID: Self.promptID,
                                                 claimedVerdict: verdict, decidedAt: Self.decidedAt, signature: Data())))
     }
 
@@ -69,17 +72,18 @@ struct DecisionRecordReaderTests {
         let fields = Mirror(reflecting: claim).children.map { $0.label ?? "" }
         #expect(fields == ["recordName", "promptID", "claimedVerdict", "decidedAt", "signature"])
         #expect(!Mirror(reflecting: claim).children.contains { $0.value is Bool }, "no verified flag")
-        // #146: the intake's record store takes a claim and hands nothing
-        // back; the claim's record only joins its prompt's retraction.
+        // #146: the intake's record store reads a claim and hands nothing
+        // back to it. #308: a read joins nothing: the retraction names the
+        // prompt's two records, by the names its ID derives.
         let database = ScriptedApprovalDatabase()
         let store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { database }, audit: { _ in }),
-                                            ticks: { 0 }, onSaveOutcome: { _, _ in })
+                                            ticks: { 0 }, onDecisions: { _ in }, onSaveOutcome: { _, _ in })
         store.save(Self.promptID, tool: .bash, inputPreview: #"{"command":"git status"}"#,
                    expiresAt: ApprovalWire.promptTimeToLiveSeconds)
-        store.noteRead(claim)
+        _ = store.read(Self.phoneRecord(), audit: { _ in })
         #expect(database.submitted.count == 1, "a claim writes nothing")
         store.retract(Self.promptID)
-        #expect(database.submitted.last?.recordIDsToDelete?.map(\.recordName) == [Self.promptID.hex, "r"])
+        #expect(database.submitted.last?.recordIDsToDelete?.map(\.recordName) == [Self.promptID.hex, Self.promptID.hex + "-decision"])
     }
 
     // MARK: - Malformed records are not even claims
@@ -135,6 +139,14 @@ struct DecisionRecordReaderTests {
         FaultRow(name: "a short prompt ID", record: { phoneRecord(promptID: "abc" as NSString) }, fault: .malformedPromptID),
         FaultRow(name: "the all-zero prompt ID", record: { phoneRecord(promptID: String(repeating: "0", count: 32) as NSString) },
                  fault: .malformedPromptID),
+        // #308: the record's name is its own prompt's decision name.
+        FaultRow(name: "another prompt's decision name", record: { phoneRecord(name: otherPromptID.hex + "-decision") },
+                 fault: .wrongRecordName),
+        FaultRow(name: "the prompt's own name", record: { phoneRecord(name: promptID.hex) }, fault: .wrongRecordName),
+        FaultRow(name: "an uppercase decision name", record: { phoneRecord(name: promptID.hex.uppercased() + "-decision") },
+                 fault: .wrongRecordName),
+        FaultRow(name: "another suffix", record: { phoneRecord(name: promptID.hex + "-answer") }, fault: .wrongRecordName),
+        FaultRow(name: "a name the reader never derives", record: { phoneRecord(name: "decision-record") }, fault: .wrongRecordName),
         FaultRow(name: "no verdict", record: { phoneRecord(verdict: nil) }, fault: .unknownVerdict),
         FaultRow(name: "an unknown verdict", record: { phoneRecord(verdict: "approve" as NSString) }, fault: .unknownVerdict),
         FaultRow(name: "a capitalised verdict", record: { phoneRecord(verdict: "Allow" as NSString) }, fault: .unknownVerdict),
@@ -169,16 +181,18 @@ struct DecisionRecordReaderTests {
         }
     }
 
-    /// The writer's retraction takes the claim's record name: the decision
-    /// is deleted with its prompt, in the approvals zone.
+    /// #308: a claim is read only from the record the retraction of its
+    /// prompt deletes: the writer derives that name from the prompt ID
+    /// alone, and the reader requires it, in the approvals zone.
     @Test func aClaimNamesTheRecordARetractionDeletes() throws {
-        let record = Self.phoneRecord(name: "decision-for-retraction")
+        let record = Self.phoneRecord()
         guard case .claim(let claim) = DecisionRecordReader.reading(of: record) else {
             Issue.record("not a claim")
             return
         }
+        #expect(claim.recordName == ApprovalRecordWriter.decisionRecordID(claim.promptID).recordName)
         let database = ScriptedApprovalDatabase()
-        ApprovalRecordWriter(database: { database }, audit: { _ in }).retract(claim.promptID, decisions: [claim.recordName]) { _ in }
+        ApprovalRecordWriter(database: { database }, audit: { _ in }).retract(claim.promptID) { _ in }
         let deleted = try #require(database.submitted.first?.recordIDsToDelete)
         #expect(deleted.last == record.recordID)
     }

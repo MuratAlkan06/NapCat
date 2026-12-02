@@ -3,8 +3,10 @@
 // CLT frameworks dir does not ship.
 import AppKit
 import CloudKit
+import CryptoKit
 import Testing
 @testable import NapCat
+@testable import NapCatChannel
 @testable import NapCatSeam
 @testable import NapCatWire
 
@@ -15,20 +17,53 @@ import Testing
 /// `inline`. A deletion is answered at once, deleted. With `checked` it
 /// checks first, as the live database does (`ApprovalRecordGuard`), and
 /// keeps nothing it refuses; `reshape` changes an operation before that.
-/// Nothing reaches iCloud.
+/// #308: a decision fetch is held the same way (`reshapeFetch` changes it
+/// before the check), each also put in `fetchesHanded`, until the test
+/// answers it. Nothing reaches iCloud.
 final class HeldApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendable {
     private let lock = NSLock()
     private var operations: [CKModifyRecordsOperation] = []
+    private var fetchOperations: [CKFetchRecordsOperation] = []
     private let inline: ModifyOperationScript?
     private let checked: Bool
     private let reshape: (@Sendable (CKModifyRecordsOperation) -> Void)?
+    private let reshapeFetch: (@Sendable (CKFetchRecordsOperation) -> Void)?
     let handed = ApprovalsInbox<CKModifyRecordsOperation>()
+    let fetchesHanded = ApprovalsInbox<CKFetchRecordsOperation>()
 
     init(inline: ModifyOperationScript? = nil, checked: Bool = false,
-         reshape: (@Sendable (CKModifyRecordsOperation) -> Void)? = nil) {
+         reshape: (@Sendable (CKModifyRecordsOperation) -> Void)? = nil,
+         reshapeFetch: (@Sendable (CKFetchRecordsOperation) -> Void)? = nil) {
         self.inline = inline
         self.checked = checked
         self.reshape = reshape
+        self.reshapeFetch = reshapeFetch
+    }
+
+    func submit(_ operation: CKFetchRecordsOperation) {
+        reshapeFetch?(operation)
+        if checked {
+            guard ApprovalRecordGuard.admits(operation) else { return ApprovalRecordGuard.refuse(operation) }
+        }
+        lock.lock()
+        fetchOperations.append(operation)
+        lock.unlock()
+        fetchesHanded.put(operation)
+    }
+
+    /// Every fetch kept, in order.
+    var fetches: [CKFetchRecordsOperation] {
+        lock.lock()
+        defer { lock.unlock() }
+        return fetchOperations
+    }
+
+    /// What each kept fetch asked for, by record name, in order.
+    var fetchedNames: [[String]] { fetches.map { ($0.recordIDs ?? []).map(\.recordName) } }
+
+    /// CloudKit answers the `index`th fetch.
+    func answer(fetch index: Int, _ steps: [DecisionFetchScript.Step]) {
+        DecisionFetchScript(steps).run(on: fetches[index])
     }
 
     func submit(_ operation: CKModifyRecordsOperation) {
@@ -72,11 +107,23 @@ final class HeldApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendable {
     }
 }
 
+/// Marks a queue, so code running elsewhere can tell whether it runs there
+/// (#308: where the slot is read).
+final class QueueMark: @unchecked Sendable {
+    private let key = DispatchSpecificKey<Bool>()
+
+    func mark(_ queue: DispatchQueue) { queue.setSpecific(key: key, value: true) }
+
+    var isCurrent: Bool { DispatchQueue.getSpecific(key: key) == true }
+}
+
 /// The app's wiring (`RemoteApprovalsController.approvalsHost`, the very
 /// function its one host is built by), ARMED by the test — the app's host
 /// never is — behind the toggle, over a real socket and a real relay, the
 /// test's clock and a database the test holds and counts. Claude Code's
-/// stdio, CloudKit and the phone are the only things played.
+/// stdio, CloudKit and the phone are the only things played. #308: the
+/// wiring's gate is the world's own latch, its slot is in memory (never the
+/// keychain), and every read of the slot's item is recorded.
 @MainActor
 final class ArmedApprovals {
     let clock = WaitingPromptContextTests.SeamClock()
@@ -84,28 +131,58 @@ final class ArmedApprovals {
     /// Each time the record path asked for its database.
     let asks = ApprovalsInbox<Void>()
     let world: ApprovalsWorld
+    /// #308: the paired-key slot handed to the wiring: an in-memory item and
+    /// an in-memory outstanding-Unpair record.
+    let items: FakeTopicStore
+    let keys: PairedKeyStore
+    /// #308: each read of the slot's item, as it was made.
+    struct SlotRead: Equatable, Sendable {
+        /// On the seam's queue (`seamQueue` marks it).
+        let onSeamQueue: Bool
+        /// On the main thread.
+        let onMain: Bool
+        /// What the toggle's latch read then.
+        let latched: Bool
+    }
+    let slotReads = ApprovalsInbox<SlotRead>()
+    let seamQueue = QueueMark()
 
     /// `live` false: the database closure answers nil, as in a build with no
     /// iCloud entitlement. `lifetime` (#303): what the wiring's host reads
     /// as each prompt opens — the world's cell, which its toggle applies,
     /// and what the world's store holds; the wire's default unless given.
+    /// `pollSeconds` (#308): the decision poll's period; by default longer
+    /// than any test runs.
     init(database: HeldApprovalDatabase = HeldApprovalDatabase(), secrets: [String]? = [], live: Bool = true,
-         lifetime: Int = ApprovalWire.promptTimeToLiveSeconds) throws {
+         lifetime: Int = ApprovalWire.promptTimeToLiveSeconds, pollSeconds: Double = 3_600) throws {
         let clock = self.clock
         let asks = self.asks
         let cell = PromptLifetimeInForce(lifetime)
+        let latch = RemoteApprovalsLatch()
+        let items = FakeTopicStore()
+        let keys = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: FakeTopicStore()))
+        let reads = slotReads
+        let mark = seamQueue
+        items.setObserver { @Sendable call in
+            guard call == "read" else { return }
+            reads.put(SlotRead(onSeamQueue: mark.isCurrent, onMain: Thread.isMainThread, latched: latch.isLatchedOn))
+        }
+        self.items = items
+        self.keys = keys
         self.database = database
-        world = try ApprovalsWorld(lifetime: cell, makeHost: { path, audit in
+        world = try ApprovalsWorld(latch: latch, lifetime: cell, makeHost: { path, audit in
             RemoteApprovalsController.approvalsHost(socketPath: path, armed: { true }, secrets: { @Sendable in secrets },
                                                     database: { @Sendable in
                                                         asks.put(())
                                                         return live ? database : nil
-                                                    }, audit: audit, promptLifetime: { @Sendable in cell.currentSeconds },
-                                                    now: { @Sendable in clock.now },
+                                                    }, audit: audit, keys: keys, toggleOn: { @Sendable in latch.isLatchedOn },
+                                                    promptLifetime: { @Sendable in cell.currentSeconds },
+                                                    now: { @Sendable in clock.now }, decisionPollSeconds: pollSeconds,
                                                     peerReader: SeamSocket.peer(of:))
         })
         world.lifetimeStored = lifetime
         world.controller.setEnabled(true)
+        if let host = world.host { mark.mark(host.queue) }
     }
 
     /// #303: the prompt record a save wrote, and the span it states
@@ -137,6 +214,51 @@ final class ArmedApprovals {
     func phase(_ id: PromptID) -> ApprovalPhase? { world.host?.withIntake { $0.prompts[id]?.lifecycle.phase } ?? nil }
 
     func lines(endingIn code: String) -> [String] { world.audits.all.filter { $0.hasSuffix(" " + code) } }
+
+    /// #308: what every retraction of `id` deletes, by record name: the
+    /// prompt's record and its decision record.
+    nonisolated static func retraction(_ id: PromptID) -> [String] { [id.hex, id.hex + "-decision"] }
+
+    /// #308: the phone becomes the paired one, as Codes Match commits it.
+    func pair(_ key: P256.Signing.PrivateKey = ApprovalRecordRoutingTests.phone) throws {
+        let phone: PairedPhone = try #require(PairedPhone(publicKey: Array(key.publicKey.x963Representation),
+                                                          pairedAt: RoutedIntake.wallClock))
+        #expect(keys.commit(phone))
+    }
+
+    /// #308: a prompt the wiring forwarded: relayed, saved, confirmed. Its
+    /// ID and its record as written.
+    func forward(_ request: String = "abcde") throws -> (PromptID, CKRecord) {
+        world.prompt(request)
+        let operation = try #require(database.handed.next(where: HeldApprovalDatabase.saves), "a save is submitted")
+        let id = try #require(HeldApprovalDatabase.prompt(of: operation))
+        let record = try #require(operation.recordsToSave?.first)
+        let index = try #require(database.saves.firstIndex { $0 === operation })
+        database.answer(save: index, Self.saved)
+        #expect(heard(id, "forwarded"))
+        return (id, record)
+    }
+
+    /// #308: the next decision fetch the poll submits, or nil after `seconds`.
+    func nextFetch(within seconds: Double = ApprovalsInbox<Void>.arrivalSeconds) -> CKFetchRecordsOperation? {
+        database.fetchesHanded.next(within: seconds)
+    }
+
+    /// #308: CloudKit answers `fetch` with the record (or nothing) for each
+    /// ID, in order, then the batch's success.
+    nonisolated static func answer(_ fetch: CKFetchRecordsOperation, _ records: [CKRecord?]) {
+        var steps: [DecisionFetchScript.Step] = []
+        for (index, record) in records.enumerated() {
+            steps.append(record.map { .record(index, $0) } ?? .failed(index, DecisionFetchScript.ck(.unknownItem)))
+        }
+        DecisionFetchScript(steps + [.batchSucceeded]).run(on: fetch)
+    }
+
+    /// #308: waits `periods` poll periods of `seconds` (a bounded wait for
+    /// something that must NOT happen).
+    nonisolated static func wait(periods: Int, of seconds: Double) {
+        usleep(useconds_t(Double(periods) * seconds * 1_000_000))
+    }
 
     nonisolated static let saved: [ModifyOperationScript.Step] = [.saved(0), .batchSucceeded]
     nonisolated static let quotaRefused: [ModifyOperationScript.Step] = [
@@ -194,12 +316,13 @@ struct ApprovalSaveOutcomeTests {
         #expect(armed.heard(id, "forwardFailed"))
         armed.settled()
         #expect(armed.phase(id) == .forwardFailed)
-        #expect(armed.database.deletions == [[id.hex]], "exactly one deletion, of that prompt's record alone")
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id)],
+                "exactly one deletion, of that prompt's record and its decision record")
         armed.world.decide(id)
         #expect(armed.heard(id, "ignored.notForwarded"))
         #expect(armed.world.emitted.next(within: 0.3) == nil)
         armed.settled()
-        #expect(armed.database.deletions == [[id.hex]], "and no other")
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id)], "and no other")
         armed.world.controller.setEnabled(false)
     }
 
@@ -250,12 +373,13 @@ struct ApprovalSaveOutcomeTests {
         let id = try armed.nextSave()
         armed.world.controller.setEnabled(false)
         #expect(armed.heard(id, "retracted.killSwitch"))
-        #expect(armed.database.deletions == [[id.hex]], "the kill switch withdraws the record")
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id)], "the kill switch withdraws the record")
         armed.database.answer(save: 0, ArmedApprovals.saved)
         #expect(armed.database.handed.next(where: { !HeldApprovalDatabase.saves($0) }) != nil)
         #expect(armed.database.handed.next(where: { !HeldApprovalDatabase.saves($0) }) != nil, "a second deletion")
         armed.settled()
-        #expect(armed.database.deletions == [[id.hex], [id.hex]], "the late record is deleted once more")
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id), ArmedApprovals.retraction(id)],
+                "the late record is deleted once more")
         #expect(armed.phase(id) == .retracted(.killSwitch))
         #expect(armed.lines(endingIn: "forwarded").isEmpty)
     }
@@ -270,7 +394,7 @@ struct ApprovalSaveOutcomeTests {
         armed.database.answer(save: 0, ArmedApprovals.saved)
         #expect(armed.heard(id, "expired"))
         armed.settled()
-        #expect(armed.database.deletions == [[id.hex]])
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id)])
         #expect(armed.phase(id) == .expired)
         #expect(armed.lines(endingIn: "forwarded").isEmpty)
         armed.world.controller.setEnabled(false)
@@ -397,7 +521,7 @@ struct ApprovalSaveOutcomeTests {
         _ = armed.world.host?.withIntake { $0.tick() }
         #expect(armed.heard(id, "expired"))
         armed.settled()
-        #expect(armed.database.deletions == [[id.hex]], "one deletion, of that prompt's record")
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id)], "one deletion, of that prompt's two records")
         armed.world.controller.setEnabled(false)
     }
 
@@ -434,7 +558,9 @@ struct ApprovalSaveOutcomeLifetimeTests {
         let audits = ApprovalsInbox<String>()
         var host: ApprovalSeamHost? = RemoteApprovalsController.approvalsHost(
             socketPath: scratch.socketPath, armed: { true }, secrets: { @Sendable in [] }, database: { @Sendable in database },
-            audit: { @Sendable in audits.put($0.code) }, promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds },
+            audit: { @Sendable in audits.put($0.code) },
+            keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore())), toggleOn: { @Sendable in true },
+            promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds },
             peerReader: SeamSocket.peer(of:))
         weak var watched = host
         _ = host?.withIntake { $0.receive(IntakeHarness.prompt("abcde"), from: 1) }
@@ -446,6 +572,30 @@ struct ApprovalSaveOutcomeLifetimeTests {
         ModifyOperationScript(ArmedApprovals.timedOut).run(on: save)
         #expect(audits.next(within: 0.5, where: { $0.hasPrefix("prompt=") }) == nil, "no lifecycle hears it")
         #expect(database.all.count == 1, "nothing deleted, nothing else submitted")
+    }
+
+    /// #308: a host released with its decision poll scheduled is gone, and
+    /// nothing is asked for afterwards, even once its round's answer lands.
+    @Test func aReleasedHostWithItsPollScheduledIsGone() throws {
+        let scratch = try ApprovalsScratch()
+        let database = HeldApprovalDatabase()
+        let period = 0.02
+        var host: ApprovalSeamHost? = RemoteApprovalsController.approvalsHost(
+            socketPath: scratch.socketPath, armed: { true }, secrets: { @Sendable in [] }, database: { @Sendable in database },
+            audit: { _ in }, keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore())),
+            toggleOn: { @Sendable in true }, promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds },
+            decisionPollSeconds: period, peerReader: SeamSocket.peer(of:))
+        weak var watched = host
+        _ = host?.withIntake { $0.receive(IntakeHarness.prompt("abcde"), from: 1) }
+        let save: CKModifyRecordsOperation = try #require(database.handed.next())
+        ModifyOperationScript(ArmedApprovals.saved).run(on: save)
+        let fetch: CKFetchRecordsOperation = try #require(database.fetchesHanded.next(), "vacuity: the poll asks")
+        #expect(host?.isPollingDecisions == true)
+        host = nil
+        #expect(watched == nil, "nothing the wiring or the poll holds keeps the host")
+        ArmedApprovals.answer(fetch, [nil])
+        ArmedApprovals.wait(periods: 20, of: period)
+        #expect(database.fetches.count == 1, "nothing is asked for afterwards")
     }
 }
 
@@ -474,6 +624,7 @@ struct ApprovalRecordStoreSettleTests {
         let ids = ApprovalsInbox<PromptID>()
         let store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { database }, audit: { _ in }),
                                             ticks: { 0 },
+                                            onDecisions: { _ in },
                                             onSaveOutcome: { id, outcome in
                                                 ids.put(id)
                                                 reported.put(outcome)
@@ -483,11 +634,445 @@ struct ApprovalRecordStoreSettleTests {
         database.answer(save: 0, [.saved(0), .batchSucceeded])
         #expect(ids.all == [id] && reported.all == [.confirmed], "the handler hears the prompt's ID and its outcome")
         #expect(store.settle(row.outcome, for: id) == row.accepted)
-        #expect(database.deletions == (row.deletesOnce ? [[id.hex]] : []))
+        #expect(database.deletions == (row.deletesOnce ? [[id.hex, id.hex + "-decision"]] : []))
+        // #308: only an accepted record's decision is asked for.
+        store.askForDecisions()
+        #expect(database.fetchedNames == (row.accepted ? [[id.hex + "-decision"]] : []))
         // What the store still holds of the prompt: its copy, kept only for
         // an accepted record.
         let claim = DecisionRecordReaderTests.phoneRecord(name: id.hex + "-decision", promptID: id.hex as NSString)
         let read = try #require(store.read(claim, audit: { _ in }))
         #expect((read.copy != nil) == row.accepted)
+    }
+}
+
+/// #308: a forwarded prompt's decision, read on the Mac over the app's own
+/// wiring, armed by the test: the host's poll asks for the decision record
+/// by its ID while the prompt is forwarded and never otherwise; the record
+/// store reads each answer once; on the seam's queue the toggle's latch is
+/// read first, and only while it reads on does the reading reach the
+/// verifier, which reads the slot there. The channel server passes no
+/// answer back to Claude Code. CloudKit and the phone are played; the slot
+/// is in memory.
+@MainActor
+struct ApprovalDecisionReadTests {
+    /// A short poll period, so a test sees many fires.
+    static let period = 0.02
+    typealias Routing = ApprovalRecordRoutingTests
+
+    func lifecycleLines(_ armed: ArmedApprovals, _ id: PromptID) -> [String] {
+        armed.world.audits.all.filter { $0.hasPrefix("prompt=\(id.hex) ") }
+    }
+
+    func decidedLines(_ armed: ArmedApprovals) -> [String] {
+        armed.world.audits.all.filter { $0.contains(" decided.remote.") }
+    }
+
+    /// Waits, a bounded time, until the poll reads `scheduled`.
+    func pollReads(_ armed: ArmedApprovals, _ scheduled: Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(ApprovalsInbox<Void>.arrivalSeconds)
+        while Date() < deadline {
+            if armed.world.host?.isPollingDecisions == scheduled { return true }
+            usleep(5_000)
+        }
+        return false
+    }
+
+    /// One poll fire asks for exactly the forwarded prompt's decision record,
+    /// by its ID; the paired phone's signed answer decides the prompt,
+    /// verified on the seam's queue (the slot read there, once, the latch
+    /// on); the channel server withholds the verdict, so nothing reaches
+    /// Claude Code; the prompt's two records are deleted once, each on its
+    /// own result; and the poll stops.
+    @Test(arguments: ApprovalWire.Verdict.allCases)
+    func aForwardedPromptsDecisionIsReadVerifiedAndWithheld(_ verdict: ApprovalWire.Verdict) throws {
+        let armed = try ArmedApprovals(pollSeconds: Self.period)
+        try armed.pair()
+        let (id, prompt) = try armed.forward()
+        let fetch: CKFetchRecordsOperation = try #require(armed.nextFetch())
+        #expect(fetch.recordIDs == [CKRecord.ID(recordName: id.hex + "-decision", zoneID: ApprovalRecordWriter.zoneID)])
+        #expect(fetch.recordIDs?.first?.zoneID.ownerName == CKCurrentUserDefaultName)
+        #expect(fetch.desiredKeys == nil && fetch.configuration.qualityOfService == .userInitiated && !fetch.configuration.isLongLived)
+        ArmedApprovals.answer(fetch, [try Routing.phoneDecision(for: prompt, verdict)])
+        #expect(armed.heard(id, "decided.remote.\(verdict.rawValue)"))
+        #expect(armed.world.waitForNote(.verdictWithheld), "the verdict frame reached the channel server")
+        #expect(armed.world.emitted.next(within: 0.3) == nil, "nothing reaches Claude Code")
+        let deletion: CKModifyRecordsOperation = try #require(armed.database.handed.next(where: { !HeldApprovalDatabase.saves($0) }))
+        #expect((deletion.recordIDsToDelete ?? []).map(\.recordName) == ArmedApprovals.retraction(id))
+        #expect(!deletion.isAtomic)
+        armed.settled()
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id)], "deleted once")
+        #expect(decidedLines(armed) == ["prompt=\(id.hex) decided.remote.\(verdict.rawValue)"])
+        #expect(armed.world.notes.all.filter { $0 == .verdictWithheld }.count == 1)
+        #expect(armed.slotReads.all == [ArmedApprovals.SlotRead(onSeamQueue: true, onMain: false, latched: true)],
+                "the slot is read once, on the seam's queue, the latch on")
+        #expect(pollReads(armed, false), "answered, nothing is forwarded: the poll stops")
+        #expect(armed.database.fetches.count == 1)
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// No record yet: nothing happens, and the next fire asks again; while a
+    /// round is out, a fire submits nothing.
+    @Test func noRecordYetIsAskedForAgainOneRoundAtATime() throws {
+        let armed = try ArmedApprovals(pollSeconds: Self.period)
+        try armed.pair()
+        let (id, _) = try armed.forward()
+        let first: CKFetchRecordsOperation = try #require(armed.nextFetch())
+        ArmedApprovals.wait(periods: 10, of: Self.period)
+        #expect(armed.database.fetches.count == 1, "a fire while a round is out submits nothing")
+        ArmedApprovals.answer(first, [nil])
+        let second: CKFetchRecordsOperation = try #require(armed.nextFetch(), "asked for again")
+        #expect(second.recordIDs == first.recordIDs)
+        armed.settled()
+        #expect(armed.phase(id) == .forwarded)
+        #expect(lifecycleLines(armed, id) == ["prompt=\(id.hex) forwarded"], "no lifecycle line")
+        #expect(armed.slotReads.all.isEmpty)
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// One reading per prompt: a decision the verifier refuses counts for
+    /// nothing, the slot is read once, the prompt stays forwarded and is never
+    /// asked for again — until its own window withdraws it.
+    @Test func aRefusedDecisionIsReadOnceAndTheWindowStillEnds() throws {
+        let armed = try ArmedApprovals(lifetime: 300, pollSeconds: Self.period)
+        try armed.pair()
+        let (id, prompt) = try armed.forward()
+        let fetch: CKFetchRecordsOperation = try #require(armed.nextFetch())
+        ArmedApprovals.answer(fetch, [try Routing.phoneDecision(for: prompt, by: P256.Signing.PrivateKey())])
+        ArmedApprovals.wait(periods: 20, of: Self.period)
+        armed.settled()
+        #expect(armed.database.fetches.count == 1, "never asked for again")
+        #expect(armed.slotReads.all.count == 1, "read once")
+        #expect(armed.phase(id) == .forwarded && decidedLines(armed).isEmpty)
+        armed.clock.advance(300)
+        #expect(armed.heard(id, "expired"))
+        armed.settled()
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id)])
+        #expect(armed.database.fetches.count == 1)
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// The live database's own check refuses the fetch (one ID off the read
+    /// shape): it is never kept, the prompt is not asked for again across
+    /// twenty fires, nothing is logged for it, and the prompt stays forwarded
+    /// until its own window ends.
+    @Test func aFetchTheLiveCheckRefusesIsNotAskedForAgain() throws {
+        let attempts = ApprovalsInbox<Void>()
+        let database = HeldApprovalDatabase(checked: true, reshapeFetch: { operation in
+            attempts.put(())
+            let stray = CKRecord.ID(recordName: String(repeating: "ab", count: 16), zoneID: ApprovalRecordWriter.zoneID)
+            operation.recordIDs = (operation.recordIDs ?? []) + [stray]
+        })
+        let armed = try ArmedApprovals(database: database, lifetime: 300, pollSeconds: Self.period)
+        try armed.pair()
+        let (id, _) = try armed.forward()
+        #expect(attempts.next() != nil, "a fetch was submitted")
+        ArmedApprovals.wait(periods: 20, of: Self.period)
+        armed.settled()
+        #expect(attempts.all.count == 1, "never asked for again")
+        #expect(database.fetches.isEmpty, "refused, never kept")
+        #expect(lifecycleLines(armed, id) == ["prompt=\(id.hex) forwarded"] && armed.phase(id) == .forwarded)
+        armed.clock.advance(300)
+        #expect(armed.heard(id, "expired"))
+        armed.settled()
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id)])
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// A transient failure is asked for again at the next fire; iCloud's
+    /// pause keeps the next round back until the store's clock has moved that
+    /// far, at most a minute.
+    @Test(arguments: [(10.0, 10), (600.0, 60)])
+    func iCloudsPauseIsKeptUpToAMinute(_ retryAfter: Double, _ seconds: Int) throws {
+        let armed = try ArmedApprovals(lifetime: 3_600, pollSeconds: Self.period)
+        try armed.pair()
+        _ = try armed.forward()
+        let first: CKFetchRecordsOperation = try #require(armed.nextFetch())
+        DecisionFetchScript([.batchFailed(DecisionFetchScript.ck(.networkFailure))]).run(on: first)
+        let second: CKFetchRecordsOperation = try #require(armed.nextFetch(), "asked for again")
+        DecisionFetchScript([.batchFailed(DecisionFetchScript.ck(.requestRateLimited, retryAfter: retryAfter))]).run(on: second)
+        ArmedApprovals.wait(periods: 20, of: Self.period)
+        armed.clock.advance(seconds - 1)
+        ArmedApprovals.wait(periods: 10, of: Self.period)
+        #expect(armed.database.fetches.count == 2, "paused")
+        armed.clock.advance(1)
+        #expect(armed.nextFetch() != nil, "the pause is over")
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// Two forwarded prompts are asked for in one round, in prompt order; an
+    /// answer for one decides that prompt alone; the other is asked for
+    /// again, and counts once.
+    @Test func twoForwardedPromptsShareARound() throws {
+        let armed = try ArmedApprovals(pollSeconds: Self.period)
+        try armed.pair()
+        let (first, firstPrompt) = try armed.forward("abcde")
+        let (second, secondPrompt) = try armed.forward("bcdef")
+        let both: [String] = [first.hex + "-decision", second.hex + "-decision"].sorted()
+        var round: CKFetchRecordsOperation? = armed.nextFetch()
+        while let fetch = round, (fetch.recordIDs ?? []).map(\.recordName) != both {
+            ArmedApprovals.answer(fetch, Array(repeating: nil, count: fetch.recordIDs?.count ?? 0))
+            round = armed.nextFetch()
+        }
+        let shared: CKFetchRecordsOperation = try #require(round, "one round names both")
+        let answers: [CKRecord?] = try both.map { $0 == second.hex + "-decision" ? try Routing.phoneDecision(for: secondPrompt, .deny) : nil }
+        ArmedApprovals.answer(shared, answers)
+        #expect(armed.heard(second, "decided.remote.deny"))
+        #expect(armed.world.waitForNote(.verdictWithheld), "one verdict frame")
+        var next: CKFetchRecordsOperation? = armed.nextFetch()
+        while let fetch = next, (fetch.recordIDs ?? []).map(\.recordName) != [first.hex + "-decision"] {
+            ArmedApprovals.answer(fetch, Array(repeating: nil, count: fetch.recordIDs?.count ?? 0))
+            next = armed.nextFetch()
+        }
+        let alone: CKFetchRecordsOperation = try #require(next, "the other is asked for alone")
+        ArmedApprovals.answer(alone, [try Routing.phoneDecision(for: firstPrompt)])
+        #expect(armed.heard(first, "decided.remote.allow"))
+        #expect(armed.world.waitForNote(.verdictWithheld), "a second verdict frame")
+        armed.settled()
+        #expect(decidedLines(armed).count == 2, "each counts once")
+        armed.world.controller.setEnabled(false)
+    }
+
+    // MARK: - The kill switch, the latch, Unpair and the slot
+
+    /// The owner's off lands while a round's answer is queued behind work on
+    /// the seam's queue: the latch is off before that queue reads it, so the
+    /// signed Allow reaches no verifier — no slot read, no decision, no
+    /// verdict frame — and the kill switch withdraws the prompt.
+    @Test func anAllowQueuedBehindTheOffIsNotHandedOn() throws {
+        let armed = try ArmedApprovals(pollSeconds: Self.period)
+        try armed.pair()
+        let (id, prompt) = try armed.forward()
+        let fetch: CKFetchRecordsOperation = try #require(armed.nextFetch())
+        let host: ApprovalSeamHost = try #require(armed.world.host)
+        let latch = armed.world.latch
+        let waited = ApprovalsInbox<Bool>()
+        host.queue.async {
+            let deadline = Date().addingTimeInterval(5)
+            while latch.isLatchedOn && Date() < deadline { usleep(1_000) }
+            waited.put(!latch.isLatchedOn)
+        }
+        ArmedApprovals.answer(fetch, [try Routing.phoneDecision(for: prompt)])
+        armed.world.controller.setEnabled(false)
+        #expect(waited.next() == true, "the queue saw the off")
+        #expect(armed.heard(id, "retracted.killSwitch"))
+        armed.settled()
+        #expect(decidedLines(armed).isEmpty)
+        #expect(armed.world.notes.next(within: 0.3, where: { $0 == .verdictWithheld }) == nil, "no verdict frame")
+        #expect(armed.slotReads.all.isEmpty, "the slot is not read once the latch is off")
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id)])
+    }
+
+    /// A round still out when the kill switch ran lands with a signed Allow:
+    /// nothing happens.
+    @Test func aRoundLandingAfterTheKillSwitchChangesNothing() throws {
+        let armed = try ArmedApprovals(pollSeconds: Self.period)
+        try armed.pair()
+        let (id, prompt) = try armed.forward()
+        let fetch: CKFetchRecordsOperation = try #require(armed.nextFetch())
+        armed.world.controller.setEnabled(false)
+        #expect(armed.heard(id, "retracted.killSwitch"))
+        let lines: [String] = lifecycleLines(armed, id)
+        ArmedApprovals.answer(fetch, [try Routing.phoneDecision(for: prompt)])
+        ArmedApprovals.wait(periods: 10, of: Self.period)
+        armed.settled()
+        #expect(lifecycleLines(armed, id) == lines, "no lifecycle line")
+        #expect(armed.world.notes.next(within: 0.3, where: { $0 == .verdictWithheld }) == nil, "no verdict frame")
+        #expect(armed.slotReads.all.isEmpty, "no slot read")
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id)])
+    }
+
+    /// Unpair in its order — the toggle off, then the slot's Unpair on the
+    /// same slot value — with a prompt forwarded: a signed decision delivered
+    /// then answers nothing.
+    @Test func aDecisionAfterUnpairAnswersNothing() throws {
+        let armed = try ArmedApprovals(pollSeconds: Self.period)
+        try armed.pair()
+        let (id, prompt) = try armed.forward()
+        let fetch: CKFetchRecordsOperation = try #require(armed.nextFetch())
+        armed.world.controller.setEnabled(false)
+        #expect(armed.keys.unpair())
+        ArmedApprovals.answer(fetch, [try Routing.phoneDecision(for: prompt)])
+        ArmedApprovals.wait(periods: 10, of: Self.period)
+        armed.settled()
+        #expect(decidedLines(armed).isEmpty && armed.phase(id) == .retracted(.killSwitch))
+        #expect(armed.world.notes.next(within: 0.3, where: { $0 == .verdictWithheld }) == nil, "no verdict frame")
+    }
+
+    /// The slot reads no pairing — an outstanding Unpair holding the stored
+    /// item, or an item that cannot be read — with the toggle on: the signed
+    /// decision does not verify, answers nothing and is not asked for again.
+    @Test(arguments: ["unpairOutstanding", "unreadable"])
+    func aSlotWithNoPairingAnswersNothing(_ state: String) throws {
+        let armed = try ArmedApprovals(pollSeconds: Self.period)
+        try armed.pair()
+        if state == "unpairOutstanding" {
+            armed.items.setFailDeletes(true)
+            #expect(!armed.keys.unpair())
+            #expect(armed.keys.read() == .unpairOutstanding)
+        } else {
+            armed.items.setReadAnswer(.failed(status: -25_293))
+        }
+        let before: Int = armed.slotReads.all.count
+        let (id, prompt) = try armed.forward()
+        let fetch: CKFetchRecordsOperation = try #require(armed.nextFetch())
+        ArmedApprovals.answer(fetch, [try Routing.phoneDecision(for: prompt)])
+        #expect(armed.slotReads.next(within: ApprovalsInbox<Void>.arrivalSeconds, where: { $0.onSeamQueue }) != nil)
+        ArmedApprovals.wait(periods: 20, of: Self.period)
+        armed.settled()
+        #expect(armed.slotReads.all.count == before + 1, "read once, at its verification")
+        #expect(decidedLines(armed).isEmpty && armed.phase(id) == .forwarded)
+        #expect(armed.world.notes.next(within: 0.3, where: { $0 == .verdictWithheld }) == nil)
+        #expect(armed.database.fetches.count == 1, "not asked for again")
+        armed.world.controller.setEnabled(false)
+    }
+
+    // MARK: - Each prompt's own window (#303)
+
+    /// Answered one second before its end the decision counts; delivered at
+    /// its end, before any fire let the window run out, it is ignored, the
+    /// prompt expires and its two records are deleted once.
+    @Test(arguments: [1_800, 3_600])
+    func aDecisionCountsOnlyInsideItsPromptsWindow(_ window: Int) throws {
+        let inside = try ArmedApprovals(lifetime: window, pollSeconds: 1)
+        try inside.pair()
+        let (id, prompt) = try inside.forward()
+        let fetch: CKFetchRecordsOperation = try #require(inside.nextFetch())
+        inside.clock.advance(window - 1)
+        ArmedApprovals.answer(fetch, [try Routing.phoneDecision(for: prompt)])
+        #expect(inside.heard(id, "decided.remote.allow"))
+        inside.world.controller.setEnabled(false)
+
+        let atEnd = try ArmedApprovals(lifetime: window, pollSeconds: 1)
+        try atEnd.pair()
+        let (late, latePrompt) = try atEnd.forward()
+        let lateFetch: CKFetchRecordsOperation = try #require(atEnd.nextFetch())
+        atEnd.clock.advance(window)
+        ArmedApprovals.answer(lateFetch, [try Routing.phoneDecision(for: latePrompt)])
+        #expect(atEnd.heard(late, "expired"))
+        #expect(atEnd.heard(late, "ignored.expired"))
+        atEnd.settled()
+        let lines: [String] = lifecycleLines(atEnd, late)
+        #expect(lines == ["prompt=\(late.hex) forwarded", "prompt=\(late.hex) expired", "prompt=\(late.hex) ignored.expired"])
+        #expect(decidedLines(atEnd).isEmpty)
+        #expect(atEnd.world.notes.next(within: 0.3, where: { $0 == .verdictWithheld }) == nil, "no verdict frame")
+        #expect(atEnd.database.deletions == [ArmedApprovals.retraction(late)])
+        atEnd.world.controller.setEnabled(false)
+    }
+
+    /// The setting lowered after a prompt opened: that prompt keeps its own
+    /// end, so its decision still counts past the new lifetime; a prompt
+    /// opened after the change ends at the new lifetime, by the poll alone.
+    @Test func aLoweredSettingMovesNoOpenPromptsEnd() throws {
+        let armed = try ArmedApprovals(lifetime: 1_800, pollSeconds: Self.period)
+        try armed.pair()
+        let (first, firstPrompt) = try armed.forward("abcde")
+        let fetch: CKFetchRecordsOperation = try #require(armed.nextFetch())
+        armed.world.controller.setPromptLifetime(300)
+        armed.clock.advance(301)
+        ArmedApprovals.wait(periods: 5, of: Self.period)
+        ArmedApprovals.answer(fetch, [try Routing.phoneDecision(for: firstPrompt)])
+        #expect(armed.heard(first, "decided.remote.allow"), "the first prompt keeps its own end")
+        let (second, _) = try armed.forward("bcdef")
+        #expect(armed.window(second) == 300)
+        armed.clock.advance(299)
+        ArmedApprovals.wait(periods: 5, of: Self.period)
+        armed.settled()
+        #expect(armed.phase(second) == .forwarded, "one second short")
+        armed.clock.advance(1)
+        #expect(armed.heard(second, "expired"), "the poll lets its window run out")
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// The poll alone lets a forwarded prompt's window run out: the next fire
+    /// expires it, its two records are deleted once, and with nothing else
+    /// forwarded the poll stops; no later fetch names it.
+    @Test func thePollAloneExpiresAForwardedPrompt() throws {
+        let armed = try ArmedApprovals(lifetime: 300, pollSeconds: Self.period)
+        try armed.pair()
+        let (id, _) = try armed.forward()
+        let fetch: CKFetchRecordsOperation = try #require(armed.nextFetch())
+        armed.clock.advance(300)
+        #expect(armed.heard(id, "expired"))
+        #expect(pollReads(armed, false), "nothing forwarded: the poll stops")
+        ArmedApprovals.answer(fetch, [nil])
+        ArmedApprovals.wait(periods: 20, of: Self.period)
+        armed.settled()
+        #expect(armed.database.fetches.count == 1, "no later fetch")
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id)])
+        #expect(armed.world.host?.isPollingDecisions == false)
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// A round out across the prompt's end, answered after the clock passed
+    /// it: no verdict, the prompt expired, its two records deleted once.
+    @Test func aRoundOutAcrossTheEndResolvesNothing() throws {
+        let armed = try ArmedApprovals(lifetime: 300, pollSeconds: Self.period)
+        try armed.pair()
+        let (id, prompt) = try armed.forward()
+        let fetch: CKFetchRecordsOperation = try #require(armed.nextFetch())
+        armed.clock.advance(300)
+        ArmedApprovals.answer(fetch, [try Routing.phoneDecision(for: prompt)])
+        #expect(armed.heard(id, "expired"))
+        ArmedApprovals.wait(periods: 5, of: Self.period)
+        armed.settled()
+        // Whichever ran first — a fire, or the round's answer — the prompt
+        // expired; past its end, a later fire forgets it.
+        let lines: [String] = lifecycleLines(armed, id)
+        #expect(lines.prefix(2) == ["prompt=\(id.hex) forwarded", "prompt=\(id.hex) expired"]
+                && lines.dropFirst(2).allSatisfy { $0 == "prompt=\(id.hex) ignored.expired" }, "\(lines)")
+        #expect([ApprovalPhase.expired, nil].contains(armed.phase(id)) && decidedLines(armed).isEmpty)
+        #expect(armed.world.notes.next(within: 0.3, where: { $0 == .verdictWithheld }) == nil, "no verdict frame")
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id)])
+        armed.world.controller.setEnabled(false)
+    }
+
+    // MARK: - The poll runs while a prompt is forwarded, and never otherwise
+
+    /// Armed, with nothing forwarded — a save refused, one not confirmed,
+    /// one still unanswered — no poll is scheduled across twenty periods, and
+    /// nothing is fetched.
+    @Test func nothingForwardedSchedulesNoPoll() throws {
+        let armed = try ArmedApprovals(pollSeconds: Self.period)
+        armed.world.prompt("abcde")
+        let saving: PromptID = try armed.nextSave()
+        armed.world.prompt("bcdef")
+        let refused: PromptID = try armed.nextSave()
+        armed.world.prompt("cdefg")
+        let unconfirmed: PromptID = try armed.nextSave()
+        armed.database.answer(save: 1, ArmedApprovals.quotaRefused)
+        armed.database.answer(save: 2, ArmedApprovals.timedOut)
+        #expect(armed.heard(refused, "forwardFailed") && armed.heard(unconfirmed, "forwardFailed"))
+        ArmedApprovals.wait(periods: 20, of: Self.period)
+        armed.settled()
+        #expect(armed.phase(saving) == .saving)
+        #expect(armed.world.host?.isPollingDecisions == false)
+        #expect(armed.database.fetches.isEmpty)
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// The last forwarded prompt's session ends: the next fire stops the
+    /// poll.
+    @Test func theSessionsEndStopsThePoll() throws {
+        let armed = try ArmedApprovals(pollSeconds: Self.period)
+        let (id, _) = try armed.forward()
+        #expect(pollReads(armed, true))
+        _ = armed.world.host?.withIntake { intake in intake.prompts[id].map { intake.connectionClosed($0.connection) } }
+        #expect(armed.heard(id, "retracted.sessionEnded"))
+        #expect(pollReads(armed, false))
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// The kill switch stops the poll at once: no fetch afterwards.
+    @Test func theKillSwitchStopsThePollAtOnce() throws {
+        let armed = try ArmedApprovals(pollSeconds: Self.period)
+        _ = try armed.forward()
+        #expect(pollReads(armed, true))
+        armed.world.controller.setEnabled(false)
+        #expect(armed.world.host?.isPollingDecisions == false, "stopped at once")
+        let fetches: Int = armed.database.fetches.count
+        ArmedApprovals.wait(periods: 20, of: Self.period)
+        #expect(armed.database.fetches.count == fetches)
+        #expect(armed.world.host?.isPollingDecisions == false)
     }
 }

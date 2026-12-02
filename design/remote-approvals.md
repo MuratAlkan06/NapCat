@@ -218,7 +218,9 @@ interactive Claude Code sessions, away from the keyboard.
   device. The Mac then makes no CloudKit request for it, apart from
   one deletion at a launch that still remembers a pairing record a past
   pairing could not delete; a pairing the owner starts looks the record up
-  every few seconds until it ends. The phone reads only while its own
+  every few seconds until it ends. While a prompt is forwarded, the Mac
+  asks for its decision record every few seconds until the prompt ends
+  (#308). The phone reads only while its own
   switch is in effect: when its app is opened or brought forward, as its
   switch is turned on, on a pull to refresh, as Settings or the launch's
   pairing sheet closes, or when a prompt push reaches the open app or is
@@ -598,9 +600,9 @@ this section points at them.
   the gate's forward answer (the tool and the gate's own copy of the
   preview, never the relayed text) and writes exactly that, through the one
   conformer of `GateApprovedPrompt`; every withdrawal (the session's end,
-  the kill switch, the TTL) retracts the record with the decision records
-  read for it, and a read claim does nothing else. Since #299 the store is
-  the app's host's, which stays unarmed.
+  the kill switch, the TTL) retracts the record and its decision record
+  by name (#308), and a read claim does nothing else. Since #299 the store
+  is the app's host's, which stays unarmed.
 - **The phone** (`ios/NapCatPhone`). `RequestInbox` holds each request's
   window: until the Mac's expiry, and never longer than the record's own
   window after the phone first saw it (since #194; before it, the TTL). A
@@ -661,11 +663,11 @@ this section points at them.
   the record; the alert lane's side is wired, see the waiting buzz bullet),
   the project label, and signed
   decisions (CL-1) before any decision counts. Also owed before arming:
-  - Retraction is best-effort: a failed one is only audited. Fix it before
-    arming: retry or sweep, delete the prompt record apart from its
-    decisions, and have the Mac reader require the `<promptID>-decision`
-    name, which also caps a retraction at two records.
-  - A decision record the Mac never read is never deleted.
+  - Done (#308): the Mac reader requires the `<promptID>-decision` name
+    and every retraction names the prompt's record and its decision
+    record. Before arming: a failed retraction is only audited; it is to
+    be retried or swept.
+  - Done (#308): every withdrawal deletes the decision record by name.
   - The project label passes the gate's filters before it is ever written.
   - A prompt refused before the intake holds one (its frame, server or
     client refused, a duplicate request ID, a prompt limit reached, no
@@ -1249,9 +1251,9 @@ arms anything.
   the app's host still saves no prompt record, and nothing in the app reads
   a decision record yet, so no decision reaches a real session.
   - *The one road.* The record store reads a decision record strictly
-    (`CloudKitApprovalRecords.read`), notes it for its prompt's retraction,
-    and hands on its evidence (the fields as read, the signature's bytes
-    unchecked) with the store's own copy of that prompt: the three fields
+    (`CloudKitApprovalRecords.read`) and hands on its evidence (the fields
+    as read, the signature's bytes unchecked) with the store's own copy of
+    that prompt: the three fields
     exactly as it wrote them, and none once the prompt is withdrawn or for a
     prompt it never wrote. The intake hands both, with the paired-key slot,
     to the verifier (`DecisionVerifier.verify`), and its `decide` takes the
@@ -1398,8 +1400,9 @@ arms anything.
     CloudKit's with records built in memory, over the real store, verifier
     and intake, and an in-memory slot: no test touches the keychain, the
     defaults or iCloud.
-- **Next.** The live read path for decision records, and the arming gates
-  above with "paired" among them. The pure form of "paired" landed with
+- **Next.** The live read path for decision records is done (#308, see
+  "The Mac's decision read, unarmed"); the arming gates above remain,
+  with "paired" among them. The pure form of "paired" landed with
   #205: remote answers are held unless the toggle is on, an iPhone is
   paired and a live record path exists, all three; the row says to pair
   first, from the slot as last read at each menu or Settings open. Nothing
@@ -1419,10 +1422,12 @@ and nothing of iCloud is built for approvals.
   file). The record path's seam has one app conformer, built behind the
   entitlement probe on the first save or retraction and never
   before. It checks what it is handed (`ApprovalRecordGuard`) and runs
-  exactly two operations: one new PromptRequest record, saved
+  exactly these operations: one new PromptRequest record, saved
   create-only in this account's approvals zone and named by a
   prompt ID; and a deletion that saves nothing, of one prompt's
-  record alone or with that prompt's decision record. Anything
+  record alone or with that prompt's decision record. Since #308,
+  also a fetch by ID of decision records (see "The Mac's decision
+  read, unarmed"). Anything
   else is never added: its own result block is told
   `invalidArguments`, which the record path reads as refused.
 - **The outcome.** CloudKit's answer for a save reaches the
@@ -1459,7 +1464,9 @@ with `armed: { false }`.
   is also kept as one in-process fact (`RemoteApprovalsLatch`) that
   any queue can read without waiting on another. The toggle writes it
   at one site, from each new state and before that state's effects
-  run, so the kill switch turns it off before the host stops.
+  run, so the kill switch turns it off before the host stops. Since
+  #308 the seam's queue reads it before each decision reading is
+  handed to the verifier.
 - **The toggle key's writers.** The key is named in code at its
   declaration, at the toggle's one write and at the stored toggle's
   two reads, and nowhere else (lint-locked). No source writes a whole
@@ -1891,3 +1898,48 @@ still built with `armed: { false }`, so no prompt is saved.
   the production factory hands it to the host; the stored value has
   one reader, on the app's own domain; and the record's end is
   built from the end the lifecycle fixed.
+
+## The Mac's decision read, unarmed (#308)
+
+#308 lets the Mac read the decision record of a forwarded
+prompt. Nothing is armed: the app's one host is still built with
+`armed: { false }`, so no prompt is forwarded, nothing is scheduled
+and nothing is read.
+
+- **What is read.** While a prompt is forwarded (its save
+  confirmed, its window open, not withdrawn) the Mac asks every
+  few seconds for one record by its ID: the approvals zone and the
+  wire's decision name for that prompt
+  (`ApprovalWire.decisionRecordName`). No query, no listing and no
+  subscription. With no prompt forwarded there is no timer and no
+  request. When iCloud asks for a pause, the Mac waits as long as
+  it says, up to a minute.
+- **One reading for each prompt.** The record is read strictly,
+  and its name must be the decision name of the prompt its own
+  field names (`decision.malformed.wrongRecordName` otherwise). A
+  verified decision answers the prompt. Any other reading is
+  logged once by its code and counts for nothing; that prompt's
+  record is not asked for again, and its dialog stays open on the
+  Mac. A fetch the live database refuses is not asked for again
+  either.
+- **On the seam's queue.** The reading, the verifier's checks and
+  its read of the paired key run on the seam's queue, where the
+  kill switch runs. Before each reading is handed to the verifier,
+  that queue reads whether remote approvals are on and listening
+  (`RemoteApprovalsLatch`): a decision handled after the owner's
+  off is not handed on, and the kill switch withdraws its prompt.
+- **The window.** A decision counts only inside the window its
+  prompt opened with, on the Mac's clock; a later change of the
+  prompt lifetime does not move it.
+- **Withdrawal.** Every withdrawal deletes the prompt's record and
+  its decision record, both named from the prompt ID alone, each on
+  its own result (a record already gone is done): a retraction
+  names those two records and no other.
+- **The live database** runs one more operation: a fetch by ID of
+  one to 256 decision records of this account's approvals zone.
+  Any other fetch is refused, as any other operation is.
+- **Locks.** One call hands a reading to the verifier, inside the
+  host's later door; the retraction's two names, the fetch's shape
+  and the live database's check are pinned; the poll is scheduled
+  at one site and stops with the last forwarded prompt, the kill
+  switch and the host's release.
