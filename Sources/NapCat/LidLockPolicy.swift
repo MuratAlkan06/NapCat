@@ -6,6 +6,14 @@ enum LockOrigin: Equatable, Sendable {
     case lidClose
 }
 
+/// What started a lid-lock decision: the lid closing, or the last other
+/// display going away while the lid is closed. The log and the tests tell
+/// them apart; both take the same lock path, as `LockOrigin.lidClose`.
+enum LidLockTrigger: CaseIterable, Equatable, Sendable {
+    case lidClose
+    case lastDisplayGone
+}
+
 /// Why a lid close did not lock. The raw values are the log codes.
 enum LidLockSkipReason: String, CaseIterable, Equatable, Sendable {
     case settingOff
@@ -43,6 +51,12 @@ enum LidLockFailureEffect: Equatable, Sendable {
 
 /// The lid lock's pure rules (table-tested in LidLockPolicyTests).
 enum LidLockPolicy {
+    /// How long after a display change with the lid closed the lid and
+    /// every input are read again: a display that drops and comes back
+    /// within it (a cable reseated, a link retrained) keeps the Mac signed
+    /// in.
+    static let displaySettleSeconds: Double = 3
+
     /// The first failing condition wins, in this order: the switch, the
     /// lock's availability, Stay Awake (off, then unknown), another display,
     /// an already locked session, a lock already in flight. An unreadable

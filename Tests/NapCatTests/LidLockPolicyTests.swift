@@ -7,8 +7,9 @@ import Testing
 
 /// The lid lock's pure rules (#309): the decision at a close, the close
 /// edge, when to watch, the stored switch, the display rule's core, what a
-/// lock outcome does to the failure line, and the message constants. No
-/// IOKit, no display list, no lock.
+/// lock outcome does to the failure line, and the message constants; and
+/// (#320) which display callbacks count, the settle time and the triggers.
+/// No IOKit, no display list, no display callback, no lock.
 struct LidLockPolicyTests {
     static let met = LidLockInputs(enabled: true, lockAvailable: true, stayAwake: true, otherDisplayOnline: false,
                                    screenLocked: false, lockInFlight: false)
@@ -255,5 +256,28 @@ struct LidLockPolicyTests {
         #expect(LidLockSkipReason.allCases.map(\.rawValue) == [
             "settingOff", "unavailable", "stayAwakeOff", "stayAwakeUnknown", "otherDisplay", "alreadyLocked", "lockInFlight",
         ])
+    }
+
+    // MARK: - Display changes (#320)
+
+    /// Only the call made after a reconfiguration counts: any flags that
+    /// carry the begin flag are the call made before it.
+    @Test func onlyTheCallAfterAReconfigurationCounts() {
+        let before: [CGDisplayChangeSummaryFlags] = [.beginConfigurationFlag, [.beginConfigurationFlag, .removeFlag]]
+        for flags in before {
+            #expect(!IOKitLidStateSource.isAfterReconfiguration(flags), "flags \(flags.rawValue)")
+        }
+        let after: [CGDisplayChangeSummaryFlags] = [.removeFlag, .addFlag, .disabledFlag, .mirrorFlag,
+                                                    [.setMainFlag, .movedFlag], []]
+        for flags in after {
+            #expect(IOKitLidStateSource.isAfterReconfiguration(flags), "flags \(flags.rawValue)")
+        }
+        #expect(CGDisplayChangeSummaryFlags.beginConfigurationFlag.rawValue == 1)
+    }
+
+    /// The settle time and the two triggers.
+    @Test func theSettleTimeAndTheTriggers() {
+        #expect(LidLockPolicy.displaySettleSeconds == 3)
+        #expect(LidLockTrigger.allCases == [.lidClose, .lastDisplayGone])
     }
 }

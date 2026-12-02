@@ -10,7 +10,10 @@ import Testing
 /// mode; the lid and display calls live in one file; the new files carry no
 /// privileged surface and no second lock mechanism; a lid close takes the
 /// lock icon's own path and never presents anything; the wiring points;
-/// and the log lint.
+/// and the log lint. Then (#320) the display callback: one stored callback,
+/// registered and removed with the lid, handing each change to the main
+/// actor; one wait, the controller's live settle clock; and one fixed line
+/// for a lid the display path cannot read.
 struct LidLockStructureTests {
     static let sourceFile = "Sources/NapCat/LidStateSource.swift"
     static let policyFile = "Sources/NapCat/LidLockPolicy.swift"
@@ -112,7 +115,8 @@ struct LidLockStructureTests {
     // MARK: - One owner for the lid and the display list
 
     static let ownedTokens = ["IOServiceAddInterestNotification", "IONotificationPortGetRunLoopSource", "AppleClamshellState",
-                              "IORegistryEntryCreateCFProperty", "CGGetOnlineDisplayList", "CGDisplayIsBuiltin"]
+                              "IORegistryEntryCreateCFProperty", "CGGetOnlineDisplayList", "CGDisplayIsBuiltin",
+                              "CGDisplayRegisterReconfigurationCallback", "CGDisplayRemoveReconfigurationCallback"]
 
     /// Each token is named in the lid source alone (whole-line comments
     /// removed, so a string literal counts); the source delivers on the
@@ -152,10 +156,214 @@ struct LidLockStructureTests {
             ("delivery on a queue", Self.mutate(sources, Self.sourceFile) {
                 $0.replacingOccurrences(of: "CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)",
                                         with: "IONotificationPortSetDispatchQueue(port, .main)") }),
+            ("a display registration in the app", Self.mutate(sources, Self.appFile) {
+                $0 + "\nlet zzDisplays = CGDisplayRegisterReconfigurationCallback(nil, nil)" }),
+            ("a display removal in the controller", Self.mutate(sources, Self.controllerFile) {
+                $0 + "\nlet zzDisplays = CGDisplayRemoveReconfigurationCallback(nil, nil)" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.ownerFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
+        }
+    }
+
+    // MARK: - The display callback (#320)
+
+    static let callbackHead = "private nonisolated static let displayReconfigured: CGDisplayReconfigurationCallBack = {"
+    static let registerCall = "CGDisplayRegisterReconfigurationCallback(Self.displayReconfigured, nil)"
+    static let removeCall = "CGDisplayRemoveReconfigurationCallback(Self.displayReconfigured, nil)"
+    static let hop = "Task { @MainActor in IOKitLidStateSource.displayWatcher?.deliverDisplayChange() }"
+
+    /// The lid source names one stored display callback, at its declaration,
+    /// its one registration and its one removal, each with nil user data.
+    /// The registration is in `start`, after the lid's interest registration
+    /// succeeded and before the watcher is set; the removal is in `stop`,
+    /// with the watcher cleared, before the lid teardown. The callback hands
+    /// each change to the main actor with a task and holds no pointer, no
+    /// retain and no assumed isolation.
+    static func displayCallbackFailures(_ rawSource: String) -> [String] {
+        var failures: [String] = []
+        let code = LidGuardStructureTests.codeOnly(rawSource)
+        let counts: [(String, Int)] = [("CGDisplayRegisterReconfigurationCallback(", 1), ("CGDisplayRemoveReconfigurationCallback(", 1),
+                                       ("displayReconfigured", 3), (callbackHead, 1), (registerCall, 1), (removeCall, 1)]
+        for (token, count) in counts where occurrences(of: token, in: code) != count {
+            failures.append("'\(token)' is named \(occurrences(of: token, in: code)) times — expected \(count)")
+        }
+        guard let head = code.range(of: "final class IOKitLidStateSource") else {
+            return failures + ["IOKitLidStateSource not found — keep this lock updated"]
+        }
+        let body = String(code[head.lowerBound...])
+        if let range = LidGuardStructureTests.memberRange("func start(", in: body) {
+            let start = body[range]
+            if let interest = start.range(of: "guard result == KERN_SUCCESS else {"), let register = start.range(of: registerCall),
+               let watcher = start.range(of: "Self.displayWatcher = self") {
+                if register.lowerBound < interest.upperBound || watcher.lowerBound < register.upperBound {
+                    failures.append("start registers the display callback after the lid's interest registration, then sets the watcher")
+                }
+            } else {
+                failures.append("start lost its interest check, its display registration or its watcher")
+            }
+        } else {
+            failures.append("start not found — keep this lock updated")
+        }
+        if let range = LidGuardStructureTests.memberRange("func stop()", in: body) {
+            let stop = body[range]
+            if let remove = stop.range(of: removeCall), let cleared = stop.range(of: "Self.displayWatcher = nil"),
+               let teardown = stop.range(of: "IOObjectRelease(notifier)") {
+                if teardown.lowerBound < remove.upperBound || teardown.lowerBound < cleared.upperBound {
+                    failures.append("stop removes the display callback and clears the watcher before the lid teardown")
+                }
+            } else {
+                failures.append("stop lost its display removal, its watcher reset or its teardown")
+            }
+        } else {
+            failures.append("stop not found — keep this lock updated")
+        }
+        if let range = LidGuardStructureTests.memberRange(callbackHead, in: body) {
+            let callback = body[range]
+            if !callback.contains(hop) {
+                failures.append("the display callback hands each change to the main actor with a task")
+            }
+            for token in ["assumeIsolated", "Unmanaged", "Opaque", "Pointer", "unsafe", "Self."] where callback.contains(token) {
+                failures.append("'\(token)' in the display callback — it holds no pointer and names its type")
+            }
+        } else {
+            failures.append("the stored display callback not found — keep this lock updated")
+        }
+        return failures
+    }
+
+    @Test func theDisplayCallbackIsOneStoredCallbackRegisteredWithTheLid() throws {
+        let sources = try Self.rawSources()
+        let source = Self.text(Self.sourceFile, in: sources)
+        #expect(Self.displayCallbackFailures(source).isEmpty, "\(Self.displayCallbackFailures(source))")
+        let registerLine = "        let displayResult = " + Self.registerCall + "\n"
+        let teardown = "        IOObjectRelease(notifier)\n"
+        let mutants: [(String, String)] = [
+            ("the removal names a second closure", source.replacingOccurrences(
+                of: Self.removeCall, with: "CGDisplayRemoveReconfigurationCallback({ _, _, _ in }, nil)")),
+            ("a registration with user data", source.replacingOccurrences(
+                of: Self.registerCall,
+                with: "CGDisplayRegisterReconfigurationCallback(Self.displayReconfigured, Unmanaged.passUnretained(self).toOpaque())")),
+            ("a second registration", source + "\nfunc zz() { CGDisplayRegisterReconfigurationCallback(nil, nil) }"),
+            ("the registration before the lid's", source.replacingOccurrences(of: registerLine, with: "")
+                .replacingOccurrences(of: "        guard !isRunning else {\n", with: registerLine + "        guard !isRunning else {\n")),
+            ("the removal after the lid teardown", source.replacingOccurrences(of: "        " + Self.removeCall + "\n", with: "")
+                .replacingOccurrences(of: teardown, with: teardown + "        " + Self.removeCall + "\n")),
+            ("the removal outside stop", source.replacingOccurrences(of: "        " + Self.removeCall + "\n", with: "")
+                + "\nfunc zz() { " + Self.removeCall + " }"),
+            ("assumed isolation in the callback", source.replacingOccurrences(
+                of: Self.hop, with: "MainActor.assumeIsolated { IOKitLidStateSource.displayWatcher?.deliverDisplayChange() }")),
+            ("the watcher set before the registration", source.replacingOccurrences(of: "        Self.displayWatcher = self\n", with: "")
+                .replacingOccurrences(of: registerLine, with: "        Self.displayWatcher = self\n" + registerLine)),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant != source, "canary '\(name)' did not apply")
+            #expect(!Self.displayCallbackFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
+        }
+    }
+
+    // MARK: - One wait (#320)
+
+    /// One task sleep in the three lid-lock files, raw text: the
+    /// controller's live settle clock.
+    static func sleepFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = []
+        for file in newFiles {
+            let found = occurrences(of: "Task.sleep(", in: text(file, in: sources))
+            let expected = file == controllerFile ? 1 : 0
+            if found != expected {
+                failures.append("'Task.sleep(' is named \(found) times in \(file) — expected \(expected)")
+            }
+        }
+        let controller = LidGuardStructureTests.codeOnly(text(controllerFile, in: sources))
+        if let range = LidGuardStructureTests.memberRange("static let liveSettleClock: LidLockSettleClock = {", in: controller) {
+            if !controller[range].contains("try? await Task.sleep(for: .seconds(delay))") {
+                failures.append("the task sleep is the live settle clock's")
+            }
+        } else {
+            failures.append("liveSettleClock not found in \(controllerFile) — keep this lock updated")
+        }
+        return failures
+    }
+
+    @Test func theOnlyWaitIsTheLiveSettleClock() throws {
+        let sources = try Self.rawSources()
+        #expect(Self.sleepFailures(sources).isEmpty, "\(Self.sleepFailures(sources))")
+        let mutants: [(String, Sources)] = [
+            ("a sleep in the source", Self.mutate(sources, Self.sourceFile) {
+                $0 + "\nfunc zz() async { try? await Task.sleep(for: .seconds(1)) }" }),
+            ("a second sleep in the controller", Self.mutate(sources, Self.controllerFile) {
+                $0 + "\nfunc zz() async { try? await Task.sleep(nanoseconds: 1) }" }),
+            ("the live clock without its sleep", Self.mutate(sources, Self.controllerFile) {
+                $0.replacingOccurrences(of: "try? await Task.sleep(for: .seconds(delay))", with: "await Task.yield()") }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.sleepFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
+        }
+    }
+
+    // MARK: - An unreadable lid on the display path (#320)
+
+    static let unreadableLidLine = "Self.logger.error(\"lid lock: displays changed — lid unreadable, not locking\")"
+
+    /// The display path reads the lid through one helper, whose one nil
+    /// (no reading now and none before) logs one fixed line first. A
+    /// display change and the end of its window both read the lid through
+    /// it, never the source or the last reading directly.
+    static func unreadableLidFailures(_ rawController: String) -> [String] {
+        var failures: [String] = []
+        let code = LidGuardStructureTests.codeOnly(rawController)
+        let lines = occurrences(of: unreadableLidLine, in: code)
+        if lines != 1 {
+            failures.append("the unreadable-lid line is logged \(lines) times — expected once")
+        }
+        guard let range = LidGuardStructureTests.memberRange("private func displayPathLid() -> LidState? {", in: code) else {
+            return failures + ["displayPathLid not found — keep this lock updated"]
+        }
+        let helper = flat(String(code[range]))
+        let logged = "guard let lid = source.currentState() ?? lastState else { " + unreadableLidLine + " return nil } return lid"
+        if !helper.contains(logged) {
+            failures.append("displayPathLid logs the fixed line before its one nil")
+        }
+        let reads = [("private func displaysChanged()", "guard displayPathLid() == .closed else { return }"),
+                     ("private func settleEnded(", "guard let lid = displayPathLid() else { return }")]
+        for (member, read) in reads {
+            guard let body = LidGuardStructureTests.memberRange(member, in: code).map({ flat(String(code[$0])) }) else {
+                failures.append("\(member) not found — keep this lock updated")
+                continue
+            }
+            if !body.contains(read) {
+                failures.append("\(member) reads the lid through displayPathLid")
+            }
+            for token in ["currentState()", "lastState"] where body.contains(token) {
+                failures.append("'\(token)' in \(member) — the lid is read through displayPathLid")
+            }
+        }
+        return failures
+    }
+
+    @Test func anUnreadableLidOnTheDisplayPathIsLogged() throws {
+        let sources = try Self.rawSources()
+        let controller = Self.text(Self.controllerFile, in: sources)
+        #expect(Self.unreadableLidFailures(controller).isEmpty, "\(Self.unreadableLidFailures(controller))")
+        let logLine = "            " + Self.unreadableLidLine + "\n"
+        let mutants: [(String, String)] = [
+            ("the line dropped", controller.replacingOccurrences(of: logLine, with: "")),
+            ("the line logged twice", controller + "\nfunc zz() { " + Self.unreadableLidLine + " }"),
+            ("the line on the readable branch", controller.replacingOccurrences(of: logLine, with: "")
+                .replacingOccurrences(of: "        return lid\n", with: "        " + Self.unreadableLidLine + "\n        return lid\n")),
+            ("the change reads the lid directly", controller.replacingOccurrences(
+                of: "guard displayPathLid() == .closed else { return }",
+                with: "guard (source.currentState() ?? lastState) == .closed else { return }")),
+            ("the end reads the lid directly", controller.replacingOccurrences(
+                of: "guard let lid = displayPathLid() else { return }",
+                with: "guard let lid = source.currentState() ?? lastState else { return }")),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant != controller, "canary '\(name)' did not apply")
+            #expect(!Self.unreadableLidFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
         }
     }
 
