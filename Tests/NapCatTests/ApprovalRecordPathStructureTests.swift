@@ -25,7 +25,8 @@ import Testing
 ///    are named on pinned lines alone — the toggle's wiring and the
 ///    container file's live database — each exactly so often;
 /// 2. the approval files hold exactly one `armed` literal, `{ false }`, in
-///    the fail-dark factory;
+///    the fail-dark factory, and (#316) no `armed` declaration in them
+///    carries a default value;
 /// 3. no Mac source builds the S0 decision type or names its signature flag
 ///    — nor reaches its constructor unnamed: an unapplied `.init`, the
 ///    metatype or an alias (security review 2, G4), or an extension of the
@@ -306,12 +307,19 @@ struct ApprovalRecordPathStructureTests {
                                 ApprovalChannelStructureTests.toggleFile, "RemoteApprovalsPolicy.swift", recordPathFile]
 
     /// What may follow `armed:` in them: a declaration, a pass-through, a
-    /// read, or the fail-dark factory's one literal.
-    static let armedForms = ["@escaping () -> Bool", "() -> Bool", "armed()", "armed,", "armed)", "{ false }"]
+    /// read, or the fail-dark factory's one literal. AMENDED (#316): a
+    /// declaration (`armedDeclarations`) carries no default value: it is
+    /// followed by `,` or `)`, or it is the intake's one stored member
+    /// (`armedMember`), exactly.
+    static let armedDeclarations = ["@escaping () -> Bool", "() -> Bool"]
+    static let armedForms = armedDeclarations + ["armed()", "armed,", "armed)", "{ false }"]
+    /// The intake's stored member, flattened, with the member after it.
+    static let armedMember = "private let armed: () -> Bool private let secrets: () -> [String]?"
 
     static func armedFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
         var literals: [String] = []
+        var members: [String] = []
         for (name, text) in sources where approvalFiles.contains(name) {
             let flat = MenuPanelStructureTests.flat(text)
             var cursor = flat.startIndex
@@ -323,6 +331,15 @@ struct ApprovalRecordPathStructureTests {
                     continue
                 }
                 if form == "{ false }" { literals.append(name) }
+                guard armedDeclarations.contains(form) else { continue }
+                let after = rest.dropFirst(form.count).drop { $0 == " " }
+                if after.first == "," || after.first == ")" { continue }
+                let declared: Substring = flat[..<found.lowerBound]
+                if declared.hasSuffix("private let ") && flat[found.lowerBound...].hasPrefix(armedMember.dropFirst("private let ".count)) {
+                    members.append(name)
+                    continue
+                }
+                failures.append("'armed:\(rest.prefix(40))' in \(name) — an armed declaration carries no default value or body")
             }
             if flat.contains("armed = true") {
                 failures.append("\(name) sets armed — the approval files are never armed")
@@ -331,6 +348,9 @@ struct ApprovalRecordPathStructureTests {
         if literals != [ApprovalChannelStructureTests.toggleFile] {
             failures.append("'armed: { false }' at \(literals) — expected exactly once, in the fail-dark factory")
         }
+        if members != [ApprovalChannelStructureTests.intakeFile] {
+            failures.append("the intake's stored armed member at \(members) — expected exactly once, as declared")
+        }
         return failures
     }
 
@@ -338,20 +358,58 @@ struct ApprovalRecordPathStructureTests {
         let sources = try ApprovalChannelStructureTests.sources()
         #expect(Self.armedFailures(sources).isEmpty, "\(Self.armedFailures(sources))")
         let toggle = ApprovalChannelStructureTests.toggleFile
+        let host = ApprovalChannelStructureTests.hostFile
+        let intake = ApprovalChannelStructureTests.intakeFile
+        // #316: the three `armed` parameters and the intake's member, where
+        // the default-value canaries plant.
+        let hostParameter = "init(socketPath: String, armed: @escaping () -> Bool, secrets:"
+        let intakeParameter = "init(armed: @escaping () -> Bool, secrets:"
+        let wiringParameter = "approvalsHost(socketPath: String, armed: @escaping () -> Bool,"
+        let member = "private let armed: () -> Bool\n"
+        for (file, anchor) in [(host, hostParameter), (intake, intakeParameter), (toggle, wiringParameter), (intake, member)] {
+            #expect(ApprovalChannelStructureTests.count(anchor, in: Self.text(file, in: sources)) == 1,
+                    "vacuity: '\(anchor.prefix(40))' is in \(file) once")
+        }
+        let defaulted: (String) -> String = { $0.replacingOccurrences(of: "armed: @escaping () -> Bool", with: "armed: @escaping () -> Bool = { true }") }
         let mutants: [(String, Sources)] = [
             ("armed", Self.mutate(sources, toggle) { $0.replacingOccurrences(of: "armed: { false }", with: "armed: { true }") }),
             ("armed by the switch", Self.mutate(sources, toggle) {
                 $0.replacingOccurrences(of: "armed: { false }", with: "armed: { state.enabled }") }),
             ("the literal dropped", Self.mutate(sources, toggle) {
                 $0.replacingOccurrences(of: "armed: { false }", with: "armed: armed") }),
-            ("a lifecycle opened armed", Self.mutate(sources, ApprovalChannelStructureTests.intakeFile) {
+            ("a lifecycle opened armed", Self.mutate(sources, intake) {
                 $0.replacingOccurrences(of: "armed: armed(), now: now()", with: "armed: true, now: now()") }),
-            ("a second never-armed host", Self.mutate(sources, ApprovalChannelStructureTests.hostFile) {
+            ("a second never-armed host", Self.mutate(sources, host) {
                 $0 + "\nlet i = ApprovalIntake(armed: { false }, secrets: s)" }),
+            // #316: a default value on any `armed` declaration.
+            ("a default true on the host's armed", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: hostParameter, with: defaulted(hostParameter)) }),
+            ("a default true on the intake's armed", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: intakeParameter, with: defaulted(intakeParameter)) }),
+            ("a default true on the wiring's armed", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: wiringParameter, with: defaulted(wiringParameter)) }),
+            ("a default false on the host's armed", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: hostParameter, with: hostParameter.replacingOccurrences(
+                    of: "armed: @escaping () -> Bool", with: "armed: @escaping () -> Bool = { false }")) }),
+            ("the intake's member given a value", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: member, with: "private let armed: () -> Bool = { true }\n") }),
+            ("the intake's member made a variable", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: member, with: "private var armed: () -> Bool\n") }),
+            ("a second stored armed member", Self.mutate(sources, host) {
+                $0 + "\nfinal class ZZ { private let armed: () -> Bool\n private let secrets: () -> [String]?\n init() { armed = { true }; secrets = { nil } } }" }),
         ]
         for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.armedFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
         }
+        // Over-match control: a whole-line comment naming the shapes, and a
+        // declaration of no default reflowed over lines.
+        let control: Sources = Self.mutate(Self.mutate(sources, host) {
+            $0.replacingOccurrences(of: hostParameter, with: "init(socketPath: String, armed: @escaping () -> Bool\n         , secrets:")
+                + LidGuardStructureTests.codeOnly("\n/// never armed: @escaping () -> Bool = { true }, never armed: { true }")
+        }, intake) { $0.replacingOccurrences(of: member, with: "private let armed: () -> Bool\n\n") }
+        #expect(control.map { $0.text } != sources.map { $0.text }, "the control applied")
+        #expect(Self.armedFailures(control).isEmpty, "over-match: \(Self.armedFailures(control))")
     }
 
     // MARK: - 3. No decision is a verdict on the Mac
