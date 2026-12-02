@@ -335,6 +335,101 @@ struct ApprovalChannelStructureTests {
         }
     }
 
+    // MARK: - A closed connection delivers no further line (#323)
+
+    /// The connection's close, whole: once only, it marks the connection
+    /// closed, cancels its read source (whose cancel handler releases the
+    /// descriptor) and drops its line handler.
+    static let connectionCloseWhole: String = """
+        public func close() {
+            guard isOpen else { return }
+            isOpen = false
+            stallTimer?.cancel()
+            stallTimer = nil
+            if let source {
+                source.cancel()
+            } else {
+                Darwin.close(descriptor)
+            }
+            let handler = onClose
+            onLine = nil
+            onClose = nil
+            handler?()
+        }
+        """
+    /// The read loop: the connection checks it is open before it hands on
+    /// each line.
+    static let connectionLineLoop: String = """
+        for piece in reader.feed(Array(buffer[0..<count])) {
+            guard isOpen else { return }
+            switch piece {
+            case .line(let line): onLine?(line)
+        """
+
+    /// `sources`: `pathSources()`, the seam read by its path and compared
+    /// with whitespace collapsed (`MenuPanelStructureTests.flat`). The
+    /// connection's close is as pinned, once, and a line is handed on at one
+    /// site alone: the loop, after the open check.
+    static func closedConnectionFailures(_ sources: Sources) -> [String] {
+        guard sources.contains(where: { $0.name == seamPath }) else {
+            return ["\(seamPath) not found — the close lock would be vacuous"]
+        }
+        var failures: [String] = []
+        let seam: String = MenuPanelStructureTests.flat(text(seamPath, in: sources))
+        if count(MenuPanelStructureTests.flat(connectionCloseWhole), in: seam) != 1 {
+            failures.append("a connection's close marks it closed, cancels its read source and drops its line handler, once (#323)")
+        }
+        if count(MenuPanelStructureTests.flat(connectionLineLoop), in: seam) != 1 || count("onLine?(", in: seam) != 1 {
+            failures.append("a connection hands a line on at one site, after checking it is open (#323)")
+        }
+        return failures
+    }
+
+    /// A closed connection delivers no further line (ApprovalSeamCloseTests
+    /// holds it by behaviour). Each layer of the close is pinned on its own:
+    /// the open check before every line, the dropped handler, and the
+    /// cancelled read source.
+    @Test func aClosedConnectionStopsReadingAndDropsItsHandler() throws {
+        let sources = try Self.pathSources()
+        #expect(Self.closedConnectionFailures(sources).isEmpty, "\(Self.closedConnectionFailures(sources))")
+        let seam: String = Self.text(Self.seamPath, in: sources)
+        let edited: (String, String) -> Sources = { old, new in
+            Self.mutate(sources, Self.seamPath) { $0.replacingOccurrences(of: old, with: new) }
+        }
+        let guarded: String = "    public func close() {\n        guard isOpen else { return }\n"
+        let loopCheck: String = "            guard isOpen else { return }\n            switch piece {\n"
+        for anchor in [guarded, loopCheck, "        onLine = nil\n", "            source.cancel()\n", "        let handler = onClose\n"] {
+            #expect(seam.contains(anchor), "vacuity: '\(anchor.prefix(40))' is in the seam")
+        }
+        let mutants: [(String, Sources)] = [
+            ("the handler kept", edited("        onLine = nil\n", "")),
+            ("the read source left running", edited("            source.cancel()\n", "")),
+            ("the open check dropped from the loop", edited(loopCheck, "            switch piece {\n")),
+            ("a close without its guard", edited(guarded, "    public func close() {\n")),
+            ("a second delivery site", edited("        let handler = onClose\n",
+                                              "        onLine?([])\n        let handler = onClose\n")),
+            ("the seam missing", sources.filter { $0.name != Self.seamPath }),
+            ("the pinned text only in a namesake", Self.inserting(edited(guarded, "    public func close() {\n"),
+                                                                  "Sources/NapCatChannel/SeamSocket.swift", seam)),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text } || mutant.count != sources.count, "canary '\(name)' did not apply")
+            #expect(!Self.closedConnectionFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        // Over-match controls: the close reflowed, a comment in it, and a
+        // namesake of the seam in another target.
+        let controls: [(String, Sources)] = [
+            ("whitespace only", edited("        isOpen = false\n", "        isOpen  =  false\n\n")),
+            ("comments only", edited("        isOpen = false\n", "        isOpen = false\n"
+                                     + LidGuardStructureTests.codeOnly("        // closed for good\n"))),
+            ("a namesake in another target", Self.inserting(sources, "Sources/NapCatChannel/SeamSocket.swift", "let zz = 1\n")),
+        ]
+        for (name, control) in controls {
+            #expect(control.map { $0.text } != sources.map { $0.text } || control.count != sources.count, "control '\(name)' did not apply")
+            #expect(Self.closedConnectionFailures(control).isEmpty, "over-match '\(name)': \(Self.closedConnectionFailures(control))")
+        }
+    }
+
     // MARK: - One verdict site on each side of the seam
 
     /// The server emits a verdict in one place, right after taking the

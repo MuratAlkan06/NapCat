@@ -397,7 +397,11 @@ napcat-channel-version: 3
   `prompt` (frame, v, request, tool, preview, server, client,
   clientVersion) from the server, `verdict` (frame, v, request, verdict)
   from NapCat, each with exactly those members. Each side refuses the
-  other's kind, and any refused frame closes the connection.
+  other's kind, and any refused frame closes the connection. A closed
+  connection delivers no further line (#323): not one its peer writes after
+  the close, not one waiting unread in its socket, and not one read with
+  the line whose handler closed it. So a frame belongs to the connection
+  that was open when it was read.
 - **The intake** (`ApprovalIntake`, behind `ApprovalSeamHost`). For every
   prompt frame: the strict read, then (since #150) the frame's server
   version and client checked again against NapCat's own version and its
