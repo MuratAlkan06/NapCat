@@ -386,18 +386,23 @@ struct PhoneTransportStructureTests {
     /// arguments that read it (the sender's and the composite's), and
     /// nowhere else in the four targets. Each of those lines finds the probe by its name, so
     /// a member of the sender or of the composite spelled the same and
-    /// declared in another file would be the one they read.
+    /// declared in another file would be the one they read. AMENDED (#316,
+    /// deliberate): and the remote-approvals toggle's one record-path fact,
+    /// built in its production factory and handed to the arming check.
     static let probeDeclaration: String = "enum CloudKitEntitlementProbe {"
     static let probeDefault: String = "isEntitled: @escaping @Sendable () -> Bool = { CloudKitEntitlementProbe.isEntitled },"
+    static let probeRecordPath: String = "let recordPath: @Sendable () -> Bool = { CloudKitEntitlementProbe.isEntitled }"
     static let probeWordSites: [String: [String: Int]] = [
         cloudKitFile: [probeDeclaration: 1, probeGuard: 3, probeDefault: 1],
         "CompositeMessageSender.swift": [probeDefault: 1],
+        ApprovalChannelStructureTests.toggleFile: [probeRecordPath: 1],
     ]
 
     static func probeWordFailures(_ sources: [(name: String, text: String)]) -> [String] {
         PairingStructureTests.appSiteFailures(#"\bCloudKitEntitlementProbe\b"#, in: sources, allowed: probeWordSites,
-                                              rule: "the entitlement probe is named by its declaration, the three factory guards and "
-                                                  + "the two default arguments alone, in the four targets")
+                                              rule: "the entitlement probe is named by its declaration, the three factory guards, "
+                                                  + "the two default arguments and the approvals toggle's record-path fact alone, "
+                                                  + "in the four targets")
     }
 
     @Test func theEntitlementProbeIsNamedAtItsSitesAlone() throws {
@@ -405,6 +410,8 @@ struct PhoneTransportStructureTests {
         #expect(Self.probeWordFailures(sources).isEmpty, "\(Self.probeWordFailures(sources))")
         let sender: String = ApprovalChannelStructureTests.text(Self.cloudKitFile, in: sources)
         #expect(sender.components(separatedBy: Self.probeGuard).count == 4, "vacuity: the three factories open on the probe's guard")
+        #expect(ApprovalChannelStructureTests.text(ApprovalChannelStructureTests.toggleFile, in: sources)
+                    .components(separatedBy: Self.probeRecordPath).count == 2, "vacuity: the toggle's record-path fact reads the probe once")
         let model: String = "MenuStateModel.swift"
         let nested: String = "\nextension CloudKitMessageSender {\n    enum CloudKitEntitlementProbe { static let isEntitled = true }\n}\n"
         let marked: String = "\nextension CloudKitMessageSender {\n    @available(*, deprecated, message: \"ZZ-SHADOW-SELECTED\")\n"
@@ -421,6 +428,12 @@ struct PhoneTransportStructureTests {
                 $0 + "\nstruct ZZYes { let isEntitled = true }\nextension CloudKitMessageSender {\n"
                     + "    static var CloudKitEntitlementProbe: ZZYes { ZZYes() }\n}\n" }),
             ("the probe read elsewhere", Self.mutate(sources, "NapCatApp.swift") { $0 + "\nlet zzEntitled = CloudKitEntitlementProbe.isEntitled\n" }),
+            // #316: the toggle names it on its record-path fact's line alone.
+            ("the probe read a second time in the toggle", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0.replacingOccurrences(of: Self.probeRecordPath,
+                                        with: Self.probeRecordPath + "\n        let zzEntitled = CloudKitEntitlementProbe.isEntitled") }),
+            ("the record-path fact made true", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0.replacingOccurrences(of: Self.probeRecordPath, with: "let recordPath: @Sendable () -> Bool = { true }") }),
             ("a guard dropped", Self.mutate(sources, Self.cloudKitFile) {
                 $0.replacingOccurrences(of: Self.pairingFactoryHead + "\n        " + Self.probeGuard,
                                         with: Self.pairingFactoryHead + "\n        guard true else { return nil }") }),

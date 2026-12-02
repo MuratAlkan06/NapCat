@@ -29,6 +29,9 @@ import Testing
 ///    itself, at the verifier's one entry, handed on by the intake — no
 ///    approval file or the verifier names a pairing type anywhere else,
 ///    `PairedPhoneRead` included (a C1 security review probe's shape).
+///    AMENDED (#316), deliberately: the toggle reads the slot at exactly one
+///    site more, the arming check (its parameter, its one read, `.paired`
+///    alone, and the one call that hands it on); pairing still arms nothing.
 /// 4. The C1 tests touch nothing live.
 /// 5. The sheet's keys: Esc ends it in every state; nothing answers Return.
 /// 6. The nonce is fresh — the system's random source fills all of it — and
@@ -580,7 +583,7 @@ struct PairingStructureTests {
         }).isEmpty)
     }
 
-    // MARK: - 3. Nothing arms; the slot is wired to the verifier alone
+    // MARK: - 3. Pairing arms nothing; the slot is read by the arming check and the verifier alone
 
     /// AMENDED for S-PAIR-C2 (#181), deliberately: `PairedPhoneRead` joined
     /// the list — `\bPairedPhone\b` does not match it, so a verifier handed a
@@ -603,20 +606,31 @@ struct PairingStructureTests {
     /// app's one slot as a parameter (`makeIfEnabled`, `failDarkHost`,
     /// `approvalsHost`) and hand it on, to the wiring's one decision call:
     /// the toggle keeps no slot, reading or key, and reads none
-    /// (`toggleKeySites`).
+    /// (`toggleKeySites`). AMENDED (#316, deliberate): the toggle READS the
+    /// slot at exactly one site, the arming check, which takes it as its
+    /// fourth parameter (one line more naming the slot's type), reads it on
+    /// one line, `.paired` alone, and is handed it on the fail-dark
+    /// factory's one call of the check; it still keeps no slot, reading or
+    /// key, and a read anywhere else in the toggle still fails.
+    static let armingCheckSlotParameter = "keys: PairedKeyStore) -> @Sendable () -> Bool {"
+    static let armingCheckSlotRead = "guard case .paired = keys.read() else { return false }"
+    static let armingCheckSlotCall =
+        "approvalsHost(socketPath: socketPath, armed: armingCheck(toggleOn: toggleOn, recordPath: recordPath, keys: keys),"
     static let wiredSlotSites: [String: [String: Int]] = [
         ApprovalRecordPathStructureTests.verifierFile: [
             "static func verify(_ evidence: DecisionEvidence, copy: ForwardedCopy?, keys: PairedKeyStore,": 1],
         ApprovalChannelStructureTests.intakeFile: [
             "func receiveDecision(_ evidence: DecisionEvidence, copy: ForwardedCopy?, keys: PairedKeyStore,": 1],
-        ApprovalChannelStructureTests.toggleFile: ["keys: PairedKeyStore,": 3],
+        ApprovalChannelStructureTests.toggleFile: ["keys: PairedKeyStore,": 3, armingCheckSlotParameter: 1],
     ]
     /// #308: every `keys` in the toggle: its three parameters, the two
-    /// hand-ons and the one decision call.
+    /// hand-ons and the one decision call. AMENDED (#316): and the arming
+    /// check's parameter, its one read and the one call that hands it on.
     static let toggleKeySites: [String: [String: Int]] = [
         ApprovalChannelStructureTests.toggleFile: [
             "keys: PairedKeyStore,": 3, "keys: keys,": 2, "keys: keys, toggleOn: toggleOn,": 2,
-            "intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)": 2],
+            "intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)": 2,
+            armingCheckSlotParameter: 1, armingCheckSlotRead: 1, armingCheckSlotCall: 2],
     ]
 
     static func unwiredFailures(_ sources: Sources) -> [String] {
@@ -631,7 +645,8 @@ struct PairingStructureTests {
                                     rule: "the slot reaches the decision path as itself, at the verifier's one entry, handed on by "
                                         + "the intake (S-PAIR-C2) and by the toggle's wiring (#308)")
         failures += appSiteFailures(#"\bkeys\b"#, in: sources.filter { $0.name == ApprovalChannelStructureTests.toggleFile },
-                                    allowed: toggleKeySites, rule: "the toggle hands the app's one slot on and keeps or reads none")
+                                    allowed: toggleKeySites,
+                                    rule: "the toggle hands the app's one slot on, keeps none, and reads it in the arming check alone")
         let controller = text(controllerFile, in: sources)
         if ApprovalChannelStructureTests.count("RemoteApprovalsController", in: controller) != 1
             || !controller.contains("killSwitch: { [weak remoteApprovals] in remoteApprovals?.setEnabled(false) })") {
@@ -640,12 +655,15 @@ struct PairingStructureTests {
         return failures
     }
 
-    @Test func nothingArmsAndTheSlotIsWiredToTheVerifierAlone() throws {
+    @Test func theSlotIsReadByTheArmingCheckAndTheVerifierAlone() throws {
         let sources = try ApprovalChannelStructureTests.sources()
         #expect(Self.unwiredFailures(sources).isEmpty, "\(Self.unwiredFailures(sources))")
         let verifier: String = ApprovalRecordPathStructureTests.verifierFile
         let head: String = "enum DecisionVerifier {\n"
         #expect(Self.text(verifier, in: sources).contains(head), "vacuity: the verifier's body is where the in-body canary plants")
+        let checkRead: String = "            " + Self.armingCheckSlotRead + "\n"
+        #expect(ApprovalChannelStructureTests.count(checkRead, in: Self.text(ApprovalChannelStructureTests.toggleFile, in: sources)) == 1,
+                "vacuity: the arming check's read is in the toggle once")
         let mutants: [(String, Sources)] = [
             ("the verifier keeps a slot", Self.mutate(sources, verifier) { $0 + "\nenum ZZ { static var keys: PairedKeyStore? }" }),
             ("the intake reads the slot", Self.mutate(sources, ApprovalChannelStructureTests.intakeFile) {
@@ -672,6 +690,15 @@ struct PairingStructureTests {
                                         with: "        let latch = RemoteApprovalsLatch()\n        _ = keys.read()\n") }),
             ("the toggle keeps a reading", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
                 $0 + "\nlet zzRead: PairedPhoneRead? = nil" }),
+            // #316: the arming check's one read, and no other.
+            ("a second read in the arming check", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0.replacingOccurrences(of: checkRead, with: checkRead + "            _ = keys.read()\n") }),
+            ("the check's read kept as a reading", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0.replacingOccurrences(of: checkRead, with: "            let zzRead: PairedPhoneRead = keys.read()\n"
+                                            + "            guard case .paired = zzRead else { return false }\n") }),
+            ("the check handed another slot", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0.replacingOccurrences(of: "recordPath: recordPath, keys: keys),",
+                                        with: "recordPath: recordPath, keys: PairedKeyStore(items: spare, unpairs: spareRecord)),") }),
             ("the slot's entry moved", Self.mutate(sources, verifier) {
                 $0.replacingOccurrences(of: "copy: ForwardedCopy?, keys: PairedKeyStore,", with: "copy: ForwardedCopy?, keys: PairedKeyStore?,") }),
             ("the pairing arms", Self.mutate(sources, Self.controllerFile) { $0 + "\nlet zzArmed = { true }\nlet armed = zzArmed" }),
@@ -858,8 +885,10 @@ struct PairingStructureTests {
     /// persistent domain too — by its one reader, which its factory alone
     /// calls, on the app's own domain name — so a launch argument, the global
     /// domain or a registered default can never turn it on.
+    /// AMENDED (#316): the line names the switch's own key; the key it used
+    /// before is retired and never read.
     static let toggleReadLine: String =
-        "RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsEnabled],"
+        "RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsSendingEnabled],"
     static let toggleReaderHead: String = "nonisolated static func storedToggle(_ defaults: UserDefaults, domain: String) -> Bool {"
     static let toggleReaderCall: String = "readStored: { Self.storedToggle(defaults, domain: Bundle.main.bundleIdentifier ?? \"\") },"
     /// AMENDED (#303): the prompt lifetime is read from the app's own
@@ -1015,8 +1044,8 @@ struct PairingStructureTests {
             // global domain, or by a second caller; and a third reader of the
             // persistent domain beside the two, in the toggle or the model.
             ("the toggle read through the search list alone", Self.mutate(sources, toggle) {
-                $0.replacingOccurrences(of: "stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsEnabled],",
-                                        with: "stored: defaults.object(forKey: DefaultsKey.remoteApprovalsEnabled),") }),
+                $0.replacingOccurrences(of: "stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsSendingEnabled],",
+                                        with: "stored: defaults.object(forKey: DefaultsKey.remoteApprovalsSendingEnabled),") }),
             ("the toggle read from the global domain", Self.mutate(sources, toggle) {
                 $0.replacingOccurrences(of: "domain: Bundle.main.bundleIdentifier ?? \"\") },", with: "domain: UserDefaults.globalDomain) },") }),
             ("the toggle's reader called again", Self.mutate(sources, "MenuStateModel.swift") {

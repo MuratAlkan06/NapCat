@@ -11,7 +11,10 @@ import Testing
 /// locked in RemoteApprovalsStructureTests; the iron rule and C2 checks in
 /// MenuPanelPresentationTests and SettingsWindowTests include these lines.)
 struct RemoteApprovalsPresentationTests {
-    static let localOnly = PanelLine(text: "Local only — the iPhone app cannot answer prompts yet", severity: .info)
+    /// #316: on and paired, in a build that cannot reach iCloud.
+    static let localOnly = PanelLine(text: "Local only — this build cannot reach iCloud", severity: .info)
+    /// #316: on, paired, and a build that can reach iCloud.
+    static let toIPhone = PanelLine(text: "Armed — prompts for listed commands go to your iPhone", severity: .info)
     static let notListening = PanelLine(text: "Not listening — could not start; reopen the menu to retry", severity: .warning)
     /// #205: on, with no iPhone paired.
     static let notPaired = PanelLine(text: "Not paired — pair your iPhone in Settings › Claude", severity: .info)
@@ -33,24 +36,30 @@ struct RemoteApprovalsPresentationTests {
     }
 
     /// #205: listening with no iPhone paired, the row says to pair one
-    /// first, and where (the pairing lives in Settings › Claude); paired,
-    /// it is local only as before. A socket that could not be opened is
-    /// still the line to show. Nothing held at all still reads local only:
-    /// the host stays unarmed in this build.
+    /// first, and where (the pairing lives in Settings › Claude); paired in
+    /// a build that cannot reach iCloud, it is local only. A socket that
+    /// could not be opened is still the line to show. #316: nothing held at
+    /// all (on, paired, a build that can reach iCloud) says the listed
+    /// prompts go to the iPhone; a hold the caption does not name (`.off`
+    /// while listening, which the model never gives) reads local only.
     @Test func theRowSaysToPairTheIPhoneFirst() {
         #expect(MenuStateModel.remoteApprovalsStatus(phase: .listening, hold: .notPaired) == Self.notPaired)
         #expect(MenuStateModel.remoteApprovalsStatus(phase: .unavailable, hold: .notPaired) == Self.notListening)
         #expect(MenuStateModel.remoteApprovalsStatus(phase: .off, hold: .notPaired) == PanelLine(text: "Off", severity: .nominal))
-        #expect(MenuStateModel.remoteApprovalsStatus(phase: .listening, hold: nil) == Self.localOnly)
+        #expect(MenuStateModel.remoteApprovalsStatus(phase: .listening, hold: nil) == Self.toIPhone)
+        #expect(MenuStateModel.remoteApprovalsStatus(phase: .listening, hold: .noRecordPath) == Self.localOnly)
+        #expect(MenuStateModel.remoteApprovalsStatus(phase: .listening, hold: .off) == Self.localOnly)
+        #expect(MenuStateModel.remoteApprovalsStatus(phase: .unavailable, hold: nil) == Self.notListening)
+        #expect(MenuStateModel.remoteApprovalsStatus(phase: .off, hold: nil) == PanelLine(text: "Off", severity: .nominal))
         let words: [Substring] = Self.notPaired.text.split(separator: " ").filter { $0 != "—" }
         #expect(Self.notPaired.text.hasPrefix("Not paired — ") && Self.notPaired.text.contains("in Settings"))
         #expect(words.count <= 10, "'\(Self.notPaired.text)' is longer than the others")
     }
 
-    /// Off is a choice, so it stays out of the card; on — in this build
-    /// always local only, waiting for a pairing, or not even listening —
-    /// shows under the row: the switch never sits ON in the panel without
-    /// saying what it does.
+    /// Off is a choice, so it stays out of the card; on — sending the
+    /// listed prompts, local only, waiting for a pairing, or not even
+    /// listening — shows under the row: the switch never sits ON in the
+    /// panel without saying what it does.
     @Test(arguments: [RemoteApprovalsPhase.off, .listening, .unavailable])
     func onIsNeverSilentInThePanel(_ phase: RemoteApprovalsPhase) {
         for hold in Self.holds {
@@ -211,32 +220,36 @@ struct RemoteApprovalsPresentationTests {
         }
     }
 
-    /// The words: what it does today, the one change it makes you can see,
-    /// what would stay on the Mac (what the gate recognizes, named as a
+    /// The words: what it does (#316: with an iPhone paired, in a build
+    /// that can reach iCloud, the listed prompts go to it through iCloud,
+    /// to be shown there, as the caption says; every other prompt stays on
+    /// this Mac), the one change it makes you can see on
+    /// the Mac, what stays on the Mac (what the gate recognizes, named as a
     /// fixed list, and every Read, whatever file it names), that the gate
     /// reads the prompt and not what a command goes on to do, that the
     /// terminal keeps working, and that off is the kill switch. Never the
-    /// alert topic's lane (ntfy carries no approval semantics). Honest
-    /// while OFF: no switch name and no hint sentence promises the iPhone
-    /// half this build does not have. Honest about the gate: no absolute
-    /// "never leave" that a list could not keep.
+    /// alert topic's lane (ntfy carries no approval semantics). No switch
+    /// name and no hint sentence promises answering from the iPhone. Honest
+    /// about the gate: no absolute "never leave" that a list could not keep.
     @Test func theCopy() {
         #expect(MenuStateModel.remoteApprovalsToggleTitle == "Remote approvals")
-        #expect(MenuStateModel.remoteApprovalsSettingsToggleTitle == "Mac-only preview",
-                "the Settings switch says what it turns on today, not the group title again")
-        #expect(MenuStateModel.remoteApprovalsAccessibilityLabel == "Remote approvals, Mac-only preview")
+        #expect(MenuStateModel.remoteApprovalsSettingsToggleTitle == "Preview: listed prompts to iPhone",
+                "the Settings switch says what it turns on, not the group title again")
+        #expect(MenuStateModel.remoteApprovalsAccessibilityLabel == "Remote approvals, preview")
         let hint = MenuStateModel.remoteApprovalsHint
-        #expect(hint == "NapCat listens for permission prompts from Claude Code sessions set up for it, and keeps "
-                + "every one on this Mac. A waiting push can count some of them by kind (“— 1 Bash permission "
-                + "prompt”). Prompts NapCat's gate recognizes as privileged, settings or secret — a fixed list of "
-                + "commands and locations — are never counted, and would stay on this Mac even if a later version let "
-                + "the iPhone app answer. Read prompts are never counted either, and would stay on this Mac too, "
-                + "whatever file they name. The gate reads the prompt, not what a command goes on to do. The terminal "
-                + "dialog always stays answerable. Off withdraws every prompt at once.")
-        for phrase in ["keeps every one on this Mac", "A waiting push can count some of them", "1 Bash permission prompt",
+        #expect(hint == "NapCat listens for permission prompts from Claude Code sessions set up for it. With an iPhone "
+                + "paired, in a build that can reach iCloud, a prompt for one of a short list of build, test and status "
+                + "commands is sent to that iPhone through your iCloud, to be shown there; every other prompt stays on "
+                + "this Mac. A waiting push can count some of them by kind (“— 1 Bash permission prompt”). Prompts "
+                + "NapCat's gate recognizes as privileged, settings or secret — a fixed list of commands and locations "
+                + "— are never counted and never sent. Read prompts are never counted or sent either, whatever file they "
+                + "name. The gate reads the prompt, not what a command goes on to do. The terminal dialog always stays "
+                + "answerable. Off withdraws every prompt at once.")
+        for phrase in ["With an iPhone paired", "in a build that can reach iCloud", "a short list of build, test and status commands",
+                       "sent to that iPhone through your iCloud", "every other prompt stays on this Mac",
+                       "A waiting push can count some of them", "1 Bash permission prompt",
                        "recognizes as privileged, settings or secret", "a fixed list of commands and locations",
-                       "are never counted, and would stay on this Mac", "even if a later version",
-                       "Read prompts are never counted either", "whatever file they name",
+                       "are never counted and never sent", "Read prompts are never counted or sent either", "whatever file they name",
                        "The gate reads the prompt, not what a command goes on to do",
                        "terminal dialog always stays answerable", "Off withdraws every prompt"] {
             #expect(hint.contains(phrase), "the hint must say '\(phrase)'")
@@ -244,16 +257,16 @@ struct RemoteApprovalsPresentationTests {
         for overclaim in ["never leave", "privileged, settings, and secret prompts are never counted"] {
             #expect(!hint.contains(overclaim), "the hint must not say '\(overclaim)'")
         }
-        // The promise must not come back: no present-tense iPhone answering
-        // in the names, the hint or the pair-first caption.
+        // No promise of answering: no present-tense iPhone answering in the
+        // names, the hint or the captions.
         for text in [hint, MenuStateModel.remoteApprovalsAccessibilityLabel, MenuStateModel.remoteApprovalsSettingsToggleTitle,
-                     Self.notPaired.text] {
-            for promise in ["from iPhone", "from your iPhone", "Lets the NapCat iPhone app answer", "Answer permission"] {
+                     Self.notPaired.text, Self.toIPhone.text, Self.localOnly.text] {
+            for promise in ["from iPhone", "from your iPhone", "Lets the NapCat iPhone app answer", "Answer permission", "answer it"] {
                 #expect(!text.contains(promise), "'\(text)' promises '\(promise)'")
             }
         }
         let texts = [hint, MenuStateModel.remoteApprovalsAccessibilityLabel, MenuStateModel.remoteApprovalsSettingsToggleTitle,
-                     Self.localOnly.text, Self.notListening.text, Self.notPaired.text]
+                     Self.localOnly.text, Self.toIPhone.text, Self.notListening.text, Self.notPaired.text]
             + Self.policyRows.map(\.text)
         for text in texts {
             #expect(!text.lowercased().contains("ntfy"), "'\(text)' — approvals never ride the ntfy lane")

@@ -41,8 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Retired keys first: `lidGuardRecipient` held the user's own phone
         // number / Apple ID before the B4 ntfy swap, and `menuPanelStyle` was
         // the redesign's curation-only variant picker (retired at the design
-        // freeze). Nothing reads either any more, so they are deleted rather
-        // than left sitting in the preferences plist. Names only are logged —
+        // freeze). Nothing reads them any more, so they are deleted rather
+        // than left sitting in the preferences plist. The remote approvals
+        // switch's key from before it could send is swept too, never read
+        // (#316). Names only are logged —
         // never the value. The retired ntfy-topic key is NOT in this sweep:
         // it is deleted only by its keychain move, after a verified write,
         // when the lid guard is built below — after the crash-failsafe
@@ -121,8 +123,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // needs the lid guard (which holds the alert topic, a secret the
         // category gate keeps on the Mac). Construction does no I/O: the seam
         // host is built and the policy probed only once the stored toggle is
-        // on (`reconcile()` below), and nothing is ever forwarded: the host
-        // is never armed, so no decision is read either.
+        // on (`reconcile()` below), and a prompt is forwarded only through
+        // the toggle's arming check (#316: the switch, this build's iCloud
+        // entitlement and a paired iPhone, read as each prompt opens).
         let approvals = RemoteApprovalsController.makeIfEnabled(
             debugBattery: isDebugBattery,
             lidGuard: lidGuard,

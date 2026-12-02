@@ -10,7 +10,8 @@ import Testing
 ///
 /// In this slice the record path exists, and is exercised by tests and fakes
 /// only. Signed decisions (CL-1) arrive in a later slice, so nothing may
-/// treat a decision record as a verdict, and the Mac stays never armed:
+/// treat a decision record as a verdict, and the Mac is armed at one
+/// pinned check alone (#316; never armed before it):
 ///
 /// 1. the record path names nothing of the verdict API (the seam, the
 ///    intake, the lifecycle, the channel's verdict wire, the gate, the S0
@@ -24,8 +25,12 @@ import Testing
 ///    one host is built with the store, so outside the record path its types
 ///    are named on pinned lines alone — the toggle's wiring and the
 ///    container file's live database — each exactly so often;
-/// 2. the approval files hold exactly one `armed` literal, `{ false }`, in
-///    the fail-dark factory;
+/// 2. the approval files held exactly one `armed` literal, `{ false }`, in
+///    the fail-dark factory; REPLACED (#316, deliberate): they hand `armed`
+///    the arming check at exactly one site, the fail-dark factory's body,
+///    the check is pinned whole and named nowhere else, no closure literal
+///    follows `armed:` in them, and no `armed` declaration in them carries a
+///    default value;
 /// 3. no Mac source builds the S0 decision type or names its signature flag
 ///    — nor reaches its constructor unnamed: an unapplied `.init`, the
 ///    metatype or an alias (security review 2, G4), or an extension of the
@@ -299,19 +304,54 @@ struct ApprovalRecordPathStructureTests {
         }).isEmpty)
     }
 
-    // MARK: - 2. Armed stays false
+    // MARK: - 2. Armed at the one arming check alone
 
     /// The approval files on the Mac (the S1/S2 ones and the record path).
     static let approvalFiles = [ApprovalChannelStructureTests.intakeFile, ApprovalChannelStructureTests.hostFile,
                                 ApprovalChannelStructureTests.toggleFile, "RemoteApprovalsPolicy.swift", recordPathFile]
 
     /// What may follow `armed:` in them: a declaration, a pass-through, a
-    /// read, or the fail-dark factory's one literal.
-    static let armedForms = ["@escaping () -> Bool", "() -> Bool", "armed()", "armed,", "armed)", "{ false }"]
+    /// read, or the arming check's one call. AMENDED (#316): a declaration
+    /// (`armedDeclarations`) carries no default value: it is followed by `,`
+    /// or `)`, or it is the intake's one stored member (`armedMember`),
+    /// exactly. REPLACED (#316, deliberate): the fail-dark factory's one
+    /// literal, `{ false }`, became the arming check (`armingCall`), called
+    /// at exactly one site, the fail-dark factory's body, and pinned whole
+    /// (`armingCheckWhole`); no closure literal follows `armed:` anywhere in
+    /// them, and `armingCheck` is named in the four targets at its
+    /// declaration and that one call alone (`armingCheckSites`).
+    static let armedDeclarations = ["@escaping () -> Bool", "() -> Bool"]
+    static let armingCall = "armingCheck(toggleOn: toggleOn, recordPath: recordPath, keys: keys)"
+    static let armedForms = armedDeclarations + ["armed()", "armed,", "armed)", armingCall]
+    /// The intake's stored member, flattened, with the member after it.
+    static let armedMember = "private let armed: () -> Bool private let secrets: () -> [String]?"
 
+    /// The arming check, whole (from the brace before it, so no attribute
+    /// or modifier joins it): the switch's latch, then the record path, then
+    /// one read of the slot, `.paired` alone, then the latch again — each
+    /// read each time the returned closure runs, nothing kept.
+    static let armingCheckWhole: String = [
+        "} nonisolated static func armingCheck(toggleOn: @escaping @Sendable () -> Bool,",
+        "recordPath: @escaping @Sendable () -> Bool,", "keys: PairedKeyStore) -> @Sendable () -> Bool {", "{",
+        "guard toggleOn(), recordPath() else { return false }", "guard case .paired = keys.read() else { return false }",
+        "return toggleOn()", "}", "}",
+    ].joined(separator: " ")
+    static let armingCheckPin: DecisionSinkStructureTests.WholePin =
+        (ApprovalChannelStructureTests.toggleFile, #"\bfunc\s+armingCheck\b"#, armingCheckWhole)
+    /// The check's name in the four targets: its declaration's line and the
+    /// fail-dark factory's one call.
+    static let armingCheckHead = "nonisolated static func armingCheck(toggleOn: @escaping @Sendable () -> Bool,"
+    static let armingCallLine = "approvalsHost(socketPath: socketPath, armed: " + armingCall + ","
+    static let armingCheckSites: [String: [String: Int]] = [
+        ApprovalChannelStructureTests.toggleFile: [armingCheckHead: 1, armingCallLine: 1],
+    ]
+
+    /// `sources`: the four targets, comment-stripped (`pathSources`: the
+    /// other three targets' files named by path).
     static func armedFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
-        var literals: [String] = []
+        var calls: [String] = []
+        var members: [String] = []
         for (name, text) in sources where approvalFiles.contains(name) {
             let flat = MenuPanelStructureTests.flat(text)
             var cursor = flat.startIndex
@@ -319,39 +359,141 @@ struct ApprovalRecordPathStructureTests {
                 cursor = found.upperBound
                 let rest = flat[found.upperBound...].drop { $0 == " " }
                 guard let form = armedForms.first(where: { rest.hasPrefix($0) }) else {
-                    failures.append("'armed:\(rest.prefix(24))' in \(name) — the approval files are never armed")
+                    failures.append("'armed:\(rest.prefix(24))' in \(name) — armed only by the arming check")
                     continue
                 }
-                if form == "{ false }" { literals.append(name) }
+                let after = rest.dropFirst(form.count).drop { $0 == " " }
+                if form == armingCall {
+                    calls.append(name)
+                    if after.first != "," && after.first != ")" {
+                        failures.append("'armed:\(rest.prefix(80))' in \(name) — the arming check is handed on as it is")
+                    }
+                    continue
+                }
+                guard armedDeclarations.contains(form) else { continue }
+                if after.first == "," || after.first == ")" { continue }
+                let declared: Substring = flat[..<found.lowerBound]
+                if declared.hasSuffix("private let ") && flat[found.lowerBound...].hasPrefix(armedMember.dropFirst("private let ".count)) {
+                    members.append(name)
+                    continue
+                }
+                failures.append("'armed:\(rest.prefix(40))' in \(name) — an armed declaration carries no default value or body")
             }
             if flat.contains("armed = true") {
-                failures.append("\(name) sets armed — the approval files are never armed")
+                failures.append("\(name) sets armed — armed only by the arming check")
             }
         }
-        if literals != [ApprovalChannelStructureTests.toggleFile] {
-            failures.append("'armed: { false }' at \(literals) — expected exactly once, in the fail-dark factory")
+        if calls != [ApprovalChannelStructureTests.toggleFile] {
+            failures.append("the arming check at \(calls) — expected exactly once, in the fail-dark factory")
         }
-        return failures
+        if members != [ApprovalChannelStructureTests.intakeFile] {
+            failures.append("the intake's stored armed member at \(members) — expected exactly once, as declared")
+        }
+        failures += DecisionSinkStructureTests.wholeFailures(sources, [armingCheckPin])
+        failures += PairingStructureTests.appSiteFailures(#"\barmingCheck\b"#, in: sources, allowed: armingCheckSites,
+                                                          rule: "the arming check is named at its declaration and the fail-dark factory's one call alone")
+        return unique(failures)
     }
 
-    @Test func armedStaysFalse() throws {
-        let sources = try ApprovalChannelStructureTests.sources()
+    @Test func armedOnlyByTheArmingCheck() throws {
+        let sources = try ApprovalChannelStructureTests.pathSources()
         #expect(Self.armedFailures(sources).isEmpty, "\(Self.armedFailures(sources))")
         let toggle = ApprovalChannelStructureTests.toggleFile
+        let host = ApprovalChannelStructureTests.hostFile
+        let intake = ApprovalChannelStructureTests.intakeFile
+        // #316: the three `armed` parameters, the intake's member, the
+        // check's call and its terms, where the canaries plant.
+        let hostParameter = "init(socketPath: String, armed: @escaping () -> Bool, secrets:"
+        let intakeParameter = "init(armed: @escaping () -> Bool, secrets:"
+        let wiringParameter = "approvalsHost(socketPath: String, armed: @escaping () -> Bool,"
+        let member = "private let armed: () -> Bool\n"
+        let called = "armed: " + Self.armingCall
+        let firstTerms = "            guard toggleOn(), recordPath() else { return false }\n"
+        let slotTerm = "            guard case .paired = keys.read() else { return false }\n"
+        let lastTerm = "            return toggleOn()\n"
+        for (file, anchor) in [(host, hostParameter), (intake, intakeParameter), (toggle, wiringParameter), (intake, member),
+                               (toggle, called), (toggle, firstTerms), (toggle, slotTerm), (toggle, lastTerm)] {
+            #expect(ApprovalChannelStructureTests.count(anchor, in: Self.text(file, in: sources)) == 1,
+                    "vacuity: '\(anchor.prefix(40))' is in \(file) once")
+        }
+        let defaulted: (String) -> String = { $0.replacingOccurrences(of: "armed: @escaping () -> Bool", with: "armed: @escaping () -> Bool = { true }") }
         let mutants: [(String, Sources)] = [
-            ("armed", Self.mutate(sources, toggle) { $0.replacingOccurrences(of: "armed: { false }", with: "armed: { true }") }),
+            // The literal's canaries, re-anchored on the check's call.
+            ("armed", Self.mutate(sources, toggle) { $0.replacingOccurrences(of: called, with: "armed: { true }") }),
             ("armed by the switch", Self.mutate(sources, toggle) {
-                $0.replacingOccurrences(of: "armed: { false }", with: "armed: { state.enabled }") }),
-            ("the literal dropped", Self.mutate(sources, toggle) {
-                $0.replacingOccurrences(of: "armed: { false }", with: "armed: armed") }),
-            ("a lifecycle opened armed", Self.mutate(sources, ApprovalChannelStructureTests.intakeFile) {
+                $0.replacingOccurrences(of: called, with: "armed: { state.enabled }") }),
+            ("the check dropped", Self.mutate(sources, toggle) { $0.replacingOccurrences(of: called, with: "armed: armed") }),
+            ("the never-armed literal restored", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: called, with: "armed: { false }") }),
+            ("armed by the switch's read", Self.mutate(sources, toggle) { $0.replacingOccurrences(of: called, with: "armed: toggleOn") }),
+            ("the check read once and its value reused", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: called, with: "armed: { [armedNow = " + Self.armingCall + "()] in armedNow }") }),
+            ("the check handed another term", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: called, with: "armed: armingCheck(toggleOn: { true }, recordPath: recordPath, keys: keys)") }),
+            ("the check ORed with a switch", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: called, with: called + " || zzSwitch") }),
+            ("a lifecycle opened armed", Self.mutate(sources, intake) {
                 $0.replacingOccurrences(of: "armed: armed(), now: now()", with: "armed: true, now: now()") }),
-            ("a second never-armed host", Self.mutate(sources, ApprovalChannelStructureTests.hostFile) {
+            ("a second never-armed intake", Self.mutate(sources, host) {
                 $0 + "\nlet i = ApprovalIntake(armed: { false }, secrets: s)" }),
+            ("a second host armed by a literal in the toggle", Self.mutate(sources, toggle) {
+                $0 + "\nlet zz = ApprovalSeamHost(socketPath: p, armed: { true }, secrets: { [] }, records: r)" }),
+            ("a second call of the check", Self.mutate(sources, toggle) {
+                $0 + "\nlet zz = approvalsHost(socketPath: socketPath, " + called + ", secrets: secrets)" }),
+            // The check, whole: each term, its order and its one reading.
+            ("the check returns true", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: firstTerms + slotTerm + lastTerm, with: "            true\n") }),
+            ("the first latch read dropped", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: firstTerms, with: "            guard recordPath() else { return false }\n") }),
+            ("the record path dropped", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: firstTerms, with: "            guard toggleOn() else { return false }\n") }),
+            ("the slot dropped", Self.mutate(sources, toggle) { $0.replacingOccurrences(of: slotTerm, with: "") }),
+            ("the last latch read dropped", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: lastTerm, with: "            return true\n") }),
+            ("the slot read before the first latch read", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: firstTerms + slotTerm, with: slotTerm + firstTerms) }),
+            ("paired widened to anything but not paired", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: slotTerm, with: "            if case .notPaired = keys.read() { return false }\n") }),
+            ("the check named in another file", Self.mutate(sources, "MenuStateModel.swift") {
+                $0 + "\nlet zz = RemoteApprovalsController.armingCheck" }),
+            ("a second check declared", Self.mutate(sources, toggle) {
+                $0 + "\nextension RemoteApprovalsController { static func armingCheck() -> @Sendable () -> Bool { { true } } }" }),
+            // #316: a default value on any `armed` declaration.
+            ("a default true on the host's armed", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: hostParameter, with: defaulted(hostParameter)) }),
+            ("a default true on the intake's armed", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: intakeParameter, with: defaulted(intakeParameter)) }),
+            ("a default true on the wiring's armed", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: wiringParameter, with: defaulted(wiringParameter)) }),
+            ("a default false on the host's armed", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: hostParameter, with: hostParameter.replacingOccurrences(
+                    of: "armed: @escaping () -> Bool", with: "armed: @escaping () -> Bool = { false }")) }),
+            ("the intake's member given a value", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: member, with: "private let armed: () -> Bool = { true }\n") }),
+            ("the intake's member made a variable", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: member, with: "private var armed: () -> Bool\n") }),
+            ("a second stored armed member", Self.mutate(sources, host) {
+                $0 + "\nfinal class ZZ { private let armed: () -> Bool\n private let secrets: () -> [String]?\n init() { armed = { true }; secrets = { nil } } }" }),
         ]
         for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.armedFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
         }
+        // Over-match control: a whole-line comment naming the shapes, a
+        // declaration of no default reflowed over lines, the check's body
+        // reflowed, and names that only contain the check's.
+        let control: Sources = Self.mutate(Self.mutate(Self.mutate(sources, host) {
+            $0.replacingOccurrences(of: hostParameter, with: "init(socketPath: String, armed: @escaping () -> Bool\n         , secrets:")
+                + LidGuardStructureTests.codeOnly("\n/// never armed: @escaping () -> Bool = { true }, never armed: { true }")
+        }, intake) { $0.replacingOccurrences(of: member, with: "private let armed: () -> Bool\n\n") }, toggle) {
+            $0.replacingOccurrences(of: firstTerms, with: "            guard  toggleOn(),\n\t\trecordPath()  else  { return false }\n\n")
+        }
+        let words: Sources = Self.mutate(control, "MenuStateModel.swift") {
+            $0 + "\nlet armingCheckCount = 0, zzArmingGate = 1, isArmingGated = false"
+                + LidGuardStructureTests.codeOnly("\n/// never armingCheck(toggleOn: { true }, recordPath: { true }, keys: k)")
+        }
+        #expect(control.map { $0.text } != sources.map { $0.text }, "the control applied")
+        #expect(Self.armedFailures(words).isEmpty, "over-match: \(Self.armedFailures(words))")
     }
 
     // MARK: - 3. No decision is a verdict on the Mac
@@ -2882,9 +3024,14 @@ struct ApprovalRecordPathStructureTests {
 
     /// The S3 Mac test files that run anything (this file only reads sources).
     /// #299 adds the two that run the record path's live wiring and its live
-    /// database's check.
+    /// database's check. #316 adds the arming check's: it builds the
+    /// production host factory over facts it plays, so it names nothing
+    /// that builds the app's own host (the toggle's production factory, the
+    /// entitlement probe, the live database, the real defaults; the real
+    /// keychain items no test file names at all, KeychainTopicStoreTests).
     static let s3TestFiles = ["ApprovalRecordFakes.swift", "ApprovalRecordWriterTests.swift", "DecisionRecordReaderTests.swift",
-                              "ApprovalRecordRoutingTests.swift", "ApprovalSaveOutcomeTests.swift", "ApprovalRecordGuardTests.swift"]
+                              "ApprovalRecordRoutingTests.swift", "ApprovalSaveOutcomeTests.swift", "ApprovalRecordGuardTests.swift",
+                              "ApprovalArmingGateTests.swift"]
 
     /// S2's list (defaults, keychain, the real home, processes, the probe,
     /// the toggle's production factory), plus CloudKit's live doors and
@@ -2908,7 +3055,10 @@ struct ApprovalRecordPathStructureTests {
         #expect(Self.liveFailures(tests).isEmpty, "\(Self.liveFailures(tests))")
         for planted in ["let c = CKContainer(identifier: i)", "let d = UserDefaults.standard",
                         "let s = CloudKitMessageSender.makeLiveStore()", "let k = KeychainTopicStore." + "login" + "Keychain",
-                        "let db = container.privateCloudDatabase", "let d = CloudKitMessageSender.makeLiveApprovalsDatabase()"] {
+                        "let db = container.privateCloudDatabase", "let d = CloudKitMessageSender.makeLiveApprovalsDatabase()",
+                        // #316: the production host's own facts.
+                        "let r: @Sendable () -> Bool = { CloudKitEntitlementProbe.isEntitled }",
+                        "let t = RemoteApprovalsController.makeIfEnabled(debugBattery: false, lidGuard: l, keys: k)"] {
             let mutant = tests.map { ($0.name, $0.text + "\n" + planted) }
             #expect(!Self.liveFailures(mutant).isEmpty, "canary '\(planted)' was NOT caught")
         }

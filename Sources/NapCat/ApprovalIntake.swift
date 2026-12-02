@@ -15,13 +15,11 @@ import NapCatWire
 // Pure over injected I/O: no socket, no CloudKit, no clock of its own.
 
 /// Where NapCat writes a forwarded prompt's record: CloudKit, through the
-/// record path's store (`CloudKitApprovalRecords`, slice S3, built only by
-/// tests in that slice). Nothing reaches it while the feature is unarmed,
-/// which every build is: arming is the Mac's decision, and it waits on the
-/// Mac's live record path and the seam's check of which program listens
-/// (still owed; #221 holds every answer until then), among the items owed
-/// before arming (the S2 host is built never armed, with a sink that writes
-/// nothing).
+/// record path's store (`CloudKitApprovalRecords`). A prompt
+/// reaches it only when the gate forwards it and the host is armed as it
+/// opens: arming is the Mac's decision alone, the toggle's arming check
+/// (#316: the switch, a live record path and a paired iPhone); otherwise
+/// nothing is written.
 protocol ApprovalRecordSink: AnyObject {
     /// Write the prompt record: the tool the gate forwarded and the gate's
     /// own copy of the preview (`ApprovalGate.forwardedPreview`: no
@@ -189,8 +187,8 @@ final class ApprovalIntake {
         var forwardable: ApprovalTool? = nil
         /// Whether the Mac found the phone's prompt subscription when it
         /// saved this prompt's record: the record path's finding, set through
-        /// `noteSubscriptionFound`. Nothing in the app calls that yet (the
-        /// record path is not live), so in the app it stays false.
+        /// `noteSubscriptionFound`. Nothing in the app calls that yet, so in
+        /// the app it stays false.
         var subscriptionFound = false
 
         /// The evidence that the phone's own prompt push covers this prompt:
@@ -237,9 +235,10 @@ final class ApprovalIntake {
 
     /// `armed`: whether forwarding is armed, which the Mac alone decides (its
     /// toggle, a paired iPhone and a live record path; the iPhone's own
-    /// switch tells the Mac nothing). The app builds its host with
-    /// `armed: { false }`: no build arms it yet. `secrets`: strings that
-    /// must never leave the Mac (the alert topic) — nil while an alert-topic
+    /// switch tells the Mac nothing). The app builds its host with the
+    /// toggle's arming check (#316), read once as each prompt opens, after
+    /// the gate. `secrets`: strings that must never leave the Mac (the
+    /// alert topic) — nil while an alert-topic
     /// item exists that holds no valid value NapCat could read, or the launch
     /// could not finish moving the topic into the keychain, and then every
     /// prompt stays local (fail closed). `now`: monotonic seconds.
@@ -386,7 +385,7 @@ final class ApprovalIntake {
     /// phone's prompt subscription when it saved the prompt's record. With
     /// CloudKit's acceptance it is that prompt's evidence for a waiting alert
     /// (`Entry.hasPushEvidence`); it changes nothing else. Nothing in the
-    /// app calls it yet: the record path that will is not live.
+    /// app calls it yet.
     func noteSubscriptionFound(_ id: PromptID) {
         prompts[id]?.subscriptionFound = true
     }

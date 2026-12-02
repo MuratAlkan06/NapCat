@@ -485,9 +485,10 @@ struct PairingPresentationTests {
     @Test func thePaneRowsFollowThePairingState() throws {
         let code = try #require(PairingFingerprint(lowercaseHex: "8a2c854aa45c"))
         let since = Date(timeIntervalSince1970: 1_800_000_000)
-        let hint = "Pairing stores the iPhone's public key on this Mac. Nothing is armed by pairing. No prompt leaves this Mac; "
-            + "while the code is up, the Mac looks for the iPhone's reply in your iCloud, and it asks iCloud to delete "
-            + "that reply when the pairing ends."
+        // #316: pairing alone sends nothing; the switch does.
+        let hint = "Pairing stores the iPhone's public key on this Mac. Pairing alone sends nothing: prompts go to the iPhone "
+            + "only while Remote approvals is on. While the code is up, the Mac looks for the iPhone's reply in your iCloud, "
+            + "and it asks iCloud to delete that reply when the pairing ends."
         #expect(MenuStateModel.pairingRows(.notPaired) == [
             .pairingStatus(line: PanelLine(text: "Not paired — remote answers need a paired iPhone", severity: .nominal),
                            fingerprint: nil, hint: hint),

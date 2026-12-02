@@ -59,14 +59,14 @@ import os
 //   nonce), and in this slice only tests hand it a record: no CloudKit
 //   operation for the pairing record exists yet.
 //
-// UNARMED (lint-locked): the app builds the record store and its writer
-// once, in the toggle's wiring of its one host, which is never armed, so no
-// prompt is saved, nothing is remembered, no decision record is asked for
-// and the database is never asked for; and this file names nothing of the
-// verdict API (the
-// seam, the intake, the lifecycle, the channel's verdict wire, the gate)
-// but the intake's record-sink protocol, once, as the record store's own
-// conformance.
+// ARMED AT ONE CHECK (lint-locked): the app builds the record store and its
+// writer once, in the toggle's wiring of its one host, which the toggle's
+// arming check alone arms (#316), as each prompt opens; a prompt the check
+// keeps is not saved, not remembered and not asked about, and the database
+// is not asked for for it; and this file names nothing of the verdict API
+// (the seam, the intake, the lifecycle, the channel's verdict wire, the
+// gate) but the intake's record-sink protocol, once, as the record store's
+// own conformance.
 // UNPRIVILEGED — no sudo, no PLAN §4 command, no subprocess.
 
 /// A prompt the category gate already FORWARDED, as its record carries it.
@@ -454,8 +454,9 @@ struct DecisionRound: Sendable {
 /// after each failure, then kept for the next launch.
 ///
 /// Built once, by the toggle's wiring of the app's one host (#299,
-/// lint-locked), which is never armed: the intake then asks it to save
-/// nothing, so it remembers nothing and asks for no decision record either.
+/// lint-locked), which the toggle's arming check alone arms (#316): the
+/// intake asks it to save only a prompt the gate forwarded while the check
+/// read true as it opened.
 final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
     private let writer: ApprovalRecordWriter
     private let now: () -> Date
