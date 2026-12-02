@@ -174,6 +174,77 @@ final class ApprovalsLatchReader: @unchecked Sendable {
     func stop() { stopping.put(true) }
 }
 
+/// The prompt lifetime a test has applied and holds still, round by round
+/// (#303): nil while a change is under way.
+final class ApprovalsLifetimeWindow: @unchecked Sendable {
+    struct Applied: Equatable, Sendable {
+        let round: Int
+        let seconds: Int
+    }
+
+    private let lock = NSLock()
+    private var applied: Applied?
+
+    var current: Applied? {
+        lock.lock()
+        defer { lock.unlock() }
+        return applied
+    }
+
+    func publish(_ value: Applied?) {
+        lock.lock()
+        applied = value
+        lock.unlock()
+    }
+}
+
+/// Reads the prompt lifetime in force in a loop on a thread of its own,
+/// never a shared queue or the cooperative pool, so a loaded runner cannot
+/// leave it waiting for one (#303), as `ApprovalsLatchReader` reads the
+/// latch. A read made wholly inside one applied lifetime is reported, once
+/// per window; once stopped, the thread reports how many reads it made and
+/// every value it read, and ends.
+final class ApprovalsLifetimeReader: @unchecked Sendable {
+    struct Reading: Equatable, Sendable {
+        let window: ApprovalsLifetimeWindow.Applied
+        let seconds: Int
+    }
+
+    struct Ended: Equatable, Sendable {
+        let reads: Int
+        let values: Set<Int>
+    }
+
+    let readings = ApprovalsInbox<Reading>()
+    let ended = ApprovalsInbox<Ended>()
+    private let stopping = ApprovalsInbox<Bool>()
+
+    init(window: ApprovalsLifetimeWindow, read: @escaping @Sendable () -> Int) {
+        let thread = Thread { [readings, ended, stopping] in
+            var count: Int = 0
+            var values: Set<Int> = []
+            var reported: ApprovalsLifetimeWindow.Applied?
+            while stopping.all.isEmpty {
+                let before: ApprovalsLifetimeWindow.Applied? = window.current
+                let seconds: Int = read()
+                let after: ApprovalsLifetimeWindow.Applied? = window.current
+                count += 1
+                values.insert(seconds)
+                if let before, before == after, before != reported {
+                    readings.put(Reading(window: before, seconds: seconds))
+                    reported = before
+                }
+                usleep(50)
+            }
+            ended.put(Ended(reads: count, values: values))
+        }
+        thread.qualityOfService = .userInitiated
+        thread.start()
+    }
+
+    func stop() { stopping.put(true) }
+}
+
 /// The toggle over a scratch socket, an in-memory stored value and a counted
 /// probe, plus a real channel relay (`napcat-channel`'s logic) that reaches
 /// the toggle's host over the real seam. Claude Code's stdio, CloudKit and the
@@ -1101,35 +1172,60 @@ struct RemoteApprovalsControllerTests {
         #expect(world.audits.all.isEmpty, "nothing started or stopped")
     }
 
-    /// Fifty changes on the main actor while one reader on the host's queue
-    /// and one on a global queue read the cell: nothing traps, every value
-    /// read is a choice, and afterwards each queue reads the last one.
+    /// Fifty changes on the main actor while two readers on threads of
+    /// their own read the cell throughout: one on the host's queue, one on
+    /// no queue at all. Each reads before the changes start; after each
+    /// change the lifetime is held still until each reader has read inside
+    /// it. Nothing traps, every value either reader read is a choice, each
+    /// reads the applied value inside every applied lifetime, the last one
+    /// included, and both threads end before the test does.
     @Test func theLifetimeIsReadFromAnyQueueWhileItChanges() throws {
         let world = try ApprovalsWorld()
         world.controller.setEnabled(true)
         let host: ApprovalSeamHost = try #require(world.host)
+        let queue: DispatchQueue = host.queue
         let cell: PromptLifetimeInForce = world.lifetime
         let choices: [Int] = RemoteApprovalsPolicy.promptLifetimeChoices
-        let seen = ApprovalsInbox<Set<Int>>()
-        let done = DispatchGroup()
-        for queue in [host.queue, DispatchQueue.global()] {
-            done.enter()
-            queue.async {
-                var values: Set<Int> = []
-                for _ in 0..<2_000 { values.insert(cell.currentSeconds) }
-                seen.put(values)
-                done.leave()
-            }
+        let window = ApprovalsLifetimeWindow()
+        let onHostQueue: @Sendable () -> Int = { queue.sync { cell.currentSeconds } }
+        let anywhere: @Sendable () -> Int = { cell.currentSeconds }
+        let readers: [ApprovalsLifetimeReader] = [onHostQueue, anywhere].map { ApprovalsLifetimeReader(window: window, read: $0) }
+        defer {
+            for reader in readers { reader.stop() }
+            let ends: [ApprovalsLifetimeReader.Ended?] = readers.map { $0.ended.next() }
+            #expect(ends.allSatisfy { ($0?.reads ?? 0) > 0 }, "every reader read, and its thread ended: \(ends)")
+            let read: Set<Int> = ends.reduce(into: []) { $0.formUnion($1?.values ?? []) }
+            #expect(!read.isEmpty && read.isSubset(of: Set(choices)), "every value read is a choice: \(read.sorted())")
         }
-        for change in 0..<50 { world.controller.setPromptLifetime(choices[change % choices.count]) }
-        #expect(done.wait(timeout: .now() + ApprovalsInbox<Int>.arrivalSeconds) == .success, "both readers finished")
-        let last: Int = choices[49 % choices.count]
+        var last: Int = world.controller.promptLifetimeSeconds
+        try Self.waitForEachReader(inside: ApprovalsLifetimeWindow.Applied(round: 0, seconds: last), of: window, readers)
+        for round in 1...50 {
+            last = choices[(round - 1) % choices.count]
+            window.publish(nil)
+            world.controller.setPromptLifetime(last)
+            try Self.waitForEachReader(inside: ApprovalsLifetimeWindow.Applied(round: round, seconds: last), of: window, readers)
+        }
         let onHost: Int? = host.withIntake { _ in cell.currentSeconds }
-        let onGlobal: Int = DispatchQueue.global().sync { cell.currentSeconds }
-        #expect(onHost == last && onGlobal == last && world.controller.promptLifetimeSeconds == last)
-        let read: Set<Int> = seen.all.reduce(into: []) { $0.formUnion($1) }
-        #expect(seen.all.count == 2 && read.isSubset(of: Set(choices)), "\(read)")
+        #expect(onHost == last && world.controller.promptLifetimeSeconds == last)
+        for reader in readers {
+            #expect(reader.readings.all.count == 51, "one read inside each applied lifetime")
+        }
+        window.publish(nil)
         world.controller.setEnabled(false)
+    }
+
+    /// Publishes `applied` and holds the lifetime there until each reader
+    /// has read the cell inside it (within the arrival deadline), then
+    /// checks what each read.
+    static func waitForEachReader(inside applied: ApprovalsLifetimeWindow.Applied, of window: ApprovalsLifetimeWindow,
+                                  _ readers: [ApprovalsLifetimeReader]) throws {
+        window.publish(applied)
+        let state: String = "round \(applied.round), \(applied.seconds) s"
+        for (index, reader) in readers.enumerated() {
+            let reading: ApprovalsLifetimeReader.Reading = try #require(
+                reader.readings.next(where: { $0.window == applied }), "reader \(index) read inside \(state)")
+            #expect(reading.seconds == applied.seconds, "reader \(index) read \(reading.seconds) inside \(state)")
+        }
     }
 
     /// The production factory with the longest lifetime in force: twenty
