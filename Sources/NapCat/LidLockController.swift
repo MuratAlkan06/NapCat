@@ -2,25 +2,45 @@ import Foundation
 import os
 
 /// Locks the Mac when the lid closes while Stay Awake is on and no other
-/// display is online: the lock icon's own sequence (lock, confirm the lock,
-/// then the display off), started through the menu's one lock path.
+/// display is online, and when the last other display goes away while the
+/// lid is closed: the lock icon's own sequence (lock, confirm the lock, then
+/// the display off), started through the menu's one lock path.
 ///
-/// Watching: the lid source is registered only while `shouldObserve` holds
-/// (the switch on, the lock available, a lid, Stay Awake observed on), and
-/// re-evaluated at launch, on every menu open, when Settings becomes key, on
-/// every Stay Awake change and when the switch flips. A failed registration
-/// shows the warning line and is retried at the next refresh.
+/// Watching: the lid source (the lid and the display changes) is registered
+/// only while `shouldObserve` holds (the switch on, the lock available, a
+/// lid, Stay Awake observed on), and re-evaluated at launch, on every menu
+/// open, when Settings becomes key, on every Stay Awake change and when the
+/// switch flips. A failed registration shows the warning line and is retried
+/// at the next refresh.
 ///
 /// At a close (open to closed only) every input is read again, then
-/// `LidLockPolicy.decision(for:)` runs. A lock that is not confirmed sets the
-/// failure line (an error, at top level in the panel); any confirmed lock
-/// clears it. No line ever says that a lock happened.
+/// `LidLockPolicy.decision(for:)` runs. A display change while the lid reads
+/// closed opens one settle window (`LidLockPolicy.displaySettleSeconds`;
+/// more changes neither extend it nor open another); at its end the lid and
+/// every input are read again and the same decision runs. A window is
+/// dropped when watching stops and at shutdown. A lock that is not confirmed
+/// sets the failure line (an error, at top level in the panel); any
+/// confirmed lock clears it. No line ever says that a lock happened.
 ///
-/// Everything runs on the main actor: the source delivers on the main run
-/// loop. Nothing here elevates, spawns or locks by itself.
+/// Everything runs on the main actor: the source delivers on the main
+/// actor. Nothing here elevates, spawns or locks by itself.
 @MainActor
 final class LidLockController {
     private static let logger = Logger(subsystem: "com.muratalkan.napcat", category: "lock")
+
+    /// Runs `fire` once, `delay` seconds from now (the shape of
+    /// `StayAwakeTurnOnFeedback.Clock`).
+    typealias LidLockSettleClock = @MainActor (_ delay: Double, _ fire: @escaping @MainActor @Sendable () -> Void) -> Void
+
+    /// The live clock: a one-shot main-actor task sleep. Tests pass a manual
+    /// clock instead, so no test waits. A dropped window is never cancelled:
+    /// its id no longer matches when it fires.
+    static let liveSettleClock: LidLockSettleClock = { delay, fire in
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            fire()
+        }
+    }
 
     private let defaults: UserDefaults
     private let source: LidStateSource
@@ -30,9 +50,15 @@ final class LidLockController {
     private let screenLocked: @MainActor () -> Bool?
     /// Wall clock (unix epoch seconds), for the failure line's time.
     private let now: @MainActor () -> Double
+    /// The settle window's one-shot clock.
+    private let after: LidLockSettleClock
 
-    /// The last lid reading; a nil reading never replaces it.
+    /// The last lid reading; a nil reading never replaces it. Only the lid
+    /// path and the arming write it, never a display change.
     private var lastState: LidState?
+    /// The open settle window's id; nil while none is open.
+    private var pendingSettle: Int?
+    private var settleCount = 0
     private var requestLock: (@MainActor () -> Void)?
     private var lockInFlight: (@MainActor () -> Bool)?
     private var changeHandler: (@MainActor () -> Void)?
@@ -45,6 +71,8 @@ final class LidLockController {
     /// What the last close decided (observability for the tests and the
     /// log line; nothing reads it to act).
     private(set) var lastDecision: LidLockDecision?
+    /// What started the last decision (observability, like `lastDecision`).
+    private(set) var lastTrigger: LidLockTrigger?
 
     init(
         defaults: UserDefaults,
@@ -53,7 +81,8 @@ final class LidLockController {
         lockAvailable: @escaping @MainActor () -> Bool = { ScreenLockController.resolveLockFunction() != nil },
         otherDisplayOnline: @escaping @MainActor () -> Bool? = IOKitLidStateSource.otherDisplayOnline,
         screenLocked: @escaping @MainActor () -> Bool? = ScreenLockController.liveScreenIsLocked,
-        now: @escaping @MainActor () -> Double = { Date().timeIntervalSince1970 }
+        now: @escaping @MainActor () -> Double = { Date().timeIntervalSince1970 },
+        after: @escaping LidLockSettleClock = LidLockController.liveSettleClock
     ) {
         self.defaults = defaults
         self.source = source
@@ -62,6 +91,7 @@ final class LidLockController {
         self.otherDisplayOnline = otherDisplayOnline
         self.screenLocked = screenLocked
         self.now = now
+        self.after = after
     }
 
     /// The single construction site, gated by the debug-sim wiring predicate
@@ -130,7 +160,8 @@ final class LidLockController {
         if observe {
             if source.isRunning {
                 rebaseline()
-            } else if source.start({ [weak self] reading in self?.handle(reading) }) {
+            } else if source.start({ [weak self] reading in self?.handle(reading) },
+                                   displaysChanged: { [weak self] in self?.displaysChanged() }) {
                 signalFailed = false
                 lastState = nil
                 rebaseline()
@@ -143,6 +174,7 @@ final class LidLockController {
             }
             signalFailed = false
             lastState = nil
+            pendingSettle = nil
         }
         if source.isRunning != wasObserving || signalFailed != wasFailed {
             notifyChanged()
@@ -155,10 +187,11 @@ final class LidLockController {
         }
     }
 
-    /// Clean-quit path: drop the registration.
+    /// Clean-quit path: drop the registration and any open window.
     func disarmForShutdown() {
         source.stop()
         lastState = nil
+        pendingSettle = nil
     }
 
     // MARK: - A reading
@@ -172,6 +205,46 @@ final class LidLockController {
             lastState = reading
         }
         guard edge else { return }
+        runDecision(for: .lidClose)
+    }
+
+    // MARK: - A display change
+
+    /// A display reconfiguration ended while watching. With no window open
+    /// and the lid closed (read now; the last reading when it cannot be
+    /// read), one window opens; otherwise nothing. It never writes the lid
+    /// baseline, so a close whose message comes later is still a close.
+    private func displaysChanged() {
+        guard pendingSettle == nil else { return }
+        guard (source.currentState() ?? lastState) == .closed else { return }
+        settleCount &+= 1
+        let id = settleCount
+        pendingSettle = id
+        Self.logger.notice("lid lock: displays changed with the lid closed — checking again shortly")
+        after(LidLockPolicy.displaySettleSeconds) { [weak self] in
+            self?.settleEnded(id)
+        }
+    }
+
+    /// The end of a settle window; a dropped one does nothing. The lid is
+    /// read again first (the last reading when it cannot be read), then
+    /// every other input, through the lid close's own decision.
+    private func settleEnded(_ id: Int) {
+        guard pendingSettle == id else { return }
+        pendingSettle = nil
+        guard (source.currentState() ?? lastState) == .closed else {
+            Self.logger.notice("lid lock: displays changed — lid open, not locking")
+            return
+        }
+        runDecision(for: .lastDisplayGone)
+    }
+
+    // MARK: - The decision
+
+    /// Reads every input now, runs `LidLockPolicy.decision(for:)`, logs the
+    /// trigger's line and, on `.lock`, starts the menu's lock path. A lid
+    /// close and the end of a settle window share it.
+    private func runDecision(for trigger: LidLockTrigger) {
         let inputs = LidLockInputs(
             enabled: isEnabled,
             lockAvailable: lockAvailable(),
@@ -182,12 +255,18 @@ final class LidLockController {
         )
         let decision = LidLockPolicy.decision(for: inputs)
         lastDecision = decision
-        switch decision {
-        case .lock:
+        lastTrigger = trigger
+        switch (decision, trigger) {
+        case (.lock, .lidClose):
             Self.logger.notice("lid lock: lid closed — locking")
             requestLock?()
-        case .skip(let reason):
+        case (.lock, .lastDisplayGone):
+            Self.logger.notice("lid lock: no other display left — locking")
+            requestLock?()
+        case (.skip(let reason), .lidClose):
             Self.logger.notice("lid lock: lid closed — not locking (\(reason.rawValue, privacy: .public))")
+        case (.skip(let reason), .lastDisplayGone):
+            Self.logger.notice("lid lock: displays changed — not locking (\(reason.rawValue, privacy: .public))")
         }
     }
 

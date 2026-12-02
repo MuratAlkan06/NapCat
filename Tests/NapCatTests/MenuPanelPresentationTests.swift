@@ -123,7 +123,8 @@ struct MenuPanelPresentationTests {
         #expect(lines == 7, "vacuity: one input combination has no line")
         #expect(MenuStateModel.lidCloseLockTitle == "Lock when the lid closes")
         #expect(MenuStateModel.lidCloseLockCaption == "With Stay Awake on and no other display connected, closing the "
-                + "lid locks your Mac and turns its display off, like the lock icon. Your Mac keeps running.")
+                + "lid locks your Mac and turns its display off, like the lock icon; so does disconnecting the last "
+                + "other display while the lid is closed. Your Mac keeps running.")
     }
 
     // MARK: - F2: the armed line downgrades while detection is paused

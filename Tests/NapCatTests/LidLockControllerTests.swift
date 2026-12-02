@@ -5,9 +5,10 @@ import AppKit
 import Testing
 @testable import NapCat
 
-/// A lid the tests move by hand. Nothing is registered with IOKit: a reading
-/// reaches the handler only while the controller watches, as with the real
-/// source.
+/// A lid the tests move by hand, and display changes they send by hand.
+/// Nothing is registered with IOKit or CoreGraphics: a reading or a display
+/// change reaches its handler only while the controller watches, as with
+/// the real source.
 @MainActor
 final class FakeLidStateSource: LidStateSource {
     let hasLid: Bool
@@ -18,6 +19,7 @@ final class FakeLidStateSource: LidStateSource {
     private(set) var startCalls = 0
     private(set) var stopCalls = 0
     private var handler: (@MainActor (LidState?) -> Void)?
+    private var displayHandler: (@MainActor () -> Void)?
 
     init(hasLid: Bool = true, state: LidState? = .open) {
         self.hasLid = hasLid
@@ -28,10 +30,12 @@ final class FakeLidStateSource: LidStateSource {
 
     func currentState() -> LidState? { state }
 
-    func start(_ handler: @escaping @MainActor (LidState?) -> Void) -> Bool {
+    func start(_ handler: @escaping @MainActor (LidState?) -> Void,
+               displaysChanged: @escaping @MainActor () -> Void) -> Bool {
         startCalls += 1
         guard startSucceeds else { return false }
         self.handler = handler
+        displayHandler = displaysChanged
         return true
     }
 
@@ -39,7 +43,11 @@ final class FakeLidStateSource: LidStateSource {
         guard handler != nil else { return }
         stopCalls += 1
         handler = nil
+        displayHandler = nil
     }
+
+    /// A display reconfiguration ended (the call made after it).
+    func displaysChange() { displayHandler?() }
 
     /// The lid moves and the kernel sends its message.
     func move(to next: LidState) {
@@ -66,9 +74,29 @@ final class LidLockKnobs {
     var changes = 0
 }
 
-/// A lid-close lock over fakes only: a fake lid, a fake clock, fake lock
+/// The settle window's clock, by hand: it records each wait and runs
+/// nothing until `elapse()`. No test waits.
+@MainActor
+final class LidLockManualClock {
+    private(set) var waits: [Double] = []
+    private var due: [@MainActor @Sendable () -> Void] = []
+
+    func schedule(_ delay: Double, _ fire: @escaping @MainActor @Sendable () -> Void) {
+        waits.append(delay)
+        due.append(fire)
+    }
+
+    /// Every wait scheduled so far ends, oldest first.
+    func elapse() {
+        let firing = due
+        due = []
+        for fire in firing { fire() }
+    }
+}
+
+/// A lid-close lock over fakes only: a fake lid, fake clocks, fake lock
 /// hooks and display and lock-state readers. No test reaches the real lock,
-/// the display list or IOKit through it.
+/// the display list, IOKit or CoreGraphics through it.
 @MainActor
 struct LidLockHarness {
     let defaults: UserDefaults
@@ -76,6 +104,7 @@ struct LidLockHarness {
     let source: FakeLidStateSource
     let mirror: ObservedStayAwakeMirror
     let knobs: LidLockKnobs
+    let clock: LidLockManualClock
     let controller: LidLockController
 
     /// On an isolated defaults suite, removed again if anything was written.
@@ -90,21 +119,26 @@ struct LidLockHarness {
         let mirror = ObservedStayAwakeMirror()
         mirror.set(stayAwake)
         let knobs = LidLockKnobs()
+        let clock = LidLockManualClock()
         let controller = LidLockController(
             defaults: defaults, source: source, stayAwakeMirror: mirror,
             lockAvailable: { knobs.lockAvailable }, otherDisplayOnline: { knobs.otherDisplay },
-            screenLocked: { knobs.screenLocked }, now: { knobs.now })
+            screenLocked: { knobs.screenLocked }, now: { knobs.now },
+            after: { delay, fire in clock.schedule(delay, fire) })
         controller.setLockHooks(request: { knobs.requests += 1 }, inFlight: { knobs.inFlight })
         controller.setChangeHandler { knobs.changes += 1 }
         try body(LidLockHarness(defaults: defaults, suite: suite, source: source, mirror: mirror, knobs: knobs,
-                                controller: controller))
+                                clock: clock, controller: controller))
     }
 }
 
 /// The lid-close lock's controller (#309) over a fake lid: one request per
 /// real close, baselines that are never a close, watching only while a close
 /// could lock, the inputs read at the close, a failed registration retried,
-/// and what each lock outcome does to the failure line.
+/// and what each lock outcome does to the failure line. Then (#320) the last
+/// other display going away with the lid closed: one settle window per
+/// burst on a manual clock, the lid and the inputs read at its end, a
+/// dropped window, and a lid baseline the display path never writes.
 @MainActor
 struct LidLockControllerTests {
     // MARK: - Requests
@@ -405,6 +439,279 @@ struct LidLockControllerTests {
             #expect(lid.source.stopCalls == 1)
             lid.source.move(to: .closed)
             #expect(lid.knobs.requests == 0)
+        }
+    }
+
+    // MARK: - The last other display goes away with the lid closed (#320)
+
+    /// Docked: the lid closes with another display online (no lock), then
+    /// that display goes away. One wait, of the settle time; nothing before
+    /// it ends; one request at its end, from the display path.
+    @Test func theLastDisplayGoneLocksOnceAfterTheWait() {
+        LidLockHarness.with { lid in
+            lid.knobs.otherDisplay = true
+            lid.controller.refreshArming()
+            lid.source.move(to: .closed)
+            #expect(lid.knobs.requests == 0)
+            #expect(lid.controller.lastDecision == .skip(.otherDisplay))
+            #expect(lid.controller.lastTrigger == .lidClose)
+
+            lid.knobs.otherDisplay = false
+            lid.source.displaysChange()
+            #expect(lid.clock.waits == [LidLockPolicy.displaySettleSeconds])
+            #expect(lid.knobs.requests == 0, "nothing before the wait ends")
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 1)
+            #expect(lid.controller.lastTrigger == .lastDisplayGone)
+            #expect(lid.controller.lastDecision == .lock)
+        }
+    }
+
+    /// One display goes away and another stays online: no request.
+    @Test func anotherDisplayStillOnlineAtTheEndDoesNotLock() {
+        LidLockHarness.with(lid: .closed) { lid in
+            lid.knobs.otherDisplay = true
+            lid.controller.refreshArming()
+            lid.source.displaysChange()
+            #expect(lid.clock.waits.count == 1)
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 0)
+            #expect(lid.controller.lastDecision == .skip(.otherDisplay))
+            #expect(lid.controller.lastTrigger == .lastDisplayGone)
+        }
+    }
+
+    /// Displays change with the lid open: no wait, no request; a later real
+    /// close is the lid's own request.
+    @Test func aDisplayChangeWithTheLidOpenOpensNoWait() {
+        LidLockHarness.with { lid in
+            lid.controller.refreshArming()
+            lid.source.displaysChange()
+            #expect(lid.clock.waits.isEmpty)
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 0)
+            lid.source.move(to: .closed)
+            #expect(lid.knobs.requests == 1)
+            #expect(lid.controller.lastTrigger == .lidClose)
+        }
+    }
+
+    /// The lid opens during the wait, with its message or with the property
+    /// alone: the end reads it open and nothing runs.
+    @Test(arguments: [true, false])
+    func theLidOpenedDuringTheWaitDoesNotLock(withMessage: Bool) {
+        LidLockHarness.with(lid: .closed) { lid in
+            lid.controller.refreshArming()
+            lid.source.displaysChange()
+            #expect(lid.clock.waits.count == 1)
+            if withMessage {
+                lid.source.move(to: .open)
+            } else {
+                lid.source.state = .open
+            }
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 0)
+            #expect(lid.controller.lastDecision == nil, "no decision ran")
+        }
+    }
+
+    /// A display list that cannot be read at the end still locks, as at a
+    /// close.
+    @Test func anUnreadableDisplayListAtTheEndStillLocks() {
+        LidLockHarness.with(lid: .closed) { lid in
+            lid.controller.refreshArming()
+            lid.source.displaysChange()
+            lid.knobs.otherDisplay = nil
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 1)
+            #expect(lid.controller.lastDecision == .lock)
+        }
+    }
+
+    /// The display comes back during the wait: no request, and the wait is
+    /// not extended.
+    @Test func aDisplayBackDuringTheWaitDoesNotLock() {
+        LidLockHarness.with(lid: .closed) { lid in
+            lid.controller.refreshArming()
+            lid.source.displaysChange()          // the display went away
+            lid.knobs.otherDisplay = true        // and came back
+            lid.source.displaysChange()
+            #expect(lid.clock.waits.count == 1, "the wait is not extended")
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 0)
+            #expect(lid.controller.lastDecision == .skip(.otherDisplay))
+        }
+    }
+
+    /// A burst of changes is one wait and one request; a later change opens
+    /// a second window, whose end finds the session locked.
+    @Test func aBurstIsOneWaitAndOneRequest() {
+        LidLockHarness.with(lid: .closed) { lid in
+            lid.controller.refreshArming()
+            lid.source.displaysChange()
+            lid.source.displaysChange()
+            lid.source.displaysChange()
+            #expect(lid.clock.waits.count == 1)
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 1)
+
+            lid.knobs.screenLocked = true
+            lid.source.displaysChange()
+            #expect(lid.clock.waits.count == 2, "a later change opens a second window")
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 1)
+            #expect(lid.controller.lastDecision == .skip(.alreadyLocked))
+        }
+    }
+
+    /// Each of these, set during the wait with no refresh, is read at its
+    /// end and stops the lock with its own reason.
+    @Test(arguments: [
+        ("switch off", LidLockSkipReason.settingOff),
+        ("the lock gone", .unavailable),
+        ("Stay Awake off", .stayAwakeOff),
+        ("Stay Awake unknown", .stayAwakeUnknown),
+        ("already locked", .alreadyLocked),
+        ("a lock in flight", .lockInFlight),
+    ])
+    func theInputsAreReadAtTheEndOfTheWait(change: String, reason: LidLockSkipReason) {
+        LidLockHarness.with(lid: .closed) { lid in
+            lid.controller.refreshArming()
+            lid.source.displaysChange()
+            switch change {
+            case "switch off": lid.defaults.set(false, forKey: DefaultsKey.lidCloseLockEnabled)
+            case "the lock gone": lid.knobs.lockAvailable = false
+            case "Stay Awake off": lid.mirror.set(false)
+            case "Stay Awake unknown": lid.mirror.set(nil)
+            case "already locked": lid.knobs.screenLocked = true
+            default: lid.knobs.inFlight = true
+            }
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 0)
+            #expect(lid.controller.lastDecision == .skip(reason))
+            #expect(lid.controller.lastTrigger == .lastDisplayGone)
+        }
+    }
+
+    /// Watching stops during the wait: the window is dropped, so its end
+    /// runs no decision, also once watching has started again.
+    @Test(arguments: ["Stay Awake off", "switch off", "the lock gone", "Stay Awake off, then on again"])
+    func aDroppedWindowEndsWithNothing(stop: String) {
+        LidLockHarness.with(lid: .closed) { lid in
+            lid.controller.refreshArming()
+            lid.source.displaysChange()
+            #expect(lid.clock.waits.count == 1)
+            switch stop {
+            case "switch off":
+                lid.controller.setLidCloseLockEnabled(false)
+            case "the lock gone":
+                lid.knobs.lockAvailable = false
+                lid.controller.refreshArming()
+            default:
+                lid.mirror.set(false)
+                lid.controller.refreshArming()
+            }
+            #expect(!lid.controller.isObserving)
+            if stop == "Stay Awake off, then on again" {
+                lid.mirror.set(true)
+                lid.controller.refreshArming()
+                #expect(lid.controller.isObserving)
+            }
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 0)
+            #expect(lid.controller.lastDecision == nil, "a dropped window runs no decision")
+        }
+    }
+
+    /// A refresh while watching keeps the window.
+    @Test func aRefreshWhileWatchingKeepsTheWindow() {
+        LidLockHarness.with(lid: .closed) { lid in
+            lid.controller.refreshArming()
+            lid.source.displaysChange()
+            lid.controller.refreshArming()
+            #expect(lid.source.startCalls == 1)
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 1)
+        }
+    }
+
+    /// Shutdown during the wait drops the window: no request at its end.
+    @Test func shutdownDuringTheWaitLocksNothing() {
+        LidLockHarness.with(lid: .closed) { lid in
+            lid.controller.refreshArming()
+            lid.source.displaysChange()
+            lid.controller.disarmForShutdown()
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 0)
+            #expect(lid.controller.lastDecision == nil)
+        }
+    }
+
+    /// A lid that cannot be read falls back to the last reading: closed
+    /// opens the window and locks at its end. With no reading yet, no
+    /// window opens.
+    @Test func anUnreadableLidFallsBackToTheLastReading() {
+        LidLockHarness.with(lid: .closed) { lid in
+            lid.controller.refreshArming()
+            lid.source.displaysChange()
+            lid.source.state = nil
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 1, "unreadable at the end, closed before")
+        }
+        LidLockHarness.with(lid: .closed) { lid in
+            lid.controller.refreshArming()
+            lid.source.state = nil
+            lid.source.displaysChange()
+            #expect(lid.clock.waits.count == 1, "unreadable at the change, closed before")
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 1)
+        }
+        LidLockHarness.with(lid: nil) { lid in
+            lid.controller.refreshArming()
+            #expect(lid.controller.isObserving)
+            lid.source.displaysChange()
+            #expect(lid.clock.waits.isEmpty, "no reading yet")
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 0)
+        }
+    }
+
+    /// The display path never writes the lid baseline: the property reads
+    /// closed and a display change arrives before the clamshell message,
+    /// and that message is still a close that locks at once. The window's
+    /// end then finds the session locked.
+    @Test func aDisplayChangeBeforeTheCloseMessageKeepsTheClose() {
+        LidLockHarness.with { lid in
+            lid.controller.refreshArming()
+            lid.source.state = .closed           // closed; its message not here yet
+            lid.source.displaysChange()
+            #expect(lid.clock.waits.count == 1)
+            lid.source.resend()                  // the clamshell message
+            #expect(lid.knobs.requests == 1)
+            #expect(lid.controller.lastTrigger == .lidClose)
+            lid.knobs.screenLocked = true
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 1)
+            #expect(lid.controller.lastDecision == .skip(.alreadyLocked))
+            #expect(lid.controller.lastTrigger == .lastDisplayGone)
+        }
+    }
+
+    /// Not watching: no display change reaches the controller and no wait
+    /// opens.
+    @Test(arguments: ["switch off", "Stay Awake off", "Stay Awake unknown", "no lid", "lock unavailable"])
+    func noDisplayChangeIsReadUnlessWatching(missing: String) {
+        let stayAwake: Bool? = missing == "Stay Awake off" ? false : missing == "Stay Awake unknown" ? nil : true
+        LidLockHarness.with(hasLid: missing != "no lid", lid: .closed, stayAwake: stayAwake) { lid in
+            if missing == "switch off" { lid.defaults.set(false, forKey: DefaultsKey.lidCloseLockEnabled) }
+            if missing == "lock unavailable" { lid.knobs.lockAvailable = false }
+            lid.controller.refreshArming()
+            #expect(!lid.controller.isObserving)
+            lid.source.displaysChange()
+            #expect(lid.clock.waits.isEmpty)
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 0)
+            #expect(lid.controller.lastDecision == nil)
         }
     }
 }
