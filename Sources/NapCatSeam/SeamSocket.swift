@@ -45,8 +45,8 @@ public enum SeamPaths {
 public struct SeamPeer: Equatable, Sendable {
     /// The user ID from the socket's credentials.
     public let uid: uid_t
-    /// The effective user ID in the peer's audit token: the race-free
-    /// identity a later code-signing check can build on.
+    /// The effective user ID in the peer's audit token. The peer check
+    /// accepts a peer only when this and `uid` are both this user's ID.
     public let tokenUID: uid_t
     /// The peer's process ID, from the audit token (for the audit log only).
     public let pid: pid_t

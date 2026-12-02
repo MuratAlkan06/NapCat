@@ -314,14 +314,18 @@ CloudKit):
   [Notify me if the Mac sleeps mid-task](#notify-me-if-the-mac-sleeps-mid-task).
 - **iCloud** — only in a build signed with NapCat's iCloud entitlement, as
   the release build is (a plain `make` build is not, and cannot reach
-  iCloud), and only for two things. With **Phone alerts (beta)** on: one
+  iCloud), and only for these things. With **Phone alerts (beta)** on: one
   record per alert in your own private iCloud database (see
   [Phone alerts via iCloud](#phone-alerts-via-icloud-beta)). And while you
   pair an iPhone in **Settings › Claude**, whatever Phone alerts is set to:
   the Mac looks up the iPhone's one pairing record by its name every few
   seconds while the pairing is under way, and asks iCloud to delete it when
   the pairing ends. A deletion that did not go through is tried again at
-  each later launch, until it does or you start a new pairing.
+  each later launch, until it does or you start a new pairing. And at
+  launch, whatever **Remote approvals** is set to: if NapCat still
+  remembers a remote-approval prompt whose records it may have saved
+  (this version saves none), it asks iCloud to delete that prompt's two
+  records, by their names.
 - **The update check** — one unauthenticated HTTPS `GET` to `api.github.com`
   for this repository's latest release.
 
