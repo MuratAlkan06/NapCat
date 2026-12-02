@@ -1577,20 +1577,22 @@ final class MenuStateModel: ObservableObject {
     /// qualifier (the panel shows no caption while off).
     nonisolated static let remoteApprovalsAccessibilityLabel = "Remote approvals, preview"
 
-    /// Under the Settings switch: what it does — the listed prompts go to
-    /// the paired iPhone through iCloud, every other prompt stays on this
-    /// Mac — the one change it makes you can see on the Mac, what the gate
-    /// keeps, from its fixed lists, and every Read whatever its path — that
-    /// the gate judges the prompt, not what a command then does, and that
-    /// off is the kill switch.
+    /// Under the Settings switch: what it does — with an iPhone paired, in a
+    /// build that can reach iCloud (#316, as the caption says), the listed
+    /// prompts go to the paired iPhone through iCloud, every other prompt
+    /// stays on this Mac — the one change it makes you can see on the Mac,
+    /// what the gate keeps, from its fixed lists, and every Read whatever
+    /// its path — that the gate judges the prompt, not what a command then
+    /// does, and that off is the kill switch.
     nonisolated static let remoteApprovalsHint =
-        "NapCat listens for permission prompts from Claude Code sessions set up for it. With an iPhone paired, a "
-        + "prompt for one of a short list of build, test and status commands is sent to that iPhone through your "
-        + "iCloud, to be shown there; every other prompt stays on this Mac. A waiting push can count some of them "
-        + "by kind (“— 1 Bash permission prompt”). Prompts NapCat's gate recognizes as privileged, settings or "
-        + "secret — a fixed list of commands and locations — are never counted and never sent. Read prompts are "
-        + "never counted or sent either, whatever file they name. The gate reads the prompt, not what a command "
-        + "goes on to do. The terminal dialog always stays answerable. Off withdraws every prompt at once."
+        "NapCat listens for permission prompts from Claude Code sessions set up for it. With an iPhone paired, in a "
+        + "build that can reach iCloud, a prompt for one of a short list of build, test and status commands is sent "
+        + "to that iPhone through your iCloud, to be shown there; every other prompt stays on this Mac. A waiting "
+        + "push can count some of them by kind (“— 1 Bash permission prompt”). Prompts NapCat's gate recognizes "
+        + "as privileged, settings or secret — a fixed list of commands and locations — are never counted and "
+        + "never sent. Read prompts are never counted or sent either, whatever file they name. The gate reads the "
+        + "prompt, not what a command goes on to do. The terminal dialog always stays answerable. Off withdraws "
+        + "every prompt at once."
 
     /// The Remote approvals row's caption (canon C2: a fragment, state word
     /// first, no row-title prefix). Off is a choice (nominal). On (#316),

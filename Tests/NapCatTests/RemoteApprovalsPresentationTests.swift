@@ -220,9 +220,10 @@ struct RemoteApprovalsPresentationTests {
         }
     }
 
-    /// The words: what it does (#316: with an iPhone paired, the listed
-    /// prompts go to it through iCloud, to be shown there; every other
-    /// prompt stays on this Mac), the one change it makes you can see on
+    /// The words: what it does (#316: with an iPhone paired, in a build
+    /// that can reach iCloud, the listed prompts go to it through iCloud,
+    /// to be shown there, as the caption says; every other prompt stays on
+    /// this Mac), the one change it makes you can see on
     /// the Mac, what stays on the Mac (what the gate recognizes, named as a
     /// fixed list, and every Read, whatever file it names), that the gate
     /// reads the prompt and not what a command goes on to do, that the
@@ -237,14 +238,14 @@ struct RemoteApprovalsPresentationTests {
         #expect(MenuStateModel.remoteApprovalsAccessibilityLabel == "Remote approvals, preview")
         let hint = MenuStateModel.remoteApprovalsHint
         #expect(hint == "NapCat listens for permission prompts from Claude Code sessions set up for it. With an iPhone "
-                + "paired, a prompt for one of a short list of build, test and status commands is sent to that iPhone "
-                + "through your iCloud, to be shown there; every other prompt stays on this Mac. A waiting push can "
-                + "count some of them by kind (“— 1 Bash permission prompt”). Prompts NapCat's gate recognizes as "
-                + "privileged, settings or secret — a fixed list of commands and locations — are never counted and "
-                + "never sent. Read prompts are never counted or sent either, whatever file they name. The gate reads "
-                + "the prompt, not what a command goes on to do. The terminal dialog always stays answerable. Off "
-                + "withdraws every prompt at once.")
-        for phrase in ["With an iPhone paired", "a short list of build, test and status commands",
+                + "paired, in a build that can reach iCloud, a prompt for one of a short list of build, test and status "
+                + "commands is sent to that iPhone through your iCloud, to be shown there; every other prompt stays on "
+                + "this Mac. A waiting push can count some of them by kind (“— 1 Bash permission prompt”). Prompts "
+                + "NapCat's gate recognizes as privileged, settings or secret — a fixed list of commands and locations "
+                + "— are never counted and never sent. Read prompts are never counted or sent either, whatever file they "
+                + "name. The gate reads the prompt, not what a command goes on to do. The terminal dialog always stays "
+                + "answerable. Off withdraws every prompt at once.")
+        for phrase in ["With an iPhone paired", "in a build that can reach iCloud", "a short list of build, test and status commands",
                        "sent to that iPhone through your iCloud", "every other prompt stays on this Mac",
                        "A waiting push can count some of them", "1 Bash permission prompt",
                        "recognizes as privileged, settings or secret", "a fixed list of commands and locations",
