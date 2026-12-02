@@ -104,16 +104,19 @@ prompt to the paired iPhone only while the switch is on, an iPhone is
 paired and the build can reach iCloud (a build signed for iCloud; a plain
 `make` build cannot). NapCat reads those three facts as each prompt opens,
 the switch first and again last; any of them missing, or one that cannot
-be read, keeps the prompt on the Mac. Only a Bash prompt whose whole
-command is one of a short list of build, test and status commands is
-sent; NapCat's safety gate keeps every other prompt on the Mac, and so
-does a prompt it cannot read. A sent prompt is one record in your own
-private iCloud database, in a zone of its own, holding the tool's name,
-NapCat's own copy of the command and the project label, each encrypted,
-and when the prompt opened and when its window ends. Switching off, the
-session's end, the window's end and the next launch each delete it. The
-channel server passes no answer back to Claude Code, so every dialog is
-answered in the terminal.
+be read, keeps the prompt on the Mac. A switch-on stored before the switch
+could send is not carried over: after that update the switch stays off
+until you switch it on. Only a Bash prompt whose whole command is one of a
+short list of build, test and status commands is sent; NapCat's safety
+gate keeps every other prompt on the Mac, and so does a prompt it cannot
+read. A sent prompt is one record in your own private iCloud database, in
+a zone of its own, named by a random ID. It holds six fields: the tool's
+name, NapCat's own copy of the command and the project label (empty in
+this version), each encrypted; and, not encrypted, when it was sent, when
+its window ends and the record format's version number. Switching off,
+the session's end, the window's end and the next launch each ask iCloud
+to delete it. The channel server passes no answer back to Claude Code, so
+every dialog is answered in the terminal.
 
 ## The paired iPhone key
 
@@ -133,15 +136,14 @@ first, then records the Unpair and asks the keychain to delete the item. If
 the keychain refuses, the item stays and NapCat logs
 `pairing.unpairFailed`; Settings › Claude says the key could not be removed
 and offers **Try Again**, and the menu shows a warning too, until a deletion
-or a new pairing goes through. The record (a file in
+or a new pairing goes through. While the record (a file in
 `~/Library/Application Support/NapCat/approvals/` holding a digest of the
-stored item, no secret) keeps that state across relaunches: while it names
-the stored item, NapCat counts no pairing and verifies no answer signed by
-that key. It fails closed: a record NapCat cannot read holds whatever key
-is stored. Still owed before arming (#268): a refused Unpair holds across
-relaunches in every case. **Try Again** removes only the item the refused
-Unpair named. A stored item NapCat cannot read has its own warning in
-Settings › Claude, and **Unpair…** removes it.
+stored item, no secret) names the stored item, across relaunches too,
+NapCat counts no pairing and verifies no answer signed by that key. It
+fails closed: a record NapCat cannot read holds whatever key is stored.
+**Try Again** removes only the item the refused Unpair named. A stored item
+NapCat cannot read has its own warning in Settings › Claude, and
+**Unpair…** removes it.
 `scripts/uninstall.sh` deletes it too, as
 you and without printing it. The keychain's access prompt guards reading
 this item, not replacing it: software already running as you can replace
