@@ -113,6 +113,17 @@ enum DefaultsKey {
     /// ended (a quit or a crash mid-pairing) is cleaned up at the next
     /// launch. Absent while no ceremony is live.
     static let pairingRecordToDelete = "pairingRecordToDelete"
+
+    // MARK: F4 — the prompt lifetime (#303; the only key it adds)
+
+    /// How long a prompt sent to the iPhone stays answerable there, in
+    /// seconds (Int): one of `RemoteApprovalsPolicy.promptLifetimeChoices`
+    /// (5, 10, 15, 30, 45 or 60 minutes). Read from the app's own persistent
+    /// domain alone (`RemoteApprovalsController.storedPromptLifetime`),
+    /// never through the search list; unset, or holding anything that is
+    /// not one of the six, it reads as 30 minutes. Each prompt takes the
+    /// lifetime in force as it opens and keeps it.
+    static let remoteApprovalsPromptLifetimeSeconds = "remoteApprovalsPromptLifetimeSeconds"
 }
 
 /// Keys NapCat used to write and no longer does. They are listed here — rather

@@ -261,6 +261,9 @@ final class MenuStateModel: ObservableObject {
     /// Settings open). No pairing controller, a slot that could not be
     /// read, or (#240) a refused Unpair, is not paired.
     @Published private(set) var remoteApprovalsPaired = false
+    /// #303 mirror: the prompt lifetime in force, in seconds, as the
+    /// controller last applied it. No controller ⇒ the default.
+    @Published private(set) var remoteApprovalsLifetimeSeconds = RemoteApprovalsPolicy.defaultPromptLifetimeSeconds
     /// F4 slice S-PAIR-C1 mirror — what Settings › Claude shows for the
     /// pairing. No controller (debugBattery mode) ⇒ nil, no rows.
     @Published private(set) var pairingPane: PairingPaneState?
@@ -431,6 +434,7 @@ final class MenuStateModel: ObservableObject {
         // never probes.
         remoteApprovalsPhase = remoteApprovals?.phase ?? .off
         remoteApprovalsFinding = remoteApprovals?.finding
+        remoteApprovalsLifetimeSeconds = remoteApprovals?.promptLifetimeSeconds ?? RemoteApprovalsPolicy.defaultPromptLifetimeSeconds
         // S-PAIR-C1 mirror: the controller's last read of the slot (it is
         // re-read as the menu or Settings opens, never here).
         pairingPane = pairing?.paneState
@@ -519,6 +523,13 @@ final class MenuStateModel: ObservableObject {
 
     func setRemoteApprovalsEnabled(_ enabled: Bool) {
         remoteApprovals?.setEnabled(enabled)
+        refresh()
+    }
+
+    /// #303: the prompt lifetime picked in Settings › Claude. A stored
+    /// preference: no AppKit flow, and nothing listens, stops or withdraws.
+    func setPromptLifetimeSeconds(_ seconds: Int) {
+        remoteApprovals?.setPromptLifetime(seconds)
         refresh()
     }
 
@@ -1590,6 +1601,27 @@ final class MenuStateModel: ObservableObject {
             text = "Claude Code policy: unclear to NapCat — \(optionNeeded)"
         }
         return PanelLine(text: text, severity: .nominal)
+    }
+
+    // MARK: - #303: the prompt lifetime (Settings › Claude)
+
+    /// The popup's leading label, under Remote approvals.
+    nonisolated static let promptLifetimeLabel = "Prompt lifetime:"
+
+    /// The popup's VoiceOver name; its value is the selected row's text.
+    nonisolated static let promptLifetimeAccessibilityLabel = "Prompt lifetime"
+
+    /// Under the popup: what the lifetime bounds, and that a change applies
+    /// to prompts that arrive after it. Plain text, no severity: the row is
+    /// a stored preference, true whether or not the switch is on.
+    nonisolated static let promptLifetimeCaption = "How long a prompt sent to your iPhone can be answered there. "
+        + "After that, only this Mac can answer it. A change applies to prompts that arrive from now on."
+
+    /// A choice as the popup shows it, in whole minutes: "30 minutes" (every
+    /// choice is five minutes or more). Each choice gets its own text (a
+    /// popup merges rows with the same title).
+    nonisolated static func promptLifetimeText(seconds: Int) -> String {
+        "\(seconds / 60) minutes"
     }
 
     // MARK: - Issue #34: the run-floor group of the ntfy settings editor

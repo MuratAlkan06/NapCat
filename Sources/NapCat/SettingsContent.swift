@@ -92,6 +92,10 @@ enum SettingsRow: Equatable, Sendable {
     /// F4 slice S2: the remote-approvals switch (the panel row's twin; off is
     /// the kill switch), its status while on, and what it does.
     case remoteApprovals(isOn: Bool, caption: PanelLine?, hint: String)
+    /// #303: the prompt lifetime popup — the lifetime in force, the rows it
+    /// offers and the caption under it. Plain strings, like the run floor's:
+    /// no severity, so no gear badge and no panel home.
+    case promptLifetime(label: String, seconds: Int, choices: [Int], caption: String)
     /// F4 slice S-PAIR-C1 (#168): the pairing's state-word-first line, the
     /// paired phone's code (selectable, monospaced, always shown while one is
     /// paired: public by design, the audit anchor) and, never paired, what
@@ -268,6 +272,7 @@ extension MenuStateModel {
                         approvals: remoteApprovalsVisible
                             ? (isOn: remoteApprovalsEnabled, status: remoteApprovalsStatus,
                                policy: remoteApprovalsPolicyLine) : nil,
+                        promptLifetime: remoteApprovalsLifetimeSeconds,
                         pairing: pairingPane)
     }
 
@@ -279,8 +284,10 @@ extension MenuStateModel {
     /// its status while on and its hint, then the channel-policy line while
     /// a reading exists — and (S-PAIR-C1, #168, while the pairing controller
     /// exists, whatever the switch says) the pairing rows: its line, with
-    /// the paired code, then its buttons — and last (#252), whatever the
-    /// switch and the pairing say, the Advanced section, one constant.
+    /// the paired code, then its buttons — then (#303, given a lifetime,
+    /// whatever the switch and the pairing say) the prompt lifetime popup —
+    /// and last (#252), whatever the switch and the pairing say, the
+    /// Advanced section, one constant.
     nonisolated static func claudePane(
         status: PanelLine,
         hook: PanelLine,
@@ -288,6 +295,7 @@ extension MenuStateModel {
         awake: PanelLine?,
         paused: Bool,
         approvals: (isOn: Bool, status: PanelLine, policy: PanelLine?)? = nil,
+        promptLifetime: Int? = nil,
         pairing: PairingPaneState? = nil
     ) -> SettingsPaneContent {
         var detection: [SettingsRow] = [.line(status), .line(hook)]
@@ -306,6 +314,10 @@ extension MenuStateModel {
                                                         hint: remoteApprovalsHint)]
             if let policy = approvals.policy { rows.append(.line(policy)) }
             if let pairing { rows += pairingRows(pairing) }
+            if let promptLifetime {
+                rows.append(.promptLifetime(label: promptLifetimeLabel, seconds: promptLifetime,
+                                            choices: RemoteApprovalsPolicy.promptLifetimeChoices, caption: promptLifetimeCaption))
+            }
             rows.append(approvalsAdvancedRow)
             sections.append(SettingsSection(title: remoteApprovalsToggleTitle, rows: rows))
         }

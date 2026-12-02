@@ -836,6 +836,11 @@ struct PairingStructureTests {
         "RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsEnabled],"
     static let toggleReaderHead: String = "nonisolated static func storedToggle(_ defaults: UserDefaults, domain: String) -> Bool {"
     static let toggleReaderCall: String = "readStored: { Self.storedToggle(defaults, domain: Bundle.main.bundleIdentifier ?? \"\") },"
+    /// AMENDED (#303): the prompt lifetime is read from the app's own
+    /// persistent domain by its one reader, in the toggle's file, and from
+    /// nowhere else.
+    static let lifetimeReadLine: String = "RemoteApprovalsPolicy.promptLifetimeSeconds(stored: "
+        + "defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsPromptLifetimeSeconds])"
     /// AMENDED (#285): the old plaintext topic key is moved and retired from
     /// the app's own persistent domain only — its two reads in the move and
     /// two in the retire step, each of the key alone.
@@ -862,11 +867,13 @@ struct PairingStructureTests {
         // S-PAIR-C1.5 (#170): the app's own persistent domain is read once,
         // by the remembered name's one reader — and (#205) once more, by the
         // remote-approvals toggle's one reader — and (#285) by the old topic
-        // key's move and retire step, at their four pinned lines.
-        (#"\bpersistentDomain\b"#, [controllerFile: [readRememberedLine: 1], ApprovalChannelStructureTests.toggleFile: [toggleReadLine: 1],
+        // key's move and retire step, at their four pinned lines — and
+        // (#303) by the prompt lifetime's one reader.
+        (#"\bpersistentDomain\b"#, [controllerFile: [readRememberedLine: 1],
+                                    ApprovalChannelStructureTests.toggleFile: [toggleReadLine: 1, lifetimeReadLine: 1],
                                     topicMoveFile: topicMoveReadLines],
-         "the app's own persistent domain is read by the remembered name's reader, the toggle's and the old topic key's "
-            + "move and retire step, nothing else"),
+         "the app's own persistent domain is read by the remembered name's reader, the toggle's, the prompt lifetime's and "
+            + "the old topic key's move and retire step, nothing else"),
         (#"\brememberedName\b"#, [controllerFile: [readRememberedLine: 1,
                                                    "nonisolated static func rememberedName(in domain: [String: Any]?) -> String? {": 1]],
          "the remembered name has one reader, called by makeIfEnabled alone"),
@@ -988,6 +995,18 @@ struct PairingStructureTests {
             // #285: another reader beside the topic move's four lines.
             ("another reader of the persistent domain, beside the topic move", Self.mutate(sources, Self.topicMoveFile) {
                 $0 + "\nextension TopicKeychainMigration { static func zz(_ d: UserDefaults) -> Any? { d.persistentDomain(forName: \"x\") } }" }),
+            // #303: the prompt lifetime read through the search list, from
+            // the global domain, or by a second reader.
+            ("the prompt lifetime read through the search list", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: "stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsPromptLifetimeSeconds])",
+                                        with: "stored: defaults.object(forKey: DefaultsKey.remoteApprovalsPromptLifetimeSeconds))") }),
+            ("the prompt lifetime read from the global domain", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: "defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsPromptLifetimeSeconds]",
+                                        with: "defaults.persistentDomain(forName: UserDefaults.globalDomain)?"
+                                            + "[DefaultsKey.remoteApprovalsPromptLifetimeSeconds]") }),
+            ("a second reader of the prompt lifetime", Self.mutate(sources, toggle) {
+                $0 + "\nextension RemoteApprovalsController { static func zz(_ d: UserDefaults) -> Int { "
+                    + "RemoteApprovalsPolicy.promptLifetimeSeconds(stored: d.persistentDomain(forName: \"x\")?[\"k\"]) } }" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
@@ -996,7 +1015,7 @@ struct PairingStructureTests {
         // #205 vacuity: the toggle's two pinned lines are where the canaries
         // plant; and an over-match control — words that only contain the
         // pinned ones.
-        for line in [Self.toggleReadLine, Self.toggleReaderCall] {
+        for line in [Self.toggleReadLine, Self.toggleReaderCall, Self.lifetimeReadLine] {
             #expect(ApprovalChannelStructureTests.count(line, in: Self.text(toggle, in: sources)) == 1, "vacuity: '\(line.prefix(40))'")
         }
         let wordsOnly: Sources = Self.mutate(sources, "MenuStateModel.swift") { $0 + "\nlet storedToggles = 1, persistentDomains = 2" }

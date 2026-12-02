@@ -1352,8 +1352,9 @@ struct DecisionSinkStructureTests {
     /// The intake's `receive`, whole (from the brace before it, as `apply`
     /// and `perform` are): the strict read, the server and client re-check,
     /// the held checks, the gate's answer, the lifecycle's one open with the
-    /// injected armed flag and the default window, and the entry a verdict
-    /// later goes back through (its connection and its request).
+    /// injected armed flag and the lifetime it is handed (#303), and the
+    /// entry a verdict later goes back through (its connection and its
+    /// request).
     static let receiveWhole: String = [
         "} func receive(_ line: [UInt8], from connection: ConnectionKey) {",
         "guard case .prompt(let request, let server, let client)? = ApprovalChannel.frame(line) else {",
@@ -1368,24 +1369,26 @@ struct DecisionSinkStructureTests {
         "let copy = ApprovalGate.forwardedPreview(toolName: request.toolName, inputPreview: request.inputPreview)", "let known = secrets()",
         "let classification = ApprovalGate.classify(toolName: request.toolName, inputPreview: request.inputPreview,",
         "topic: Self.floorTopic(known), policy: .listedOnly).failingClosed(secretsKnown: known != nil)", ".requiringCopy(copy)",
-        "let opened = ApprovalLifecycle.open(id: id, classification: classification, armed: armed(), now: now())",
+        "let opened = ApprovalLifecycle.open(id: id, classification: classification, armed: armed(), now: now(), timeToLive: promptLifetime())",
         "prompts[id] = Entry(connection: connection, request: request.requestID, lifecycle: opened.lifecycle,",
         "forwardable: classification.forwardedTool)", "perform(opened.transition, for: id, classified: (classification, copy))", "}",
     ].joined(separator: " ")
     static let receivePin: WholePin = (ApprovalChannelStructureTests.intakeFile, #"\bfunc\s+receive\b"#, receiveWhole)
 
     /// The lifecycle's one open, and the entry's lifecycle built from it:
-    /// where the canaries plant.
+    /// where the canaries plant. AMENDED (#303): the open is handed the
+    /// intake's lifetime closure.
     static let openLine: String =
-        "        let opened = ApprovalLifecycle.open(id: id, classification: classification, armed: armed(), now: now())\n"
+        "        let opened = ApprovalLifecycle.open(id: id, classification: classification, armed: armed(), now: now(), "
+        + "timeToLive: promptLifetime())\n"
     static let entryLifecycle: String = "lifecycle: opened.lifecycle,"
     /// The second re-check's shape, as inert text (never compiled): a second
-    /// open, its call over a line break, given the longest window, and the
-    /// entry built from it.
+    /// open, its call over a line break, with the one open's arguments
+    /// (#303), and the entry built from it.
     static let secondOpen: String = """
                 let zzOpened = ApprovalLifecycle
                     .open(id: id, classification: classification, armed: armed(), now: now(),
-                          timeToLive: ApprovalWire.maxPromptTimeToLiveSeconds)
+                          timeToLive: promptLifetime())
 
         """
 
@@ -1424,18 +1427,24 @@ struct DecisionSinkStructureTests {
         let s1Reopened: Sources = ApprovalChannelStructureTests.mutate(s1, intake, reopen)
         #expect(ApprovalChannelStructureTests.gateOrderFailures(s1).isEmpty && !ApprovalChannelStructureTests.gateOrderFailures(s1Reopened).isEmpty,
                 "the second open was NOT caught by S1's gate-order lock")
-        // More canaries: the one open given a window, the armed flag read
-        // otherwise, the gate's answer set aside, the entry's request or
-        // connection swapped, a held check dropped, a statement after the
-        // gate's perform, an attribute on the line above, `receive` made
-        // dynamic, a second `receive` declared, and the pinned body kept in
-        // an inactive block beside a changed one.
+        // More canaries: the one open given a fixed window, given no window
+        // or given another closure (#303), the armed flag read otherwise,
+        // the gate's answer set aside, the entry's request or connection
+        // swapped, a held check dropped, a statement after the gate's
+        // perform, an attribute on the line above, `receive` made dynamic, a
+        // second `receive` declared, and the pinned body kept in an inactive
+        // block beside a changed one.
         let decoy: String = constant + "    #if false\n    " + Self.receiveWhole + "\n    #endif\n"
+        let handed: String = "armed: armed(), now: now(), timeToLive: promptLifetime())\n"
         let mutants: [(String, Sources)] = [
-            ("the one open given a window", Self.mutate(sources, intake) {
-                $0.replacingOccurrences(of: "armed: armed(), now: now())\n", with: "armed: armed(), now: now(), timeToLive: 3_600)\n") }),
+            ("the one open given a fixed window", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: handed, with: "armed: armed(), now: now(), timeToLive: 3_600)\n") }),
+            ("the one open given no window", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: handed, with: "armed: armed(), now: now())\n") }),
+            ("the one open given another closure", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: handed, with: "armed: armed(), now: now(), timeToLive: zzLifetime())\n") }),
             ("the armed flag read otherwise", Self.mutate(sources, intake) {
-                $0.replacingOccurrences(of: "armed: armed(), now: now())\n", with: "armed: true, now: now())\n") }),
+                $0.replacingOccurrences(of: handed, with: "armed: true, now: now(), timeToLive: promptLifetime())\n") }),
             ("the gate's answer set aside", Self.mutate(sources, intake) {
                 $0.replacingOccurrences(of: "classification: classification, armed:", with: "classification: .forward(.bash), armed:") }),
             ("the entry's request swapped", Self.mutate(sources, intake) {
@@ -1469,7 +1478,8 @@ struct DecisionSinkStructureTests {
         // before `receive`, and the prune's first line): free for this pin,
         // and every other whole pin reads each as the tree (since #211 but
         // the initializer's own, which reads the statement at its end).
-        let initialized: String = "        self.audit = audit\n    }\n"
+        // AMENDED (#303): the initializer now ends with the lifetime's store.
+        let initialized: String = "        self.promptLifetime = promptLifetime\n    }\n"
         let pruned: String = "    private func prune() {\n        let moment = now()\n"
         for anchor in [initialized, pruned] {
             #expect(ApprovalChannelStructureTests.count(anchor, in: Self.text(intake, in: sources)) == 1,
@@ -1483,7 +1493,7 @@ struct DecisionSinkStructureTests {
                 .replacingOccurrences(of: capacity, with: "        // every slot\n" + capacity)
         }
         let outside: Sources = Self.mutate(sources, intake) {
-            $0.replacingOccurrences(of: initialized, with: "        self.audit = audit\n        zzReady()\n    }\n")
+            $0.replacingOccurrences(of: initialized, with: "        self.promptLifetime = promptLifetime\n        zzReady()\n    }\n")
                 .replacingOccurrences(of: pruned, with: "    private func prune() {\n        let moment: Int = now()\n")
         }
         // Since #211 the initializer is pinned whole too: the statement at its
@@ -1506,18 +1516,22 @@ struct DecisionSinkStructureTests {
     /// token before the first member, the end of the constant above it, so
     /// no attribute or modifier joins them): each closure it is handed — the
     /// armed flag, the secrets, the prompt IDs, the clock, the record sink,
-    /// the frame writer, the closer and the audit — stored as a `let`,
-    /// exactly as it is passed in, and the held prompts beside them.
+    /// the frame writer, the closer, the audit and (#303) the prompt
+    /// lifetime, the wire's default unless one is handed — stored as a
+    /// `let`, exactly as it is passed in, and the held prompts beside them.
     static let initWhole: String = [
         "ApprovalChannel.maxOpenRequests private let armed: () -> Bool", "private let secrets: () -> [String]?",
         "private let newPromptID: () -> PromptID?", "private let now: () -> Int", "private let records: ApprovalRecordSink",
         "private let sendFrame: (ConnectionKey, String) -> Void", "private let closeConnection: (ConnectionKey) -> Void",
-        "private let audit: (ApprovalAuditEvent) -> Void", "private(set) var prompts: [PromptID: Entry] = [:]",
+        "private let audit: (ApprovalAuditEvent) -> Void", "private let promptLifetime: () -> Int",
+        "private(set) var prompts: [PromptID: Entry] = [:]",
         "init(armed: @escaping () -> Bool, secrets: @escaping () -> [String]?, newPromptID: @escaping () -> PromptID?,",
         "now: @escaping () -> Int, records: ApprovalRecordSink, sendFrame: @escaping (ConnectionKey, String) -> Void,",
-        "closeConnection: @escaping (ConnectionKey) -> Void, audit: @escaping (ApprovalAuditEvent) -> Void) {",
+        "closeConnection: @escaping (ConnectionKey) -> Void, audit: @escaping (ApprovalAuditEvent) -> Void,",
+        "promptLifetime: @escaping () -> Int = { ApprovalWire.promptTimeToLiveSeconds }) {",
         "self.armed = armed", "self.secrets = secrets", "self.newPromptID = newPromptID", "self.now = now", "self.records = records",
-        "self.sendFrame = sendFrame", "self.closeConnection = closeConnection", "self.audit = audit", "}",
+        "self.sendFrame = sendFrame", "self.closeConnection = closeConnection", "self.audit = audit",
+        "self.promptLifetime = promptLifetime", "}",
     ].joined(separator: " ")
     static let initPin: WholePin = (ApprovalChannelStructureTests.intakeFile, #"\binit\b"#, initWhole)
 
@@ -1550,11 +1564,15 @@ struct DecisionSinkStructureTests {
         let secretsStored: String = "        self.secrets = secrets\n"
         let nowStored: String = "        self.now = now\n"
         let recordsStored: String = "        self.records = records\n"
-        let auditStored: String = "        self.audit = audit\n    }\n"
+        // AMENDED (#303): the audit's store is no longer the last; the
+        // lifetime's store ends the initializer.
+        let auditStored: String = "        self.audit = audit\n"
+        let lifetimeStored: String = "        self.promptLifetime = promptLifetime\n    }\n"
         let constant: String = "    static let maxPromptsPerConnection = 2 * ApprovalChannel.maxOpenRequests\n"
         let parameters: String = "         now: @escaping () -> Int, records: ApprovalRecordSink, sendFrame:"
         let pruned: String = "    private func prune() {\n        let moment = now()\n"
-        let anchors: [String] = [Self.armedStored, declared, secretsStored, nowStored, recordsStored, auditStored, constant, parameters, pruned]
+        let anchors: [String] = [Self.armedStored, declared, secretsStored, nowStored, recordsStored, auditStored, lifetimeStored, constant,
+                                 parameters, pruned]
         let intakeText: String = Self.text(intake, in: sources)
         for anchor in anchors {
             let found: Int = ApprovalChannelStructureTests.count(anchor, in: intakeText)
@@ -1567,23 +1585,26 @@ struct DecisionSinkStructureTests {
         let others: [String] = Self.othersCatching(overridden, besides: "whole bodies", baseline: Self.pinBaseline(sources))
         #expect(others.isEmpty, "the override is the initializer's pin's to catch, but \(others) caught it too")
         // More canaries: each other closure stored otherwise (the secrets
-        // dropped, the clock frozen, the sink swapped, the audit dropped),
-        // the armed flag made a variable, an attribute on the first stored
-        // member, a second initializer, a statement after the stores, and the
-        // pinned text kept in a literal beside a changed one.
+        // dropped, the clock frozen, the sink swapped, the audit dropped, the
+        // lifetime stored otherwise), the armed flag made a variable, an
+        // attribute on the first stored member, a second initializer, a
+        // statement after the stores, and the pinned text kept in a literal
+        // beside a changed one.
         let decoy: String = constant + "    static let zz = \"" + Self.initWhole + "\"\n"
         let second: String = "\n    convenience init(zz: Int) {\n        self.init(armed: { true }, secrets: { [] }, newPromptID: { nil }, now: { 0 }, "
-            + "records: ZZSink(), sendFrame: { _, _ in }, closeConnection: { _ in }, audit: { _ in })\n    }\n"
+            + "records: ZZSink(), sendFrame: { _, _ in }, closeConnection: { _ in }, audit: { _ in }, promptLifetime: { 3_600 })\n    }\n"
         let mutants: [(String, Sources)] = [
             ("the secrets dropped", Self.mutate(sources, intake) { $0.replacingOccurrences(of: secretsStored, with: "        self.secrets = { [] }\n") }),
             ("the clock frozen", Self.mutate(sources, intake) { $0.replacingOccurrences(of: nowStored, with: "        self.now = { 0 }\n") }),
             ("the record sink swapped", Self.mutate(sources, intake) { $0.replacingOccurrences(of: recordsStored, with: "        self.records = ZZSink()\n") }),
-            ("the audit dropped", Self.mutate(sources, intake) { $0.replacingOccurrences(of: auditStored, with: "        self.audit = { _ in }\n    }\n") }),
+            ("the audit dropped", Self.mutate(sources, intake) { $0.replacingOccurrences(of: auditStored, with: "        self.audit = { _ in }\n") }),
+            ("the lifetime stored otherwise", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: lifetimeStored, with: "        self.promptLifetime = { 3_600 }\n    }\n") }),
             ("the armed flag made a variable", Self.mutate(sources, intake) { $0.replacingOccurrences(of: declared, with: "    private var armed: () -> Bool\n") }),
             ("an attribute on the first stored member", Self.mutate(sources, intake) { $0.replacingOccurrences(of: declared, with: "    @ZZWrapped\n" + declared) }),
-            ("a second initializer", Self.mutate(sources, intake) { $0.replacingOccurrences(of: auditStored, with: auditStored + second) }),
+            ("a second initializer", Self.mutate(sources, intake) { $0.replacingOccurrences(of: lifetimeStored, with: lifetimeStored + second) }),
             ("a statement after the stores", Self.mutate(sources, intake) {
-                $0.replacingOccurrences(of: auditStored, with: "        self.audit = audit\n        zzReady()\n    }\n") }),
+                $0.replacingOccurrences(of: lifetimeStored, with: "        self.promptLifetime = promptLifetime\n        zzReady()\n    }\n") }),
             ("the pinned text kept in a literal, the real one changed", Self.mutate(sources, intake) {
                 $0.replacingOccurrences(of: secretsStored, with: "        self.secrets = { [] }\n").replacingOccurrences(of: constant, with: decoy) }),
         ]
@@ -3271,7 +3292,9 @@ struct DecisionSinkStructureTests {
         "topic: PanelLine,": 1, "lidLastSend: PanelLine,": 1, "sessionAlerts: (minimumRunSeconds: Int, lastSend: PanelLine)?,": 1,
         "phone: (isOn: Bool, line: PanelLine?)?": 1, "var claudePane: SettingsPaneContent {": 1, "nonisolated static func claudePane(": 1,
         "status: PanelLine,": 1, "hook: PanelLine,": 1, "hookVersion: PanelLine?,": 1, "awake: PanelLine?,": 1, "paused: Bool,": 1,
-        "approvals: (isOn: Bool, status: PanelLine, policy: PanelLine?)? = nil,": 1, "pairing: PairingPaneState? = nil": 1,
+        "approvals: (isOn: Bool, status: PanelLine, policy: PanelLine?)? = nil,": 1,
+        // #303: the prompt lifetime's one parameter.
+        "promptLifetime: Int? = nil,": 1, "pairing: PairingPaneState? = nil": 1,
         #"nonisolated static let pairingNotPairedLine = "Not paired — remote answers need a paired iPhone""#: 1,
         "nonisolated static let pairingNotPairedHint =": 1,
         #"nonisolated static let pairingRunningLine = "Pairing — scan the code with your iPhone""#: 1,
@@ -4094,7 +4117,7 @@ struct DecisionSinkStructureTests {
     static let s1Anchors: [String] = [
         ApprovalChannelStructureTests.frameRead, ApprovalChannelStructureTests.serverRecheck, ApprovalChannelStructureTests.clientRecheck,
         "let classification = ApprovalGate.classify(toolName: request.toolName, inputPreview: request.inputPreview,",
-        "ApprovalLifecycle.open(id: id, classification: classification, armed: armed(), now: now())",
+        "ApprovalLifecycle.open(id: id, classification: classification, armed: armed(), now: now(), timeToLive: promptLifetime())",
         "ApprovalChannel.verdictNotification(", "ApprovalChannel.verdictFrame(",
     ]
     /// Swift's reserved words: no type is named one (`class func` and

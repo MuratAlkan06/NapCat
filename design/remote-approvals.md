@@ -126,15 +126,13 @@ interactive Claude Code sessions, away from the keyboard.
   It does not yet check which program is on the other end.
 - Prompt records are named by random 128-bit IDs.
 - A forwarded prompt can be answered from the phone for a limited window
-  (the TTL): 10 minutes in this build, the window the Mac gives every
-  prompt it opens. The Mac's prompt state machine keeps any window it is
-  given between 5 minutes and 1 hour (it raises a shorter one and lowers a
-  longer one to that bound), but its record path still writes every record
-  with the 10-minute TTL and builds none with a longer window; the phone
-  honours the window a record states, up to 1 hour (a record stating a
-  longer one is not shown). The owner's TTL ruling sets a 30-minute
-  default, adjustable on the Mac; it is not built yet, and is owed before a
-  release.
+  (the prompt lifetime, or TTL). The owner sets it on the Mac, in
+  Settings › Claude: 5, 10, 15, 30, 45 or 60 minutes, and 30 when unset
+  (#303). The window is fixed as the prompt opens: the Mac counts a
+  decision only inside it, on its own clock, and the prompt's record
+  states the same end. A change of the setting applies to prompts that
+  open after it. The state machine keeps every window between 5 minutes
+  and 1 hour, and the phone shows no record that states a longer one.
 - Records live in a dedicated custom zone of the private database, with their
   content fields encrypted.
 - Preview posture: build on Claude Code's development flag for channels (set
@@ -308,7 +306,8 @@ code are normative, and the unit tests pin them.
 
 - **Wire constants** (`ApprovalWire`): the record types, field sets and
   encrypted fields, the custom zone, the phone's subscription ID, the verdict
-  values, the 10-minute TTL and the 128-bit prompt ID size.
+  values, the 10-minute default window with its 5-minute and 1-hour
+  bounds, and the 128-bit prompt ID size.
 - **Category gate** (data-driven tables): the three forbidden families are
   never forwarded. The alert topic is checked for every tool, before any
   row; MCP tools and tools the table does not list have no row, so nothing
@@ -1359,9 +1358,10 @@ arms anything.
     `read()`; and so are the bodies around it that fix a prompt's window and
     carry the last writes (#197–#199): the intake's `receive`, from the
     strict read to the entry a verdict goes back through (the gate's answer,
-    the armed flag and the lifecycle's one open, with its default window),
-    and its stored members and initializer, each closure it is handed (the
-    armed flag among them) stored as a `let`, exactly as passed in (#211;
+    the armed flag and the lifecycle's one open, with the lifetime it is
+    handed (#303)), and its stored members and initializer, each closure it
+    is handed (the armed flag and the prompt lifetime among them) stored as
+    a `let`, exactly as passed in (#211;
     what the host passes in is read by no pin: the host's initializer can
     rebind the armed closure, the record sink or the clock above the line
     that hands them on, and the sources behind its defaults are not
@@ -1856,3 +1856,38 @@ the code it had before. A wider set is built only in tests.
   nothing in; and a wider set forwards everything a narrower one
   does. `.forward` is still built once, and removing any one keep
   rule fails the suite.
+
+## The prompt lifetime (#303)
+
+#303 lets the owner choose how long a forwarded prompt can be
+answered from the iPhone. Nothing is armed: the app's one host is
+still built with `armed: { false }`, so no prompt is saved.
+
+- **The setting.** Settings › Claude, under Remote approvals: 5, 10,
+  15, 30, 45 or 60 minutes. It is stored in NapCat's own preferences
+  and read from that domain alone. Unset, or holding anything that
+  is not one of the six, it reads as 30 minutes.
+- **Fixed as a prompt opens.** NapCat reads the setting at launch,
+  as the menu or Settings opens, and when the owner changes it. Each
+  prompt takes the lifetime in force as it opens, read once, and
+  keeps it: the window of its lifecycle, on the Mac's own clock,
+  does not change afterwards. A change applies to prompts that open
+  after it. Turning remote approvals off withdraws every open
+  prompt at once, as before.
+- **The record.** A prompt's record states the end of that same
+  window: what is left of it as the record is written, added to the
+  time of writing. Only a positive window of at most the wire's one
+  hour is written; a prompt with any other stays on the Mac.
+- **Bounds.** The state machine keeps every window between the
+  wire's 5 minutes and 1 hour, whatever it is handed, and every
+  choice lies inside them. The iPhone honours the window a record
+  states, up to that same hour, and never past the record's own
+  end.
+- **Held prompts.** The Mac holds each prompt until its window ends,
+  so a longer lifetime holds more prompts at once; a prompt past
+  the intake's limits stays on the Mac, as before.
+- **Locks.** The intake's one open takes the lifetime it is handed;
+  the lifetime in force is written at one site, and one closure of
+  the production factory hands it to the host; the stored value has
+  one reader, on the app's own domain; and the record's end is
+  built from the end the lifecycle fixed.

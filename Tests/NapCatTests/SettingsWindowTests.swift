@@ -739,8 +739,9 @@ struct SettingsWindowTests {
             #expect(model.remoteApprovalsVisible)
             #expect(!model.remoteApprovalsEnabled)
             #expect(model.remoteApprovalsPolicyLine == nil, "off: no probe, so no reading")
+            // #303: the prompt lifetime row sits right before Advanced.
             #expect(model.claudePane.sections.last?.rows == [.remoteApprovals(isOn: false, caption: nil, hint: hint),
-                                                             MenuStateModel.approvalsAdvancedRow])
+                                                             Self.lifetimeRow(1_800), MenuStateModel.approvalsAdvancedRow])
             #expect(!model.settingsResidentSeverities(.claude).contains(.info))
 
             model.setRemoteApprovalsEnabled(true)
@@ -753,6 +754,7 @@ struct SettingsWindowTests {
                 .remoteApprovals(isOn: true, caption: MenuStateModel.remoteApprovalsStatus(phase: .listening, hold: .notPaired),
                                  hint: hint),
                 .line(policy),
+                Self.lifetimeRow(1_800),
                 MenuStateModel.approvalsAdvancedRow,
             ])
             #expect(policy.severity == .nominal && !model.settingsResidentSeverities(.claude).contains(.info),
@@ -762,6 +764,140 @@ struct SettingsWindowTests {
             #expect(!model.remoteApprovalsEnabled)
             #expect(model.remoteApprovalsPolicyLine == nil)
             #expect(!world.socketExists, "the Settings switch is the kill switch too")
+        }
+    }
+
+    // MARK: - The prompt lifetime row (#303)
+
+    static let lifetimeCaption = "How long a prompt sent to your iPhone can be answered there. After that, only this Mac "
+        + "can answer it. A change applies to prompts that arrive from now on."
+    static let lifetimeChoices: [Int] = [300, 600, 900, 1_800, 2_700, 3_600]
+
+    /// The row as the pane composes it for `seconds`.
+    static func lifetimeRow(_ seconds: Int) -> SettingsRow {
+        .promptLifetime(label: "Prompt lifetime:", seconds: seconds, choices: lifetimeChoices, caption: lifetimeCaption)
+    }
+
+    /// With the Remote approvals group, a lifetime adds its popup right
+    /// before the Advanced row — after the pairing rows too — whatever the
+    /// switch says; with none, or with no group, there is no such row.
+    @Test(arguments: [1_800, 300])
+    func theLifetimeRowSitsRightBeforeAdvanced(_ seconds: Int) {
+        let status = PanelLine(text: "Claude: idle", severity: .nominal)
+        let hook = PanelLine(text: "Busy hook: last seen 1m ago", severity: .nominal)
+        let off = PanelLine(text: "Off", severity: .nominal)
+        let hint: String = MenuStateModel.remoteApprovalsHint
+        let advanced: SettingsRow = MenuStateModel.approvalsAdvancedRow
+        let switched: SettingsRow = .remoteApprovals(isOn: false, caption: nil, hint: hint)
+        let given = MenuStateModel.claudePane(status: status, hook: hook, hookVersion: nil, awake: nil, paused: false,
+                                              approvals: (isOn: false, status: off, policy: nil), promptLifetime: seconds)
+        #expect(given.sections.last?.rows == [switched, Self.lifetimeRow(seconds), advanced])
+        let paired = MenuStateModel.claudePane(status: status, hook: hook, hookVersion: nil, awake: nil, paused: false,
+                                               approvals: (isOn: false, status: off, policy: nil), promptLifetime: seconds,
+                                               pairing: .notPaired)
+        let pairing: [SettingsRow] = MenuStateModel.pairingRows(.notPaired)
+        let pairedRows: [SettingsRow] = [switched] + pairing + [Self.lifetimeRow(seconds), advanced]
+        #expect(paired.sections.last?.rows == pairedRows)
+        let none = MenuStateModel.claudePane(status: status, hook: hook, hookVersion: nil, awake: nil, paused: false,
+                                             approvals: (isOn: false, status: off, policy: nil))
+        #expect(none.sections.last?.rows == [switched, advanced], "no lifetime, no row")
+        let noGroup = MenuStateModel.claudePane(status: status, hook: hook, hookVersion: nil, awake: nil, paused: false,
+                                                promptLifetime: seconds)
+        #expect(noGroup.sections.map(\.title) == ["Detection", "Busy hook"], "no group, no row")
+    }
+
+    /// Through the model over the real toggle (ApprovalsWorld — no
+    /// defaults, keychain or home of its own): the row shows the toggle's
+    /// lifetime in force, and the popup's action stores the choice and
+    /// shows it. The row raises no gear badge.
+    @Test @MainActor func theModelShowsAndStoresThePromptLifetime() throws {
+        let markerDir = FileManager.default.temporaryDirectory.appendingPathComponent("napcat-settings-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: markerDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: markerDir) }
+        let detection = ClaudeActivityController(store: StubMarkerStore(), prober: StubProber(),
+                                                 assertions: StubAssertions(holdingAwake: false), markerDirURL: markerDir)
+        detection.sample()
+        let world = try ApprovalsWorld()
+        world.lifetimeStored = 2_700
+        world.controller.reconcile()
+        withModel(detection: detection, remoteApprovals: world.controller) { model, _ in
+            #expect(model.remoteApprovalsLifetimeSeconds == 2_700)
+            #expect(model.claudePane.sections.last?.rows.contains(Self.lifetimeRow(2_700)) == true)
+            let severities: [PanelSeverity] = model.settingsResidentSeverities(.claude)
+            let badge: PanelSeverity = model.settingsBadge
+            model.setPromptLifetimeSeconds(600)
+            #expect(world.lifetimeWrites == [600])
+            #expect(world.lifetimeStored as? Int == 600, "the world's store holds the choice")
+            #expect(model.remoteApprovalsLifetimeSeconds == 600)
+            #expect(model.claudePane.sections.last?.rows.contains(Self.lifetimeRow(600)) == true)
+            let severitiesAfter: [PanelSeverity] = model.settingsResidentSeverities(.claude)
+            let badgeAfter: PanelSeverity = model.settingsBadge
+            #expect(severitiesAfter == severities, "the row adds no severity")
+            #expect(badgeAfter == badge, "the row raises no gear badge")
+            #expect(model.settingsBadge == Self.badgeOracle(model, now: 1_000_000))
+            #expect(!model.remoteApprovalsEnabled, "a stored preference: the switch is untouched")
+        }
+    }
+
+    /// The six rows' texts, each its own, from 5 to 60 minutes; and the
+    /// strings the row is built from.
+    @Test func eachLifetimeChoiceHasItsOwnText() {
+        let texts: [String] = Self.lifetimeChoices.map { MenuStateModel.promptLifetimeText(seconds: $0) }
+        #expect(texts == ["5 minutes", "10 minutes", "15 minutes", "30 minutes", "45 minutes", "60 minutes"])
+        #expect(Set(texts).count == texts.count)
+        #expect(RemoteApprovalsPolicy.promptLifetimeChoices == Self.lifetimeChoices)
+        #expect(MenuStateModel.promptLifetimeLabel == "Prompt lifetime:")
+        #expect(MenuStateModel.promptLifetimeAccessibilityLabel == "Prompt lifetime")
+        #expect(MenuStateModel.promptLifetimeCaption == Self.lifetimeCaption)
+    }
+
+    /// The row's arm, the minimum-run row's shape: its popup forwards to
+    /// the model, the rows are the choices' texts, VoiceOver hears its own
+    /// name, and the caption wraps. It is the arm right before Advanced,
+    /// which stays the switch's last.
+    static let promptLifetimeHead = "case let .promptLifetime(label, seconds, choices, caption):"
+    static let promptLifetimeArmShape: String = [
+        "VStack(alignment: .leading, spacing: PanelMetrics.tight) {",
+        "Picker(label, selection: Binding( get: { seconds }, set: { model.setPromptLifetimeSeconds($0) } )) {",
+        "ForEach(choices, id: \\.self) { choice in",
+        "Text(MenuStateModel.promptLifetimeText(seconds: choice)).tag(choice) } }",
+        ".accessibilityLabel(MenuStateModel.promptLifetimeAccessibilityLabel)",
+        "Text(caption) .font(.caption) .foregroundStyle(.secondary) .fixedSize(horizontal: false, vertical: true)",
+        "}",
+    ].joined(separator: " ")
+
+    static func promptLifetimeArmFailures(views: String) -> [String] {
+        guard Self.occurrences(of: Self.promptLifetimeHead, in: views) == 1,
+              let after = views.components(separatedBy: Self.promptLifetimeHead).dropFirst().first,
+              let next = after.range(of: "case ") else {
+            return ["the prompt lifetime row's arm is not in the view once"]
+        }
+        var failures: [String] = []
+        let arm: String = MenuPanelStructureTests.flat(after[..<next.lowerBound])
+        if arm != Self.promptLifetimeArmShape {
+            failures.append("the prompt lifetime row was rewired: \(arm)")
+        }
+        if !after[next.lowerBound...].hasPrefix("case let .approvalsAdvanced(") {
+            failures.append("the prompt lifetime row's arm must come right before the Advanced arm")
+        }
+        return failures
+    }
+
+    @Test func thePromptLifetimeRowIsAPopupThatForwardsToTheModel() throws {
+        let views = try Self.code(Self.settingsViewFile)
+        #expect(Self.promptLifetimeArmFailures(views: views).isEmpty, "\(Self.promptLifetimeArmFailures(views: views))")
+        let line = { (old: String, new: String) -> String in
+            #expect(views.contains(old), "canary setup: '\(old)' must exist")
+            return views.replacingOccurrences(of: old, with: new)
+        }
+        let canaries: [(name: String, views: String)] = [
+            ("bound to another action", line("set: { model.setPromptLifetimeSeconds($0) }", "set: { model.setFinishAlertMinimumRunSeconds($0) }")),
+            ("its VoiceOver name dropped", line(".accessibilityLabel(MenuStateModel.promptLifetimeAccessibilityLabel)", "")),
+            ("the rows' texts in raw seconds", line("Text(MenuStateModel.promptLifetimeText(seconds: choice))", "Text(\"\\(choice)\")")),
+        ]
+        for canary in canaries {
+            #expect(canary.views != views, "canary setup '\(canary.name)'")
+            #expect(!Self.promptLifetimeArmFailures(views: canary.views).isEmpty, "canary '\(canary.name)' passed the row's pin")
         }
     }
 
@@ -1864,7 +2000,7 @@ struct SettingsWindowTests {
         "stayAwakeIntent", "heatWarningAcknowledged", "limit", "limitEnabled", "debugBattery", "lidGuardEnabled",
         "lidGuardNtfyServer", "lidGuardPrimedAt", "claudeFinishAlertEnabled", "finishAlertMinimumRunSeconds",
         "phoneTransportEnabled", "settingsSelectedPane", "updateCheckAutoEnabled", "updateCheckLastAttempt",
-        "updateCheckLatestTag", "remoteApprovalsEnabled", "pairingRecordToDelete",
+        "updateCheckLatestTag", "remoteApprovalsEnabled", "pairingRecordToDelete", "remoteApprovalsPromptLifetimeSeconds",
     ]
     static let keychainItems = ["ntfyTopic", "pairedPhone"]
 
@@ -1910,7 +2046,8 @@ struct SettingsWindowTests {
                         "set: { model.setPhoneTransportEnabled($0) }", "set: { model.setDetectionPaused($0) }",
                         "Button(\"Check for Updates…\") { model.checkForUpdates() }",
                         "set: { model.setUpdateCheckAutoEnabled($0) }",
-                        "set: { model.setRemoteApprovalsEnabled($0) }"] {
+                        "set: { model.setRemoteApprovalsEnabled($0) }",
+                        "set: { model.setPromptLifetimeSeconds($0) }"] {
             #expect(Self.occurrences(of: forward, in: views) == 1, "'\(forward)' — exactly one Settings control")
         }
         for token in ["cancelTracking", "request", "lidGuard?.", "finishAlert?.", "detection?.", "UserDefaults",

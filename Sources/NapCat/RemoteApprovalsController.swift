@@ -6,7 +6,8 @@ import os
 // F4 slice S2: the Mac toggle for remote approvals, a THIN SHELL around the
 // pure `RemoteApprovalsState`: it reads and writes the stored toggle,
 // performs the effects the state machine returns, and owns the seam host.
-// Design: design/remote-approvals.md.
+// It also keeps the prompt lifetime in force (#303), which each prompt
+// takes as it opens. Design: design/remote-approvals.md.
 //
 // BEHIND THE TOGGLE ONLY (lint-locked, ApprovalChannelStructureTests): the
 // seam host is built in exactly one place, `approvalsHost`, called only by
@@ -71,6 +72,11 @@ final class RemoteApprovalsController {
     private let latch: RemoteApprovalsLatch
     private let readStored: () -> Bool
     private let writeStored: (Bool) -> Void
+    /// #303: the prompt lifetime in force, its store read through its one
+    /// reader, and its store written.
+    private let promptLifetime: PromptLifetimeInForce
+    private let readPromptLifetime: () -> Int
+    private let writePromptLifetime: (Int) -> Void
     private let makeHost: HostFactory
     private let probe: () -> ChannelPolicyFinding
     private let audit: (ApprovalAuditEvent) -> Void
@@ -93,14 +99,23 @@ final class RemoteApprovalsController {
     /// (`DefaultsKey.remoteApprovalsEnabled` in the app): the read is the
     /// toggle as `RemoteApprovalsPolicy.enabled` reads it (`storedToggle`).
     /// `latch` is written by this toggle alone.
+    /// `promptLifetime` is the lifetime in force, the cell the host factory
+    /// reads; `readPromptLifetime` / `writePromptLifetime` are its store
+    /// (`DefaultsKey.remoteApprovalsPromptLifetimeSeconds` in the app, read
+    /// through `storedPromptLifetime`).
     init(socketPath: String, latch: RemoteApprovalsLatch, readStored: @escaping () -> Bool,
-         writeStored: @escaping (Bool) -> Void, makeHost: @escaping HostFactory,
-         probe: @escaping () -> ChannelPolicyFinding,
+         writeStored: @escaping (Bool) -> Void,
+         promptLifetime: PromptLifetimeInForce, readPromptLifetime: @escaping () -> Int,
+         writePromptLifetime: @escaping (Int) -> Void,
+         makeHost: @escaping HostFactory, probe: @escaping () -> ChannelPolicyFinding,
          audit: @escaping (ApprovalAuditEvent) -> Void = ApprovalAuditLog.record) {
         self.socketPath = socketPath
         self.latch = latch
         self.readStored = readStored
         self.writeStored = writeStored
+        self.promptLifetime = promptLifetime
+        self.readPromptLifetime = readPromptLifetime
+        self.writePromptLifetime = writePromptLifetime
         self.makeHost = makeHost
         self.probe = probe
         self.audit = audit
@@ -117,17 +132,25 @@ final class RemoteApprovalsController {
     /// read from the app's own domain (`storedToggle`). The record store's
     /// database is the live one, asked for only on a first save or
     /// retraction (#299), which the unarmed host never makes. The toggle's
-    /// one latch is built here and handed to the toggle alone (#213).
+    /// one latch is built here and handed to the toggle alone (#213). The
+    /// prompt lifetime (#303) is one cell, at the default until the first
+    /// `reconcile()` reads the app's own domain (`storedPromptLifetime`);
+    /// the host reads the cell, never the store.
     static func makeIfEnabled(debugBattery: Bool, lidGuard: LidGuardController?,
                               defaults: UserDefaults = .standard) -> RemoteApprovalsController? {
         guard RemoteApprovalsPolicy.remoteApprovalsMayBeConstructed(debugBattery: debugBattery) else { return nil }
         guard let lidGuard, let home = SeamPaths.homeDirectory() else { return nil }
+        let lifetime = PromptLifetimeInForce(RemoteApprovalsPolicy.defaultPromptLifetimeSeconds)
         return RemoteApprovalsController(
             socketPath: SeamPaths.socketPath(home: home),
             latch: RemoteApprovalsLatch(),
             readStored: { Self.storedToggle(defaults, domain: Bundle.main.bundleIdentifier ?? "") },
             writeStored: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsEnabled) },
+            promptLifetime: lifetime,
+            readPromptLifetime: { Self.storedPromptLifetime(defaults, domain: Bundle.main.bundleIdentifier ?? "") },
+            writePromptLifetime: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsPromptLifetimeSeconds) },
             makeHost: { Self.failDarkHost(socketPath: $0, secrets: { @Sendable in lidGuard.approvalSecrets },
+                                          promptLifetime: { @Sendable in lifetime.currentSeconds },
                                           database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },
             probe: { ChannelPolicyProbe.probe() })
     }
@@ -145,18 +168,30 @@ final class RemoteApprovalsController {
                                       searched: defaults.object(forKey: DefaultsKey.remoteApprovalsEnabled))
     }
 
+    /// The prompt lifetime as NapCat reads it (#303): what the app's OWN
+    /// persistent domain (`domain`: its name) holds, as
+    /// `RemoteApprovalsPolicy.promptLifetimeSeconds` reads it — one of the
+    /// six choices, or 30 minutes for anything else. Only that domain is
+    /// read: a launch argument, a per-host value, the global domain or a
+    /// registered default never sets it.
+    nonisolated static func storedPromptLifetime(_ defaults: UserDefaults, domain: String) -> Int {
+        RemoteApprovalsPolicy.promptLifetimeSeconds(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsPromptLifetimeSeconds])
+    }
+
     /// The app's one host: the ONE call of the wiring (`approvalsHost`),
     /// never armed (fail-dark until the Mac arms forwarding, which waits on,
     /// among other items, the seam's check of which program listens), so
     /// its record store is asked to save nothing and `database` is never
-    /// asked for. Its closures run on the seam's queue, hence `@Sendable`.
+    /// asked for. Its closures run on the seam's queue, hence `@Sendable`;
+    /// `promptLifetime` is read there once as each prompt opens (#303).
     nonisolated static func failDarkHost(socketPath: String, secrets: @escaping @Sendable () -> [String]?,
+                                         promptLifetime: @escaping @Sendable () -> Int,
                                          database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,
                                          audit: @escaping @Sendable (ApprovalAuditEvent) -> Void = ApprovalAuditLog.record,
                                          peerReader: @escaping @Sendable (Int32) -> SeamPeer? = SeamSocket.peer(of:))
         -> ApprovalSeamHost {
         approvalsHost(socketPath: socketPath, armed: { false }, secrets: secrets, database: database, audit: audit,
-                      peerReader: peerReader)
+                      promptLifetime: promptLifetime, peerReader: peerReader)
     }
 
     /// The ONE construction of the seam host, and its wiring (#299): the
@@ -170,20 +205,25 @@ final class RemoteApprovalsController {
     /// then drops the outcome; the stopped host the toggle keeps still takes
     /// it, so a record that lands after the kill switch is deleted by its
     /// prompt's own lifecycle. Called by `failDarkHost` alone (lint-locked);
-    /// tests call it with their own `armed`, database and clock.
+    /// tests call it with their own `armed`, database and clock. #303: the
+    /// host's intake opens each prompt with `promptLifetime`, and the store
+    /// is handed the host's own monotonic clock (`now`), so each record
+    /// states the end its lifecycle fixed.
     nonisolated static func approvalsHost(socketPath: String, armed: @escaping () -> Bool,
                                           secrets: @escaping @Sendable () -> [String]?,
                                           database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,
                                           audit: @escaping @Sendable (ApprovalAuditEvent) -> Void,
+                                          promptLifetime: @escaping @Sendable () -> Int,
                                           now: @escaping @Sendable () -> Int = ApprovalSources.monotonicSeconds,
                                           peerReader: @escaping @Sendable (Int32) -> SeamPeer?) -> ApprovalSeamHost {
         // The store is built before the host it is handed to, so the
         // outcome's road is set once both exist (nothing is saved before).
         let outcomes = OSAllocatedUnfairLock<@Sendable (PromptID, ApprovalRecordOutcome) -> Void>(initialState: { _, _ in })
         let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),
+                                              ticks: now,
                                               onSaveOutcome: { id, outcome in outcomes.withLock { $0 }(id, outcome) })
         let host = ApprovalSeamHost(socketPath: socketPath, armed: armed, secrets: secrets, records: records, audit: audit,
-                                    now: now, peerReader: peerReader)
+                                    now: now, promptLifetime: promptLifetime, peerReader: peerReader)
         outcomes.withLock { $0 = { [weak host, weak records] id, outcome in
             guard let records else { return }
             host?.withIntakeLater { intake in intake.apply(records.settle(outcome, for: id) ? .saveAccepted : .saveFailed, to: id) }
@@ -197,6 +237,9 @@ final class RemoteApprovalsController {
     var enabled: Bool { state.enabled }
     /// The managed-settings reading, while on.
     var finding: ChannelPolicyFinding? { state.finding }
+    /// #303: the prompt lifetime in force, in seconds — what the next
+    /// prompt opens with.
+    var promptLifetimeSeconds: Int { promptLifetime.currentSeconds }
 
     /// What a waiting buzz may say about the permission prompts wired
     /// sessions just relayed, and what the alert lane needs to tell whether
@@ -227,8 +270,10 @@ final class RemoteApprovalsController {
 
     // MARK: - Driving the toggle
 
-    /// Applies the stored toggle: at launch, and before every refresh.
+    /// Applies the stored prompt lifetime, then the stored toggle: at
+    /// launch, and before every refresh.
     func reconcile() {
+        applyStoredPromptLifetime()
         run(.toggle(readStored()))
     }
 
@@ -266,6 +311,22 @@ final class RemoteApprovalsController {
         run(.shutdown)
     }
 
+    /// #303: the owner picked a prompt lifetime (Settings › Claude). It is
+    /// written as handed, then the store is applied, so the lifetime in
+    /// force is what the store reads as (anything off the list: 30
+    /// minutes). Prompts that open after it take it; a prompt already open
+    /// keeps its own end. Nothing is withdrawn, rebuilt or started.
+    func setPromptLifetime(_ seconds: Int) {
+        writePromptLifetime(seconds)
+        applyStoredPromptLifetime()
+    }
+
+    /// The ONE write of the lifetime in force: the store, through its one
+    /// reader.
+    private func applyStoredPromptLifetime() {
+        promptLifetime.adoptSeconds(readPromptLifetime())
+    }
+
     /// The latch's one write (#213): from the new state, before any of its
     /// effects is performed (a nested run, for an outcome an effect reports,
     /// writes again from its own new state).
@@ -300,5 +361,26 @@ final class RemoteApprovalsController {
         let started = host.start()
         audit(started ? .listening : .listenFailed)
         run(.listened(started))
+    }
+}
+
+/// #303: the prompt lifetime in force, in seconds — one value, written on
+/// the main actor by the toggle's apply step alone and read from any queue:
+/// the seam's queue reads it once as each prompt opens, and never reads
+/// the store. A read takes the lock for one load and waits on no queue.
+final class PromptLifetimeInForce: Sendable {
+    private let seconds: OSAllocatedUnfairLock<Int>
+
+    /// `initial`: the value in force until the first write.
+    init(_ initial: Int) {
+        seconds = OSAllocatedUnfairLock(initialState: initial)
+    }
+
+    /// The lifetime in force, from any queue.
+    var currentSeconds: Int { seconds.withLock { $0 } }
+
+    /// The one write, on the main actor.
+    @MainActor func adoptSeconds(_ value: Int) {
+        seconds.withLock { $0 = value }
     }
 }

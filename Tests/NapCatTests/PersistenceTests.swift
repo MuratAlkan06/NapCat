@@ -42,6 +42,8 @@ struct PersistenceTests {
         #expect(DefaultsKey.remoteApprovalsEnabled == "remoteApprovalsEnabled")
         // F4 slice S-PAIR-C1 (#168): the pairing record's NAME, never its nonce.
         #expect(DefaultsKey.pairingRecordToDelete == "pairingRecordToDelete")
+        // #303: the prompt lifetime, in seconds.
+        #expect(DefaultsKey.remoteApprovalsPromptLifetimeSeconds == "remoteApprovalsPromptLifetimeSeconds")
         // The 2026-10-18 redesign's `menuPanelStyle` scaffold is no longer a
         // live key — retired at the design freeze (RetiredDefaultsKey).
     }
@@ -290,6 +292,63 @@ struct PersistenceTests {
         #expect(!RemoteApprovalsController.storedToggle(defaults, domain: ""), "no bundle identifier, no domain: off")
         defaults.removeObject(forKey: key)
         #expect(!reads())
+    }
+
+    /// #303: the prompt lifetime is read from the app's OWN persistent
+    /// domain alone — the toggle factory's own reader
+    /// (`storedPromptLifetime`), on an isolated suite. A choice stored there
+    /// reads as itself; unset or text reads as 30 minutes; a choice only
+    /// elsewhere in the search list — a launch argument, a registered
+    /// default, another persistent domain (standing in for the global one,
+    /// which no test writes) — is never read; and with no domain name
+    /// nothing is. The argument and registration domains are the whole
+    /// process's: only this key is added to them, and removed again.
+    @Test func thePromptLifetimeIsReadFromTheAppsOwnDomainOnly() {
+        withSuite { defaults, suite in
+            let other: String = "com.muratalkan.napcat.tests.other.\(UUID().uuidString)"
+            let outside: UserDefaults = UserDefaults(suiteName: other)!
+            let key: String = DefaultsKey.remoteApprovalsPromptLifetimeSeconds
+            let arguments: String = UserDefaults.argumentDomain
+            let registration: String = UserDefaults.registrationDomain
+            func place(_ value: Any?, in domain: String) {
+                var contents: [String: Any] = defaults.volatileDomain(forName: domain)
+                contents[key] = value
+                defaults.setVolatileDomain(contents, forName: domain)
+            }
+            func reads() -> Int { RemoteApprovalsController.storedPromptLifetime(defaults, domain: suite) }
+            defer {
+                place(nil, in: arguments)
+                place(nil, in: registration)
+                defaults.removeSuite(named: other)
+                outside.removePersistentDomain(forName: other)
+            }
+            #expect(key == "remoteApprovalsPromptLifetimeSeconds")
+            #expect(reads() == 1_800, "unset")
+            defaults.set(600, forKey: key)
+            #expect(reads() == 600, "the app's own choice")
+            defaults.set("600", forKey: key)
+            #expect(reads() == 1_800, "text")
+            defaults.removeObject(forKey: key)
+
+            // A choice only elsewhere: never read.
+            place(600, in: arguments)
+            #expect(defaults.object(forKey: key) as? Int == 600, "vacuity: the search list sees the argument")
+            #expect(reads() == 1_800, "a launch argument never sets it")
+            place(nil, in: arguments)
+            place(600, in: registration)
+            #expect(defaults.object(forKey: key) as? Int == 600, "vacuity: the search list sees the registered default")
+            #expect(reads() == 1_800, "a registered default never sets it")
+            place(nil, in: registration)
+            outside.set(600, forKey: key)
+            defaults.addSuite(named: other)
+            #expect(defaults.object(forKey: key) as? Int == 600, "vacuity: the search list sees the other domain")
+            #expect(reads() == 1_800, "another persistent domain never sets it")
+            defaults.removeSuite(named: other)
+
+            defaults.set(600, forKey: key)
+            #expect(RemoteApprovalsController.storedPromptLifetime(defaults, domain: "") == 1_800,
+                    "no bundle identifier, no domain: 30 minutes")
+        }
     }
 
     /// Fresh isolated defaults per test; the suite file is removed again.

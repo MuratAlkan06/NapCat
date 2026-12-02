@@ -690,7 +690,8 @@ struct ApprovalChannelStructureTests {
         }
         let intake = text(intakeFile, in: sources)
         let classified = "let classification = ApprovalGate.classify(toolName: request.toolName, inputPreview: request.inputPreview,"
-        let opened = "ApprovalLifecycle.open(id: id, classification: classification, armed: armed(), now: now())"
+        // AMENDED (#303): the open is handed the intake's lifetime closure.
+        let opened = "ApprovalLifecycle.open(id: id, classification: classification, armed: armed(), now: now(), timeToLive: promptLifetime())"
         guard let read = intake.range(of: frameRead),
               let gate = intake.range(of: classified), let lifecycle = intake.range(of: opened),
               read.upperBound < gate.lowerBound, gate.upperBound < lifecycle.lowerBound else {
@@ -730,7 +731,8 @@ struct ApprovalChannelStructureTests {
             #expect(Self.count(anchor, in: intake) == 1, "vacuity: '\(anchor.prefix(50))' is in the intake once")
         }
         let without: (String) -> Sources = { kept in Self.mutate(sources, Self.intakeFile) { $0.replacingOccurrences(of: rechecks, with: kept) } }
-        let openLine: String = "        let opened = ApprovalLifecycle.open(id: id, classification: classification, armed: armed(), now: now())\n"
+        let openLine: String = "        let opened = ApprovalLifecycle.open(id: id, classification: classification, armed: armed(), now: now(), "
+            + "timeToLive: promptLifetime())\n"
         #expect(Self.count(openLine, in: intake) == 1, "vacuity: the lifecycle's one open is in the intake once")
         let intakeShapes: [Int] = Self.flatCounts(Self.openShapePattern, in: intake)
         let declaredShapes: [Int] = Self.flatCounts(Self.openShapePattern, in: Self.text(Self.stateMachinePath, in: sources))
@@ -1193,24 +1195,29 @@ struct ApprovalChannelStructureTests {
 
     /// #299: the app's one host, `failDarkHost`'s whole body — the wiring
     /// called with the one armed literal — from the return type on.
+    /// AMENDED (#303): it hands the wiring the lifetime it was handed.
     static let failDarkBody: String = "-> ApprovalSeamHost { approvalsHost(socketPath: socketPath, armed: { false }, secrets: secrets, "
-        + "database: database, audit: audit, peerReader: peerReader) }"
+        + "database: database, audit: audit, promptLifetime: promptLifetime, peerReader: peerReader) }"
     /// The wiring, whole: its signature after the head's line, then the
     /// record store over the writer over the database closure, the host
     /// with `armed` passed through, and each save's outcome handed, through
     /// the host's later door, to the store's step and the prompt's
     /// lifecycle — nothing holding the host or the store strongly.
+    /// AMENDED (#303): the lifetime is passed through to the host, and the
+    /// store is handed the host's own monotonic clock.
     static let wiringHead: String = "nonisolated static func approvalsHost(socketPath: String, armed: @escaping () -> Bool,"
     static let wiringBody: String = [
         "secrets: @escaping @Sendable () -> [String]?,", "database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,",
         "audit: @escaping @Sendable (ApprovalAuditEvent) -> Void,",
+        "promptLifetime: @escaping @Sendable () -> Int,",
         "now: @escaping @Sendable () -> Int = ApprovalSources.monotonicSeconds,",
         "peerReader: @escaping @Sendable (Int32) -> SeamPeer?) -> ApprovalSeamHost {",
         "let outcomes = OSAllocatedUnfairLock<@Sendable (PromptID, ApprovalRecordOutcome) -> Void>(initialState: { _, _ in })",
         "let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),",
+        "ticks: now,",
         "onSaveOutcome: { id, outcome in outcomes.withLock { $0 }(id, outcome) })",
         "let host = ApprovalSeamHost(socketPath: socketPath, armed: armed, secrets: secrets, records: records, audit: audit,",
-        "now: now, peerReader: peerReader)",
+        "now: now, promptLifetime: promptLifetime, peerReader: peerReader)",
         "outcomes.withLock { $0 = { [weak host, weak records] id, outcome in", "guard let records else { return }",
         "host?.withIntakeLater { intake in intake.apply(records.settle(outcome, for: id) ? .saveAccepted : .saveFailed, to: id) }",
         "} }", "return host",
@@ -1254,6 +1261,13 @@ struct ApprovalChannelStructureTests {
                 $0.replacingOccurrences(of: "records: records, audit: audit,", with: "records: SpareRecords(), audit: audit,") }),
             ("armed rebound in the wiring", Self.mutate(sources, Self.toggleFile) {
                 $0.replacingOccurrences(of: "armed: armed, secrets: secrets,", with: "armed: { true }, secrets: secrets,") }),
+            // #303: the lifetime rebound in the wiring, and the store handed
+            // another clock than the host's.
+            ("the lifetime rebound in the wiring", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "now: now, promptLifetime: promptLifetime, peerReader:",
+                                        with: "now: now, promptLifetime: { 3_600 }, peerReader:") }),
+            ("the store handed another clock", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "ticks: now,", with: "ticks: { 0 },") }),
             ("the outcome applied as accepted whatever it was", Self.mutate(sources, Self.toggleFile) {
                 $0.replacingOccurrences(of: "? .saveAccepted : .saveFailed", with: "? .saveAccepted : .saveAccepted") }),
             ("the outcome applied with no hop", Self.mutate(sources, Self.toggleFile) {

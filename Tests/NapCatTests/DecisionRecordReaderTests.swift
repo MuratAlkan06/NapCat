@@ -73,8 +73,9 @@ struct DecisionRecordReaderTests {
         // back; the claim's record only joins its prompt's retraction.
         let database = ScriptedApprovalDatabase()
         let store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { database }, audit: { _ in }),
-                                            onSaveOutcome: { _, _ in })
-        store.save(Self.promptID, tool: .bash, inputPreview: #"{"command":"git status"}"#, expiresAt: 0)
+                                            ticks: { 0 }, onSaveOutcome: { _, _ in })
+        store.save(Self.promptID, tool: .bash, inputPreview: #"{"command":"git status"}"#,
+                   expiresAt: ApprovalWire.promptTimeToLiveSeconds)
         store.noteRead(claim)
         #expect(database.submitted.count == 1, "a claim writes nothing")
         store.retract(Self.promptID)
