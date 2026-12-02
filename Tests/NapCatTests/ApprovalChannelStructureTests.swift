@@ -338,8 +338,12 @@ struct ApprovalChannelStructureTests {
     // MARK: - One verdict site on each side of the seam
 
     /// The server emits a verdict in one place, right after taking the
-    /// request out of its open set; NapCat writes a verdict frame in one
-    /// place, the lifecycle's `.deliverVerdict`.
+    /// request out of its open set and then out of its marked set (AMENDED
+    /// #314: the listed check stands between the open-request check and the
+    /// one verdict); NapCat writes a verdict frame in one place, the
+    /// lifecycle's `.deliverVerdict`.
+    static let listedCheck: String = "        guard listed.remove(requestID) != nil else {\n            note(.verdictNotListed)\n"
+        + "            return\n        }\n"
     static func verdictSiteFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
         let emitSite = "ApprovalChannel.verdictNotification("
@@ -351,9 +355,9 @@ struct ApprovalChannelStructureTests {
             if name == intakeFile ? frames != 1 : frames != 0 { failures.append("\(frames) verdict frame site(s) in \(name)") }
         }
         let relay = text(relayFile, in: sources)
-        if !relay.contains("guard open.remove(requestID) != nil else {\n            note(.verdictIgnored)\n            return\n        }\n        emit("
-            + emitSite) {
-            failures.append("the server's verdict must follow the open-request check directly")
+        if !relay.contains("guard open.remove(requestID) != nil else {\n            note(.verdictIgnored)\n            return\n        }\n"
+            + listedCheck + "        emit(" + emitSite) {
+            failures.append("the server's verdict must follow the listed check directly, and the listed check the open-request check (#314)")
         }
         let intake = text(intakeFile, in: sources)
         if !intake.contains("case .deliverVerdict(let verdict):\n                sendFrame(item.connection, " + frameSite) {
@@ -374,8 +378,14 @@ struct ApprovalChannelStructureTests {
                 $0 + "\nlet v = ApprovalChannel.verdictFrame(id, .allow)" }),
             ("the intake answers on save", Self.mutate(sources, Self.intakeFile) {
                 $0.replacingOccurrences(of: "case .supersedeWaitingAlert:\n", with: "case .supersedeWaitingAlert:\n                sendFrame(item.connection, ApprovalChannel.verdictFrame(item.request, .allow))\n") }),
+            // #314: the listed check dropped or passed by anything.
+            ("the listed check dropped", Self.mutate(sources, Self.relayFile) { $0.replacingOccurrences(of: Self.listedCheck, with: "") }),
+            ("the listed check passed by anything", Self.mutate(sources, Self.relayFile) {
+                $0.replacingOccurrences(of: "guard listed.remove(requestID) != nil else {", with: "guard listed.remove(requestID) != nil || true else {") }),
         ]
+        #expect(Self.count(Self.listedCheck, in: Self.text(Self.relayFile, in: sources)) == 1, "vacuity: the listed check is in the relay once")
         for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.verdictSiteFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
         }
     }
@@ -478,6 +488,198 @@ struct ApprovalChannelStructureTests {
         let catching: [String] = DecisionSinkStructureTests.othersCatching(looked, besides: "",
                                                                            baseline: DecisionSinkStructureTests.pinBaseline(uncut))
         #expect(catching == ["borrowed names"], "the lookup type is the borrowed-name pin's alone to catch: \(catching) caught it")
+    }
+
+    // MARK: - The switch's declaration is one whole statement (#314)
+
+    /// The switch as declared, on the flattened code of the wire, and the
+    /// next declaration: nothing stands between its value and that one.
+    static let answerStatement: String = answerSwitch + " public static let channelCapability = "
+
+    /// `sources`: `pathSources()`. The site pin reads the switch's line; this
+    /// reads its statement: a value continued on the next line, or a second
+    /// statement after a semicolon, changes it.
+    static func answerStatementFailures(_ sources: Sources) -> [String] {
+        let wire: String = text(wirePath, in: sources)
+        let flat: String = MenuPanelStructureTests.flat(LidGuardStructureTests.codeOnly(wire))
+        guard sources.contains(where: { $0.name == wirePath }), count(answerStatement, in: flat) == 1 else {
+            return ["the answer switch's declaration must be the whole statement, a false constant, in \(wirePath) (#314)"]
+        }
+        return []
+    }
+
+    @Test func theAnswerSwitchIsDeclaredAsOneWholeStatement() throws {
+        let sources = try Self.pathSources()
+        #expect(Self.answerStatementFailures(sources).isEmpty, "\(Self.answerStatementFailures(sources))")
+        #expect(Self.count(Self.answerSwitch, in: Self.text(Self.wirePath, in: sources)) == 1, "vacuity: the switch is declared in the wire")
+        let wireMutant: (String) -> Sources = { new in
+            Self.mutate(sources, Self.wirePath) { $0.replacingOccurrences(of: Self.answerSwitch, with: new) }
+        }
+        let mutants: [(String, Sources)] = [
+            ("the switch's value continued on the next line", wireMutant(Self.answerSwitch + "\n        || true")),
+            ("the switch's value continued past a line comment", wireMutant(Self.answerSwitch + " // the value\n        || true")),
+            ("a second statement on the switch's line", wireMutant(Self.answerSwitch + "; static let zz = true")),
+            ("the switch flipped to true", wireMutant("public static let passesAnswersBack = true")),
+            ("the wire moved to another target", sources.map { $0.name == Self.wirePath ? (name: "ApprovalChannel.swift", text: $0.text) : $0 }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text } || mutant.map { $0.name } != sources.map { $0.name },
+                    "canary '\(name)' did not apply")
+            #expect(!Self.answerStatementFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        // Over-match control: blank lines, a doc comment and a line comment
+        // between the two declarations.
+        let spaced: Sources = wireMutant(Self.answerSwitch + "\n\n\n    /// A note on the switch.\n    // Another.\n")
+        #expect(spaced.map { $0.text } != sources.map { $0.text }, "the control applied")
+        #expect(Self.answerStatementFailures(spaced).isEmpty, "over-match: \(Self.answerStatementFailures(spaced))")
+    }
+
+    // MARK: - The server's own reading marks what a verdict may answer (#314)
+
+    /// The server's reading, whole (from the brace before it, so no
+    /// attribute or modifier joins it): the gate, handed the tool name and
+    /// the input preview as Claude Code sent them, under the listed
+    /// commands alone with no topic; only a forward of a Bash prompt is
+    /// marked.
+    static let readingWhole: String = [
+        "} static func isListed(_ request: ChannelPermissionRequest) -> Bool {",
+        "ApprovalGate.classify(toolName: request.toolName, inputPreview: request.inputPreview, topic: .absent, policy: .listedOnly)"
+            + " == .forward(.bash)",
+        "}",
+    ].joined(separator: " ")
+    /// By the relay's path (#244): a namesake in another target is not it.
+    static let readingPin: DecisionSinkStructureTests.WholePin = (relayPath, #"\bfunc\s+isListed\b"#, readingWhole)
+
+    /// `sources`: `pathSources()`. The reading is declared once, exactly as
+    /// pinned, whole, in every scan copy of the relay.
+    static func readingFailures(_ sources: Sources) -> [String] {
+        DecisionSinkStructureTests.wholeFailures(sources, [readingPin])
+    }
+
+    @Test func theServersReadingIsPinnedWhole() throws {
+        let sources = try Self.pathSources()
+        #expect(Self.readingFailures(sources).isEmpty, "\(Self.readingFailures(sources))")
+        let relay: String = Self.text(Self.relayPath, in: sources)
+        let call: String = "ApprovalGate.classify(toolName: request.toolName, inputPreview: request.inputPreview, topic: .absent, policy: .listedOnly)"
+            + " == .forward(.bash)\n"
+        let head: String = "    static func isListed(_ request: ChannelPermissionRequest) -> Bool {\n"
+        for anchor in [call, head] {
+            #expect(Self.count(anchor, in: relay) == 1, "vacuity: '\(anchor.prefix(50))' is in the relay once")
+        }
+        let edited: (String, String) -> Sources = { old, new in
+            Self.mutate(sources, Self.relayPath) { $0.replacingOccurrences(of: old, with: new) }
+        }
+        let wider: String = "ApprovalForwardingPolicy.effective(stored: zzStored, pairingInForce: zzPairing, mainSwitchOn: true, "
+            + "peerCodeConfirmed: true, promptsMacSigned: true, protectedStoreAvailable: true)"
+        let decoy: String = "    static let zz = \"" + Self.readingWhole + "\"\n" + head
+        let mutants: [(String, Sources)] = [
+            ("the topic unreadable", edited("topic: .absent", "topic: .unreadable")),
+            ("an empty topic", edited("topic: .absent", "topic: .value([])")),
+            ("a developer set", edited("policy: .listedOnly", "policy: " + wider)),
+            ("the comparison inverted", edited(") == .forward(.bash)", ") != .forward(.bash)")),
+            ("the comparison passed by anything", edited(" == .forward(.bash)\n", " == .forward(.bash) || true\n")),
+            ("another tool's forward", edited(" == .forward(.bash)\n", " == .forward(.write)\n")),
+            ("the tool name fixed", edited("toolName: request.toolName", "toolName: \"Bash\"")),
+            ("the preview fixed", edited("inputPreview: request.inputPreview", "inputPreview: #\"{\"command\":\"git status\"}\"#")),
+            ("a second statement in the body", edited(head, head + "        zzTap(request)\n")),
+            ("an attribute on the reading", edited(head, "    @inline(never)\n" + head)),
+            ("a second reading declared", Self.mutate(sources, Self.relayPath) { $0 + "\nextension ZZ { func isListed() -> Bool { true } }" }),
+            ("the pinned reading kept in a literal, the real one changed", Self.mutate(edited("topic: .absent", "topic: .unreadable"), Self.relayPath) {
+                $0.replacingOccurrences(of: head, with: decoy) }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.readingFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        // Over-match controls: whitespace and comments inside the body, a
+        // change in the body before it, and a namesake of the relay holding
+        // a changed reading in another target (named by path, it is not
+        // the relay).
+        let reflowed: Sources = edited(call, "\n            " + call.replacingOccurrences(of: ", ", with: ",\n                ") + "\n")
+        let commented: Sources = edited(head, head + "        // the gate, once more\n")
+        let outside: Sources = edited("        open.insert(request.requestID)\n", "        _ = open.insert(request.requestID)\n")
+        let namesake: Sources = Self.inserting(sources, "ChannelRelay.swift", "enum ZZ {\n    static func isListed(_ request: Int) -> Bool { true }\n}\n")
+        for (name, control) in [("whitespace only", reflowed), ("comments only", commented), ("a body outside the pin", outside),
+                                ("a namesake in another target", namesake)] {
+            #expect(control.map { $0.text } != sources.map { $0.text } || control.count != sources.count, "control '\(name)' did not apply")
+            #expect(Self.readingFailures(control).isEmpty, "over-match '\(name)': \(Self.readingFailures(control))")
+        }
+    }
+
+    /// The relay's send of a prompt frame, the mark, and the open insert
+    /// with its note: contiguous, once.
+    static let sentAnchor: String = "        guard link.send(frame) else { return note(.heldSendFailed) }\n"
+    static let markLine: String = "        if Self.isListed(request) { listed.insert(request.requestID) }\n"
+    static let markLines: String = markLine + "        open.insert(request.requestID)\n        note(.relayed)\n"
+    /// The link's close: the open requests and the marks cleared together.
+    static let clearLines: String = "        open.removeAll()\n        listed.removeAll()\n        note(.seamClosed)\n"
+    /// The reading's two sites: its declaration and its one call.
+    static let readingSites: [String: Int] = [
+        "static func isListed(_ request: ChannelPermissionRequest) -> Bool {": 1,
+        "if Self.isListed(request) { listed.insert(request.requestID) }": 1,
+    ]
+
+    /// `sources`: `pathSources()`. A request is marked once, as its prompt
+    /// is relayed: right after its frame is sent and right before it is
+    /// held open, from the request Claude Code sent; the marks are cleared
+    /// with the open requests when the link closes; and the reading is
+    /// named in the four targets at its declaration and that one call
+    /// alone.
+    static func markFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = []
+        if !sources.contains(where: { $0.name == relayPath }) {
+            failures.append("\(relayPath) not found — the mark lock would be vacuous")
+        }
+        let relay: String = text(relayPath, in: sources)
+        if count(markLines, in: relay) != 1 || count(sentAnchor + markLines, in: relay) != 1 {
+            failures.append("the relay marks a request once, right after its frame is sent and right before it is held open (#314)")
+        }
+        if count(clearLines, in: relay) != 1 {
+            failures.append("the relay clears the marks with the open requests when the link closes (#314)")
+        }
+        failures += PairingStructureTests.appSiteFailures(#"\bisListed\b"#, in: sources, allowed: [relayPath: readingSites],
+                                                          rule: "the server's reading is declared once and called once, as a prompt is relayed (#314)")
+        return failures
+    }
+
+    @Test func theMarkIsSetAsAPromptIsRelayedAndClearedOnClose() throws {
+        let sources = try Self.pathSources()
+        #expect(Self.markFailures(sources).isEmpty, "\(Self.markFailures(sources))")
+        let relay: String = Self.text(Self.relayPath, in: sources)
+        let seamHead: String = "    func receive(seamLine line: [UInt8]) {\n"
+        for anchor in [Self.sentAnchor + Self.markLines, Self.clearLines, seamHead] {
+            #expect(Self.count(anchor, in: relay) == 1, "vacuity: '\(anchor.prefix(50))' is in the relay once")
+        }
+        let edited: (String, String) -> Sources = { old, new in
+            Self.mutate(sources, Self.relayPath) { $0.replacingOccurrences(of: old, with: new) }
+        }
+        let opened: String = "        open.insert(request.requestID)\n        note(.relayed)\n"
+        let mutants: [(String, Sources)] = [
+            ("the mark ahead of the send", edited(Self.sentAnchor + Self.markLine, Self.markLine + Self.sentAnchor)),
+            ("the mark after the note", edited(Self.markLines, opened + Self.markLine)),
+            ("the mark dropped", edited(Self.markLine, "")),
+            ("the mark made unconditional", edited(Self.markLine, "        listed.insert(request.requestID)\n")),
+            ("the reading handed something else", edited("Self.isListed(request)", "Self.isListed(zzRequest)")),
+            ("the reading called in the intake", Self.mutate(sources, Self.intakeFile) { $0 + "\nlet zz = ChannelRelay.isListed(r)" }),
+            ("the reading called in the host", Self.mutate(sources, Self.hostFile) { $0 + "\nlet zz = ChannelRelay.isListed(r)" }),
+            ("the reading taken unapplied", edited(opened, opened + "        let zz = Self.isListed\n")),
+            ("the reading behind a block comment", edited(opened, opened + "        _ = Self./* x */isListed(request)\n")),
+            ("the reading in a namesake of the relay", Self.inserting(sources, "ChannelRelay.swift", "let zz = ChannelRelay.isListed(r)\n")),
+            ("the clear dropped", edited("        listed.removeAll()\n", "")),
+            ("the clear moved into the receive from NapCat", Self.mutate(edited("        listed.removeAll()\n", ""), Self.relayPath) {
+                $0.replacingOccurrences(of: seamHead, with: seamHead + "        listed.removeAll()\n") }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text } || mutant.count != sources.count, "canary '\(name)' did not apply")
+            #expect(!Self.markFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        // Over-match controls: names that only contain the reading's, and a
+        // whole-line comment naming it.
+        let controls: Sources = Self.mutate(sources, Self.hostFile) {
+            $0 + "\nlet isListedCount = 0, wasListed = 1, zzIsListed = 2" + LidGuardStructureTests.codeOnly("\n/// never ChannelRelay.isListed(r)")
+        }
+        #expect(controls.map { $0.text } != sources.map { $0.text }, "the controls applied")
+        #expect(Self.markFailures(controls).isEmpty, "over-match: \(Self.markFailures(controls))")
     }
 
     // MARK: - The server's output stream is handed to the relay once (#221)
@@ -668,7 +870,9 @@ struct ApprovalChannelStructureTests {
     /// its client again (#150) before anything is held, classifies it, and
     /// only then opens its lifecycle with the gate's answer: the gate is
     /// called once, and the lifecycle opened once, there alone (the open
-    /// counted on the flattened code, #198). `sources`: `pathSources()`
+    /// counted on the flattened code, #198), but for the gate's one other
+    /// call, the channel server's own reading in its relay (AMENDED #314,
+    /// by path; `readingFailures` pins it whole). `sources`: `pathSources()`
     /// (#244: `sources()`, read before, names every file by its file name
     /// alone, so a file in another target under the state machine's name
     /// went unread, one under the gate's name could classify, and one under
@@ -679,7 +883,10 @@ struct ApprovalChannelStructureTests {
         // The gate's own file is read for the open, not for `classify`.
         for (name, text) in sources where name != stateMachinePath {
             let found: Int = count(classify, in: text)
-            if name != classificationPath && (name == intakeFile ? found != 1 : found != 0) {
+            // AMENDED (#314): the channel server's own reading, in its relay
+            // (named by its path), calls the gate once too.
+            let calls: Int = name == intakeFile || name == relayPath ? 1 : 0
+            if name != classificationPath && found != calls {
                 failures.append("\(found) '\(classify)' in \(name)")
             }
             let wanted: Int = name == intakeFile ? 1 : 0
@@ -849,6 +1056,27 @@ struct ApprovalChannelStructureTests {
             let mutant: Sources = Self.inserting(sources, path, text)
             #expect(mutant.count == sources.count + 1, "canary at \(path) did not apply")
             #expect(Self.names(Self.gateOrderFailures(mutant), path), "canary at \(path) was NOT named by the gate-order lock")
+        }
+        // #314: the relay's one call is allowed by its path alone. A second
+        // call in the relay, a call in the server's entry file, and a call
+        // in a namesake of the relay in any other target are each caught,
+        // the namesake named by its path.
+        #expect(Self.count("ApprovalGate.classify(", in: Self.text(Self.relayPath, in: sources)) == 1, "vacuity: the relay calls the gate once")
+        let relayMutants: [(String, Sources)] = [
+            ("a second classification in the relay", Self.mutate(sources, Self.relayPath) { $0 + "\n" + classified }),
+            ("a classification in the server", Self.mutate(sources, Self.serverPath) { $0 + "\n" + classified }),
+        ]
+        for (name, mutant) in relayMutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.gateOrderFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        let relayNamesakes: [String] = Self.namesakes(of: Self.relayPath)
+        #expect(relayNamesakes == ["ChannelRelay.swift", "Sources/NapCatSeam/ChannelRelay.swift", "Sources/NapCatWire/ChannelRelay.swift"],
+                "vacuity: a namesake of the relay in each other target")
+        for path in relayNamesakes {
+            let mutant: Sources = Self.inserting(sources, path, classified)
+            #expect(mutant.count == sources.count + 1, "canary at \(path) did not apply")
+            #expect(Self.names(Self.gateOrderFailures(mutant), path), "a call in the relay's namesake at \(path) was NOT named by the gate-order lock")
         }
     }
 

@@ -4,8 +4,10 @@
 // PURE — no imports, no I/O, no clock. Every inbound line on either wire is
 // read by the ONE strict reader (ApprovalPreview.swift) and by nothing else:
 // a line it refuses has no effect, and there is no second parser. The prompt
-// itself is classified only by ApprovalGate (ApprovalClassification.swift),
-// on NapCat's side of the seam.
+// itself is classified by ApprovalGate (ApprovalClassification.swift) on
+// NapCat's side of the seam, which decides whether it may leave the Mac; the
+// server reads the same gate once more, under the listed commands alone,
+// only to mark which open request a verdict may answer (#314).
 //
 // Wire 1, Claude Code ↔ the server: MCP JSON-RPC 2.0 over stdio, one message
 // per line. The server opts into the channel and permission-relay

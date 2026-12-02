@@ -545,5 +545,319 @@ struct ChannelRelayTests {
         #expect(harness.notes.filter { $0 == .verdictRelayed }.isEmpty && harness.notes.filter { $0 == .verdictWithheld }.count == 3)
     }
 
+    // MARK: - The server's own reading of each prompt it relays (#314)
+
+    /// A request for `tool` with `preview`, as Claude Code sends it.
+    static func prompt(_ tool: String, _ preview: String) -> ChannelPermissionRequest {
+        ChannelPermissionRequest(requestID: ChannelRequestID("abcde")!, toolName: tool, inputPreview: preview)
+    }
+
+    /// A Bash preview running `command`.
+    static func bash(_ command: String) -> String { #"{"command":"# + RelayHarness.quote(command) + "}" }
+
+    /// A listed command, described as `text`.
+    static func described(_ text: String) -> String {
+        #"{"command":"git status","description":"# + RelayHarness.quote(text) + "}"
+    }
+
+    typealias Row = (tool: String, preview: String)
+
+    /// Every listed command, read from the gate's own table.
+    static var listedCommands: [Row] { ApprovalGate.bashCommands.map { ("Bash", bash($0)) } }
+
+    /// A listed command with each member the Bash row allows, members in
+    /// another order, and JSON whitespace.
+    static let listedWithMembers: [Row] = [
+        ("Bash", #"{"command":"git status","timeout":1}"#),
+        ("Bash", #"{"command":"git status","timeout":600000}"#),
+        ("Bash", #"{"command":"git status","description":"Show the working tree"}"#),
+        ("Bash", #"{"command":"git status","run_in_background":false}"#),
+        ("Bash", #"{"command":"git status","dangerouslyDisableSandbox":false}"#),
+        ("Bash", #"{"description":"Run the tests","timeout":120000,"command":"make test"}"#),
+        ("Bash", #"{ "command": "git status" }"#),
+    ]
+
+    /// Commands of the shell kind: none is a listed command, byte for byte.
+    static let shellCommands: [String] = [
+        "ls", "git status --short", "git  status", "git status ", "GIT STATUS", "git status && git diff", "git status; git diff",
+        "make test | cat", "echo $HOME", "git status\ngit diff",
+    ]
+    static let backgroundRun: String = #"{"command":"git status","run_in_background":true}"#
+    static var shellPrompts: [Row] { shellCommands.map { ("Bash", bash($0)) } + [("Bash", backgroundRun)] }
+
+    /// Well-formed prompts for every other tool, and names that only look
+    /// like Bash's.
+    static let otherTools: [Row] = [
+        ("Write", #"{"file_path":"/Users/someone/notes.txt","content":"hi"}"#),
+        ("Edit", #"{"file_path":"/Users/someone/notes.txt","old_string":"a","new_string":"b"}"#),
+        ("NotebookEdit", #"{"notebook_path":"/Users/someone/book.ipynb","new_source":"x = 1"}"#),
+        ("Read", #"{"file_path":"/Users/someone/notes.txt"}"#),
+        ("mcp__zz__run", #"{"command":"git status"}"#),
+        ("WebFetch", #"{"command":"git status"}"#),
+        ("bash", #"{"command":"git status"}"#),
+        ("Bash ", #"{"command":"git status"}"#),
+        ("", #"{"command":"git status"}"#),
+        (String(repeating: "B", count: ApprovalGate.maxToolNameBytes + 1), #"{"command":"git status"}"#),
+    ]
+
+    /// Previews the gate cannot read, holding an unknown or out-of-range
+    /// member, a placeholder or hidden text, or over a size cap.
+    static var unreadablePreviews: [String] {
+        var previews: [String] = [
+            #"{"command":"git status""#, #"{"command":"git status"} x"#, #"{"command":"git status","command":"git status"}"#,
+            "{}", #"{"command":"git status","cwd":"/Users/someone/project"}"#, #"{"command":["git status"]}"#, #"{"command":7}"#,
+            #"{"command":"git status","timeout":0}"#, #"{"command":"git status","timeout":600001}"#,
+            described("a\u{200B}b"),
+        ]
+        previews += ApprovalGate.unfaithfulMarkers.map { described("see " + $0 + " here") }
+        let empty: String = described("")
+        previews.append(described(String(repeating: "x", count: ApprovalGate.maxPreviewBytes + 1 - empty.utf8.count)))
+        previews.append(described(String(repeating: "x", count: ApprovalGate.maxPreviewScalars + 1 - empty.unicodeScalars.count)))
+        return previews
+    }
+
+    /// Listed commands the gate keeps for what they hold: a floor table's
+    /// word, the relay's credential mask, the sandbox turned off.
+    static let keptPreviews: [String] = [
+        described("then codesign the app"), described("token [REDACTED]"),
+        #"{"command":"git status","dangerouslyDisableSandbox":true}"#,
+    ]
+
+    @Test func everyListedCommandIsMarked() {
+        #expect(!Self.listedCommands.isEmpty, "vacuity: the table lists commands")
+        for (tool, preview) in Self.listedCommands {
+            #expect(ChannelRelay.isListed(Self.prompt(tool, preview)), "\(preview)")
+        }
+    }
+
+    @Test(arguments: listedWithMembers)
+    func aListedCommandWithItsAllowedMembersIsMarked(_ tool: String, _ preview: String) {
+        #expect(ChannelRelay.isListed(Self.prompt(tool, preview)), "\(preview)")
+    }
+
+    /// Listed alone: a command of the shell kind, which a wider set
+    /// forwards, is never marked.
+    @Test func theShellKindIsNeverMarked() {
+        for (tool, preview) in Self.shellPrompts {
+            #expect(!ChannelRelay.isListed(Self.prompt(tool, preview)), "\(preview)")
+        }
+        let wider = ApprovalGateOracleTests.nineSets.dropFirst().map(\.set)
+        #expect(wider.count == 8, "vacuity: the eight wider sets")
+        for preview in [Self.bash("ls"), Self.bash("git status --short"), Self.bash("git status && git diff"), Self.backgroundRun] {
+            let forwarded: Bool = wider.contains {
+                ApprovalGate.classify(toolName: "Bash", inputPreview: preview, topic: .absent, policy: $0) == .forward(.bash)
+            }
+            #expect(forwarded, "vacuity: a wider set forwards \(preview), so only the listed set keeps it")
+        }
+    }
+
+    @Test func noOtherToolIsMarked() {
+        for (tool, preview) in Self.otherTools {
+            #expect(!ChannelRelay.isListed(Self.prompt(tool, preview)), "'\(tool)'")
+        }
+    }
+
+    @Test func anUnreadableOversizedOrUnknownPreviewIsNeverMarked() {
+        let previews: [String] = Self.unreadablePreviews
+        let overBytes: Int = previews.filter { $0.utf8.count == ApprovalGate.maxPreviewBytes + 1 }.count
+        let overScalars: Int = previews.filter {
+            $0.unicodeScalars.count == ApprovalGate.maxPreviewScalars + 1 && $0.utf8.count <= ApprovalGate.maxPreviewBytes
+        }.count
+        #expect(overBytes == 1 && overScalars == 1, "vacuity: one preview past each cap")
+        for preview in previews {
+            #expect(!ChannelRelay.isListed(Self.prompt("Bash", preview)), "\(preview.prefix(80))")
+        }
+        let atCap: String = Self.described(String(repeating: "x", count: ApprovalGate.maxPreviewScalars - Self.described("").unicodeScalars.count))
+        #expect(atCap.unicodeScalars.count == ApprovalGate.maxPreviewScalars, "vacuity: the control is at the cap")
+        #expect(ChannelRelay.isListed(Self.prompt("Bash", atCap)), "vacuity: the same shape at the cap is marked")
+    }
+
+    @Test func aPromptTheGateKeepsForWhatItHoldsIsNeverMarked() {
+        for preview in Self.keptPreviews {
+            #expect(!ChannelRelay.isListed(Self.prompt("Bash", preview)), "\(preview)")
+        }
+        #expect(ChannelRelay.isListed(Self.prompt("Bash", Self.described("then sign the app"))), "vacuity: a neutral description is marked")
+    }
+
+    /// The reading is the gate's, under the listed commands alone with no
+    /// topic; and every prompt NapCat's own reading forwards (with a topic
+    /// set) is marked.
+    @Test func theReadingIsTheGatesAndMarksEveryForwardOfNapCat() {
+        let rows: [Row] = Self.listedCommands + Self.listedWithMembers + Self.shellPrompts + Self.otherTools
+            + Self.unreadablePreviews.map { ("Bash", $0) } + Self.keptPreviews.map { ("Bash", $0) }
+        let topic: ApprovalFloorTopic = .value(Array("zz-stand-in".utf8))
+        var forwarded = 0
+        for (tool, preview) in rows {
+            let marked: Bool = ChannelRelay.isListed(Self.prompt(tool, preview))
+            let gate: ApprovalClassification = ApprovalGate.classify(toolName: tool, inputPreview: preview, topic: .absent, policy: .listedOnly)
+            #expect(marked == (gate == .forward(.bash)), "\(tool) \(preview.prefix(80))")
+            let napcat: ApprovalClassification = ApprovalGate.classify(toolName: tool, inputPreview: preview, topic: topic, policy: .listedOnly)
+            if napcat == .forward(.bash) {
+                forwarded += 1
+                #expect(marked, "NapCat forwards it, so it is marked: \(preview.prefix(80))")
+            }
+        }
+        #expect(forwarded == Self.listedCommands.count + Self.listedWithMembers.count, "vacuity: \(forwarded) forwarded")
+    }
+
+    // MARK: - The mark, on a relay whose switch is off (#314)
+
+    static let listedID: ChannelRequestID = ChannelRequestID("abcde")!
+    static let unlisted: String = #"{"command":"ls"}"#
+
+    @Test func aListedRequestIsRelayedAsAlwaysAndMarked() throws {
+        let harness = RelayHarness.initialized()
+        harness.stdin(RelayHarness.permissionRequest("abcde"))
+        let link = try #require(harness.link)
+        let request = ChannelPermissionRequest(requestID: Self.listedID, toolName: "Bash", inputPreview: #"{"command":"git status"}"#)
+        let frame: String = try #require(ApprovalChannel.promptFrame(request, client: ApprovalChannel.confirmedClients[0]))
+        #expect(link.sent == [frame], "the frame is the one relayed before the mark")
+        #expect(harness.notes == [.relayed])
+        #expect(harness.relay.listed == [Self.listedID])
+        #expect(harness.emitted.isEmpty)
+    }
+
+    @Test(arguments: [("Write", #"{"file_path":"/Users/someone/notes.txt","content":"hi"}"#), ("Bash", #"{"command":"ls"}"#)])
+    func anUnlistedRequestIsRelayedAsAlwaysAndNotMarked(_ tool: String, _ preview: String) throws {
+        let harness = RelayHarness.initialized()
+        harness.stdin(RelayHarness.permissionRequest("bcdef", tool: tool, preview: preview))
+        let link = try #require(harness.link)
+        let request = ChannelPermissionRequest(requestID: ChannelRequestID("bcdef")!, toolName: tool, inputPreview: preview)
+        let frame: String = try #require(ApprovalChannel.promptFrame(request, client: ApprovalChannel.confirmedClients[0]))
+        #expect(link.sent == [frame])
+        #expect(harness.notes == [.relayed])
+        #expect(harness.relay.listed.isEmpty)
+        #expect(harness.emitted.isEmpty)
+    }
+
+    /// A request held local is never read or marked, and its notes are
+    /// the ones it always had.
+    @Test func aHeldRequestIsNeverMarked() throws {
+        let listed: String = RelayHarness.permissionRequest("abcde")
+        let early = RelayHarness()
+        early.stdin(listed)
+        #expect(early.notes == [.heldBeforeInitialize])
+        #expect(early.relay.listed.isEmpty, "before the handshake")
+        let stranger = RelayHarness()
+        stranger.stdin(Self.initializeLine(clientInfo: nil))
+        stranger.stdin(listed)
+        #expect(stranger.notes == [.heldUnconfirmedClient])
+        #expect(stranger.relay.listed.isEmpty, "an unconfirmed client")
+        let alone = RelayHarness.initialized()
+        alone.reachable = false
+        alone.stdin(listed)
+        #expect(alone.notes == [.heldNoSeam])
+        #expect(alone.relay.listed.isEmpty, "no seam")
+        let large = RelayHarness.initialized()
+        large.stdin(listed)
+        large.stdin(RelayHarness.permissionRequest("bcdef", preview: Self.described(String(repeating: "x", count: ApprovalChannel.maxFrameBytes))))
+        #expect(large.notes == [.relayed, .heldTooLarge])
+        #expect(large.relay.listed == [Self.listedID], "too large for a frame")
+        let failing = RelayHarness.initialized()
+        failing.stdin(RelayHarness.permissionRequest("bcdef", preview: Self.unlisted))
+        let failingLink = try #require(failing.link)
+        failingLink.failSends = true
+        failing.stdin(listed)
+        #expect(failing.notes == [.relayed, .seamClosed, .heldSendFailed])
+        #expect(failing.relay.listed.isEmpty, "a failed send")
+        let full = RelayHarness.initialized()
+        let ids: [String] = Self.requestIDs(ApprovalChannel.maxOpenRequests + 1)
+        for id in ids.dropLast() { full.stdin(RelayHarness.permissionRequest(id, preview: Self.unlisted)) }
+        let last: String = try #require(ids.last)
+        full.stdin(RelayHarness.permissionRequest(last))
+        #expect(full.notes.last == .heldTooManyOpen)
+        #expect(full.relay.listed.isEmpty, "past the most open requests")
+    }
+
+    /// A repeated request ID is held: its second prompt neither marks nor
+    /// unmarks the first.
+    @Test func aRepeatedIDNeverChangesTheMark() {
+        let unlistedFirst = RelayHarness.initialized()
+        unlistedFirst.stdin(RelayHarness.permissionRequest("abcde", preview: Self.unlisted))
+        unlistedFirst.stdin(RelayHarness.permissionRequest("abcde"))
+        #expect(unlistedFirst.notes == [.relayed, .heldRepeatedID])
+        #expect(unlistedFirst.relay.listed.isEmpty, "a listed repeat marks nothing")
+        let listedFirst = RelayHarness.initialized()
+        listedFirst.stdin(RelayHarness.permissionRequest("abcde"))
+        listedFirst.stdin(RelayHarness.permissionRequest("abcde", preview: Self.unlisted))
+        #expect(listedFirst.notes == [.relayed, .heldRepeatedID])
+        #expect(listedFirst.relay.listed == [Self.listedID], "an unlisted repeat unmarks nothing")
+    }
+
+    /// The link's close clears every mark with the open requests, whether
+    /// it closes itself or a refused frame closes it.
+    @Test func theLinksCloseClearsEveryMark() throws {
+        let harness = RelayHarness.initialized()
+        harness.stdin(RelayHarness.permissionRequest("abcde"))
+        harness.stdin(RelayHarness.permissionRequest("bcdef", preview: Self.bash("make test")))
+        let first = try #require(harness.link)
+        #expect(harness.relay.listed.count == 2, "vacuity: two marked requests")
+        first.close()
+        #expect(harness.relay.listed.isEmpty)
+        #expect(harness.notes == [.relayed, .relayed, .seamClosed])
+        harness.stdin(RelayHarness.permissionRequest("cdefg", preview: Self.bash("swift test")))
+        let second = try #require(harness.link)
+        #expect(second !== first, "the next prompt reconnects")
+        #expect(harness.relay.listed == [ChannelRequestID("cdefg")!], "only the new request is marked")
+        second.deliver("not json")
+        #expect(second.closed && harness.relay.listed.isEmpty, "a refused frame's close clears the marks too")
+    }
+
+    /// With the switch off every verdict is withheld, for a marked request
+    /// and an unmarked one alike; the mark stays, the link stays, and the
+    /// server still relays and answers a ping.
+    @Test(arguments: ApprovalWire.Verdict.allCases)
+    func withTheSwitchOffEveryVerdictIsWithheldMarkedOrNot(_ verdict: ApprovalWire.Verdict) throws {
+        let harness = RelayHarness.initialized()
+        harness.stdin(RelayHarness.permissionRequest("abcde"))
+        harness.stdin(RelayHarness.permissionRequest("bcdef", preview: Self.unlisted))
+        let link = try #require(harness.link)
+        #expect(harness.relay.listed == [Self.listedID], "vacuity: one marked, one not")
+        for id in ["abcde", "bcdef"] {
+            link.deliver(RelayHarness.verdict(id, verdict))
+            link.deliver(RelayHarness.verdict(id, verdict == .allow ? .deny : .allow))
+        }
+        #expect(harness.emitted.isEmpty, "no answer is written to Claude Code")
+        let withheld: [ChannelNote] = Array(repeating: .verdictWithheld, count: 4)
+        #expect(harness.notes == [.relayed, .relayed] + withheld)
+        #expect(harness.relay.listed == [Self.listedID], "nothing past the switch's guard ran")
+        #expect(!link.closed)
+        harness.stdin(RelayHarness.permissionRequest("cdefg"))
+        #expect(link.sent.count == 3, "the next prompt still reaches the seam")
+        harness.stdin(#"{"jsonrpc":"2.0","id":"p-1","method":"ping"}"#)
+        #expect(harness.emitted == [#"{"jsonrpc":"2.0","id":"p-1","result":{}}"#], "a ping is still answered, and only it")
+    }
+
+    /// The property, with a marked and an unmarked request open each round:
+    /// across every line Claude Code could send and every frame NapCat
+    /// could send, verdicts for both among them, no verdict is emitted and
+    /// nothing past the switch's guard runs.
+    @Test func noLineOrFrameEverProducesAVerdictForAMarkedRequest() throws {
+        let harness = RelayHarness.initialized()
+        for line in Self.silentLines + Self.malformedRequests { harness.stdin(line) }
+        let frames: [String?] = Self.refusedFrames.map { $0 } + [nil]
+        let ids: [String] = Self.requestIDs(2 * frames.count)
+        for (round, frame) in frames.enumerated() {
+            let marked: String = ids[2 * round]
+            let unmarked: String = ids[2 * round + 1]
+            harness.stdin(RelayHarness.permissionRequest(marked))
+            harness.stdin(RelayHarness.permissionRequest(unmarked, preview: Self.unlisted))
+            #expect(harness.relay.listed == [ChannelRequestID(marked)!], "vacuity: round \(round) marks one of its two")
+            for verdict in ApprovalWire.Verdict.allCases {
+                for id in [marked, unmarked] { harness.link?.deliver(RelayHarness.verdict(id, verdict)) }
+            }
+            #expect(harness.relay.listed == [ChannelRequestID(marked)!], "round \(round): no verdict marks or unmarks a request")
+            if let frame { harness.link?.deliver(frame) }
+        }
+        #expect(harness.emitted.filter { $0.contains(ApprovalChannel.verdictMethod) }.isEmpty)
+        let past: [ChannelNote] = harness.notes.filter { $0 == .verdictRelayed || $0 == .verdictNotListed || $0 == .verdictIgnored }
+        #expect(past.isEmpty, "\(past)")
+        #expect(harness.notes.filter { $0 == .verdictWithheld }.count == 4 * frames.count)
+    }
+
+    @Test func theNotListedCodeIsClosed() {
+        #expect(ChannelNote.verdictNotListed.rawValue == "verdictNotListed", "the server's log reads relay: verdictNotListed")
+    }
+
     static func requestIDs(_ count: Int) -> [String] { IntakeHarness.requestIDs(count) }
 }
