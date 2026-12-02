@@ -15,6 +15,8 @@ import os
 // switched-on toggle alone; the managed-settings probe runs only as the
 // state machine's `.probe` effect, which it returns only while on. Off —
 // the default — nothing exists: no socket, no listener, no probe, no timer.
+// At launch, whatever the toggle says, the record path deletes the records of
+// the prompts a past run remembered (`withdrawRememberedPrompts`; #312).
 //
 // UNARMED: the host is built never armed, so a prompt heard here is
 // classified, audited and kept on this Mac, and its record store (#299: the
@@ -80,6 +82,8 @@ final class RemoteApprovalsController {
     private let promptLifetime: PromptLifetimeInForce
     private let readPromptLifetime: () -> Int
     private let writePromptLifetime: (Int) -> Void
+    /// #312: the launch pass over the remembered prompts.
+    private let withdrawRemembered: () -> Void
     private let makeHost: HostFactory
     private let probe: () -> ChannelPolicyFinding
     private let audit: (ApprovalAuditEvent) -> Void
@@ -87,9 +91,10 @@ final class RemoteApprovalsController {
 
     private(set) var state = RemoteApprovalsState()
     /// Built on the first switch-on, never before. Kept after the kill switch
-    /// (stopped: no socket, no listener, no connection), so a decision that
-    /// arrives for a prompt the kill switch withdrew is still answered by
-    /// that prompt's own lifecycle — and logged as ignored. Private, so
+    /// (stopped: no socket, no listener, no connection, no timer), so a
+    /// save's outcome that arrives for a prompt the kill switch withdrew
+    /// still reaches the record store, which deletes a late record once
+    /// more. Private, so
     /// nothing outside this file can start it again behind the switch
     /// (lint-locked; tests see the host through their own factory).
     private var host: ApprovalSeamHost?
@@ -105,11 +110,13 @@ final class RemoteApprovalsController {
     /// `promptLifetime` is the lifetime in force, the cell the host factory
     /// reads; `readPromptLifetime` / `writePromptLifetime` are its store
     /// (`DefaultsKey.remoteApprovalsPromptLifetimeSeconds` in the app, read
-    /// through `storedPromptLifetime`).
+    /// through `storedPromptLifetime`). `withdrawRemembered` (#312) is the
+    /// launch pass, run by `withdrawRememberedPrompts` alone.
     init(socketPath: String, latch: RemoteApprovalsLatch, readStored: @escaping () -> Bool,
          writeStored: @escaping (Bool) -> Void,
          promptLifetime: PromptLifetimeInForce, readPromptLifetime: @escaping () -> Int,
          writePromptLifetime: @escaping (Int) -> Void,
+         withdrawRemembered: @escaping () -> Void,
          makeHost: @escaping HostFactory, probe: @escaping () -> ChannelPolicyFinding,
          audit: @escaping (ApprovalAuditEvent) -> Void = ApprovalAuditLog.record) {
         self.socketPath = socketPath
@@ -119,6 +126,7 @@ final class RemoteApprovalsController {
         self.promptLifetime = promptLifetime
         self.readPromptLifetime = readPromptLifetime
         self.writePromptLifetime = writePromptLifetime
+        self.withdrawRemembered = withdrawRemembered
         self.makeHost = makeHost
         self.probe = probe
         self.audit = audit
@@ -129,8 +137,9 @@ final class RemoteApprovalsController {
     /// guard (it holds the alert topic, a secret the gate keeps on the Mac —
     /// or, when the topic could not be read, the fail-closed nil)
     /// or without a home directory to put the socket in. Construction does
-    /// no I/O: nothing listens until a read of the stored toggle finds
-    /// it on. The socket path comes from the user database, like the
+    /// no I/O but one read: the remembered prompts (#312), from the app's
+    /// own domain (`storedRememberedPrompts`); nothing listens until a read
+    /// of the stored toggle finds it on. The socket path comes from the user database, like the
     /// channel server's, so both land on the same socket. The toggle is
     /// read from the app's own domain (`storedToggle`). The record store's
     /// database is the live one, asked for only on a first save or
@@ -141,7 +150,9 @@ final class RemoteApprovalsController {
     /// `reconcile()` reads the app's own domain (`storedPromptLifetime`);
     /// the host reads the cell, never the store. #308: `keys` is the app's
     /// one paired-key slot, the one the pairing controller writes, handed to
-    /// the verifier at each verification and kept in no member.
+    /// the verifier at each verification and kept in no member. #312: the
+    /// remembered list is built here once, handed to the host's record
+    /// store and to the launch pass, and written through one keyed write.
     static func makeIfEnabled(debugBattery: Bool, lidGuard: LidGuardController?,
                               keys: PairedKeyStore,
                               defaults: UserDefaults = .standard) -> RemoteApprovalsController? {
@@ -149,6 +160,8 @@ final class RemoteApprovalsController {
         guard let lidGuard, let home = SeamPaths.homeDirectory() else { return nil }
         let lifetime = PromptLifetimeInForce(RemoteApprovalsPolicy.defaultPromptLifetimeSeconds)
         let latch = RemoteApprovalsLatch()
+        let remembered = RememberedPromptList(Self.storedRememberedPrompts(defaults, domain: Bundle.main.bundleIdentifier ?? ""),
+                                              write: { @Sendable in UserDefaults.standard.set($0, forKey: DefaultsKey.remoteApprovalsRememberedPrompts) })
         return RemoteApprovalsController(
             socketPath: SeamPaths.socketPath(home: home),
             latch: latch,
@@ -157,10 +170,12 @@ final class RemoteApprovalsController {
             promptLifetime: lifetime,
             readPromptLifetime: { Self.storedPromptLifetime(defaults, domain: Bundle.main.bundleIdentifier ?? "") },
             writePromptLifetime: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsPromptLifetimeSeconds) },
+            withdrawRemembered: { remembered.withdrawAll(database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },
             makeHost: { Self.failDarkHost(socketPath: $0, secrets: { @Sendable in lidGuard.approvalSecrets },
                                           promptLifetime: { @Sendable in lifetime.currentSeconds },
                                           keys: keys,
                                           toggleOn: { @Sendable in latch.isLatchedOn },
+                                          remembered: remembered,
                                           database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },
             probe: { ChannelPolicyProbe.probe() })
     }
@@ -188,23 +203,35 @@ final class RemoteApprovalsController {
         RemoteApprovalsPolicy.promptLifetimeSeconds(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsPromptLifetimeSeconds])
     }
 
+    /// The remembered prompts as NapCat reads them (#312): what the app's
+    /// OWN persistent domain (`domain`: its name) holds, as it is; nil when
+    /// nothing is there. Only that domain is read: a launch argument, a
+    /// per-host value, the global domain, another domain or a registered
+    /// default never names a prompt (`RememberedPromptList.reading`).
+    nonisolated static func storedRememberedPrompts(_ defaults: UserDefaults, domain: String) -> Any? {
+        defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsRememberedPrompts]
+    }
+
     /// The app's one host: the ONE call of the wiring (`approvalsHost`),
     /// never armed (fail-dark until the Mac arms forwarding, which waits on,
     /// among other items, the seam's check of which program listens), so
     /// its record store is asked to save nothing, no decision is asked for
     /// and `database` is never asked for. Its closures run on the seam's
     /// queue, hence `@Sendable`; `promptLifetime` is read there once as each
-    /// prompt opens (#303); `keys` and `toggleOn` are passed through (#308).
+    /// prompt opens (#303); `keys` and `toggleOn` are passed through (#308),
+    /// and so is `remembered` (#312), to which the unarmed host adds nothing.
     nonisolated static func failDarkHost(socketPath: String, secrets: @escaping @Sendable () -> [String]?,
                                          promptLifetime: @escaping @Sendable () -> Int,
                                          keys: PairedKeyStore,
                                          toggleOn: @escaping @Sendable () -> Bool,
+                                         remembered: RememberedPromptList,
                                          database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,
                                          audit: @escaping @Sendable (ApprovalAuditEvent) -> Void = ApprovalAuditLog.record,
                                          peerReader: @escaping @Sendable (Int32) -> SeamPeer? = SeamSocket.peer(of:))
         -> ApprovalSeamHost {
         approvalsHost(socketPath: socketPath, armed: { false }, secrets: secrets, database: database, audit: audit,
                       keys: keys, toggleOn: toggleOn,
+                      remembered: remembered,
                       promptLifetime: promptLifetime, peerReader: peerReader)
     }
 
@@ -217,8 +244,9 @@ final class RemoteApprovalsController {
     /// (`.saveAccepted` or `.saveFailed`), always after the save call has
     /// returned. Nothing here holds the host strongly: a host released by
     /// then drops the outcome; the stopped host the toggle keeps still takes
-    /// it, so a record that lands after the kill switch is deleted by its
-    /// prompt's own lifecycle. Called by `failDarkHost` alone (lint-locked);
+    /// it, so a record that lands after the kill switch is deleted once more
+    /// by the record store, while the intake still holds its prompt and
+    /// after it has let it go. Called by `failDarkHost` alone (lint-locked);
     /// tests call it with their own `armed`, database and clock. #303: the
     /// host's intake opens each prompt with `promptLifetime`, and the store
     /// is handed the host's own monotonic clock (`now`), so each record
@@ -233,27 +261,42 @@ final class RemoteApprovalsController {
     /// reading handed to the verifier, with `keys`, the app's one slot. A
     /// released host drops a late round; the stopped host the toggle keeps
     /// still takes it, and the gate then reads off.
+    ///
+    /// #312: the store remembers each prompt in `remembered` before its save
+    /// is submitted. Each deletion's outcome is handed, from whatever queue
+    /// CloudKit answers on, through the host's later door to the seam's
+    /// queue, where the store settles it; the host's deletion timer runs the
+    /// store's due step (the store held weakly) every `withdrawalSeconds`
+    /// while the host listens and a deletion is owed. A released host drops
+    /// a late outcome; the stopped host the toggle keeps still takes it, and
+    /// schedules nothing.
     nonisolated static func approvalsHost(socketPath: String, armed: @escaping () -> Bool,
                                           secrets: @escaping @Sendable () -> [String]?,
                                           database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,
                                           audit: @escaping @Sendable (ApprovalAuditEvent) -> Void,
                                           keys: PairedKeyStore,
                                           toggleOn: @escaping @Sendable () -> Bool,
+                                          remembered: RememberedPromptList,
                                           promptLifetime: @escaping @Sendable () -> Int,
                                           now: @escaping @Sendable () -> Int = ApprovalSources.monotonicSeconds,
                                           decisionPollSeconds: Double = ApprovalSeamHost.Limits.standard.decisionPollSeconds,
+                                          withdrawalSeconds: Double = ApprovalSeamHost.Limits.standard.withdrawalSeconds,
                                           peerReader: @escaping @Sendable (Int32) -> SeamPeer?) -> ApprovalSeamHost {
         // The store is built before the host it is handed to, so the
         // outcome's road is set once both exist (nothing is saved before).
         let outcomes = OSAllocatedUnfairLock<@Sendable (PromptID, ApprovalRecordOutcome) -> Void>(initialState: { _, _ in })
         let rounds = OSAllocatedUnfairLock<@Sendable (DecisionRound) -> Void>(initialState: { _ in })
+        let withdrawals = OSAllocatedUnfairLock<@Sendable (PromptID, ApprovalRecordOutcome) -> Void>(initialState: { _, _ in })
         let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),
                                               ticks: now,
+                                              remembered: remembered,
                                               onDecisions: { round in rounds.withLock { $0 }(round) },
+                                              onWithdrawal: { id, outcome in withdrawals.withLock { $0 }(id, outcome) },
                                               onSaveOutcome: { id, outcome in outcomes.withLock { $0 }(id, outcome) })
-        let limits = ApprovalSeamHost.Limits(decisionPollSeconds: decisionPollSeconds)
+        let limits = ApprovalSeamHost.Limits(decisionPollSeconds: decisionPollSeconds, withdrawalSeconds: withdrawalSeconds)
         let host = ApprovalSeamHost(socketPath: socketPath, armed: armed, secrets: secrets, records: records, audit: audit,
                                     now: now, promptLifetime: promptLifetime, pollDecisions: { [weak records] in records?.askForDecisions() },
+                                    withdrawalsOwed: { [weak records] in records?.owesWithdrawals == true }, withdrawDue: { [weak records] in records?.withdrawDue() },
                                     peerReader: peerReader, limits: limits)
         outcomes.withLock { $0 = { [weak host, weak records] id, outcome in
             guard let records else { return }
@@ -266,6 +309,10 @@ final class RemoteApprovalsController {
                     intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)
                 }
             }
+        } }
+        withdrawals.withLock { $0 = { [weak host, weak records] id, outcome in
+            guard let records else { return }
+            host?.withIntakeLater { _ in records.settleWithdrawal(outcome, for: id) }
         } }
         return host
     }
@@ -300,6 +347,13 @@ final class RemoteApprovalsController {
         return WaitingPromptContext(counts: WaitingPromptCounts(prompts.recent),
                                     countsWithEvidence: WaitingPromptCounts(prompts.recentWithEvidence),
                                     newPrompts: prompts.newPrompts, newPromptsWithEvidence: prompts.newPromptsWithEvidence)
+    }
+
+    /// #312: the launch pass, whatever the toggle says — the app calls it
+    /// once, before the stored toggle is first read: the records of the
+    /// prompts a past run remembered are deleted, by their IDs.
+    func withdrawRememberedPrompts() {
+        withdrawRemembered()
     }
 
     /// Called (on the main actor) after every change the menu renders.

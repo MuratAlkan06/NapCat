@@ -199,7 +199,8 @@ interactive Claude Code sessions, away from the keyboard.
   repeated request, a limit reached, no prompt ID to draw) is logged by its
   `seam.` code instead.
 - **Kill switch.** Turning the Mac toggle off stops forwarding, retracts the
-  pending records and makes in-flight remote decisions ignored. Turning the
+  pending records (one it cannot confirm is deleted at the next launch,
+  #312) and makes in-flight remote decisions ignored. Turning the
   iPhone's switch off stops that iPhone showing and answering and empties
   its list; it tells the Mac nothing. It deletes the prompt subscription,
   which ends the pushes, only if the switch took effect earlier in the same
@@ -217,10 +218,12 @@ interactive Claude Code sessions, away from the keyboard.
   no polling and no background traffic from this feature on either
   device. The Mac then makes no CloudKit request for it, apart from
   one deletion at a launch that still remembers a pairing record a past
-  pairing could not delete; a pairing the owner starts looks the record up
+  pairing could not delete, and one deletion for each prompt a launch
+  still remembers (#312); a pairing the owner starts looks the record up
   every few seconds until it ends. While a prompt is forwarded, the Mac
   asks for its decision record every few seconds until the prompt ends
-  (#308). The phone reads only while its own
+  (#308). Two minutes after a withdrawn prompt's window ends, its records
+  are deleted once more (#312). The phone reads only while its own
   switch is in effect: when its app is opened or brought forward, as its
   switch is turned on, on a pull to refresh, as Settings or the launch's
   pairing sheet closes, or when a prompt push reaches the open app or is
@@ -254,15 +257,18 @@ interactive Claude Code sessions, away from the keyboard.
 6. Two pending prompts (same or different sessions) are listed separately;
    answering one leaves the other open and unchanged.
 7. Kill switch while a prompt is pending: the pending records are retracted
-   within seconds, and a later phone decision has no effect and is logged as
+   within seconds (a retraction that is not confirmed: at the next launch,
+   #312), and a later phone decision has no effect and is logged as
    ignored.
 8. Audit: entries exist for every forward, suppression and remote decision,
    with its verdict, and contain no tool input, topic or session IDs;
    answers given at the Mac are not visible to NapCat.
-9. Idle: with the feature on and nothing pending, zero CloudKit operations
-   attributable to F4 on both devices over an observation window in which
-   the iPhone app is not opened, no pairing runs, and NapCat is not
-   relaunched while a pairing record is still to be deleted.
+9. Idle: with the feature on and nothing pending (no prompt whose window,
+   and the two minutes after it, is still running), zero CloudKit
+   operations attributable to F4 on both devices over an observation window
+   in which the iPhone app is not opened, no pairing runs, and NapCat is not
+   relaunched while a pairing record or a prompt's records are still to be
+   deleted.
 10. Unwired session: prompts behave exactly as today, including the existing
     waiting buzz.
 
@@ -446,12 +452,12 @@ napcat-channel-version: 3
   in [remote-approvals-catalogue.md](remote-approvals-catalogue.md).
 
 Later slices own the rest: bundling and signing the server, the user-run
-registration rails and the per-session flag, a code-signing check on the
-seam's peer (the audit token is already read for it; until it exists the
-server passes no answer back, #221), the project label,
+registration rails and the per-session flag, the project label,
 CloudKit, the phone, pairing and the toggles (the Mac's is slice S2). The relay carries no signal
 that a dialog was answered at the Mac; a remote verdict that arrives after a
 local answer is dropped by Claude Code, and the TTL withdraws the record.
+The seam's peer check confirms that the peer runs as this user; the
+server passes no answer back (#221).
 
 ## Slice S2: the Mac control surface
 
@@ -506,7 +512,9 @@ It builds controls only: nothing can be forwarded yet.
   the record store, which is asked to save nothing while the host is
   unarmed (#299); it stays private to the toggle, its
   listener and intake are built only inside it, and only the toggle's state
-  machine starts it or runs the probe.
+  machine starts it or runs the probe. Since #312, a launch that remembers
+  prompt records deletes them whatever the toggle says (see "Withdrawals
+  that hold").
 - **Fail-dark.** On, NapCat hears a wired session's prompts, classifies them,
   logs each one the gate reads as `suppressed.notArmed` (the host is never
   armed, so the log does not show the gate's code), and keeps every one on
@@ -665,8 +673,8 @@ this section points at them.
   decisions (CL-1) before any decision counts. Also owed before arming:
   - Done (#308): the Mac reader requires the `<promptID>-decision` name
     and every retraction names the prompt's record and its decision
-    record. Before arming: a failed retraction is only audited; it is to
-    be retried or swept.
+    record. Done (#312): a retraction that is not confirmed is sent
+    again, and what a run leaves is deleted at the next launch.
   - Done (#308): every withdrawal deletes the decision record by name.
   - The project label passes the gate's filters before it is ever written.
   - A prompt refused before the intake holds one (its frame, server or
@@ -1436,8 +1444,10 @@ and nothing of iCloud is built for approvals.
   or not fit to write: the prompt stays on the Mac. Not confirmed
   either way: the prompt stays on the Mac and its record is
   deleted once, by its ID. A decision counts only for a prompt
-  whose save was confirmed, and an outcome that arrives after its
-  prompt was withdrawn deletes the late record.
+  whose save was confirmed. A confirmation that arrives after its
+  prompt was withdrawn is not accepted, and the record store
+  deletes the late record once more, while the Mac still holds the
+  prompt and after it has let it go (#312).
 - **No iCloud entitlement.** Such a build has no database: a save
   is refused before anything is submitted, and the prompt stays on
   the Mac.
@@ -1911,8 +1921,8 @@ and nothing is read.
   few seconds for one record by its ID: the approvals zone and the
   wire's decision name for that prompt
   (`ApprovalWire.decisionRecordName`). No query, no listing and no
-  subscription. With no prompt forwarded there is no timer and no
-  request. When iCloud asks for a pause, the Mac waits as long as
+  subscription. With no prompt forwarded there is no decision poll
+  and no fetch. When iCloud asks for a pause, the Mac waits as long as
   it says, up to a minute.
 - **One reading for each prompt.** The record is read strictly,
   and its name must be the decision name of the prompt its own
@@ -1943,3 +1953,55 @@ and nothing is read.
   and the live database's check are pinned; the poll is scheduled
   at one site and stops with the last forwarded prompt, the kill
   switch and the host's release.
+
+## Withdrawals that hold (#312)
+
+#312 makes each withdrawal of a forwarded prompt hold. Nothing is
+armed: the app's one host is still built with `armed: { false }`, so
+no prompt is saved and nothing is remembered.
+
+- **Remembered records.** Before a prompt's record is submitted, the
+  Mac remembers the prompt's ID and the end its record states, in
+  NapCat's own preferences: one value under one key
+  (`remoteApprovalsRememberedPrompts`), holding prompt IDs and times
+  only. The prompt is forgotten when its save is refused or not fit
+  to write, and when a deletion of its two records, sent two minutes
+  or more after that end, is confirmed. At most 256 prompts are
+  remembered; a prompt the Mac cannot remember is not sent, and it
+  stays on the Mac.
+- **Each withdrawal.** The session's end, the kill switch (Unpair and
+  quitting included), the window's end and an answer from the iPhone
+  each delete the prompt's record and its decision record, by their
+  names, one deletion of a prompt at a time. One that is not
+  confirmed is sent again three times, 10, 30 and 90 seconds after
+  each failure, while remote approvals are on and listening; what is
+  still remembered when they stop is deleted at the next launch.
+- **After the window.** Two minutes after the end a prompt's record
+  states, its two records are deleted once more, so a decision saved
+  after the withdrawal does not stay. A save confirmed after its
+  prompt was withdrawn is not accepted, and its record is deleted
+  once more.
+- **At launch.** Whatever the toggle says, in a build with the iCloud
+  entitlement, NapCat sends one deletion of the two records of each
+  prompt it remembers, by their IDs; that pass saves and reads
+  nothing. A prompt whose deletion is sent two minutes or more after
+  its end, and confirmed, is forgotten; any other is kept for the
+  next launch. The value is read from NapCat's own domain alone. An
+  entry that is not a prompt ID with a whole number of seconds names
+  nothing, and so does a value of more than 256 entries; an end more
+  than an hour after the launch counts as passed; and what names
+  nothing is dropped from the stored value.
+- **Each record on its own.** A deletion of a prompt's two records is
+  confirmed once each record reports itself deleted or already gone,
+  whatever the operation as a whole reports. Saves and the pairing
+  record's deletion are read as before.
+- **Asked for once.** A prompt's decision record is asked for from
+  its first confirmed save until its withdrawal; a confirmation
+  heard again does not ask for it again.
+- **Locks.** The remembered value has one reader, on NapCat's own
+  domain, and one keyed write. The deletion timer is scheduled at one
+  site, only while the host listens and a deletion is owed, and stops
+  with the kill switch and the host's release. The launch pass
+  reaches the live database through the same factory, behind the
+  same entitlement probe, and deletes through the record path's one
+  retraction.

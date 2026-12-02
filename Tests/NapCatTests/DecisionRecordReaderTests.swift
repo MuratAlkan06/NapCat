@@ -77,7 +77,8 @@ struct DecisionRecordReaderTests {
         // prompt's two records, by the names its ID derives.
         let database = ScriptedApprovalDatabase()
         let store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { database }, audit: { _ in }),
-                                            ticks: { 0 }, onDecisions: { _ in }, onSaveOutcome: { _, _ in })
+                                            ticks: { 0 }, remembered: RememberedPromptList(nil, write: { _ in }),
+                                            onDecisions: { _ in }, onWithdrawal: { _, _ in }, onSaveOutcome: { _, _ in })
         store.save(Self.promptID, tool: .bash, inputPreview: #"{"command":"git status"}"#,
                    expiresAt: ApprovalWire.promptTimeToLiveSeconds)
         _ = store.read(Self.phoneRecord(), audit: { _ in })

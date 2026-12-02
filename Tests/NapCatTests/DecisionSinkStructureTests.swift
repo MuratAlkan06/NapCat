@@ -283,13 +283,14 @@ struct DecisionSinkStructureTests {
     ]
     /// #299: the host's later door, by name: its declaration, and its one
     /// use, the toggle's wiring of a save's outcome. AMENDED (#308): and its
-    /// second use, the wiring of a decision round.
+    /// second use, the wiring of a decision round. AMENDED (#312): and its
+    /// third use, the wiring of a deletion's outcome.
     static let saveOutcomeLine: String =
         "host?.withIntakeLater { intake in intake.apply(records.settle(outcome, for: id) ? .saveAccepted : .saveFailed, to: id) }"
     static let roundLine: String = "host?.withIntakeLater { intake in"
     static let withIntakeLaterSites: [String: [String: Int]] = [
         ApprovalChannelStructureTests.hostFile: ["func withIntakeLater(_ body: @escaping @Sendable (ApprovalIntake) -> Void) {": 1],
-        ApprovalChannelStructureTests.toggleFile: [saveOutcomeLine: 1, roundLine: 1],
+        ApprovalChannelStructureTests.toggleFile: [saveOutcomeLine: 1, roundLine: 1, RecordPath.withdrawalRoute: 1],
     ]
     /// #299: a save's two events, named at the state machine's own lines and
     /// the one wiring site that applies them (and the pairing ceremony's own
@@ -664,10 +665,13 @@ struct DecisionSinkStructureTests {
     /// the host weakly, binds the intake plainly, then hands it to `body`.
     /// AMENDED (#308): then, one statement, the decision poll is scheduled
     /// if a held prompt is forwarded (`thePollIsScheduledAtOneSiteAndStops`
-    /// pins the rest).
+    /// pins the rest). AMENDED (#312): then, one more statement, the
+    /// deletion timer is scheduled if the host listens and a deletion is
+    /// owed (`theWithdrawalTimerIsScheduledAtOneSiteAndStops`).
     static let doorLaterWhole: String = [
         "} func withIntakeLater(_ body: @escaping @Sendable (ApprovalIntake) -> Void) {", "queue.async { [weak self] in",
-        "guard let self else { return }", "guard let intake else { return }", "body(intake)", "schedulePollIfForwarded()", "}", "}",
+        "guard let self else { return }", "guard let intake else { return }", "body(intake)", "schedulePollIfForwarded()",
+        "scheduleWithdrawalsIfOwed()", "}", "}",
     ].joined(separator: " ")
     static let doorLaterPin: WholePin = (ApprovalChannelStructureTests.hostFile, #"\bfunc\s+withIntakeLater\b"#, doorLaterWhole)
     static let slotReadPin: WholePin = (PairingStructureTests.slotFile, #"\bfunc\s+read\b"#, slotReadWhole)
@@ -1193,6 +1197,7 @@ struct DecisionSinkStructureTests {
                     guard let intake else { return }
                     body(intake)
                     schedulePollIfForwarded()
+                    scheduleWithdrawalsIfOwed()
                 }
 
         """
@@ -1214,7 +1219,7 @@ struct DecisionSinkStructureTests {
         let tapped: String = Self.doorLaterBinding.replacingOccurrences(of: "            body(intake)\n",
                                                                         with: "            zzTap()\n            body(intake)\n")
         let mutants: [(String, Sources, (Sources) -> [String])] = [
-            ("a third use of the door", Self.mutate(sources, toggle) {
+            ("a fourth use of the door", Self.mutate(sources, toggle) {
                 $0 + "\nextension RemoteApprovalsController {\n    nonisolated static func zz(_ h: ApprovalSeamHost) { h.withIntakeLater { _ in } }\n}" },
              Self.sinkFailures),
             ("the door used from another file", Self.mutate(sources, "NapCatApp.swift") {
@@ -1229,9 +1234,18 @@ struct DecisionSinkStructureTests {
             ("the epilogue before body(intake)", Self.mutate(sources, host) {
                 $0.replacingOccurrences(of: "            body(intake)\n            schedulePollIfForwarded()\n",
                                         with: "            schedulePollIfForwarded()\n            body(intake)\n") }, { Self.wholeFailures($0, door) }),
-            ("a second epilogue statement", Self.mutate(sources, host) {
-                $0.replacingOccurrences(of: "            body(intake)\n            schedulePollIfForwarded()\n",
-                                        with: "            body(intake)\n            schedulePollIfForwarded()\n            zzTap()\n") },
+            ("a third epilogue statement", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "            schedulePollIfForwarded()\n            scheduleWithdrawalsIfOwed()\n",
+                                        with: "            schedulePollIfForwarded()\n            scheduleWithdrawalsIfOwed()\n            zzTap()\n") },
+             { Self.wholeFailures($0, door) }),
+            // #312: the deletion timer's epilogue statement, last, after the body.
+            ("the withdrawal epilogue before body(intake)", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "            body(intake)\n            schedulePollIfForwarded()\n            scheduleWithdrawalsIfOwed()\n",
+                                        with: "            scheduleWithdrawalsIfOwed()\n            body(intake)\n            schedulePollIfForwarded()\n") },
+             { Self.wholeFailures($0, door) }),
+            ("the withdrawal epilogue dropped", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "            schedulePollIfForwarded()\n            scheduleWithdrawalsIfOwed()\n",
+                                        with: "            schedulePollIfForwarded()\n") },
              { Self.wholeFailures($0, door) }),
             ("the epilogue dropped", Self.mutate(sources, host) {
                 $0.replacingOccurrences(of: "            body(intake)\n            schedulePollIfForwarded()\n", with: "            body(intake)\n") },
@@ -1254,7 +1268,7 @@ struct DecisionSinkStructureTests {
         let reflowed: Sources = Self.mutate(sources, host) {
             $0.replacingOccurrences(of: Self.doorLaterBinding, with: "        queue.async {  [weak self]  in // later\n"
                 + "            guard let self else { return }\n\n            guard  let  intake  else  {  return  }\n            body(intake)\n"
-                + "            schedulePollIfForwarded() // then the poll\n        }\n")
+                + "            schedulePollIfForwarded() // then the poll\n            scheduleWithdrawalsIfOwed() // then the deletions\n        }\n")
         }
         let near: Sources = Self.mutate(sources, "MenuStateModel.swift") {
             $0 + "\nlet withIntakeLaterCount = 0, saveAcceptedCount = 1, wasSaveFailed = false"
@@ -4782,6 +4796,118 @@ struct DecisionSinkStructureTests {
         #expect(Self.pollFailures(Self.mutate(sources, "MenuStateModel.swift") {
             $0 + "\nlet decisionPolls = 0, pollDecisionsCount = 1, zzHasForwardedPrompts = 2"
                 + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never decisionPoll?.cancel(), never pollDecisions() here")
+        }).isEmpty)
+    }
+
+    /// #312: the deletion timer, in the host, in the poll's shape: its two
+    /// closures are named at their parameter, their holder and their one
+    /// call each, and handed in by the wiring's one line, never to the
+    /// intake; the timer is scheduled at one site, run from the later
+    /// door's second epilogue statement, only while none is scheduled, the
+    /// host listens and a deletion is owed, holding the host weakly; each
+    /// fire sends what is due, then stops the timer when nothing is owed;
+    /// the timer is cancelled by the fire, `stop()` and `deinit` alone (the
+    /// last two pinned whole by `RemoteApprovalsStructureTests.lifetimeFailures`);
+    /// and its accessor is named at its declaration alone.
+    static let withdrawalTimerWholes: [String] = [
+        "private func scheduleWithdrawalsIfOwed() { guard withdrawalTimer == nil, listener.isListening, withdrawalsOwed() else { return }"
+            + " let timer = DispatchSource.makeTimerSource(queue: queue)"
+            + " timer.setEventHandler { [weak self] in self?.withdrawalTimerFired() }"
+            + " timer.schedule(deadline: .now() + limits.withdrawalSeconds, repeating: limits.withdrawalSeconds)"
+            + " withdrawalTimer = timer timer.resume() }",
+        "private func withdrawalTimerFired() { withdrawDue() guard withdrawalsOwed() else { withdrawalTimer?.cancel() withdrawalTimer = nil"
+            + " return } }",
+    ]
+    static let withdrawalScheduleGuard = "guard withdrawalTimer == nil, listener.isListening, withdrawalsOwed() else { return }"
+    static let withdrawalTimerSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
+        (#"\bwithdrawalsOwed\b"#, [
+            ApprovalChannelStructureTests.hostFile: ["private let withdrawalsOwed: () -> Bool": 1,
+                                                     "withdrawalsOwed: @escaping () -> Bool = { false },": 1,
+                                                     "self.withdrawalsOwed = withdrawalsOwed": 2, withdrawalScheduleGuard: 1,
+                                                     "guard withdrawalsOwed() else {": 1],
+            ApprovalChannelStructureTests.toggleFile: [RecordPath.withdrawalTrigger: 1]],
+         "whether a deletion is owed is handed in by the wiring alone and read by the scheduling and the fire alone"),
+        (#"\bwithdrawDue\b"#, [
+            ApprovalChannelStructureTests.hostFile: ["private let withdrawDue: () -> Void": 1, "withdrawDue: @escaping () -> Void = {},": 1,
+                                                     "self.withdrawDue = withdrawDue": 2, "withdrawDue()": 1],
+            ApprovalChannelStructureTests.toggleFile: [RecordPath.withdrawalTrigger: 2],
+            RecordPath.recordPathFile: ["func withdrawDue() {": 1]],
+         "the due step is handed in by the wiring alone and run by the fire alone"),
+        (#"\bscheduleWithdrawalsIfOwed\b"#, [
+            ApprovalChannelStructureTests.hostFile: ["scheduleWithdrawalsIfOwed()": 1, "private func scheduleWithdrawalsIfOwed() {": 1]],
+         "the deletion timer is scheduled at one site, from the later door's epilogue"),
+        (#"\bwithdrawalTimerFired\b"#, [
+            ApprovalChannelStructureTests.hostFile: ["timer.setEventHandler { [weak self] in self?.withdrawalTimerFired() }": 1,
+                                                     "private func withdrawalTimerFired() {": 1]],
+         "the deletion timer's fire is its timer's alone"),
+        (#"\bwithdrawalTimer\b"#, [
+            ApprovalChannelStructureTests.hostFile: ["private var withdrawalTimer: DispatchSourceTimer?": 1, "withdrawalTimer?.cancel()": 3,
+                                                     "withdrawalTimer = nil": 2, "return queue.sync { withdrawalTimer != nil }": 1,
+                                                     withdrawalScheduleGuard: 1, "withdrawalTimer = timer": 1]],
+         "the deletion timer is held by the host, set at its one scheduling, and cleared by the fire and stop() alone"),
+        (#"\bisWithdrawalTimerScheduled\b"#, [
+            ApprovalChannelStructureTests.hostFile: ["var isWithdrawalTimerScheduled: Bool {": 1]],
+         "the deletion timer's accessor is named at its declaration alone"),
+    ]
+
+    /// `sources`: `uncutSources()`.
+    static func withdrawalTimerFailures(_ sources: Sources) -> [String] {
+        let host: String = ApprovalChannelStructureTests.hostFile
+        var failures: [String] = absent([host, ApprovalChannelStructureTests.toggleFile], in: sources)
+        for copy in LidGuardStructureTests.constructorScanCopies(text(host, in: sources)) {
+            let flat: String = MenuPanelStructureTests.flat(LidGuardStructureTests.codeOnly(copy))
+            for whole in withdrawalTimerWholes where ApprovalChannelStructureTests.count(whole, in: flat) != 1 {
+                failures.append("the deletion timer's '\(whole.prefix(48))…' — exactly as pinned, once")
+            }
+        }
+        for (pattern, allowed, rule) in withdrawalTimerSites {
+            failures += PairingStructureTests.appSiteFailures(pattern, in: sources, allowed: allowed, rule: rule)
+        }
+        return unique(failures)
+    }
+
+    @Test func theWithdrawalTimerIsScheduledAtOneSiteAndStops() throws {
+        let sources = try Self.uncutSources()
+        #expect(Self.withdrawalTimerFailures(sources).isEmpty, "\(Self.withdrawalTimerFailures(sources))")
+        let host: String = ApprovalChannelStructureTests.hostFile
+        let mutants: [(String, Sources)] = [
+            ("the timer scheduled from the host's frame road", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "self?.intake?.receive($0, from: key)\n",
+                                        with: "self?.intake?.receive($0, from: key)\n                             self?.scheduleWithdrawalsIfOwed()\n") }),
+            ("the listening guard dropped", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: Self.withdrawalScheduleGuard,
+                                        with: "guard withdrawalTimer == nil, withdrawalsOwed() else { return }") }),
+            ("the timer scheduled twice", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: Self.withdrawalScheduleGuard,
+                                        with: "guard listener.isListening, withdrawalsOwed() else { return }") }),
+            ("the timer scheduled with nothing owed", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: Self.withdrawalScheduleGuard,
+                                        with: "guard withdrawalTimer == nil, listener.isListening else { return }") }),
+            ("the timer holding the host", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "timer.setEventHandler { [weak self] in self?.withdrawalTimerFired() }",
+                                        with: "timer.setEventHandler { self.withdrawalTimerFired() }") }),
+            ("the fire never stopping it", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "        guard withdrawalsOwed() else {\n            withdrawalTimer?.cancel()\n            withdrawalTimer = nil\n",
+                                        with: "        guard withdrawalsOwed() else {\n") }),
+            ("the closures handed to the intake", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "audit: audit, promptLifetime: promptLifetime)",
+                                        with: "audit: audit, promptLifetime: promptLifetime, onTick: withdrawDue)") }),
+            ("the accessor called in Sources", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0 + "\nfunc zz(_ h: ApprovalSeamHost) -> Bool { h.isWithdrawalTimerScheduled }" }),
+            ("a second due step handed in", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0 + "\nlet zz = ApprovalSeamHost.zz(withdrawDue: { })" }),
+            ("a second timer", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: "        withdrawalTimer = timer\n", with: "        withdrawalTimer = timer\n        spare = timer\n") }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.withdrawalTimerFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        // Over-match controls: names that only contain the pinned ones, and a
+        // whole-line comment naming them.
+        #expect(Self.withdrawalTimerFailures(Self.mutate(sources, "MenuStateModel.swift") {
+            $0 + "\nlet withdrawalTimers = 0, withdrawDueCount = 1, zzWithdrawalsOwedNow = 2"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never withdrawalTimer?.cancel(), never withdrawDue() here")
         }).isEmpty)
     }
 }

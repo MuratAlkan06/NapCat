@@ -118,7 +118,7 @@ struct ApprovalRecordPathStructureTests {
     /// it in this slice.
     static let recordPathTypes = ["ApprovalRecordWriter", "DecisionRecordReader", "GateApprovedPrompt",
                                   "ApprovalRecordDatabase", "DecisionRecordReading", "CloudKitApprovalRecords",
-                                  "DecisionRound", "DecisionFetchReading"]
+                                  "DecisionRound", "DecisionFetchReading", "RememberedPromptList"]
 
     /// The verdict API and everything that leads to it: the seam and its
     /// host, the intake and the lifecycle it drives, the channel's verdict
@@ -160,15 +160,22 @@ struct ApprovalRecordPathStructureTests {
     /// fails, as every one did before. AMENDED (#308, deliberate): the
     /// decision round and its reading joined the record path's types (a
     /// tightening), and the wiring names the round on one line: the lock
-    /// that holds its road to the host's door.
+    /// that holds its road to the host's door. AMENDED (#312, deliberate):
+    /// the remembered list joined the record path's types (a tightening);
+    /// the toggle builds it once, in `makeIfEnabled`, and names it on the
+    /// two host factories' parameter lines.
     static let recordPathTypePattern = recordPathTypes.joined(separator: "|")
     static let wiredDatabaseParameter = "database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,"
     static let wiredStore = "let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),"
     static let liveDatabaseFactoryHead = "static func makeLiveApprovalsDatabase() -> (any ApprovalRecordDatabase)? {"
     static let liveSeamConformer = "private final class LivePromptRecordDatabase: ApprovalRecordDatabase, @unchecked Sendable {"
     static let wiredRounds = "let rounds = OSAllocatedUnfairLock<@Sendable (DecisionRound) -> Void>(initialState: { _ in })"
+    static let rememberedConstruction =
+        "let remembered = RememberedPromptList(Self.storedRememberedPrompts(defaults, domain: Bundle.main.bundleIdentifier ?? \"\"),"
+    static let rememberedParameter = "remembered: RememberedPromptList,"
     static let recordPathTypeSites: [String: [String: Int]] = [
-        ApprovalChannelStructureTests.toggleFile: [wiredDatabaseParameter: 2, wiredStore: 2, wiredRounds: 1],
+        ApprovalChannelStructureTests.toggleFile: [wiredDatabaseParameter: 2, wiredStore: 2, wiredRounds: 1,
+                                                   rememberedConstruction: 1, rememberedParameter: 2],
         "CloudKitMessageSender.swift": [liveDatabaseFactoryHead: 1, liveSeamConformer: 1],
     ]
 
@@ -262,6 +269,16 @@ struct ApprovalRecordPathStructureTests {
                 $0 + "\nfunc zz(_ r: DecisionRound) {}" }),
             ("the wiring's round line, twice", Self.mutate(withFile, ApprovalChannelStructureTests.toggleFile) {
                 $0 + "\n" + Self.wiredRounds }),
+            // #312: the remembered list, built once by the toggle and named
+            // on the two factories' parameter lines alone.
+            ("the list built in the model", Self.mutate(withFile, "MenuStateModel.swift") {
+                $0 + "\nlet zz = RememberedPromptList(nil, write: { _ in })" }),
+            ("the list held by the host", Self.mutate(withFile, ApprovalChannelStructureTests.hostFile) {
+                $0 + "\nprivate let zzList: RememberedPromptList? = nil" }),
+            ("a second construction of the list in the toggle", Self.mutate(withFile, ApprovalChannelStructureTests.toggleFile) {
+                $0 + "\n" + Self.rememberedConstruction + "\n    write: { _ in })" }),
+            ("the list's reading reached from the app", Self.mutate(withFile, "NapCatApp.swift") {
+                $0 + "\nlet zz = RememberedPromptList.reading(nil, now: 0)" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != withFile.map { $0.text }, "canary '\(name)' did not apply")
@@ -271,13 +288,14 @@ struct ApprovalRecordPathStructureTests {
         let toggle: String = Self.text(ApprovalChannelStructureTests.toggleFile, in: withFile)
         let sender: String = Self.text("CloudKitMessageSender.swift", in: withFile)
         #expect(toggle.contains(Self.wiredStore) && toggle.contains(Self.wiredDatabaseParameter) && toggle.contains(Self.wiredRounds)
+                && toggle.contains(Self.rememberedConstruction) && toggle.contains(Self.rememberedParameter)
                 && sender.contains(Self.liveDatabaseFactoryHead) && sender.contains(Self.liveSeamConformer),
                 "vacuity: the record store is the toggle's host's, and the live database the container file's")
         // Over-match controls: names that only contain a type's name differ
         // from it in no line the pin reads, and a whole-line comment.
         #expect(Self.verdictReachFailures(Self.mutate(withFile, "MenuStateModel.swift") {
-            $0 + "\nlet approvalRecordWriterCount = 0, cloudKitApprovalRecordsName = \"x\""
-                + LidGuardStructureTests.codeOnly("\n/// never CloudKitApprovalRecords(writer:), never ApprovalRecordWriter")
+            $0 + "\nlet approvalRecordWriterCount = 0, cloudKitApprovalRecordsName = \"x\", rememberedPromptListCount = 1"
+                + LidGuardStructureTests.codeOnly("\n/// never CloudKitApprovalRecords(writer:), never ApprovalRecordWriter, never RememberedPromptList(")
         }).isEmpty)
     }
 
@@ -1864,7 +1882,18 @@ struct ApprovalRecordPathStructureTests {
     /// two IDs on one line whole, and the decision record's ID whole), and no
     /// read joins it; the store's two decision steps are declared once and
     /// called once each, by the toggle's wiring (`stepSites`); and the store
-    /// reads its clock at two more sites, for iCloud's pause.
+    /// reads its clock at two more sites, for iCloud's pause. AMENDED (#312,
+    /// deliberate): every withdrawal holds — the store's retraction pin is
+    /// REPLACED by a tighter one, its steps pinned whole (`withdrawalBodies`:
+    /// the outcome now handed on, one deletion of a prompt out at a time,
+    /// the prompt remembered before the save is submitted and forgotten
+    /// only as pinned); the writer is reached to retract at two lines, the
+    /// store's one deletion and the launch pass's, which builds the record
+    /// path's one other writer; the store reads its clock at the withdrawal
+    /// timing lines; a deletion of a prompt's two records is judged by each
+    /// record's own result (the `RecordResults` line); and the withdrawal
+    /// steps and the remembered list's two changes are named at their
+    /// pinned lines alone (`withdrawalSites`).
     static let gateAnswerConformance = #"\b(class|struct|actor|enum|extension)\b[^{\n]*:[^{\n]*\bGateApprovedPrompt\b"#
 
     /// #299: the store's outcome handler, named at its holder, its
@@ -1872,9 +1901,14 @@ struct ApprovalRecordPathStructureTests {
     static let saveOutcomeSites: [(String, [String: Int])] = [
         (#"\bonSaveOutcome\b"#, ["private let onSaveOutcome: @Sendable (PromptID, ApprovalRecordOutcome) -> Void": 1,
                                   "onSaveOutcome: @escaping @Sendable (PromptID, ApprovalRecordOutcome) -> Void) {": 1,
-                                  "self.onSaveOutcome = onSaveOutcome": 2, "let report = onSaveOutcome": 1]),
-        (#"\breport\b"#, ["let report = onSaveOutcome": 1, "writer.write(prompt) { report(id, $0) }": 1]),
+                                  "self.onSaveOutcome = onSaveOutcome": 2, "let report = onSaveOutcome": 1,
+                                  fullListRefusal: 1]),
+        (#"\breport\b"#, ["let report = onSaveOutcome": 1, "writer.write(prompt) { report(id, $0) }": 1,
+                         "let report = onWithdrawal": 1, storeDeletion: 1]),
     ]
+    /// #312: a prompt the full list cannot take reads as not fit to write,
+    /// through the same handler, and nothing is submitted.
+    static let fullListRefusal = "return onSaveOutcome(id, .rejected)"
 
     /// #303: the record's end, built at one site — in `save`, after the
     /// construction prefix — from the end the lifecycle fixed (`expiresAt`,
@@ -1889,13 +1923,98 @@ struct ApprovalRecordPathStructureTests {
     static let stampSites: [(String, [String: Int])] = [
         (#"\bticks\b"#, ["private let ticks: () -> Int": 1,
                          "init(writer: ApprovalRecordWriter, now: @escaping () -> Date = Date.init, ticks: @escaping () -> Int,": 1,
-                         "self.ticks = ticks": 2, stampLine: 1, askGuard: 1, pauseLine: 1]),
+                         "self.ticks = ticks": 2, stampLine: 1, askGuard: 1, pauseLine: 1,
+                         // #312: the withdrawal timing lines.
+                         "var entry = owed[id] ?? OwedWithdrawal(end: ends[id] ?? ticks())": 1,
+                         "_ = remembered.remember(id, until: RememberedPromptList.wholeSeconds(now()) + max(entry.end - ticks(), 0))": 1,
+                         "owed[id]?.sentAt = ticks()": 1,
+                         "entry.due = entry.tries <= Self.retryDelays.count ? ticks() + Self.retryDelays[entry.tries - 1] : nil": 1,
+                         "let moment = ticks()": 1]),
         (#"\baddingTimeInterval\b"#, [stampLine: 1]),
     ]
 
     /// #308: the store's retraction, whole: it forgets the prompt and has
-    /// the writer delete its two records.
-    static let storeRetractBody = "func retract(_ id: PromptID) { copies[id] = nil asking.remove(id) writer.retract(id) { _ in } }"
+    /// the writer delete its two records. REPLACED (#312, deliberate,
+    /// tighter): the store's save tail, its settle step, its retraction and
+    /// each withdrawal step, whole, and the launch pass's, whole — the
+    /// outcome handed on, one deletion of a prompt out at a time, the
+    /// prompt remembered before the save is submitted, forgotten on a
+    /// refused or unfit save and on a confirmed deletion sent two minutes
+    /// or more after its end, never otherwise.
+    static let storeDeletion = "writer.retract(id) { report(id, $0) }"
+    static let launchDeletion = "writer.retract(id) { [self] outcome in settleLaunch(outcome, for: id, sentAt: sentAt) }"
+    static let saveTail = "ends[id] = expiresAt guard remembered.remember(id, until: RememberedPromptList.wholeSeconds(prompt.expiresAt)) else "
+        + "{ return onSaveOutcome(id, .rejected) } let report = onSaveOutcome writer.write(prompt) { report(id, $0) } }"
+    static let withdrawalBodies: [String] = [
+        "func settle(_ outcome: ApprovalRecordOutcome, for id: PromptID) -> Bool { switch outcome { case .confirmed: "
+            + "guard copies[id] != nil else { retract(id) return false } if askedOnce.insert(id).inserted { asking.insert(id) } "
+            + "return true case .refused, .rejected: copies[id] = nil asking.remove(id) askedOnce.remove(id) ends[id] = nil "
+            + "remembered.forget(id) return false case .unconfirmed: retract(id) return false } }",
+        "func retract(_ id: PromptID) { copies[id] = nil asking.remove(id) askedOnce.remove(id) withdraw(id) }",
+        "private func withdraw(_ id: PromptID) { var entry = owed[id] ?? OwedWithdrawal(end: ends[id] ?? ticks()) entry.tries = 0 "
+            + "entry.due = nil _ = remembered.remember(id, until: RememberedPromptList.wholeSeconds(now()) + max(entry.end - ticks(), 0)) "
+            + "if entry.out { entry.again = true owed[id] = entry return } owed[id] = entry sendDeletion(id) }",
+        "private func sendDeletion(_ id: PromptID) { owed[id]?.out = true owed[id]?.sentAt = ticks() let report = onWithdrawal "
+            + storeDeletion + " }",
+        "func settleWithdrawal(_ outcome: ApprovalRecordOutcome, for id: PromptID) { guard var entry = owed[id] else { return } "
+            + "entry.out = false if entry.again { entry.again = false owed[id] = entry return sendDeletion(id) } "
+            + "if outcome == .confirmed { guard entry.sentAt < entry.end + RememberedPromptList.graceSeconds else "
+            + "{ owed[id] = nil ends[id] = nil remembered.forget(id) return } entry.tries = 0 "
+            + "entry.due = entry.end + RememberedPromptList.graceSeconds } else { entry.tries += 1 "
+            + "entry.due = entry.tries <= Self.retryDelays.count ? ticks() + Self.retryDelays[entry.tries - 1] : nil } owed[id] = entry }",
+        "func withdrawDue() { let moment = ticks() for id in owed.keys.sorted(by: { $0.hex < $1.hex }) { "
+            + "guard let entry = owed[id], !entry.out, let due = entry.due, moment >= due else { continue } "
+            + "owed[id]?.due = nil sendDeletion(id) } }",
+        "var owesWithdrawals: Bool { owed.values.contains { !$0.out && $0.due != nil } }",
+        "static let retryDelays = [10, 30, 90]",
+        "static let capacity = 256", "static let graceSeconds = 120",
+        "func withdrawAll(database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?, "
+            + "audit: @escaping @Sendable (ApprovalRecordAudit) -> Void = ApprovalRecordLog.record) { let keep = self.keep "
+            + "let exact = isExact let kept: [PromptID: Int] = entries.withLock { ends in if !exact { keep(Self.stored(ends)) } "
+            + "return ends } guard !kept.isEmpty else { return } let sentAt = Self.wholeSeconds(now()) "
+            + "let writer = ApprovalRecordWriter(database: database, audit: audit) "
+            + "for id in kept.keys.sorted(by: { $0.hex < $1.hex }) { " + launchDeletion + " } }",
+        "private func settleLaunch(_ outcome: ApprovalRecordOutcome, for id: PromptID, sentAt: Int) { "
+            + "guard outcome == .confirmed else { return } let keep = self.keep entries.withLock { ends in "
+            + "guard let end = ends[id], sentAt >= end + Self.graceSeconds else { return } ends[id] = nil keep(Self.stored(ends)) } }",
+    ]
+    /// #312: the withdrawal steps and the remembered list's two changes,
+    /// named at their pinned lines alone: the store's deletion handler at
+    /// its holder, its parameter, its store and the one deletion; the
+    /// three steps the wiring runs, declared once here and named once each
+    /// by the wiring (and the host's timer); the list's remember and forget
+    /// at the store's and the list's own lines; and the launch pass's one
+    /// writer.
+    static let withdrawalTrigger = "withdrawalsOwed: { [weak records] in records?.owesWithdrawals == true }, "
+        + "withdrawDue: { [weak records] in records?.withdrawDue() },"
+    static let withdrawalRoute = "host?.withIntakeLater { _ in records.settleWithdrawal(outcome, for: id) }"
+    static let withdrawalSites: [(String, [String: [String: Int]])] = [
+        (#"\bonWithdrawal\b"#, [recordPathFile: [
+            "private let onWithdrawal: @Sendable (PromptID, ApprovalRecordOutcome) -> Void": 1,
+            "onWithdrawal: @escaping @Sendable (PromptID, ApprovalRecordOutcome) -> Void,": 1,
+            "self.onWithdrawal = onWithdrawal": 2, "let report = onWithdrawal": 1],
+                                  ApprovalChannelStructureTests.toggleFile: [
+            "onWithdrawal: { id, outcome in withdrawals.withLock { $0 }(id, outcome) },": 1]]),
+        (#"\bsettleWithdrawal\b"#, [
+            recordPathFile: ["func settleWithdrawal(_ outcome: ApprovalRecordOutcome, for id: PromptID) {": 1],
+            ApprovalChannelStructureTests.toggleFile: [withdrawalRoute: 1]]),
+        (#"\bwithdrawDue\b"#, [
+            recordPathFile: ["func withdrawDue() {": 1],
+            ApprovalChannelStructureTests.toggleFile: [withdrawalTrigger: 2],
+            ApprovalChannelStructureTests.hostFile: ["private let withdrawDue: () -> Void": 1, "withdrawDue: @escaping () -> Void = {},": 1,
+                                                     "self.withdrawDue = withdrawDue": 2, "withdrawDue()": 1]]),
+        (#"\bowesWithdrawals\b"#, [
+            recordPathFile: ["var owesWithdrawals: Bool {": 1],
+            ApprovalChannelStructureTests.toggleFile: [withdrawalTrigger: 1]]),
+        (#"\bremember\b"#, [recordPathFile: [
+            "guard remembered.remember(id, until: RememberedPromptList.wholeSeconds(prompt.expiresAt)) else {": 1,
+            "_ = remembered.remember(id, until: RememberedPromptList.wholeSeconds(now()) + max(entry.end - ticks(), 0))": 1,
+            "func remember(_ id: PromptID, until end: Int) -> Bool {": 1]]),
+        (#"\bforget\b"#, [recordPathFile: ["remembered.forget(id)": 2, "func forget(_ id: PromptID) {": 1]]),
+        (#"\bApprovalRecordWriter\s*(?:\.\s*init\s*)?\("#, [
+            recordPathFile: ["let writer = ApprovalRecordWriter(database: database, audit: audit)": 1],
+            ApprovalChannelStructureTests.toggleFile: [wiredStore: 1]]),
+    ]
     /// The writer's retraction takes the prompt ID and its completion alone.
     static let writerRetractHead = "func retract(_ id: PromptID, completion: @escaping @Sendable (ApprovalRecordOutcome) -> Void) {"
     /// Its two IDs, from the prompt ID alone, and the decision record's ID.
@@ -1908,7 +2027,7 @@ struct ApprovalRecordPathStructureTests {
     static let retractionSites: [(String, [String: Int])] = [
         (#"\bdoomed\b"#, ["static func makeOperation(saving records: [CKRecord], deleting doomed: [CKRecord.ID],": 1,
                           "let operation = CKModifyRecordsOperation(recordsToSave: records, recordIDsToDelete: doomed)": 1,
-                          "let results = RecordResults(expected: records.count + doomed.count)": 1,
+                          "let results = RecordResults(expected: records.count + doomed.count, eachOnItsOwn: !atomic)": 1,
                           retractionIDs: 1, retractionSubmit: 1]),
         (#"\bdecisionRecordID\b"#, ["static func decisionRecordID(_ id: PromptID) -> CKRecord.ID {": 1, retractionIDs: 1,
                                     decisionFetchConstruction: 1]),
@@ -1960,10 +2079,23 @@ struct ApprovalRecordPathStructureTests {
                                      rule: "the record's end is the lifecycle's own, built once from the store's clock")
         }
         // REPLACED (#308, deliberate, tighter): the store retracts once, by
-        // the two names its ID derives; the writer takes no list.
-        if ApprovalChannelStructureTests.count("writer.retract(", in: file) != 1
-            || ApprovalChannelStructureTests.count(storeRetractBody, in: flat) != 1 {
-            failures.append("the store retracts a prompt once, by the two names its ID derives, and forgets it")
+        // the two names its ID derives; the writer takes no list. REPLACED
+        // (#312, deliberate, tighter): the writer is reached to retract at
+        // the store's one deletion and the launch pass's, and each step of
+        // a withdrawal is pinned whole.
+        if ApprovalChannelStructureTests.count("writer.retract(", in: file) != 2
+            || ApprovalChannelStructureTests.count(storeDeletion, in: flat) != 1
+            || ApprovalChannelStructureTests.count(launchDeletion, in: flat) != 1
+            || ApprovalChannelStructureTests.count(saveTail, in: flat) != 1 {
+            failures.append("the store retracts a prompt once, by the two names its ID derives, and hands on what came of it; "
+                            + "the launch pass retracts once per remembered prompt; the prompt is remembered before its save")
+        }
+        for body in withdrawalBodies where ApprovalChannelStructureTests.count(body, in: flat) != 1 {
+            failures.append("a withdrawal step '\(body.prefix(48))…' — exactly as pinned, once")
+        }
+        for (pattern, allowed) in withdrawalSites {
+            failures += PairingStructureTests.appSiteFailures(pattern, in: sources, allowed: allowed,
+                                                              rule: "a withdrawal's steps and the list's changes are named at their pinned lines alone")
         }
         if ApprovalChannelStructureTests.count(writerRetractHead, in: flat) != 1
             || ApprovalChannelStructureTests.count(retractionIDs, in: flat) != 1
@@ -2032,8 +2164,43 @@ struct ApprovalRecordPathStructureTests {
                 $0.replacingOccurrences(of: "        " + Self.retractionSubmit,
                                         with: "        let spare = doomed + extra\n        " + Self.retractionSubmit) }),
             ("the store's retraction keeps asking", Self.mutate(sources, file) {
-                $0.replacingOccurrences(of: "        copies[id] = nil\n        asking.remove(id)\n        writer.retract(id) { _ in }",
-                                        with: "        copies[id] = nil\n        writer.retract(id) { _ in }") }),
+                $0.replacingOccurrences(of: "        copies[id] = nil\n        asking.remove(id)\n        askedOnce.remove(id)\n        withdraw(id)",
+                                        with: "        copies[id] = nil\n        askedOnce.remove(id)\n        withdraw(id)") }),
+            // #312: every withdrawal holds.
+            ("the deletion's outcome dropped again", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: Self.storeDeletion, with: "writer.retract(id) { _ in }") }),
+            ("two deletions of one prompt out at once", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "        if entry.out {\n            entry.again = true\n            owed[id] = entry\n            return\n        }\n",
+                                        with: "") }),
+            ("the remember after the write", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "        let report = onSaveOutcome\n        writer.write(prompt) { report(id, $0) }\n",
+                                        with: "        let report = onSaveOutcome\n        writer.write(prompt) { report(id, $0) }\n"
+                                            + "        _ = remembered.remember(id, until: 0)\n") }),
+            ("a refused save that keeps its entry", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "            ends[id] = nil\n            remembered.forget(id)\n            return false\n",
+                                        with: "            ends[id] = nil\n            return false\n") }),
+            ("the launch pass writing a record", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "            " + Self.launchDeletion,
+                                        with: "            " + Self.launchDeletion + "\n            writer.write(spare) { _ in }") }),
+            ("the deletion stamped from no clock", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "owed[id]?.sentAt = ticks()", with: "owed[id]?.sentAt = 0") }),
+            ("a third retraction", Self.mutate(sources, file) {
+                $0 + "\nextension CloudKitApprovalRecords { func zz(_ id: PromptID) { writer.retract(id) { _ in } } }" }),
+            ("the pass at the end, with no grace", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "entry.due = entry.end + RememberedPromptList.graceSeconds", with: "entry.due = entry.end") }),
+            ("the retries never stop", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "entry.tries <= Self.retryDelays.count ?", with: "true ?") }),
+            ("a confirmation for an unheld prompt accepted", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "            guard copies[id] != nil else {\n                retract(id)\n                return false\n            }\n",
+                                        with: "") }),
+            ("the settle step run by the toggle twice", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0.replacingOccurrences(of: Self.withdrawalRoute,
+                                        with: Self.withdrawalRoute + "\n            host?.withIntakeLater { _ in records.settleWithdrawal(.confirmed, for: id) }") }),
+            ("the due step run from the model", Self.mutate(sources, "MenuStateModel.swift") { $0 + "\nfunc zz(_ r: Spare) { r.withdrawDue() }" }),
+            ("the list forgotten by the toggle", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0 + "\nfunc zz(_ id: Spare) { spare.forget(id) }" }),
+            ("a second writer in the record path", Self.mutate(sources, file) {
+                $0 + "\nlet zz = ApprovalRecordWriter(database: { nil })" }),
             // #308: the store's clock for iCloud's pause.
             ("the ask step reads no clock", Self.mutate(sources, file) {
                 $0.replacingOccurrences(of: "ticks() >= quietUntil", with: "0 >= quietUntil") }),

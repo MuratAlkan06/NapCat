@@ -46,6 +46,8 @@ struct PersistenceTests {
         #expect(DefaultsKey.remoteApprovalsPromptLifetimeSeconds == "remoteApprovalsPromptLifetimeSeconds")
         // #309: whether closing the lid locks the Mac while Stay Awake is on.
         #expect(DefaultsKey.lidCloseLockEnabled == "lidCloseLockEnabled")
+        // #312: the remembered prompts (prompt IDs and times only).
+        #expect(DefaultsKey.remoteApprovalsRememberedPrompts == "remoteApprovalsRememberedPrompts")
         // The 2026-10-18 redesign's `menuPanelStyle` scaffold is no longer a
         // live key — retired at the design freeze (RetiredDefaultsKey).
     }
@@ -384,6 +386,63 @@ struct PersistenceTests {
             defaults.set(600, forKey: key)
             #expect(RemoteApprovalsController.storedPromptLifetime(defaults, domain: "") == 1_800,
                     "no bundle identifier, no domain: 30 minutes")
+        }
+    }
+
+    /// #312: the remembered prompts are read from the app's OWN persistent
+    /// domain alone — the toggle factory's own reader
+    /// (`storedRememberedPrompts`), on an isolated suite: what is stored
+    /// there comes back as stored; the same value only in the argument
+    /// domain, only as a registered default, or only in another persistent
+    /// domain on the search list reads as nothing; and with no domain name
+    /// nothing is read. The argument and registration domains are the whole
+    /// process's: only this key is added to them, and removed again.
+    @Test func theRememberedPromptsAreReadFromTheAppsOwnDomainOnly() {
+        withSuite { defaults, suite in
+            let other: String = "com.muratalkan.napcat.tests.other.\(UUID().uuidString)"
+            let outside: UserDefaults = UserDefaults(suiteName: other)!
+            let key: String = DefaultsKey.remoteApprovalsRememberedPrompts
+            let arguments: String = UserDefaults.argumentDomain
+            let registration: String = UserDefaults.registrationDomain
+            let value: [String: Int] = [String(repeating: "ab", count: 16): 1_800_000_600]
+            func place(_ value: Any?, in domain: String) {
+                var contents: [String: Any] = defaults.volatileDomain(forName: domain)
+                contents[key] = value
+                defaults.setVolatileDomain(contents, forName: domain)
+            }
+            func reads() -> [String: Int]? {
+                RemoteApprovalsController.storedRememberedPrompts(defaults, domain: suite) as? [String: Int]
+            }
+            func searched() -> [String: Int]? { defaults.object(forKey: key) as? [String: Int] }
+            defer {
+                place(nil, in: arguments)
+                place(nil, in: registration)
+                defaults.removeSuite(named: other)
+                outside.removePersistentDomain(forName: other)
+            }
+            #expect(key == "remoteApprovalsRememberedPrompts")
+            #expect(RemoteApprovalsController.storedRememberedPrompts(defaults, domain: suite) == nil, "unset")
+            defaults.set(value, forKey: key)
+            #expect(reads() == value, "the app's own value, as stored")
+            defaults.removeObject(forKey: key)
+
+            // The same value only elsewhere: never read.
+            place(value, in: arguments)
+            #expect(searched() == value, "vacuity: the search list sees the argument")
+            #expect(reads() == nil, "a launch argument names nothing")
+            place(nil, in: arguments)
+            place(value, in: registration)
+            #expect(searched() == value, "vacuity: the search list sees the registered default")
+            #expect(reads() == nil, "a registered default names nothing")
+            place(nil, in: registration)
+            outside.set(value, forKey: key)
+            defaults.addSuite(named: other)
+            #expect(searched() == value, "vacuity: the search list sees the other domain")
+            #expect(reads() == nil, "another persistent domain names nothing")
+            defaults.removeSuite(named: other)
+
+            defaults.set(value, forKey: key)
+            #expect(RemoteApprovalsController.storedRememberedPrompts(defaults, domain: "") == nil, "no domain name: nothing")
         }
     }
 
