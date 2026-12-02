@@ -18,6 +18,8 @@ enum ChannelNote: String, CaseIterable, Sendable {
     /// `ApprovalChannel.confirmedClients` (or did not name itself).
     case heldUnconfirmedClient
     /// Claude Code reused a request ID: its verdicts would be dropped.
+    /// Nothing is relayed for it; like every request that arrives, it first
+    /// drops its ID's mark (`ChannelRelay.listed`, #318).
     case heldRepeatedID
     /// `ApprovalChannel.maxOpenRequests` already wait for a verdict.
     case heldTooManyOpen
@@ -92,7 +94,8 @@ final class ChannelRelay: @unchecked Sendable {
     private var open: Set<ChannelRequestID> = []
     /// The open requests whose prompt the server's own reading of the gate
     /// forwards (`isListed`): the only ones a verdict may answer. Marked as
-    /// a prompt is relayed, never from the seam; always within `open`.
+    /// a prompt is relayed, never from the seam; each request that arrives
+    /// first drops its own ID's mark (#318); always within `open`.
     private(set) var listed: Set<ChannelRequestID> = []
     private var link: ChannelLink?
     /// Tells a closing link from a later one.
@@ -152,7 +155,11 @@ final class ChannelRelay: @unchecked Sendable {
         note(.verdictRelayed)
     }
 
+    /// Every request that arrives first drops its ID's mark (#318),
+    /// whichever branch then holds it; only a request that is relayed here
+    /// and read as a listed command is marked.
     private func relay(_ request: ChannelPermissionRequest) {
+        listed.remove(request.requestID)
         guard let confirmed = clientConfirmed else { return note(.heldBeforeInitialize) }
         guard confirmed, let client else { return note(.heldUnconfirmedClient) }
         guard seen.insert(request.requestID).inserted else { return note(.heldRepeatedID) }
