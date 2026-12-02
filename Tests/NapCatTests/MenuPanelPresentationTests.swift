@@ -88,6 +88,44 @@ struct MenuPanelPresentationTests {
         #expect(MenuStateModel.placement(ofSettingsLine: unavailable.severity) == .topLevel)
     }
 
+    /// #309, the lid-close lock's line: nothing while there is nothing to
+    /// show; a lock that was not confirmed is an error that says when and
+    /// that the Mac stayed unlocked; a lid that could not be watched is a
+    /// warning; the failure wins. No input yields a nominal or info line, so
+    /// no line ever claims a lock, and every line surfaces at top level.
+    @Test func theLidCloseLockLine() {
+        let now: Double = 1_800_000_000
+        #expect(MenuStateModel.lidCloseLockStatus(failureAt: nil, signalFailed: false, now: now) == nil)
+        #expect(MenuStateModel.lidCloseLockStatus(failureAt: now - 300, signalFailed: false, now: now) == PanelLine(
+            text: "Lid lock failed 5m ago — your Mac stayed unlocked. Lock it with the lock icon or ⌃⌘Q.", severity: .error))
+        #expect(MenuStateModel.lidCloseLockStatus(failureAt: now - 5, signalFailed: false, now: now)?.text
+                == "Lid lock failed just now — your Mac stayed unlocked. Lock it with the lock icon or ⌃⌘Q.")
+        #expect(MenuStateModel.lidCloseLockStatus(failureAt: now + 30, signalFailed: false, now: now)?.text
+                .hasPrefix("Lid lock failed just now") == true, "a clock step back reads as just now")
+        #expect(MenuStateModel.lidCloseLockStatus(failureAt: nil, signalFailed: true, now: now) == PanelLine(
+            text: "Lock when the lid closes isn't working — watching the lid failed. Quit and reopen NapCat.",
+            severity: .warning))
+        #expect(MenuStateModel.lidCloseLockStatus(failureAt: now - 7_200, signalFailed: true, now: now)?.severity == .error,
+                "the failure takes precedence")
+        var lines = 0
+        for failureAt: Double? in [nil, now - 1, now - 3_600, now - 200_000] {
+            for signalFailed in [false, true] {
+                let line = MenuStateModel.lidCloseLockStatus(failureAt: failureAt, signalFailed: signalFailed, now: now)
+                let severity = MenuStateModel.lidCloseLockSeverity(failureAt: failureAt, signalFailed: signalFailed)
+                #expect(severity == (line?.severity ?? .nominal), "the badge reads the line's own severity")
+                guard let line else { continue }
+                lines += 1
+                #expect(line.severity != .nominal && line.severity != .info, "\(line.text)")
+                #expect(MenuStateModel.placement(ofSettingsLine: line.severity) == .topLevel)
+                #expect(!line.text.contains("Locked") && !line.text.contains("locked your"), "never a lock claim: \(line.text)")
+            }
+        }
+        #expect(lines == 7, "vacuity: one input combination has no line")
+        #expect(MenuStateModel.lidCloseLockTitle == "Lock when the lid closes")
+        #expect(MenuStateModel.lidCloseLockCaption == "With Stay Awake on and no other display connected, closing the "
+                + "lid locks your Mac and turns its display off, like the lock icon. Your Mac keeps running.")
+    }
+
     // MARK: - F2: the armed line downgrades while detection is paused
 
     struct LidRow: CustomTestStringConvertible, Sendable {
@@ -842,6 +880,16 @@ struct MenuPanelPresentationTests {
         for available in [false, true] {
             lines.append(MenuStateModel.lockScreenStatus(available: available))
         }
+        // #309: the lid-close lock's line, every input (nothing to show is
+        // no line).
+        for failureAt: Double? in [nil, 999_880] {
+            for signalFailed in [false, true] {
+                if let line = MenuStateModel.lidCloseLockStatus(failureAt: failureAt, signalFailed: signalFailed,
+                                                                now: 1_000_000) {
+                    lines.append(line)
+                }
+            }
+        }
         // S7: the installed hook copy's version, every class × dir state.
         for row in hookVersionRows {
             if let line = MenuStateModel.claudeHookVersionStatus(
@@ -879,7 +927,9 @@ struct MenuPanelPresentationTests {
         // of which — no stamp, no dir — is no line) + 20 phone transport (F3:
         // 2 entitlement states × 5 outcomes × 2 timestamps) + 6 channel-policy
         // readings (F4 slice S2).
-        #expect(lines.count == 123, "vacuity guard — update when the input set changes")
+        // #309: + 3 lid-close lock lines (4 inputs, one of which — no
+        // failure, the lid watched — is no line).
+        #expect(lines.count == 126, "vacuity guard — update when the input set changes")
         var surfaced = 0
         var quietHook = 0
         for line in lines {
@@ -1238,7 +1288,7 @@ struct MenuPanelPresentationTests {
                       model.lidServerStatus, model.lidLastSend(now: now), model.finishAlertStatus,
                       model.finishAlertLastSend(now: now), model.lockScreenStatus]
         let optional = [model.footerLabel, model.hookVersionStatus, model.claudeAwakeLine, model.launchAtLoginCaption,
-                        model.chargeLimitCaption]
+                        model.chargeLimitCaption, model.lidCloseLockStatus(now: now)]
         return always + optional.compactMap { $0 }
     }
 

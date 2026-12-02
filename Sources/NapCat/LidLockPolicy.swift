@@ -1,0 +1,100 @@
+import Foundation
+
+/// Who asked for a lock: the panel's lock icon, or a lid close.
+enum LockOrigin: Equatable, Sendable {
+    case button
+    case lidClose
+}
+
+/// Why a lid close did not lock. The raw values are the log codes.
+enum LidLockSkipReason: String, CaseIterable, Equatable, Sendable {
+    case settingOff
+    case unavailable
+    case stayAwakeOff
+    case stayAwakeUnknown
+    case otherDisplay
+    case alreadyLocked
+    case lockInFlight
+}
+
+/// What one lid close does.
+enum LidLockDecision: Equatable, Sendable {
+    case lock
+    case skip(LidLockSkipReason)
+}
+
+/// Everything a lid close decides on, read at the close itself, never at
+/// arming. nil: the reading could not be taken.
+struct LidLockInputs: Equatable, Sendable {
+    var enabled: Bool
+    var lockAvailable: Bool
+    var stayAwake: Bool?
+    var otherDisplayOnline: Bool?
+    var screenLocked: Bool?
+    var lockInFlight: Bool
+}
+
+/// What a lock outcome does to the panel's lid-lock failure line.
+enum LidLockFailureEffect: Equatable, Sendable {
+    case set
+    case clear
+    case keep
+}
+
+/// The lid lock's pure rules (table-tested in LidLockPolicyTests).
+enum LidLockPolicy {
+    /// The first failing condition wins, in this order: the switch, the
+    /// lock's availability, Stay Awake (off, then unknown), another display,
+    /// an already locked session, a lock already in flight. An unreadable
+    /// display list or lock state does not stop the lock.
+    static func decision(for inputs: LidLockInputs) -> LidLockDecision {
+        guard inputs.enabled else { return .skip(.settingOff) }
+        guard inputs.lockAvailable else { return .skip(.unavailable) }
+        switch inputs.stayAwake {
+        case .some(false): return .skip(.stayAwakeOff)
+        case .none: return .skip(.stayAwakeUnknown)
+        case .some(true): break
+        }
+        if inputs.otherDisplayOnline == true { return .skip(.otherDisplay) }
+        if inputs.screenLocked == true { return .skip(.alreadyLocked) }
+        if inputs.lockInFlight { return .skip(.lockInFlight) }
+        return .lock
+    }
+
+    /// Only open to closed is a close. A lid already closed when watching
+    /// starts is a baseline (nil to closed); closed to closed is the same
+    /// message sent for a power change; a nil reading is never a close.
+    static func isCloseEdge(from previous: LidState?, to next: LidState?) -> Bool {
+        previous == .open && next == .closed
+    }
+
+    /// Watch the lid only while a close could lock: the switch on, the lock
+    /// available, a lid, and Stay Awake observed on.
+    static func shouldObserve(enabled: Bool, lockAvailable: Bool, hasLid: Bool, stayAwake: Bool?) -> Bool {
+        enabled && lockAvailable && hasLid && stayAwake == true
+    }
+
+    /// The stored switch: unset reads ON, and so does any value that is not
+    /// a Bool (it fails toward locking); a stored false or 0 reads OFF.
+    static func enabled(stored: Any?) -> Bool {
+        (stored as? Bool) ?? true
+    }
+
+    /// The debug-simulator wiring predicate: nothing of the lid lock is
+    /// built in debugBattery mode.
+    static func lidLockMayBeConstructed(debugBattery: Bool) -> Bool {
+        !debugBattery
+    }
+
+    /// Any confirmed lock clears the line. An unconfirmed or unavailable
+    /// lock from a lid close sets it; the lock icon's keep their own alert
+    /// and leave the line as it is.
+    static func failureEffect(_ outcome: ScreenLockController.Outcome, origin: LockOrigin) -> LidLockFailureEffect {
+        switch outcome {
+        case .success, .lockedButDisplaySleepFailed:
+            return .clear
+        case .lockNotVerified, .unavailable:
+            return origin == .lidClose ? .set : .keep
+        }
+    }
+}

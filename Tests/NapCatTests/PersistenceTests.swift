@@ -44,6 +44,8 @@ struct PersistenceTests {
         #expect(DefaultsKey.pairingRecordToDelete == "pairingRecordToDelete")
         // #303: the prompt lifetime, in seconds.
         #expect(DefaultsKey.remoteApprovalsPromptLifetimeSeconds == "remoteApprovalsPromptLifetimeSeconds")
+        // #309: whether closing the lid locks the Mac while Stay Awake is on.
+        #expect(DefaultsKey.lidCloseLockEnabled == "lidCloseLockEnabled")
         // The 2026-10-18 redesign's `menuPanelStyle` scaffold is no longer a
         // live key — retired at the design freeze (RetiredDefaultsKey).
     }
@@ -74,6 +76,40 @@ struct PersistenceTests {
 
             defaults.set("v1.7.0", forKey: DefaultsKey.updateCheckLatestTag)
             #expect(first.knownNewer?.tag == "v1.7.0")
+        }
+    }
+
+    /// #309: the lid-close lock's switch reads unset as ON without writing
+    /// it; a stored false reads OFF and survives a relaunch; text or data
+    /// read ON (it fails toward locking); 0 reads OFF; and the setter writes
+    /// this one key alone.
+    @Test func theLidCloseLockSwitchRoundTrips() {
+        withSuite { defaults, suite in
+            let key: String = DefaultsKey.lidCloseLockEnabled
+            @MainActor func controller() -> LidLockController {
+                LidLockController(defaults: defaults, source: FakeLidStateSource(), stayAwakeMirror: ObservedStayAwakeMirror(),
+                                  lockAvailable: { true }, otherDisplayOnline: { false }, screenLocked: { false },
+                                  now: { 1_800_000_000 })
+            }
+            let first = controller()
+            #expect(first.isEnabled)
+            #expect(defaults.object(forKey: key) == nil, "the default is computed")
+            first.setLidCloseLockEnabled(false)
+            #expect(!first.isEnabled)
+            #expect(!controller().isEnabled, "survives a relaunch")
+            let written: [String] = defaults.persistentDomain(forName: suite).map { Array($0.keys) } ?? []
+            #expect(written == [key], "the setter writes this key alone")
+
+            defaults.set("NO", forKey: key)
+            #expect(first.isEnabled, "text reads ON")
+            defaults.set(Data([0]), forKey: key)
+            #expect(first.isEnabled, "data reads ON")
+            defaults.set(0, forKey: key)
+            #expect(!first.isEnabled, "0 reads OFF")
+            defaults.set(1, forKey: key)
+            #expect(first.isEnabled)
+            first.setLidCloseLockEnabled(true)
+            #expect(defaults.object(forKey: key) as? Bool == true)
         }
     }
 

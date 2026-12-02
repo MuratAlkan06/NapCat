@@ -59,6 +59,10 @@ final class MenuContentView: NSObject, NSMenuDelegate {
     /// F4 slice S-PAIR-C1 pairing; nil wherever the toggle is. Its sheet
     /// hangs off the Settings window.
     private let pairing: PairingController?
+    /// #309 lid-close lock; nil in debugBattery mode. Watches the lid only
+    /// while Stay Awake is on and its switch is on; a close it decides to
+    /// lock on runs the lock icon's own path (`lockScreen(origin:)`).
+    private let lidLock: LidLockController?
     private let hostingView: MenuPanelHostingView<MenuPanelView>
     /// The Settings window (slice W, issue #78) — built on first use, opened
     /// by ⌘, (`showSettings(_:)`), refreshed every time it becomes key.
@@ -85,6 +89,7 @@ final class MenuContentView: NSObject, NSMenuDelegate {
         updateCheck: UpdateCheckController? = nil,
         remoteApprovals: RemoteApprovalsController? = nil,
         pairing: PairingController? = nil,
+        lidLock: LidLockController? = nil,
         defaults: UserDefaults = .standard,
         settingsHooks: SettingsWindowHooks = .live
     ) {
@@ -102,6 +107,7 @@ final class MenuContentView: NSObject, NSMenuDelegate {
         self.updateCheck = updateCheck
         self.remoteApprovals = remoteApprovals
         self.pairing = pairing
+        self.lidLock = lidLock
         self.model = MenuStateModel(
             power: power,
             sleep: sleep,
@@ -115,7 +121,8 @@ final class MenuContentView: NSObject, NSMenuDelegate {
             phoneTransport: phoneTransport,
             updateCheck: updateCheck,
             remoteApprovals: remoteApprovals,
-            pairing: pairing
+            pairing: pairing,
+            lidLock: lidLock
         )
         self.menu = NSMenu()
         self.hostingView = MenuPanelHostingView(rootView: MenuPanelView(model: model))
@@ -151,16 +158,18 @@ final class MenuContentView: NSObject, NSMenuDelegate {
         settingsWindow.onBecameKey = { [weak self] in self?.settingsWindowBecameKey() }
 
         // Observed-state pushes → published mirrors. A Stay Awake flip also
-        // re-gates alert healing (Stay Awake ON is one of its arming inputs).
+        // re-gates alert healing (Stay Awake ON is one of its arming inputs)
+        // and the lid-close lock (it watches the lid only while it is on).
         sleep.onObservedStateChange = { [weak self] _ in
             self?.finishAlert?.reconcile()
+            self?.lidLock?.refreshArming()
             self?.model.refresh()
         }
         limiter.onChange = { [weak self] in self?.model.refresh() }
 
         // View actions that need AppKit flows.
         model.requestStayAwakeToggle = { [weak self] _ in self?.toggleStayAwake() }
-        model.requestLockScreen = { [weak self] in self?.lockScreen() }
+        model.requestLockScreen = { [weak self] in self?.lockScreen(origin: .button) }
         model.requestQuit = { NSApp.terminate(nil) }
         model.requestLidGuardToggle = { [weak self] enabled in self?.toggleLidAlert(enabled) }
         model.requestLidGuardSettingsPrompt = { [weak self] in self?.promptForLidAlertSettings() }
@@ -185,6 +194,12 @@ final class MenuContentView: NSObject, NSMenuDelegate {
         phoneTransport?.setChangeHandler { [weak self] in
             Task { @MainActor in self?.model.refresh() }
         }
+        // #309: a lid close the controller decides to lock on takes the
+        // lock icon's own path (one in-flight guard, one gateway); its
+        // arming and its outcomes republish through the same refresh.
+        lidLock?.setLockHooks(request: { [weak self] in self?.lockScreen(origin: .lidClose) },
+                              inFlight: { [weak self] in self?.lockCommandInFlight ?? false })
+        lidLock?.setChangeHandler { [weak self] in self?.model.refresh() }
         // Issue #111: a check starting or finishing republishes the same way.
         updateCheck?.setChangeHandler { [weak self] in
             Task { @MainActor in self?.model.refresh() }
@@ -240,6 +255,9 @@ final class MenuContentView: NSObject, NSMenuDelegate {
         // ntfy channel has no permission to check, and no alert is sent from
         // menu-open.
         lidGuard?.refreshArming()
+        // #309: watch the lid or stop, to match the switch and the observed
+        // Stay Awake just read (a running watch re-reads its baseline).
+        lidLock?.refreshArming()
         // Track C: arm or disarm the marker-dir watcher to match the config,
         // the pause flag and the dir (a re-arm takes a fresh baseline — never
         // a send).
@@ -336,8 +354,9 @@ final class MenuContentView: NSObject, NSMenuDelegate {
     /// flow DOES dismiss the menu first, through the single gateway: the user
     /// is walking away, and an open menu would be left floating over a screen
     /// that is about to go dark. The sequence itself then runs async so the
-    /// dismissal never waits on it.
-    private func lockScreen() {
+    /// dismissal never waits on it. #309: a lid close the lid-close lock
+    /// decided to lock on takes this same path (`origin: .lidClose`).
+    private func lockScreen(origin: LockOrigin) {
         guard !lockCommandInFlight else { return }
         lockCommandInFlight = true
         closeMenuThenPresent { [weak self] in
@@ -345,7 +364,7 @@ final class MenuContentView: NSObject, NSMenuDelegate {
                 guard let self else { return }
                 let outcome = await self.screenLock.lockScreen()
                 self.lockCommandInFlight = false
-                self.handleLockOutcome(outcome)
+                self.handleLockOutcome(outcome, origin: origin)
             }
         }
     }
@@ -353,8 +372,13 @@ final class MenuContentView: NSObject, NSMenuDelegate {
     /// Failure surfacing is asymmetric by design: a screen that failed to
     /// lock is still LIT, so the user can (and must) be told; a screen that
     /// locked but stayed lit is already safe, so it is logged only — a modal
-    /// nobody can see would be pointless.
-    private func handleLockOutcome(_ outcome: ScreenLockController.Outcome) {
+    /// nobody can see would be pointless. #309: every outcome is recorded
+    /// first (a confirmed lock clears the lid-close lock's failure line; an
+    /// unconfirmed lid-close lock sets it). The lid path never presents
+    /// anything: its failure is that top-level line, never an alert.
+    private func handleLockOutcome(_ outcome: ScreenLockController.Outcome, origin: LockOrigin) {
+        lidLock?.record(outcome, origin: origin)
+        guard origin == .button else { return }
         switch outcome {
         case .success, .lockedButDisplaySleepFailed:
             break // logged by ScreenLockController; the Mac is locked
@@ -676,6 +700,7 @@ final class MenuContentView: NSObject, NSMenuDelegate {
         loginItem.refresh()
         detection?.sample()
         lidGuard?.refreshArming()
+        lidLock?.refreshArming()
         finishAlert?.reconcile()
         remoteApprovals?.refresh()
         updateCheck?.checkIfDue()

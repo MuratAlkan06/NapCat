@@ -314,13 +314,15 @@ struct ClaudeSurfacedLines: View {
     }
 }
 
-/// Top-level home for the Settings › General line that can be a problem:
-/// the Lock Screen API being unavailable on this macOS.
+/// Top-level home for the Settings › General lines that can be problems:
+/// the Lock Screen API being unavailable on this macOS, and (#309) a lid
+/// close whose lock was not confirmed, or a lid that could not be watched.
 struct GeneralSurfacedLines: View {
     @ObservedObject var model: MenuStateModel
 
     var body: some View {
         SurfacedLine(line: model.lockScreenStatus)
+        SurfacedLine(line: model.lidCloseLockStatus(now: Date().timeIntervalSince1970))
     }
 }
 

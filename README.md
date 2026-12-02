@@ -43,7 +43,11 @@ are 18×18 pixel art.
   `login.framework`), resolved at runtime — the lock is verified through the
   public `CGSessionCopyCurrentDictionary()`. If a future macOS drops that
   entry point, the button simply shows as disabled with an explanation instead
-  of misbehaving.
+  of misbehaving. With Stay Awake on, closing the lid does the same whenever
+  no other display is connected (Settings › General › **Lock when the lid
+  closes**, on by default): NapCat locks, confirms the lock and only then turns
+  the display off. If that lock cannot be confirmed, the display is left on
+  and the menu shows a warning until the next confirmed lock.
 - **Battery charge limit** (Apple Silicon only): switch it on from the
   menu, set it in Settings (50–100% in steps of 5, default 90%). Charging
   pauses at the limit and resumes when the battery drifts 5 points below it.
@@ -103,14 +107,15 @@ is active. It reopens on the pane you used last:
 
 | Pane | What lives there |
 |---|---|
-| **General** | Launch at Login · the charge limit (its switch, the 50–100% slider and its status) · whether Lock Screen is available on this macOS · Updates: **Check for Updates…** and **Check for updates automatically** |
+| **General** | Launch at Login · the charge limit (its switch, the 50–100% slider and its status) · whether Lock Screen is available on this macOS, and **Lock when the lid closes** · Updates: **Check for Updates…** and **Check for updates automatically** |
 | **Alerts** | the ntfy server and topic (the topic itself is never shown), **ntfy settings…** and **Send test message** · how long a Claude run must last before a session alert · History: the last lid alert, session alert and phone alert · Phone alerts (beta) |
 | **Claude** | the Claude status, when the busy hook last ran and whether its installed copy is current, whether Claude is holding the Mac awake · **Pause detection** · the command that installs the busy hook · Remote approvals: the **Mac-only preview** switch and the iPhone pairing (**Pair iPhone…** while no iPhone is paired, then the paired phone's code, **Pair a New iPhone…** and **Unpair…**, and **Try Again** after an Unpair the keychain refused, which holds until the key is gone, across relaunches (still owed before arming, #268: a refused Unpair holds across relaunches in every case); a warning, with **Unpair…**, when the stored key cannot be read; nothing is armed by pairing, and the iPhone app cannot answer prompts yet; the Mac looks for the iPhone's reply in your iCloud, sent from the iPhone app's Settings › Pairing › **Pair with Mac**; the first live pairing waits on the pairing record type's deploy to NapCat's CloudKit schema in Production), then **Advanced**, collapsed: a switch for each riskier kind of prompt (admin commands; Claude settings and startup files; secrets) and whether the iPhone may turn them on, with what each one means and what is never sent in info-circle tooltips — shown only: every control there is disabled in this version and changes nothing |
 
 The Alerts and Claude panes are absent in the
 [debug battery simulator](#debug-battery-simulator) mode, like the Alerts card
-and the Claude status in the menu; so is General's Updates group, and that
-mode never checks for updates.
+and the Claude status in the menu; so are General's Updates group and **Lock
+when the lid closes**, and that mode never checks for updates or watches the
+lid.
 
 ## Requirements
 
@@ -383,6 +388,12 @@ the machine keeps running **with the lid closed, on battery, with no
 external display attached** (verified via SSH and `pmset -g log` across the
 closed-lid window). That is the strong case — closed-lid *without* being
 docked — and it works on Apple Silicon.
+
+With **Lock when the lid closes** on (the default), closing the lid while
+Stay Awake is on and no other display is connected locks your session and
+turns the display off; the Mac keeps running, and you unlock it as after any
+lock. With another display connected, the Mac stays signed in so you can keep
+working on that display.
 
 A one-time warning is shown before the first enable, because it is real: a
 closed, running MacBook in a bag or on a duvet can get hot. Give it
@@ -739,9 +750,9 @@ curl -d "hello from the terminal" https://ntfy.sh/<your-topic>
   answered before the machine went down. If it did not, the menu says
   "unconfirmed", never "sent". Once ntfy *has* the message it holds it for 12
   hours, so a phone that is briefly offline still gets it.
-- **A deliberate sleep notifies you too.** NapCat cannot tell a closed lid from
-  Apple menu → Sleep. If a Claude task is running and Stay Awake is off, both
-  send the message.
+- **A deliberate sleep notifies you too.** The lid alert does not tell a
+  closed lid from Apple menu → Sleep. If a Claude task is running and Stay
+  Awake is off, both send the message.
 - **Not while Stay Awake is on** (the Mac is not really sleeping on you), not
   when no Claude turn is in flight, and at most once every 15 minutes.
 - **Changing the topic or server disarms it** until you run the test message

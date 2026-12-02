@@ -27,6 +27,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// F4 slice S2: the remote-approvals toggle and kill switch; nil in
     /// debugBattery mode. Off (the default), nothing of it runs.
     private var remoteApprovals: RemoteApprovalsController?
+    /// #309: locks the Mac when the lid closes while Stay Awake is on; nil
+    /// in debugBattery mode. Watches the lid only while it could lock.
+    private var lidLock: LidLockController?
     private var signalSources: [DispatchSourceSignal] = []
     private var didRevertOnShutdown = false
 
@@ -177,6 +180,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defaults: defaults
         )
 
+        // #309 (lock when the lid closes). Same wiring-predicate gate: in
+        // debugBattery mode nothing of it is built, so no lid registration,
+        // no display read and no automatic lock exist there. Construction is
+        // one registry read; the lid is watched only once armed below, and
+        // only while Stay Awake is on and its switch is on.
+        let lidLock = LidLockController.makeIfEnabled(
+            debugBattery: isDebugBattery,
+            defaults: defaults,
+            stayAwakeMirror: sleepController.observedMirror
+        )
+        self.lidLock = lidLock
+
         let menuContent = MenuContentView(
             sleep: sleepController,
             watchdog: watchdogController,
@@ -190,6 +205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             updateCheck: updateCheck,
             remoteApprovals: approvals,
             pairing: pairing,
+            lidLock: lidLock,
             defaults: defaults
         )
         statusItemController = StatusItemController(menuContent: menuContent)
@@ -201,6 +217,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // reconcileAtLaunch() has already refreshed the observed sleep state,
         // so the mirror the fire gate reads is primed before we may arm.
         lidGuard?.refreshArming()
+        // #309: after the menu has wired its lock hooks, so a close it
+        // decides to lock on reaches the one lock path.
+        lidLock?.refreshArming()
         finishAlert?.reconcile()
         // F4: listen only if the stored toggle is on.
         approvals?.reconcile()
@@ -245,6 +264,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Drop the IOKit power-notification registration (B2) so a quitting
         // NapCat leaves no sleep-path footprint at all.
         lidGuard?.disarmForShutdown()
+        // #309: stop watching the lid.
+        lidLock?.disarmForShutdown()
         // Track C: stop watching the marker dir; cancel any pending debounce,
         // flush or retry.
         finishAlert?.disarmForShutdown()
