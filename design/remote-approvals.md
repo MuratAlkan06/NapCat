@@ -473,10 +473,10 @@ It builds controls only: nothing can be forwarded yet.
   Off is the kill switch, applied in process at once and never read back
   (#205): every open prompt is withdrawn, every channel server disconnected
   and the socket removed, and a later decision for a withdrawn prompt is
-  ignored and logged. The off holds within that call and until the toggle
-  is next read (when the menu or Settings next opens, or at the next
-  launch); a store that never kept the write can read on again then.
-  Quitting NapCat is the same stop, final.
+  ignored and logged. Since #213 the owner's off is kept while NapCat
+  runs: no later read of the stored toggle turns it on, only the owner
+  switching it on again in NapCat. The off is still written, for the
+  next launch. Quitting NapCat is the same stop, final.
 - **The Advanced section (#252).** The group in Settings › Claude ends
   with a collapsed Advanced section: a switch for each riskier kind of
   prompt (admin commands; Claude settings and startup files; secrets), a
@@ -1443,6 +1443,29 @@ and nothing of iCloud is built for approvals.
   probe guard; and the outcome reaches the lifecycle at one site,
   through one door of the host, pinned whole.
 
+## The owner's off, kept (#213)
+
+#213 keeps the owner's off while NapCat runs and pins the writers of
+the toggle's key. Nothing is armed: the app's one host is still built
+with `armed: { false }`.
+
+- **The off is kept.** Turning remote approvals off in NapCat (the
+  menu, Settings, or Unpair) is kept in process. From then on no read
+  of the stored toggle turns it on: only the owner's switch-on in
+  NapCat does, and only when the store reads it back as on. A
+  switch-on the store vetoes releases nothing. The stored toggle read
+  at launch, and a stored off read later, work as before.
+- **One fact for any queue.** Whether the toggle is on and listening
+  is also kept as one in-process fact (`RemoteApprovalsLatch`) that
+  any queue can read without waiting on another. The toggle writes it
+  at one site, from each new state and before that state's effects
+  run, so the kill switch turns it off before the host stops.
+- **The toggle key's writers.** The key is named in code at its
+  declaration, at the toggle's one write and at the stored toggle's
+  two reads, and nowhere else (lint-locked). No source writes a whole
+  defaults domain, and every other defaults write names its key from
+  the app's key lists.
+
 ## Slice I1a: the registration rails
 
 I1a (issue #190) bundles the server in the app, at
@@ -1583,7 +1606,9 @@ once.
   that a command or a path is printable ASCII; the row's local-only code;
   the set the gate is handed; the gate's own copy; and, right before the
   one forward, the floor over that copy (#266). The catalogue's
-  "Precedence" gives each step's codes.
+  "Precedence" gives each step's codes. A Bash prompt of the shell
+  kind is read between the row's arguments and the set (see "The
+  shell kind").
 - **The floor over the copy (#266).** Before its single forward, the gate
   runs the floor once more, over its own copy as it would leave the Mac:
   the tool name, the copy's text and every string read back from the copy,
@@ -1621,8 +1646,9 @@ once.
   credential placeholder (the secrets kind), is noted, every one, not only
   the first. A prompt is forwarded only when the set admits its kind and
   every risky kind it carries; the listed commands alone admit none. An
-  unsandboxed Bash run and a background run stay kept under every setting,
-  with their codes as before.
+  unsandboxed Bash run stays kept under every setting, with its code as
+  before. A background run is kept under the listed commands alone, with
+  its code as before: it is of the shell kind (see "The shell kind").
 - **The code a kept prompt is logged with.** A floor outcome first;
   otherwise the first reason, in the order above, that the set does not
   admit, a family before the row's other refusals. Under the listed
@@ -1739,13 +1765,14 @@ locations and substrings, read in every copy the floor's name scan
 reads. Fail closed: a string that names a command, a path, a URL or a
 tool and is not printable ASCII counts as every risky kind. On every
 catalogue row and every prompt of the seeded corpus it finds every kind
-the gate's own checks find in the prompt's strings. Nothing calls it
-yet, and a structure lock pins that.
+the gate's own checks find in the prompt's strings. The gate alone
+calls it, once, about the command of a shell prompt (see "The shell
+kind"), and a structure lock pins that one call.
 
 ## Names in more shell spellings (#276)
 
 The never-sent floor and the risky-name matcher read three more shell
-spellings. Nothing is armed and nothing calls the matcher yet.
+spellings. Nothing is armed.
 
 - **Parameter expansions.** The floor's name scan reads one more copy of
   each string: the copy without quotes and backslashes (the shell removes
@@ -1775,6 +1802,60 @@ spellings. Nothing is armed and nothing calls the matcher yet.
   and the seeded corpus of 50,000 prompts no answer changes, and a
   listed command whose description writes a floor word inside an
   expansion is kept with the floor's code.
+
+## The shell kind (#297)
+
+The gate reads a Bash prompt whose command is not a listed command as
+the shell kind of the forwarding policy. Nothing is armed and nothing
+more leaves the Mac: NapCat hands the gate the listed commands alone,
+which do not admit the shell kind, so every such prompt is kept with
+the code it had before. A wider set is built only in tests.
+
+- **The kind.** Bash is the listed kind exactly as before: the whole
+  command is a listed command and every other argument is allowed.
+  Any other Bash prompt whose arguments the row allows is the shell
+  kind, a run in the background included.
+- **How a command is read.** Without a grammar: every byte is
+  printable ASCII or a line break, the command is not blank, and it
+  is at most 2,048 bytes. Any other command is kept.
+- **Kept under every setting.** A floor outcome; a preview the gate
+  cannot read, hidden text, an argument the row does not list or
+  does not allow, and an unsandboxed run, as before; and a command
+  holding `$'` or `$"`, a backslash before a line break, a tab, a
+  carriage return, or two dots in a row in any reading the floor's
+  name scan reads. Each keeps the code it had before.
+- **Every risky kind.** A command holding `$`, a backquote, `*`, `?`,
+  `[`, `{`, `(`, `~`, `!`, `^`, `#`, or a `<` right before a digit or
+  a hyphen carries all three risky kinds: only a set that admits all
+  three forwards it. A command naming `histchars` or `nullcmd`, in
+  either case and in every reading the floor's name scan reads,
+  carries all three risky kinds. So does a command holding a `+`
+  right before an `=`, in every reading the floor's name scan reads.
+- **The risky-name matcher.** For a shell prompt the gate asks the
+  matcher once, about the command: the whole command, and each of
+  its lines as a name. The kinds it names are added to the ones the
+  gate's own checks find, never put in their place. The description
+  and the other arguments keep the checks they had.
+- **The floor.** The rule that a command is printable ASCII reads a
+  command line by line, and the pass over the gate's copy reads the
+  copy's command the same way. The gate still makes four floor
+  passes, and a floor outcome is still final.
+- **The copy.** The command, the timeout and the two flags, as
+  relayed and in their order; never the description. Every string
+  in the copy is a string of the relayed preview.
+- **The codes.** No code is added. A shell prompt kept for a risky
+  kind the set does not admit is logged with that kind's family,
+  the gate's own findings first; any other kept prompt keeps the
+  code it had.
+- **Proof.** Under the listed commands alone the gate gives the
+  second frozen oracle's answer, code and copy on every catalogue
+  row, the seeded corpus of 50,000 prompts and the 23 captured
+  prompts. Under each of the eight wider sets a prompt the oracle
+  keeps is forwarded only when a predicate written in the tests,
+  apart from the gate, accepts it; its copy is one the floor finds
+  nothing in; and a wider set forwards everything a narrower one
+  does. `.forward` is still built once, and removing any one keep
+  rule fails the suite.
 
 ## The prompt lifetime (#303)
 

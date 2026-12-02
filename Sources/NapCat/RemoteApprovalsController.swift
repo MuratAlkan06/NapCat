@@ -42,6 +42,24 @@ extension WaitingPromptCounts {
     }
 }
 
+/// Whether the toggle is on and listening, as one in-process fact any queue
+/// can read without waiting on another (#213). Off at construction. The
+/// toggle writes it at one site, `run(_:)`, from each new state and before
+/// that state's effects run, so the kill switch turns it off before the host
+/// stops. Built once, by `makeIfEnabled`, and held by the toggle alone; its
+/// read is at its declaration alone (lint-locked).
+final class RemoteApprovalsLatch: Sendable {
+    private let latched = OSAllocatedUnfairLock(initialState: false)
+
+    /// From any queue; waits on no queue but the lock's own brief hold.
+    var isLatchedOn: Bool { latched.withLock { $0 } }
+
+    /// The toggle's one write, on the main actor.
+    @MainActor func setLatched(_ on: Bool) {
+        latched.withLock { $0 = on }
+    }
+}
+
 @MainActor
 final class RemoteApprovalsController {
     /// Builds the seam host for a socket path (the production factory calls
@@ -49,6 +67,9 @@ final class RemoteApprovalsController {
     typealias HostFactory = (_ socketPath: String) -> ApprovalSeamHost
 
     private let socketPath: String
+    /// Whether the toggle is on and listening (`RemoteApprovalsLatch`),
+    /// written by `run(_:)` alone.
+    private let latch: RemoteApprovalsLatch
     private let readStored: () -> Bool
     private let writeStored: (Bool) -> Void
     /// #303: the prompt lifetime in force, its store read through its one
@@ -77,16 +98,19 @@ final class RemoteApprovalsController {
     /// `readStored` / `writeStored` are the stored toggle
     /// (`DefaultsKey.remoteApprovalsEnabled` in the app): the read is the
     /// toggle as `RemoteApprovalsPolicy.enabled` reads it (`storedToggle`).
+    /// `latch` is written by this toggle alone.
     /// `promptLifetime` is the lifetime in force, the cell the host factory
     /// reads; `readPromptLifetime` / `writePromptLifetime` are its store
     /// (`DefaultsKey.remoteApprovalsPromptLifetimeSeconds` in the app, read
     /// through `storedPromptLifetime`).
-    init(socketPath: String, readStored: @escaping () -> Bool, writeStored: @escaping (Bool) -> Void,
+    init(socketPath: String, latch: RemoteApprovalsLatch, readStored: @escaping () -> Bool,
+         writeStored: @escaping (Bool) -> Void,
          promptLifetime: PromptLifetimeInForce, readPromptLifetime: @escaping () -> Int,
          writePromptLifetime: @escaping (Int) -> Void,
          makeHost: @escaping HostFactory, probe: @escaping () -> ChannelPolicyFinding,
          audit: @escaping (ApprovalAuditEvent) -> Void = ApprovalAuditLog.record) {
         self.socketPath = socketPath
+        self.latch = latch
         self.readStored = readStored
         self.writeStored = writeStored
         self.promptLifetime = promptLifetime
@@ -107,8 +131,9 @@ final class RemoteApprovalsController {
     /// channel server's, so both land on the same socket. The toggle is
     /// read from the app's own domain (`storedToggle`). The record store's
     /// database is the live one, asked for only on a first save or
-    /// retraction (#299), which the unarmed host never makes. The prompt
-    /// lifetime (#303) is one cell, at the default until the first
+    /// retraction (#299), which the unarmed host never makes. The toggle's
+    /// one latch is built here and handed to the toggle alone (#213). The
+    /// prompt lifetime (#303) is one cell, at the default until the first
     /// `reconcile()` reads the app's own domain (`storedPromptLifetime`);
     /// the host reads the cell, never the store.
     static func makeIfEnabled(debugBattery: Bool, lidGuard: LidGuardController?,
@@ -118,6 +143,7 @@ final class RemoteApprovalsController {
         let lifetime = PromptLifetimeInForce(RemoteApprovalsPolicy.defaultPromptLifetimeSeconds)
         return RemoteApprovalsController(
             socketPath: SeamPaths.socketPath(home: home),
+            latch: RemoteApprovalsLatch(),
             readStored: { Self.storedToggle(defaults, domain: Bundle.main.bundleIdentifier ?? "") },
             writeStored: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsEnabled) },
             promptLifetime: lifetime,
@@ -253,7 +279,8 @@ final class RemoteApprovalsController {
 
     /// The menu or the Settings window opened: the stored toggle again (it
     /// may have been written outside NapCat), then — while on — a fresh
-    /// policy reading and a retry of a socket that could not be opened.
+    /// policy reading and a retry of a socket that could not be opened. A
+    /// kept owner's off stays off, whatever the store reads (#213).
     func refresh() {
         reconcile()
         run(.refresh)
@@ -261,22 +288,21 @@ final class RemoteApprovalsController {
 
     /// The user flipped the toggle (the menu, Settings, or Unpair's kill
     /// switch). Off is the kill switch, run in process at once and never
-    /// read back (#205): within this call, and until the store is next read
-    /// (`reconcile()`), nothing the store holds can keep the feature on. The
-    /// off is still written, for the next launch; a store that never kept
-    /// that write can read on again at the next read. On is written, then
-    /// read back, so a stored value that disagrees keeps it off; a vetoed
-    /// on is written back off, so what is stored matches what the switch
-    /// shows.
+    /// read back (#205), and kept (#213): until the owner's next switch-on
+    /// in NapCat, no read of the store turns the feature on. The off is
+    /// still written, for the next launch. On is written, then read back,
+    /// so a stored value that disagrees keeps it off (and releases no kept
+    /// off); a vetoed on is written back off, so what is stored matches
+    /// what the switch shows.
     func setEnabled(_ enabled: Bool) {
         guard enabled else {
-            run(.toggle(false))
+            run(.ownerOff)
             writeStored(false)
             return
         }
         writeStored(true)
         let readBack = readStored()
-        run(.toggle(readBack))
+        run(.ownerOn(readBack))
         if !readBack { writeStored(false) }
     }
 
@@ -301,9 +327,14 @@ final class RemoteApprovalsController {
         promptLifetime.adoptSeconds(readPromptLifetime())
     }
 
+    /// The latch's one write (#213): from the new state, before any of its
+    /// effects is performed (a nested run, for an outcome an effect reports,
+    /// writes again from its own new state).
     private func run(_ event: RemoteApprovalsEvent) {
         let before = state
-        for effect in state.apply(event) {
+        let effects = state.apply(event)
+        latch.setLatched(state.phase == .listening)
+        for effect in effects {
             perform(effect)
         }
         if state != before { changeHandler?() }
