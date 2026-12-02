@@ -33,10 +33,16 @@ enum ChannelNote: String, CaseIterable, Sendable {
     /// `ApprovalChannel.passesAnswersBack` is false (#221). Nothing is
     /// written, the link stays, and any open request stays open.
     case verdictWithheld
-    /// A verdict for a request this server relayed and still holds open.
+    /// A verdict for a request this server relayed, still holds open and
+    /// marked as a listed command.
     case verdictRelayed
     /// A verdict for a request that is not open here: dropped.
     case verdictIgnored
+    /// A verdict for an open request whose prompt the server's own reading
+    /// of the gate does not forward as a listed command
+    /// (`ChannelRelay.isListed`): dropped, nothing is written, and the
+    /// request is no longer open.
+    case verdictNotListed
     /// A frame the strict reader refused (or a prompt frame from NapCat): the
     /// link is closed.
     case frameRefused
@@ -54,8 +60,9 @@ enum ChannelNote: String, CaseIterable, Sendable {
 /// Code build, which the frame names, so NapCat checks it again: #150). It
 /// passes no verdict back to Claude Code while the seam does not check which
 /// program listens (`ApprovalChannel.passesAnswersBack`, #221); once it
-/// does, it relays NapCat's verdict — but only for a request it relayed and
-/// that is still open, once. Nothing it receives ever becomes a verdict on
+/// does, it relays NapCat's verdict — but only for a request it relayed,
+/// still holds open and marked by its own reading of the gate
+/// (`isListed`, #314), once. Nothing it receives ever becomes a verdict on
 /// its own, and a missing or failed seam only keeps prompts local: the
 /// terminal dialog stays open and fully answerable whatever happens here.
 ///
@@ -83,6 +90,10 @@ final class ChannelRelay: @unchecked Sendable {
     private var seen: Set<ChannelRequestID> = []
     /// Relayed requests still waiting for a verdict.
     private var open: Set<ChannelRequestID> = []
+    /// The open requests whose prompt the server's own reading of the gate
+    /// forwards (`isListed`): the only ones a verdict may answer. Marked as
+    /// a prompt is relayed, never from the seam; always within `open`.
+    private(set) var listed: Set<ChannelRequestID> = []
     private var link: ChannelLink?
     /// Tells a closing link from a later one.
     private var linkGeneration = 0
@@ -133,6 +144,10 @@ final class ChannelRelay: @unchecked Sendable {
             note(.verdictIgnored)
             return
         }
+        guard listed.remove(requestID) != nil else {
+            note(.verdictNotListed)
+            return
+        }
         emit(ApprovalChannel.verdictNotification(requestID: requestID, verdict: verdict))
         note(.verdictRelayed)
     }
@@ -145,8 +160,21 @@ final class ChannelRelay: @unchecked Sendable {
         guard let frame = ApprovalChannel.promptFrame(request, client: client) else { return note(.heldTooLarge) }
         guard let link = link ?? openLink() else { return note(.heldNoSeam) }
         guard link.send(frame) else { return note(.heldSendFailed) }
+        if Self.isListed(request) { listed.insert(request.requestID) }
         open.insert(request.requestID)
         note(.relayed)
+    }
+
+    /// The server's own reading of a prompt it relays (#314). The tool name
+    /// and the input preview are read exactly as Claude Code sent them and
+    /// classified with the gate NapCat runs (`ApprovalGate.classify`), under
+    /// the listed commands alone and with no alert topic, since the server
+    /// reads no configuration. Only a Bash prompt whose whole command is a
+    /// listed command, and that passes every other check of the gate, is
+    /// marked; a prompt the gate keeps, cannot read or finds too large, and
+    /// a prompt for any other tool, is not.
+    static func isListed(_ request: ChannelPermissionRequest) -> Bool {
+        ApprovalGate.classify(toolName: request.toolName, inputPreview: request.inputPreview, topic: .absent, policy: .listedOnly) == .forward(.bash)
     }
 
     private func openLink() -> ChannelLink? {
@@ -162,6 +190,7 @@ final class ChannelRelay: @unchecked Sendable {
         guard generation == linkGeneration, link != nil else { return }
         link = nil
         open.removeAll()
+        listed.removeAll()
         note(.seamClosed)
     }
 }

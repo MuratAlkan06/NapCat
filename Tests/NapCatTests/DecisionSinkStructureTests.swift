@@ -1957,6 +1957,16 @@ struct DecisionSinkStructureTests {
         "open.removeAll()": 1,
         "private var open: Set<ChannelRequestID> = []": 1,
     ]
+    /// The relay's marks (#314): stored beside its open requests (the set's
+    /// type spelled on its declaration's line), set as a prompt is relayed,
+    /// taken once for a verdict past the open check, and emptied when the
+    /// link closes. Nothing else names them: no mark comes from the seam.
+    static let relayListedSites: [String: Int] = [
+        "private(set) var listed: Set<ChannelRequestID> = []": 1,
+        "if Self.isListed(request) { listed.insert(request.requestID) }": 1,
+        "guard listed.remove(requestID) != nil else {": 1,
+        "listed.removeAll()": 1,
+    ]
     /// Each word pin: its file, its pattern, today's lines.
     static let connectionWordPins: [(file: String, pattern: String, allowed: [String: Int])] = [
         (ApprovalChannelStructureTests.hostFile, #"\bconnections?\b"#, hostConnectionSites),
@@ -1970,6 +1980,7 @@ struct DecisionSinkStructureTests {
         (ApprovalChannelStructureTests.seamFile, #"\bclient\b"#, seamClientSites),
         (ApprovalChannelStructureTests.relayFile, #"\bemit\b"#, relayEmitSites),
         (ApprovalChannelStructureTests.relayFile, #"\bopen\b"#, relayOpenSites),
+        (ApprovalChannelStructureTests.relayFile, #"\blisted\b"#, relayListedSites),
         (ApprovalChannelStructureTests.serverFile, #"\bread\b"#, serverReadSites),
     ]
 
@@ -1981,7 +1992,7 @@ struct DecisionSinkStructureTests {
             failures += PairingStructureTests.appSiteFailures(pin.pattern, in: sources.filter { $0.name == pin.file },
                                                               allowed: [pin.file: pin.allowed],
                                                               rule: "a connection, its peer reader, the seam's descriptor by each of its names, its reads and "
-                                                                  + "writes and the relay's writer and open requests are named at today's lines alone")
+                                                                  + "writes and the relay's writer, open requests and marks are named at today's lines alone")
         }
         return unique(failures)
     }
@@ -2133,6 +2144,40 @@ struct DecisionSinkStructureTests {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.connectionWordFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
         }
+        // #314: the relay's marks, named at today's four lines alone. A mark
+        // set in the receive from NapCat, the open requests copied in or
+        // joined in, the marks declared with another element type, and a
+        // second removal are each caught; names that only contain the
+        // word, and a whole-line comment naming it, are not.
+        let seamHead: String = "    func receive(seamLine line: [UInt8]) {\n"
+        let declaredMarks: String = "    private(set) var listed: Set<ChannelRequestID> = []\n"
+        for anchor in [seamHead, declaredMarks] {
+            #expect(ApprovalChannelStructureTests.count(anchor, in: Self.text(relay, in: sources)) == 1, "vacuity: '\(anchor.prefix(50))' is in the relay once")
+        }
+        let listedMutants: [(String, Sources)] = [
+            ("a mark set from NapCat", Self.mutate(sources, relay) {
+                $0.replacingOccurrences(of: seamHead, with: seamHead + "        listed.insert(ChannelRequestID(\"zzzzz\")!)\n") }),
+            ("the open requests copied into the marks", Self.mutate(sources, relay) {
+                $0.replacingOccurrences(of: relayed, with: relayed + "        listed = open\n") }),
+            ("the open requests joined into the marks", Self.mutate(sources, relay) {
+                $0.replacingOccurrences(of: relayed, with: relayed + "        listed.formUnion(seen)\n") }),
+            ("the marks of another element type", Self.mutate(sources, relay) {
+                $0.replacingOccurrences(of: declaredMarks, with: "    private(set) var listed: Set<String> = []\n") }),
+            ("a second removal", Self.mutate(sources, relay) {
+                $0.replacingOccurrences(of: relayed, with: relayed + "        listed.remove(request.requestID)\n") }),
+            ("the marks behind a block comment", Self.mutate(sources, relay) {
+                $0.replacingOccurrences(of: relayed, with: relayed + "        self./* x */listed.removeAll()\n") }),
+        ]
+        for (name, mutant) in listedMutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.connectionWordFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        let listedControls: Sources = Self.mutate(sources, relay) {
+            $0.appending("\nlet listedCount = 0, unlisted = 1, relisted = 2, isListedNow = 3"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never listed.insert(zz)"))
+        }
+        #expect(listedControls.map { $0.text } != sources.map { $0.text }, "the marks' controls applied")
+        #expect(Self.connectionWordFailures(listedControls).isEmpty, "over-match: \(Self.connectionWordFailures(listedControls))")
         // Over-match controls: names that only contain the pinned words, and
         // whole-line comments naming them.
         let controls: Sources = Self.mutate(Self.mutate(Self.mutate(sources, host) {
@@ -2422,12 +2467,15 @@ struct DecisionSinkStructureTests {
     /// The relay's receive from NapCat, whole: the strict read (a refused
     /// frame closes the link), the guard that withholds every verdict while
     /// the server passes no answer back (AMENDED #221: it stands between the
-    /// read and the open check), the open check, and the one verdict
+    /// read and the open check), the open check, the listed check (AMENDED
+    /// #314: a verdict answers only a request the relay marked as a listed
+    /// command, right before the one verdict), and the one verdict
     /// notification.
     static let relaySeamWhole: String = [
         "} func receive(seamLine line: [UInt8]) {", "guard case .verdict(let requestID, let verdict)? = ApprovalChannel.frame(line) else {",
         "note(.frameRefused)", "link?.close()", "return", "}", "guard ApprovalChannel.passesAnswersBack else {", "note(.verdictWithheld)", "return", "}",
         "guard open.remove(requestID) != nil else {", "note(.verdictIgnored)", "return", "}",
+        "guard listed.remove(requestID) != nil else {", "note(.verdictNotListed)", "return", "}",
         "emit(ApprovalChannel.verdictNotification(requestID: requestID, verdict: verdict))", "note(.verdictRelayed)", "}",
     ].joined(separator: " ")
     static let channelPins: [WholePin] = [
@@ -2457,10 +2505,11 @@ struct DecisionSinkStructureTests {
         let relayed: String = "        note(.verdictRelayed)\n"
         let seamHead: String = "    func receive(seamLine line: [UInt8]) {\n"
         let answerGuard: String = "        guard ApprovalChannel.passesAnswersBack else {\n            note(.verdictWithheld)\n            return\n        }\n"
+        let listedGuard: String = "        guard listed.remove(requestID) != nil else {\n            note(.verdictNotListed)\n            return\n        }\n"
         let failed: String = "                exit(0)\n"
         let constant: String = "    private static let logger = Logger(subsystem: \"com.muratalkan.napcat\", category: \"channel\")\n"
         let serverAnchors: [String] = [Self.streamsHead, failed, constant, "write(STDOUT_FILENO,"]
-        let relayAnchors: [String] = [confirming, pinged, refusedClose, openCheck, relayed, seamHead, answerGuard]
+        let relayAnchors: [String] = [confirming, pinged, refusedClose, openCheck, relayed, seamHead, answerGuard, listedGuard]
         for anchor in serverAnchors {
             #expect(ApprovalChannelStructureTests.count(anchor, in: Self.text(server, in: sources)) == 1, "vacuity: '\(anchor.prefix(50))' is in the server once")
         }
@@ -2492,7 +2541,12 @@ struct DecisionSinkStructureTests {
         // receive from NapCat declared, and the pinned stream type kept in a
         // literal beside a changed one. #221: the answer guard dropped,
         // inverted, passed by anything or moved past the open check, and an
-        // answer written to Claude Code ahead of it.
+        // answer written to Claude Code ahead of it. #314: the listed check
+        // dropped, inverted, passed by anything, moved ahead of the open
+        // check or of the answer guard, its note made the relayed one, and a
+        // look-up in place of its removal.
+        let listedRead: String = "guard listed.remove(requestID) != nil else {"
+        let withoutListed: (String) -> String = { $0.replacingOccurrences(of: listedGuard, with: "") }
         let decoy: String = constant + "    static let zz = \"" + Self.streamsWhole + "\"\n"
         let mutants: [(String, Sources)] = [
             ("a member added to the stream type", streams("    static let zz = 0\n")),
@@ -2525,6 +2579,19 @@ struct DecisionSinkStructureTests {
                 $0.replacingOccurrences(of: answerGuard, with: "        emit(ApprovalChannel.verdictNotification(requestID: requestID, verdict: verdict))\n" + answerGuard) }),
             ("the pinned stream type kept in a literal, the real one changed", Self.mutate(sources, server) {
                 $0.replacingOccurrences(of: failed, with: "                break\n").replacingOccurrences(of: constant, with: decoy) }),
+            ("the listed check dropped", Self.mutate(sources, relay) { withoutListed($0) }),
+            ("the listed check inverted", Self.mutate(sources, relay) {
+                $0.replacingOccurrences(of: listedRead, with: "guard listed.remove(requestID) == nil else {") }),
+            ("the listed check passed by anything", Self.mutate(sources, relay) {
+                $0.replacingOccurrences(of: listedRead, with: "guard listed.remove(requestID) != nil || true else {") }),
+            ("the listed check ahead of the open check", Self.mutate(sources, relay) {
+                withoutListed($0).replacingOccurrences(of: openCheck, with: listedGuard + openCheck) }),
+            ("the listed check ahead of the answer guard", Self.mutate(sources, relay) {
+                withoutListed($0).replacingOccurrences(of: answerGuard, with: listedGuard + answerGuard) }),
+            ("the listed check's note made the relayed one", Self.mutate(sources, relay) {
+                $0.replacingOccurrences(of: "            note(.verdictNotListed)\n", with: "            note(.verdictRelayed)\n") }),
+            ("a look-up in place of the listed removal", Self.mutate(sources, relay) {
+                $0.replacingOccurrences(of: listedRead, with: "guard listed.contains(requestID) else {") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")

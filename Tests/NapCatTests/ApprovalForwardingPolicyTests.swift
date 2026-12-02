@@ -623,9 +623,14 @@ struct ApprovalForwardingPolicyTests {
     ]
 
     /// The one set a source hands the gate, outside the model's file: the
-    /// listed commands alone, at the intake's one classify call.
+    /// listed commands alone, at the intake's one classify call, and
+    /// (AMENDED #314) at the channel server's one call, its own reading.
+    static let relayPath = "Sources/NapCatChannel/ChannelRelay.swift"
+    static let relayReading = "ApprovalGate.classify(toolName: request.toolName, inputPreview: request.inputPreview, topic: .absent, "
+        + "policy: .listedOnly) == .forward(.bash)"
     static let listedOnlySites: [String: [String: Int]] = [
         intakePath: ["topic: Self.floorTopic(known), policy: .listedOnly).failingClosed(secretsKnown: known != nil)": 1],
+        relayPath: [relayReading: 1],
     ]
 
     static func wiringFailures(_ sources: Sources) -> [String] {
@@ -676,7 +681,17 @@ struct ApprovalForwardingPolicyTests {
                 $0 + "\nlet zzSwitch = ApprovalRiskySwitch.off, zzOrigin = ApprovalSwitchOrigin.mac" }),
             ("a type no longer declared", Self.mutate(sources, Self.policyPath) {
                 $0.replacingOccurrences(of: "public enum ApprovalSwitchOrigin", with: "public enum ApprovalSwitchSource") }),
+            // #314: the relay hands the gate the listed commands alone, once.
+            ("a second listed-only set in the relay", Self.mutate(sources, Self.relayPath) {
+                $0 + "\nlet zz = ApprovalGate.classify(toolName: t, inputPreview: p, topic: .absent, policy: .listedOnly)" }),
+            ("the relay names the set", Self.mutate(sources, Self.relayPath) {
+                $0.replacingOccurrences(of: "policy: .listedOnly)", with: "policy: ApprovalForwardingSet.listedOnly)") }),
+            ("a wider set at the relay's call", Self.mutate(sources, Self.relayPath) {
+                $0.replacingOccurrences(of: "policy: .listedOnly)", with: "policy: ApprovalForwardingPolicy.effective(stored: zzStored, "
+                    + "pairingInForce: zzPairing, mainSwitchOn: true, peerCodeConfirmed: true, promptsMacSigned: true, protectedStoreAvailable: true))") }),
         ]
+        let relay: String = ApprovalChannelStructureTests.text(Self.relayPath, in: sources)
+        #expect(ApprovalChannelStructureTests.count(Self.relayReading, in: relay) == 1, "vacuity: the relay's one reading is read")
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.wiringFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")

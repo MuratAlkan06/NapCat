@@ -374,8 +374,9 @@ napcat-channel-version: 3
   each dialog is answered in the terminal; the request stays open until the
   link closes. The switch is `ApprovalChannel.passesAnswersBack`, false
   until the seam checks the listener's code identity (lint-locked). Once it
-  is true, a verdict goes back only for a request the server relayed and
-  still holds open, and only once. The server never sends a channel message
+  is true, a verdict goes back only for a request the server relayed and still
+  holds open, only once, and only when the server's own reading of that prompt
+  marked it as a listed command (#314). The server never sends a channel message
   into the session, reads no Claude Code configuration and no environment,
   and connects to NapCat only when a prompt opens; once connected it keeps
   the link until NapCat lets it go (slice S2: after a quiet minute with no
@@ -2005,3 +2006,34 @@ no prompt is saved and nothing is remembered.
   reaches the live database through the same factory, behind the
   same entitlement probe, and deletes through the record path's one
   retraction.
+
+## The channel server's listed-command check (#314)
+
+The channel server reads each prompt it relays through the gate once
+more, on its own side of the seam, to mark the open requests a verdict
+may ever answer. Nothing the server does changes: the answer switch
+is still off, so it passes no answer back and every dialog is answered
+in the terminal. The server version stays 3.
+
+- **The reading.** As it relays a prompt, the server classifies the
+  tool name and the input preview exactly as Claude Code sent them,
+  with the gate NapCat runs, under the listed commands alone. The
+  server reads no configuration. Only a Bash prompt whose whole
+  command is a listed command, and that passes every other check of
+  the gate, is marked. A prompt the gate keeps, cannot read or finds
+  too large, and a prompt for any other tool, is not.
+- **What it keeps.** The request ID of a marked request while it is
+  open, never the prompt's text. The mark comes from what Claude Code
+  sent, never from anything NapCat sends back, and it goes when the
+  request is answered or the link closes.
+- **A verdict.** The switch's guard comes first and withholds every
+  verdict. A verdict is relayed only for a request the server relayed
+  and still holds open, once, and only when that request is marked. A
+  verdict for an open request that is
+  not marked is dropped and logged `relay: verdictNotListed`; nothing
+  is written to Claude Code.
+- **Locks.** The server's one call of the gate is pinned whole, with
+  its set and its topic; the mark is set at one site, as a prompt is
+  relayed, and read at one, right before the one verdict notification;
+  the switch is still declared false once and read once, and its
+  declaration is the whole statement.
