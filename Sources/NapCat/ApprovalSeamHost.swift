@@ -12,9 +12,11 @@ import os
 // with the toggle off NapCat has no socket, so a channel server finds
 // nothing of NapCat's to connect to (another program of this user could
 // listen at the path; this build's channel server, version 3, passes no
-// verdict back to Claude Code, #221). The S2 host is built never armed
-// (fail-dark). Its queue is the intake's: every frame, close and event runs
-// there, CloudKit's answer for a save included (#299: it arrives through
+// verdict back to Claude Code, #221). The app's host is armed by the toggle's
+// arming check alone (#316), read as each prompt opens; any false term
+// keeps the prompt on this Mac (fail-dark). Its queue is the intake's: every
+// frame, close and event runs there, CloudKit's answer for a save included
+// (#299: it arrives through
 // `withIntakeLater`, always after the save call has returned). #308: while
 // a prompt it holds is forwarded, and never otherwise, a timer on that
 // queue lets each prompt's window run out and asks for the forwarded

@@ -33,8 +33,8 @@ import NapCatWire
 //
 // NOTHING ARMS here. Since S-PAIR-C2 (#181) the decision verifier reads this
 // slot at each verification, its one reader on the decision path (`read()`
-// pinned whole, DecisionSinkStructureTests), and nothing in the app hands
-// the verifier a decision yet.
+// pinned whole, DecisionSinkStructureTests); since #316 the toggle's arming
+// check reads it too, as each prompt opens, and arms only on `.paired`.
 // UNPRIVILEGED — no sudo, no PLAN §4 command, no subprocess.
 
 /// The paired phone as the Mac keeps it: its public key, its code (the

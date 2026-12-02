@@ -130,10 +130,11 @@ struct RemoteApprovalsStructureTests {
         // more, between the secrets and the database). #308: and the app's
         // one slot and the latch's read, between the lifetime and the
         // database. #312: and the remembered list, between the gate and the
-        // database.
+        // database. #316: and the record path's one fact, between the gate
+        // and the remembered list (one argument more, the secrets unchanged).
         if !flat(toggle).contains("makeHost: { Self.failDarkHost(socketPath: $0, secrets: { @Sendable in lidGuard.approvalSecrets }, "
                                   + "promptLifetime: { @Sendable in lifetime.currentSeconds }, "
-                                  + "keys: keys, toggleOn: { @Sendable in latch.isLatchedOn }, remembered: remembered, "
+                                  + "keys: keys, toggleOn: { @Sendable in latch.isLatchedOn }, recordPath: recordPath, remembered: remembered, "
                                   + "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) }") {
             failures.append("the production host must look for the lid guard's fail-closed secrets")
         }
@@ -400,8 +401,10 @@ struct RemoteApprovalsStructureTests {
                 $0.replacingOccurrences(of: Self.latchWriteLine, with: "latch.setLatched(state.enabled)") }),
             ("on at construction", Self.mutate(sources, toggle) {
                 $0.replacingOccurrences(of: "OSAllocatedUnfairLock(initialState: false)", with: "OSAllocatedUnfairLock(initialState: true)") }),
+            // AMENDED (#316): re-anchored on the arming check's call.
             ("a read in the production call's armed", Self.mutate(sources, toggle) {
-                $0.replacingOccurrences(of: "armed: { false }, secrets: secrets,", with: "armed: { latch.isLatchedOn }, secrets: secrets,") }),
+                $0.replacingOccurrences(of: "armed: armingCheck(toggleOn: toggleOn, recordPath: recordPath, keys: keys),",
+                                        with: "armed: { latch.isLatchedOn },") }),
             ("a read in the host", Self.mutate(sources, ApprovalChannelStructureTests.hostFile) {
                 $0 + "\nfunc zz(_ l: RemoteApprovalsLatch) -> Bool { l.isLatchedOn }" }),
             ("a read in the intake", Self.mutate(sources, ApprovalChannelStructureTests.intakeFile) {
@@ -547,7 +550,8 @@ struct RemoteApprovalsStructureTests {
         let sources: Sources = try ApprovalChannelStructureTests.sources()
         #expect(Self.lifetimeFailures(sources).isEmpty, "\(Self.lifetimeFailures(sources))")
         let toggle: String = Self.toggleFile
-        let failDarkCall: String = "approvalsHost(socketPath: socketPath, armed: { false }, secrets: secrets,"
+        // AMENDED (#316): the production call's armed is the arming check.
+        let failDarkCall: String = "approvalsHost(socketPath: socketPath, armed: armingCheck(toggleOn: toggleOn, recordPath: recordPath, keys: keys),"
         let readLine: String = "stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsPromptLifetimeSeconds])"
         let toggleText: String = ApprovalChannelStructureTests.text(toggle, in: sources)
         for anchor in [failDarkCall, readLine, Self.lifetimeKeyWrite] {
@@ -557,8 +561,7 @@ struct RemoteApprovalsStructureTests {
             ("a second write", Self.mutate(sources, toggle) {
                 $0 + "\nextension RemoteApprovalsController { func zz() { promptLifetime.adoptSeconds(3_600) } }" }),
             ("a read in the production call's armed", Self.mutate(sources, toggle) {
-                $0.replacingOccurrences(of: failDarkCall, with: "approvalsHost(socketPath: socketPath, armed: { promptLifetime() > 3_600 }, "
-                                            + "secrets: secrets,") }),
+                $0.replacingOccurrences(of: failDarkCall, with: "approvalsHost(socketPath: socketPath, armed: { promptLifetime() > 3_600 },") }),
             ("the reader called from the model", Self.mutate(sources, "MenuStateModel.swift") {
                 $0 + "\nlet zz = RemoteApprovalsController.storedPromptLifetime(.standard, domain: \"x\")" }),
             ("the key read through the search list", Self.mutate(sources, toggle) {
@@ -589,6 +592,110 @@ struct RemoteApprovalsStructureTests {
         }
         #expect(words.map { $0.text } != sources.map { $0.text } && Self.lifetimeFailures(words).isEmpty,
                 "over-match: \(Self.lifetimeFailures(words))")
+    }
+
+    // MARK: - The record path's fact and its mirror (#316)
+
+    static let modelFile: String = "MenuStateModel.swift"
+    /// The production factory's one record-path fact, its two hand-ons (the
+    /// toggle, the host's factory), the parameter that takes it in each of
+    /// the toggle's init, the check and the fail-dark factory, the check's
+    /// one read, the fail-dark factory's one call of the check, and the
+    /// toggle's store and getter.
+    static let recordPathFactLine: String = "let recordPath: @Sendable () -> Bool = { CloudKitEntitlementProbe.isEntitled }"
+    static let recordPathCheckCall: String =
+        "approvalsHost(socketPath: socketPath, armed: armingCheck(toggleOn: toggleOn, recordPath: recordPath, keys: keys),"
+    static let recordPathSites: [String: [String: Int]] = [
+        toggleFile: [recordPathFactLine: 1, "recordPath: recordPath,": 4, "recordPath: @escaping @Sendable () -> Bool,": 3,
+                     "self.recordPathFact = recordPath": 1, "guard toggleOn(), recordPath() else { return false }": 1,
+                     recordPathCheckCall: 2, "var recordPath: Bool { recordPathFact() }": 1],
+        "RemoteApprovalsPolicy.swift": ["static func hold(enabled: Bool, paired: Bool, recordPath: Bool) -> RemoteApprovalsHold? {": 1,
+                                        "guard recordPath else { return .noRecordPath }": 1],
+        modelFile: ["remoteApprovalsRecordPath = remoteApprovals?.recordPath ?? false": 1,
+                    "enabled: remoteApprovalsEnabled, paired: remoteApprovalsPaired, recordPath: remoteApprovalsRecordPath))": 1],
+    ]
+    /// The toggle's stored fact: kept at init, read by the getter alone.
+    static let recordPathFactSites: [String: [String: Int]] = [
+        toggleFile: ["private let recordPathFact: @Sendable () -> Bool": 1, "self.recordPathFact = recordPath": 1,
+                     "var recordPath: Bool { recordPathFact() }": 1],
+    ]
+    /// The model's mirror: declared, written in `refresh` from the
+    /// controller's fact, and read by the caption's hold call alone.
+    static let mirrorSites: [String: [String: Int]] = [
+        modelFile: ["@Published private(set) var remoteApprovalsRecordPath = false": 1,
+                    "remoteApprovalsRecordPath = remoteApprovals?.recordPath ?? false": 1,
+                    "enabled: remoteApprovalsEnabled, paired: remoteApprovalsPaired, recordPath: remoteApprovalsRecordPath))": 1],
+    ]
+    /// A record path stated as a literal (`true`, `false`, or a closure
+    /// returning one): none in the model or the toggle.
+    static let recordPathLiteral: String = #"\brecordPath\s*:\s*(?:\{\s*(?:@Sendable\s+in\s+)?)?(?:true|false)\b"#
+
+    static func recordPathFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = []
+        failures += PairingStructureTests.appSiteFailures(#"\brecordPath\b"#, in: sources, allowed: recordPathSites,
+                                                          rule: "the record path's one fact is built once and handed to the check and the caption alone")
+        failures += PairingStructureTests.appSiteFailures(#"\brecordPathFact\b"#, in: sources, allowed: recordPathFactSites,
+                                                          rule: "the toggle keeps the fact and reads it in its getter alone")
+        failures += PairingStructureTests.appSiteFailures(#"\bremoteApprovalsRecordPath\b"#, in: sources, allowed: mirrorSites,
+                                                          rule: "the mirror is written in refresh from the controller and read by the caption alone")
+        failures += PairingStructureTests.appSiteFailures(recordPathLiteral, in: sources.filter { [toggleFile, modelFile].contains($0.name) },
+                                                          allowed: [:], rule: "no record path is stated as a literal in the toggle or the model")
+        return ApprovalRecordPathStructureTests.unique(failures)
+    }
+
+    /// #316: the record path's fact is built once, in the production
+    /// factory, from the process's own entitlement, and handed to the
+    /// arming check and to the toggle; the model mirrors the toggle's
+    /// reading in `refresh` alone, and the caption's hold reads the mirror
+    /// alone. A literal record path in the model or the toggle, the mirror
+    /// written elsewhere or from a literal, the fact read elsewhere and a
+    /// second fact are each caught; names that only contain the pinned ones,
+    /// and a comment naming them, are not.
+    @Test func theRecordPathHasOneFactAndOneMirror() throws {
+        let sources: Sources = try ApprovalChannelStructureTests.pathSources()
+        #expect(Self.recordPathFailures(sources).isEmpty, "\(Self.recordPathFailures(sources))")
+        let toggle: String = Self.toggleFile
+        let model: String = Self.modelFile
+        let written: String = "remoteApprovalsRecordPath = remoteApprovals?.recordPath ?? false"
+        let read: String = "recordPath: remoteApprovalsRecordPath))"
+        let factHandedToHost: String = "                                          recordPath: recordPath,\n"
+        for (file, anchor) in [(toggle, Self.recordPathFactLine), (model, written), (model, read), (toggle, factHandedToHost)] {
+            #expect(ApprovalChannelStructureTests.count(anchor, in: ApprovalChannelStructureTests.text(file, in: sources)) == 1,
+                    "vacuity: '\(anchor.prefix(50))' is in \(file) once")
+        }
+        let mutants: [(String, Sources)] = [
+            ("the caption's hold reads a literal true", Self.mutate(sources, model) {
+                $0.replacingOccurrences(of: read, with: "recordPath: true))") }),
+            ("the caption's hold reads a literal false", Self.mutate(sources, model) {
+                $0.replacingOccurrences(of: read, with: "recordPath: false))") }),
+            ("the mirror written from a literal", Self.mutate(sources, model) {
+                $0.replacingOccurrences(of: written, with: "remoteApprovalsRecordPath = true") }),
+            ("the mirror written elsewhere", Self.mutate(sources, model) {
+                $0 + "\nextension MenuStateModel { func zz() { remoteApprovalsRecordPath = true } }" }),
+            ("the mirror read elsewhere", Self.mutate(sources, "SettingsContent.swift") {
+                $0 + "\nfunc zz(_ m: MenuStateModel) -> Bool { m.remoteApprovalsRecordPath }" }),
+            ("the fact made true in the production factory", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: Self.recordPathFactLine, with: "let recordPath: @Sendable () -> Bool = { true }") }),
+            ("the host's factory handed a literal", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: factHandedToHost, with: "                                          recordPath: { @Sendable in true },\n") }),
+            ("a second fact read", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: Self.recordPathFactLine,
+                                        with: Self.recordPathFactLine + "\n        let zzRecordPath = recordPath()") }),
+            ("the toggle's fact read by another member", Self.mutate(sources, toggle) {
+                $0 + "\nextension RemoteApprovalsController { var zz: Bool { recordPathFact() } }" }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.recordPathFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        // Over-match controls: names that only contain the pinned ones, and a
+        // comment naming them.
+        let words: Sources = Self.mutate(sources, model) {
+            $0 + "\nlet recordPaths = 0, zzRecordPathFact = 1, remoteApprovalsRecordPathCount = 2"
+                + LidGuardStructureTests.codeOnly("\n// never recordPath: true, never remoteApprovalsRecordPath = true")
+        }
+        #expect(words.map { $0.text } != sources.map { $0.text } && Self.recordPathFailures(words).isEmpty,
+                "over-match: \(Self.recordPathFailures(words))")
     }
 
     static func mutate(_ sources: Sources, _ name: String, _ transform: (String) -> String) -> Sources {

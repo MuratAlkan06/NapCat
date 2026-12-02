@@ -1358,14 +1358,14 @@ struct MenuPanelPresentationTests {
     /// menu and Settings opens re-read it — SettingsWindowTests'
     /// `theSettingsRefreshMirrorsTheMenuOpenReads`), so a phone committed
     /// behind its back changes nothing until that read; an unreadable slot
-    /// is not paired. The host never hears of the pairing: a forwardable
-    /// prompt stays local while paired.
+    /// is not paired. #316: in a build that cannot reach iCloud (no record
+    /// path), paired reads local only, and a forwardable prompt stays local.
     @Test @MainActor func theRemoteApprovalsRowSaysToPairFirstWhileNothingIsPaired() throws {
         let approvals = try ApprovalsWorld()
         let pairing = PairingWorld()
         let off = PanelLine(text: "Off", severity: .nominal)
         let notPaired = PanelLine(text: "Not paired — pair your iPhone in Settings › Claude", severity: .info)
-        let localOnly = PanelLine(text: "Local only — the iPhone app cannot answer prompts yet", severity: .info)
+        let localOnly = PanelLine(text: "Local only — this build cannot reach iCloud", severity: .info)
         try withModel(remoteApprovals: approvals.controller, pairing: pairing.controller) { model, _, _ in
             #expect(model.remoteApprovalsStatus == off)
             model.setRemoteApprovalsEnabled(true)
@@ -1378,9 +1378,9 @@ struct MenuPanelPresentationTests {
             #expect(model.remoteApprovalsStatus == notPaired, "the slot as last read: a model refresh does not read it")
             pairing.controller.refreshPaired()
             model.refresh()
-            #expect(model.remoteApprovalsPaired && model.remoteApprovalsStatus == localOnly)
+            #expect(model.remoteApprovalsPaired && !model.remoteApprovalsRecordPath && model.remoteApprovalsStatus == localOnly)
             approvals.prompt("abcde")
-            #expect(approvals.nextPrompt(endingIn: "suppressed.notArmed") != nil, "paired, the host still stays unarmed")
+            #expect(approvals.nextPrompt(endingIn: "suppressed.notArmed") != nil, "no record path: the prompt stays local")
 
             pairing.items.replaceValue("not a pairing")
             pairing.controller.refreshPaired()
@@ -1389,6 +1389,35 @@ struct MenuPanelPresentationTests {
 
             model.setRemoteApprovalsEnabled(false)
             #expect(model.remoteApprovalsStatus == off)
+        }
+    }
+
+    /// #316: the model mirrors the toggle's record-path fact at each
+    /// refresh, and the caption's hold reads the mirror: on and paired in a
+    /// build that can reach iCloud, the row says the listed prompts go to
+    /// the iPhone; not paired, it still says to pair first; off, it is off.
+    /// No toggle (debugBattery): the mirror reads false.
+    @Test @MainActor func theRemoteApprovalsRowMirrorsTheRecordPath() throws {
+        let approvals = try ApprovalsWorld(recordPath: { true })
+        let pairing = PairingWorld()
+        let off = PanelLine(text: "Off", severity: .nominal)
+        let notPaired = PanelLine(text: "Not paired — pair your iPhone in Settings › Claude", severity: .info)
+        let toIPhone = PanelLine(text: "Armed — prompts for listed commands go to your iPhone", severity: .info)
+        try withModel(remoteApprovals: approvals.controller, pairing: pairing.controller) { model, _, _ in
+            #expect(model.remoteApprovalsRecordPath, "the mirror reads the controller's fact")
+            #expect(model.remoteApprovalsStatus == off)
+            model.setRemoteApprovalsEnabled(true)
+            #expect(model.remoteApprovalsStatus == notPaired, "a record path pairs nothing")
+            let phone: PairedPhone = try PairedKeyStoreTests.phone()
+            #expect(pairing.keys.commit(phone))
+            pairing.controller.refreshPaired()
+            model.refresh()
+            #expect(model.remoteApprovalsPaired && model.remoteApprovalsStatus == toIPhone)
+            model.setRemoteApprovalsEnabled(false)
+            #expect(model.remoteApprovalsStatus == off)
+        }
+        try withModel { model, _, _ in
+            #expect(!model.remoteApprovalsRecordPath, "no toggle: no record path")
         }
     }
 

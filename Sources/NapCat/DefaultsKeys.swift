@@ -99,9 +99,9 @@ enum DefaultsKey {
     /// `true` (or a 1, which bridges to it) reads as on
     /// (`RemoteApprovalsPolicy.enabled(stored:searched:)`); turning it off is
     /// the kill switch. On, NapCat listens for wired sessions' permission
-    /// prompts; nothing is forwarded until forwarding is armed, which needs
-    /// this toggle, a paired iPhone and a live record path (no build arms it
-    /// yet). The iPhone's own switch tells the Mac nothing.
+    /// prompts; nothing is forwarded unless forwarding is armed, which needs
+    /// this toggle, a paired iPhone and a live record path, read as each
+    /// prompt opens (#316). The iPhone's own switch tells the Mac nothing.
     static let remoteApprovalsEnabled = "remoteApprovalsEnabled"
 
     // MARK: F4 slice S-PAIR-C1 — the pairing ceremony (the only key it adds;

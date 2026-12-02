@@ -273,6 +273,11 @@ final class MenuStateModel: ObservableObject {
     /// #303 mirror: the prompt lifetime in force, in seconds, as the
     /// controller last applied it. No controller ⇒ the default.
     @Published private(set) var remoteApprovalsLifetimeSeconds = RemoteApprovalsPolicy.defaultPromptLifetimeSeconds
+    /// #316 mirror: whether this build can reach iCloud for approvals, as
+    /// the controller's record-path fact read at the last refresh (the
+    /// arming check reads the fact itself as each prompt opens). No
+    /// controller ⇒ false.
+    @Published private(set) var remoteApprovalsRecordPath = false
     /// F4 slice S-PAIR-C1 mirror — what Settings › Claude shows for the
     /// pairing. No controller (debugBattery mode) ⇒ nil, no rows.
     @Published private(set) var pairingPane: PairingPaneState?
@@ -452,6 +457,7 @@ final class MenuStateModel: ObservableObject {
         // F4 slice S2 mirrors. Observed state only — reading never listens,
         // never probes.
         remoteApprovalsPhase = remoteApprovals?.phase ?? .off
+        remoteApprovalsRecordPath = remoteApprovals?.recordPath ?? false
         remoteApprovalsFinding = remoteApprovals?.finding
         remoteApprovalsLifetimeSeconds = remoteApprovals?.promptLifetimeSeconds ?? RemoteApprovalsPolicy.defaultPromptLifetimeSeconds
         // S-PAIR-C1 mirror: the controller's last read of the slot (it is
@@ -679,11 +685,13 @@ final class MenuStateModel: ObservableObject {
 
     /// The Remote approvals row's caption (shown in the card while not
     /// nominal; in full in Settings › Claude). #205: on with no
-    /// iPhone paired, it says to pair one first. No live record path exists
-    /// in this build (the seam host's record sink writes nothing).
+    /// iPhone paired, it says to pair one first. #316: on and paired, it
+    /// says whether this build can reach iCloud (the record-path mirror).
+    /// The caption mirrors the facts at the last refresh; the arming check
+    /// reads them again as each prompt opens.
     var remoteApprovalsStatus: PanelLine {
         Self.remoteApprovalsStatus(phase: remoteApprovalsPhase, hold: RemoteApprovalsPolicy.hold(
-            enabled: remoteApprovalsEnabled, paired: remoteApprovalsPaired, recordPath: false))
+            enabled: remoteApprovalsEnabled, paired: remoteApprovalsPaired, recordPath: remoteApprovalsRecordPath))
     }
 
     /// Settings › Claude's channel-policy line, while the toggle is on (the
@@ -1561,38 +1569,38 @@ final class MenuStateModel: ObservableObject {
     nonisolated static let remoteApprovalsToggleTitle = "Remote approvals"
 
     /// The Settings switch's label: under the group title it says what the
-    /// switch turns on TODAY — a preview that stays on this Mac — so the off
-    /// state promises nothing this build cannot do.
-    nonisolated static let remoteApprovalsSettingsToggleTitle = "Mac-only preview"
+    /// switch turns on — a preview that sends the listed prompts to the
+    /// paired iPhone — so the off state promises nothing more.
+    nonisolated static let remoteApprovalsSettingsToggleTitle = "Preview: listed prompts to iPhone"
 
-    /// The panel switch's VoiceOver name: the row title and the same honest
+    /// The panel switch's VoiceOver name: the row title and the same
     /// qualifier (the panel shows no caption while off).
-    nonisolated static let remoteApprovalsAccessibilityLabel = "Remote approvals, Mac-only preview"
+    nonisolated static let remoteApprovalsAccessibilityLabel = "Remote approvals, preview"
 
-    /// Under the Settings switch: what it does today, the one change it
-    /// makes you can see, what would stay on the Mac (with the iPhone half
-    /// stated as a condition, not a promise) — what the gate recognizes,
-    /// from its fixed lists, and every Read whatever its path — that the
-    /// gate judges the prompt, not what a command then does, and that off is
-    /// the kill switch.
+    /// Under the Settings switch: what it does — the listed prompts go to
+    /// the paired iPhone through iCloud, every other prompt stays on this
+    /// Mac — the one change it makes you can see on the Mac, what the gate
+    /// keeps, from its fixed lists, and every Read whatever its path — that
+    /// the gate judges the prompt, not what a command then does, and that
+    /// off is the kill switch.
     nonisolated static let remoteApprovalsHint =
-        "NapCat listens for permission prompts from Claude Code sessions set up for it, and keeps every one on "
-        + "this Mac. A waiting push can count some of them by kind (“— 1 Bash permission prompt”). Prompts "
-        + "NapCat's gate recognizes as privileged, settings or secret — a fixed list of commands and locations — "
-        + "are never counted, and would stay on this Mac even if a later version let the iPhone app answer. Read "
-        + "prompts are never counted either, and would stay on this Mac too, whatever file they name. The gate "
-        + "reads the prompt, not what a command goes on to do. The terminal dialog always stays answerable. Off "
-        + "withdraws every prompt at once."
+        "NapCat listens for permission prompts from Claude Code sessions set up for it. With an iPhone paired, a "
+        + "prompt for one of a short list of build, test and status commands is sent to that iPhone through your "
+        + "iCloud, to be shown there; every other prompt stays on this Mac. A waiting push can count some of them "
+        + "by kind (“— 1 Bash permission prompt”). Prompts NapCat's gate recognizes as privileged, settings or "
+        + "secret — a fixed list of commands and locations — are never counted and never sent. Read prompts are "
+        + "never counted or sent either, whatever file they name. The gate reads the prompt, not what a command "
+        + "goes on to do. The terminal dialog always stays answerable. Off withdraws every prompt at once."
 
     /// The Remote approvals row's caption (canon C2: a fragment, state word
-    /// first, no row-title prefix). Off is a choice (nominal). On, it is
-    /// honest about this build: NapCat listens and keeps every prompt on
-    /// the Mac, because the Mac never arms forwarding (its one seam host is
-    /// built unarmed); the line also says the iPhone app cannot answer yet,
-    /// which holds too — calm info, so it shows under the row while on. A
-    /// socket that could not be opened is a warning: switched on, but not
-    /// even listening — said in user words, with the next step (every menu
-    /// or Settings open tries again).
+    /// first, no row-title prefix). Off is a choice (nominal). On (#316),
+    /// with an iPhone paired and a build that can reach iCloud (`hold` nil),
+    /// it says the listed prompts go to the iPhone; on and paired in a build
+    /// that cannot (`hold` `.noRecordPath`), or with any hold it does not
+    /// name, it says everything stays local — calm info, so it shows under
+    /// the row while on. A socket that could not be opened is a warning:
+    /// switched on, but not even listening — said in user words, with the
+    /// next step (every menu or Settings open tries again).
     /// #205: listening with no iPhone paired (`hold`), the row says to
     /// pair one first, and where — calm info like local only, since nothing
     /// is wrong; a socket that could not be opened still shows first.
@@ -1602,8 +1610,10 @@ final class MenuStateModel: ObservableObject {
             return PanelLine(text: "Off", severity: .nominal)
         case .listening where hold == .notPaired:
             return PanelLine(text: "Not paired — pair your iPhone in Settings › Claude", severity: .info)
+        case .listening where hold == nil:
+            return PanelLine(text: "Armed — prompts for listed commands go to your iPhone", severity: .info)
         case .listening:
-            return PanelLine(text: "Local only — the iPhone app cannot answer prompts yet", severity: .info)
+            return PanelLine(text: "Local only — this build cannot reach iCloud", severity: .info)
         case .unavailable:
             return PanelLine(text: "Not listening — could not start; reopen the menu to retry", severity: .warning)
         }
@@ -1615,8 +1625,8 @@ final class MenuStateModel: ObservableObject {
     /// exists (the toggle is off).
     ///
     /// Every reading is NOMINAL in this slice, so it lives in Settings alone:
-    /// no reading changes what NapCat does (every prompt stays on this Mac
-    /// whatever it says), none is NapCat's to fix, and the probe cannot see
+    /// no reading changes what NapCat does (the arming check reads none of
+    /// it), none is NapCat's to fix, and the probe cannot see
     /// the plan that decides whether one matters. The panel keeps its twin
     /// (`ClaudeSurfacedLines`), so a reading a later slice makes actionable —
     /// raised to a warning — surfaces at top level by construction.

@@ -287,7 +287,8 @@ final class ApprovalsWorld {
     let audits = ApprovalsInbox<String>()
     /// Each time the production factory's record path asked for its
     /// database, and the scripted one it is handed (no test builds the live
-    /// one): the unarmed host never asks.
+    /// one): with no record path or no iPhone paired, the arming check
+    /// keeps every prompt, and the host never asks.
     let databaseAsks = ApprovalsInbox<Void>()
     let database = ScriptedApprovalDatabase()
     /// #312: the production factory's remembered list, in memory (never the
@@ -308,11 +309,16 @@ final class ApprovalsWorld {
     var host: ApprovalSeamHost? { builtHosts.last }
 
     /// `makeHost` nil ⇒ the production fail-dark factory, over the scratch
-    /// socket, a recording audit and a counted, scripted database.
-    /// `lifetime`: the cell the toggle applies (#303; a test-built host may
-    /// read it too); the default starts at the policy's default.
+    /// socket, a recording audit, a counted, scripted database, an empty
+    /// in-memory slot and `recordPath` (#316: no record path by default, as
+    /// in a build that cannot reach iCloud, so its arming check keeps every
+    /// prompt on the Mac). `lifetime`: the cell the toggle applies (#303; a
+    /// test-built host may read it too); the default starts at the policy's
+    /// default. `recordPath` is also the toggle's fact, which the model's
+    /// caption mirrors.
     init(latch: RemoteApprovalsLatch = RemoteApprovalsLatch(),
          lifetime: PromptLifetimeInForce = PromptLifetimeInForce(RemoteApprovalsPolicy.defaultPromptLifetimeSeconds),
+         recordPath: @escaping @Sendable () -> Bool = { false },
          makeHost: ((String, @escaping @Sendable (ApprovalAuditEvent) -> Void) -> ApprovalSeamHost)? = nil) throws {
         scratch = try ApprovalsScratch()
         self.latch = latch
@@ -331,6 +337,7 @@ final class ApprovalsWorld {
                                                           keys: PairedKeyStore(items: FakeTopicStore(),
                                                                                unpairs: UnpairRecord(medium: FakeTopicStore())),
                                                           toggleOn: { @Sendable in latch.isLatchedOn },
+                                                          recordPath: recordPath,
                                                           remembered: list,
                                                           database: { @Sendable in
                                                               asks.put(())
@@ -355,6 +362,7 @@ final class ApprovalsWorld {
                 lifetimeStored = $0
             },
             withdrawRemembered: { [unowned self] in launchPasses += 1 },
+            recordPath: recordPath,
             makeHost: factory,
             probe: { [unowned self] in
                 probes += 1
@@ -475,17 +483,17 @@ struct RemoteApprovalsControllerTests {
         #expect(world.changes > 0)
     }
 
-    /// Toggling ON forwards nothing: the production host hears the wired
-    /// session's forwardable prompt and keeps it on this Mac (never armed —
-    /// no record is asked for, and its sink writes nothing anyway), and even
-    /// a decision for it answers nothing.
+    /// Toggling ON with no record path and no iPhone paired forwards
+    /// nothing: the production host hears the wired session's forwardable
+    /// prompt and its arming check keeps it on this Mac (no record is asked
+    /// for), and even a decision for it answers nothing.
     @Test func onForwardsNothingEvenAForwardablePrompt() throws {
         let world = try ApprovalsWorld()
         world.controller.setEnabled(true)
         #expect(world.audits.next() == "seam.listening")
         world.prompt("abcde", preview: #"{"command":"git status"}"#)
         let id = try #require(world.nextPrompt(endingIn: "suppressed.notArmed"),
-                              "the gate would forward it; the unarmed host keeps it local")
+                              "the gate would forward it; the arming check keeps it local")
         #expect(ApprovalGate.classify(toolName: "Bash", inputPreview: #"{"command":"git status"}"#, topic: .absent, policy: .listedOnly) == .forward(.bash),
                 "vacuity: the prompt is one the gate forwards")
         world.decide(id)
@@ -606,9 +614,9 @@ struct RemoteApprovalsControllerTests {
         world.controller.setEnabled(false)
     }
 
-    /// The same with a FORWARDED prompt (a test-built armed host — the app's
-    /// is never armed in this slice): off withdraws its record, disconnects
-    /// the server, and the phone's later decision is ignored and logged.
+    /// The same with a FORWARDED prompt (a test-built armed host): off
+    /// withdraws its record, disconnects the server, and the phone's later
+    /// decision is ignored and logged.
     @Test func theKillSwitchWithdrawsAForwardedPromptAndIgnoresItsDecision() throws {
         let sink = ApprovalsRecordingSink()
         let world = try ApprovalsWorld(makeHost: { path, audit in
@@ -1018,9 +1026,9 @@ struct RemoteApprovalsControllerTests {
         #expect(!world.scratch.exists(world.scratch.directoryPath), "not even the socket's directory exists")
     }
 
-    /// The latch on arms nothing: the app's own fail-dark host keeps a
-    /// forwardable prompt on this Mac, saves nothing and never asks for its
-    /// database.
+    /// The latch on arms nothing by itself: with no record path and no
+    /// iPhone paired, the app's own fail-dark host keeps a forwardable
+    /// prompt on this Mac, saves nothing and never asks for its database.
     @Test func theLatchOnArmsNothing() throws {
         let world = try ApprovalsWorld()
         world.controller.setEnabled(true)
@@ -1293,10 +1301,11 @@ struct RemoteApprovalsControllerTests {
     }
 }
 
-/// #312: through the production fail-dark factory, the remembered prompts
-/// stay untouched — no prompt is saved, so nothing is remembered, no
-/// deletion is sent and no deletion timer is ever scheduled — and the launch
-/// pass runs only when the app calls it.
+/// #312: through the production fail-dark factory with no record path (as
+/// in a build that cannot reach iCloud), the remembered prompts stay
+/// untouched — no prompt is saved, so nothing is remembered, no deletion is
+/// sent and no deletion timer is ever scheduled — and the launch pass runs
+/// only when the app calls it.
 @MainActor
 struct RemoteApprovalsWithdrawalTests {
     /// Twenty listed prompts, the toggle on, off and on: each kept on the

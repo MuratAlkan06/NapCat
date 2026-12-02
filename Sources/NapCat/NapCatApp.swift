@@ -121,8 +121,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // needs the lid guard (which holds the alert topic, a secret the
         // category gate keeps on the Mac). Construction does no I/O: the seam
         // host is built and the policy probed only once the stored toggle is
-        // on (`reconcile()` below), and nothing is ever forwarded: the host
-        // is never armed, so no decision is read either.
+        // on (`reconcile()` below), and a prompt is forwarded only through
+        // the toggle's arming check (#316: the switch, this build's iCloud
+        // entitlement and a paired iPhone, read as each prompt opens).
         let approvals = RemoteApprovalsController.makeIfEnabled(
             debugBattery: isDebugBattery,
             lidGuard: lidGuard,
