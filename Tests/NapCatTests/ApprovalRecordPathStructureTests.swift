@@ -46,7 +46,8 @@ import Testing
 /// 6. the prompt record is written only through the wire;
 /// 7. (#146) the record store writes the gate's forward answer exactly as
 ///    the intake hands it, through the one conformer of the gate's answer,
-///    and a decision read for a prompt only joins its retraction;
+///    and (#308) every retraction names the prompt's record and its
+///    decision record, from the prompt ID alone;
 /// 8. (#153) the record path builds one record and one operation, however
 ///    the construction is spelled, and every operation it builds is the
 ///    argument of the seam's `submit`, at a set count of call sites — so no
@@ -116,7 +117,8 @@ struct ApprovalRecordPathStructureTests {
     /// the record store included (#146), so the app's host cannot be handed
     /// it in this slice.
     static let recordPathTypes = ["ApprovalRecordWriter", "DecisionRecordReader", "GateApprovedPrompt",
-                                  "ApprovalRecordDatabase", "DecisionRecordReading", "CloudKitApprovalRecords"]
+                                  "ApprovalRecordDatabase", "DecisionRecordReading", "CloudKitApprovalRecords",
+                                  "DecisionRound", "DecisionFetchReading"]
 
     /// The verdict API and everything that leads to it: the seam and its
     /// host, the intake and the lifecycle it drives, the channel's verdict
@@ -155,14 +157,18 @@ struct ApprovalRecordPathStructureTests {
     /// wiring each take — and the container's file, where the seam's one
     /// live database is built (its factory's head and its class's head).
     /// Every other line naming one of them, anywhere in the four targets,
-    /// fails, as every one did before.
+    /// fails, as every one did before. AMENDED (#308, deliberate): the
+    /// decision round and its reading joined the record path's types (a
+    /// tightening), and the wiring names the round on one line: the lock
+    /// that holds its road to the host's door.
     static let recordPathTypePattern = recordPathTypes.joined(separator: "|")
     static let wiredDatabaseParameter = "database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,"
     static let wiredStore = "let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),"
     static let liveDatabaseFactoryHead = "static func makeLiveApprovalsDatabase() -> (any ApprovalRecordDatabase)? {"
     static let liveSeamConformer = "private final class LivePromptRecordDatabase: ApprovalRecordDatabase, @unchecked Sendable {"
+    static let wiredRounds = "let rounds = OSAllocatedUnfairLock<@Sendable (DecisionRound) -> Void>(initialState: { _ in })"
     static let recordPathTypeSites: [String: [String: Int]] = [
-        ApprovalChannelStructureTests.toggleFile: [wiredDatabaseParameter: 2, wiredStore: 2],
+        ApprovalChannelStructureTests.toggleFile: [wiredDatabaseParameter: 2, wiredStore: 2, wiredRounds: 1],
         "CloudKitMessageSender.swift": [liveDatabaseFactoryHead: 1, liveSeamConformer: 1],
     ]
 
@@ -247,6 +253,15 @@ struct ApprovalRecordPathStructureTests {
                 $0 + "\nprivate final class SpareDatabase: ApprovalRecordDatabase, @unchecked Sendable {}" }),
             ("the reader reached from the toggle", Self.mutate(withFile, ApprovalChannelStructureTests.toggleFile) {
                 $0 + "\nlet zz = DecisionRecordReader.self" }),
+            // #308: the round is named by the wiring's one lock line alone.
+            ("a round held by the toggle", Self.mutate(withFile, ApprovalChannelStructureTests.toggleFile) {
+                $0 + "\nlet zz: DecisionRound? = nil" }),
+            ("a round's reading read in the toggle", Self.mutate(withFile, ApprovalChannelStructureTests.toggleFile) {
+                $0 + "\nlet zz = DecisionFetchReading.refused" }),
+            ("the round named in the host", Self.mutate(withFile, ApprovalChannelStructureTests.hostFile) {
+                $0 + "\nfunc zz(_ r: DecisionRound) {}" }),
+            ("the wiring's round line, twice", Self.mutate(withFile, ApprovalChannelStructureTests.toggleFile) {
+                $0 + "\n" + Self.wiredRounds }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != withFile.map { $0.text }, "canary '\(name)' did not apply")
@@ -255,7 +270,7 @@ struct ApprovalRecordPathStructureTests {
         // The pinned lines are where the wiring and the live database are.
         let toggle: String = Self.text(ApprovalChannelStructureTests.toggleFile, in: withFile)
         let sender: String = Self.text("CloudKitMessageSender.swift", in: withFile)
-        #expect(toggle.contains(Self.wiredStore) && toggle.contains(Self.wiredDatabaseParameter)
+        #expect(toggle.contains(Self.wiredStore) && toggle.contains(Self.wiredDatabaseParameter) && toggle.contains(Self.wiredRounds)
                 && sender.contains(Self.liveDatabaseFactoryHead) && sender.contains(Self.liveSeamConformer),
                 "vacuity: the record store is the toggle's host's, and the live database the container file's")
         // Over-match controls: names that only contain a type's name differ
@@ -430,6 +445,9 @@ struct ApprovalRecordPathStructureTests {
             "private var copies: [PromptID: ForwardedCopy] = [:]": 1,
             "copies[id] = ForwardedCopy(promptID: id, toolName: prompt.toolName, inputPreview: prompt.inputPreview,": 1,
             "-> (evidence: DecisionEvidence, copy: ForwardedCopy?)? {": 2,
+            // #308: the arrival step hands each claim's evidence and the
+            // store's copy on, at its declaration alone.
+            "-> [(evidence: DecisionEvidence, copy: ForwardedCopy?)] {": 2,
             "var evidence: DecisionEvidence {": 1,
             "DecisionEvidence(wireVersion: ApprovalWire.wireVersion, promptID: promptID.hex, verdict: claimedVerdict.rawValue,": 1,
         ],
@@ -684,6 +702,9 @@ struct ApprovalRecordPathStructureTests {
             ("the intake verifies a second time", Self.mutate(sources, ApprovalChannelStructureTests.intakeFile) {
                 $0 + "\nfunc f(e: DecisionEvidence, k: PairedKeyStore) { _ = DecisionVerifier.verify(e, copy: nil, keys: k) }" }),
             ("the record store keeps a second copy", Self.mutate(sources, Self.recordPathFile) { $0 + "\nlet c: ForwardedCopy? = nil" }),
+            // #308: the arrival step's readings named on a second line.
+            ("the record store keeps the readings it hands on", Self.mutate(sources, Self.recordPathFile) {
+                $0 + "\nvar zz: [(evidence: DecisionEvidence, copy: ForwardedCopy?)] = []" }),
             ("the app holds a verification", Self.mutate(sources, "NapCatApp.swift") { $0 + "\nvar last: DecisionVerification?" }),
             ("the host verifies", Self.mutate(sources, ApprovalChannelStructureTests.hostFile) {
                 $0 + "\nfunc zz(e: DecisionEvidence, k: PairedKeyStore) -> Any { DecisionVerifier.verify(e, copy: nil, keys: k) }" }),
@@ -1829,14 +1850,21 @@ struct ApprovalRecordPathStructureTests {
     /// the record path, built once — in the store's `save`, from exactly the
     /// tool and the copy the intake handed it, never trimmed, relabelled or
     /// re-read — and the writer is reached once to write that prompt and
-    /// once to retract it with the decisions read for it. A read claim only
-    /// joins its own pending prompt's retraction. AMENDED (#299,
+    /// once to retract it (#308: by the two names its ID derives; a read
+    /// claim joins nothing). AMENDED (#299,
     /// deliberate): the write hands its outcome on, with that prompt's ID,
     /// to the handler the store was built with — the one site that calls it
     /// (the behaviour is ApprovalSaveOutcomeTests'). AMENDED (#303): the
     /// record's end is the one its lifecycle fixed, restated on the wall
     /// clock at one site from the store's own monotonic clock
-    /// (`stampSites`).
+    /// (`stampSites`). AMENDED (#308, deliberate): the retraction's pin is
+    /// REPLACED by a tighter one — every retraction names the prompt's
+    /// record and its decision record, from the prompt ID alone (the
+    /// store's retraction whole, the writer's head, which takes no list, its
+    /// two IDs on one line whole, and the decision record's ID whole), and no
+    /// read joins it; the store's two decision steps are declared once and
+    /// called once each, by the toggle's wiring (`stepSites`); and the store
+    /// reads its clock at two more sites, for iCloud's pause.
     static let gateAnswerConformance = #"\b(class|struct|actor|enum|extension)\b[^{\n]*:[^{\n]*\bGateApprovedPrompt\b"#
 
     /// #299: the store's outcome handler, named at its holder, its
@@ -1854,11 +1882,47 @@ struct ApprovalRecordPathStructureTests {
     /// clock (`ticks`), added to the time of writing; the clock named at its
     /// holder, its parameter and its store.
     static let stampLine = "expiresAt: createdAt.addingTimeInterval(TimeInterval(expiresAt - ticks())))"
+    /// #308: the ask step reads the store's clock against iCloud's pause,
+    /// and the arrival step sets that pause from it.
+    static let askGuard = "guard !roundInFlight, ticks() >= quietUntil, !asking.isEmpty else { return }"
+    static let pauseLine = "if let retryAfter = round.retryAfter { quietUntil = ticks() + Self.pause(retryAfter) }"
     static let stampSites: [(String, [String: Int])] = [
         (#"\bticks\b"#, ["private let ticks: () -> Int": 1,
                          "init(writer: ApprovalRecordWriter, now: @escaping () -> Date = Date.init, ticks: @escaping () -> Int,": 1,
-                         "self.ticks = ticks": 2, stampLine: 1]),
+                         "self.ticks = ticks": 2, stampLine: 1, askGuard: 1, pauseLine: 1]),
         (#"\baddingTimeInterval\b"#, [stampLine: 1]),
+    ]
+
+    /// #308: the store's retraction, whole: it forgets the prompt and has
+    /// the writer delete its two records.
+    static let storeRetractBody = "func retract(_ id: PromptID) { copies[id] = nil asking.remove(id) writer.retract(id) { _ in } }"
+    /// The writer's retraction takes the prompt ID and its completion alone.
+    static let writerRetractHead = "func retract(_ id: PromptID, completion: @escaping @Sendable (ApprovalRecordOutcome) -> Void) {"
+    /// Its two IDs, from the prompt ID alone, and the decision record's ID.
+    static let retractionIDs = "let doomed = [Self.promptRecordID(id), Self.decisionRecordID(id)]"
+    static let retractionSubmit = "database.submit(Self.makeOperation(saving: [], deleting: doomed, atomic: false) { outcome in"
+    static let decisionIDBody = "static func decisionRecordID(_ id: PromptID) -> CKRecord.ID { "
+        + "CKRecord.ID(recordName: ApprovalWire.decisionRecordName(for: id), zoneID: zoneID) }"
+    static let decisionFetchConstruction = "let operation = CKFetchRecordsOperation(recordIDs: asked.map { decisionRecordID($0) })"
+    /// Every line naming the deletion's IDs or the decision record's ID.
+    static let retractionSites: [(String, [String: Int])] = [
+        (#"\bdoomed\b"#, ["static func makeOperation(saving records: [CKRecord], deleting doomed: [CKRecord.ID],": 1,
+                          "let operation = CKModifyRecordsOperation(recordsToSave: records, recordIDsToDelete: doomed)": 1,
+                          "let results = RecordResults(expected: records.count + doomed.count)": 1,
+                          retractionIDs: 1, retractionSubmit: 1]),
+        (#"\bdecisionRecordID\b"#, ["static func decisionRecordID(_ id: PromptID) -> CKRecord.ID {": 1, retractionIDs: 1,
+                                    decisionFetchConstruction: 1]),
+    ]
+    /// #308: the store's two decision steps — the ask step, run by the
+    /// host's poll (the wiring's trigger), and the arrival step, run inside
+    /// the host's later door — each declared once and called once.
+    static let askHead = "func askForDecisions() {"
+    static let arriveHead = "func arrive(_ round: DecisionRound, audit: (ApprovalRecordAudit) -> Void = ApprovalRecordLog.record)"
+    static let triggerLine = "now: now, promptLifetime: promptLifetime, pollDecisions: { [weak records] in records?.askForDecisions() },"
+    static let arrivalCall = "for reading in records.arrive(round) where toggleOn() {"
+    static let stepSites: [(String, [String: [String: Int]])] = [
+        (#"\baskForDecisions\b"#, [recordPathFile: [askHead: 1], ApprovalChannelStructureTests.toggleFile: [triggerLine: 1]]),
+        (#"\barrive\s*\(|\.\s*arrive\b"#, [recordPathFile: [arriveHead: 1], ApprovalChannelStructureTests.toggleFile: [arrivalCall: 1]]),
     ]
 
     static func recordStoreFailures(_ sources: Sources) -> [String] {
@@ -1895,13 +1959,24 @@ struct ApprovalRecordPathStructureTests {
             failures += siteFailures(pattern, in: file, file: recordPathFile, allowed: allowed,
                                      rule: "the record's end is the lifecycle's own, built once from the store's clock")
         }
+        // REPLACED (#308, deliberate, tighter): the store retracts once, by
+        // the two names its ID derives; the writer takes no list.
         if ApprovalChannelStructureTests.count("writer.retract(", in: file) != 1
-            || !flat.contains("let decisions = pending.removeValue(forKey: id) ?? [] "
-                              + "writer.retract(id, decisions: decisions.sorted()) { _ in }") {
-            failures.append("the store retracts a prompt once, with the decisions read for it")
+            || ApprovalChannelStructureTests.count(storeRetractBody, in: flat) != 1 {
+            failures.append("the store retracts a prompt once, by the two names its ID derives, and forgets it")
         }
-        if !flat.contains("func noteRead(_ claim: DecisionClaim) { pending[claim.promptID]?.insert(claim.recordName) }") {
-            failures.append("a read claim only joins its own pending prompt's retraction")
+        if ApprovalChannelStructureTests.count(writerRetractHead, in: flat) != 1
+            || ApprovalChannelStructureTests.count(retractionIDs, in: flat) != 1
+            || ApprovalChannelStructureTests.count(decisionIDBody, in: flat) != 1 {
+            failures.append("the writer's retraction takes the prompt ID alone and names exactly its record and its decision record")
+        }
+        for (pattern, allowed) in retractionSites {
+            failures += siteFailures(pattern, in: file, file: recordPathFile, allowed: allowed,
+                                     rule: "the retraction's two IDs are derived from the prompt ID at one line, and named nowhere else")
+        }
+        for (pattern, allowed) in stepSites {
+            failures += PairingStructureTests.appSiteFailures(pattern, in: sources, allowed: allowed,
+                                                              rule: "the store's decision steps are declared once and called once, by the wiring")
         }
         return failures
     }
@@ -1937,10 +2012,43 @@ struct ApprovalRecordPathStructureTests {
                 $0 + "\nlet p = ForwardedPrompt.init(promptID: i, toolName: t, inputPreview: raw, createdAt: c, expiresAt: e)" }),
             ("a second write", Self.mutate(sources, file) {
                 $0 + "\nextension CloudKitApprovalRecords { func again(p: ForwardedPrompt) { writer.write(p) { _ in } } }" }),
-            ("the retraction forgets the decisions read", Self.mutate(sources, file) {
-                $0.replacingOccurrences(of: "decisions: decisions.sorted()", with: "decisions: []") }),
-            ("a claim kept for a prompt never written", Self.mutate(sources, file) {
-                $0.replacingOccurrences(of: "pending[claim.promptID]?.insert(", with: "pending[claim.promptID, default: []].insert(") }),
+            // #308: the retraction names exactly the prompt's two records,
+            // from its ID alone.
+            ("a third name in the retraction", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: Self.retractionIDs,
+                                        with: "let doomed = [Self.promptRecordID(id), Self.decisionRecordID(id), Self.promptRecordID(spare)]") }),
+            ("a name taken from a claim", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "Self.decisionRecordID(id)]",
+                                        with: "CKRecord.ID(recordName: claim.recordName, zoneID: Self.zoneID)]") }),
+            ("the decision name left out", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: Self.retractionIDs, with: "let doomed = [Self.promptRecordID(id)]") }),
+            ("decisions restored", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "func retract(_ id: PromptID, completion:",
+                                        with: "func retract(_ id: PromptID, decisions: [String] = [], completion:") }),
+            ("the decision record's ID from another name", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "CKRecord.ID(recordName: ApprovalWire.decisionRecordName(for: id), zoneID: zoneID)",
+                                        with: "CKRecord.ID(recordName: id.hex + \"-answer\", zoneID: zoneID)") }),
+            ("the deletion's IDs added to elsewhere", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "        " + Self.retractionSubmit,
+                                        with: "        let spare = doomed + extra\n        " + Self.retractionSubmit) }),
+            ("the store's retraction keeps asking", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "        copies[id] = nil\n        asking.remove(id)\n        writer.retract(id) { _ in }",
+                                        with: "        copies[id] = nil\n        writer.retract(id) { _ in }") }),
+            // #308: the store's clock for iCloud's pause.
+            ("the ask step reads no clock", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "ticks() >= quietUntil", with: "0 >= quietUntil") }),
+            ("the pause set from no clock", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "quietUntil = ticks() + Self.pause(retryAfter)", with: "quietUntil = Self.pause(retryAfter)") }),
+            // #308: the two steps, each declared and called once, by the wiring.
+            ("the ask step called by the host", Self.mutate(sources, ApprovalChannelStructureTests.hostFile) {
+                $0 + "\nfunc zz(_ r: AnyObject) { (r as? Spare)?.askForDecisions() }" }),
+            ("the ask step called twice by the trigger", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0.replacingOccurrences(of: "records?.askForDecisions() },", with: "records?.askForDecisions(); records?.askForDecisions() },") }),
+            ("the arrival step called outside the door", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0.replacingOccurrences(of: "            guard let records else { return }\n            host?.withIntakeLater { intake in\n",
+                                        with: "            guard let records else { return }\n            _ = records.arrive(round)\n"
+                                            + "            host?.withIntakeLater { intake in\n") }),
+            ("the arrival step reached unapplied", Self.mutate(sources, "MenuStateModel.swift") { $0 + "\nlet zz = CloudKitApprovalRecords.arrive" }),
             // #299: the outcome handed on with its own prompt's ID, at the
             // one write, and nowhere else.
             ("the outcome handed on under another prompt's ID", Self.mutate(sources, file) {
@@ -2122,14 +2230,22 @@ struct ApprovalRecordPathStructureTests {
     /// scan copy the type is built once and never reached unnamed; and no
     /// implicit `.init(` appears at all.
     static func constructionFailures(_ text: String, file: String, sites: [String: String]) -> [String] {
+        constructionFailures(text, file: file, lines: sites.mapValues { [$0: 1] })
+    }
+
+    /// AMENDED (#308, deliberate): a type may be built at more than one
+    /// pinned line, each exactly so often; in every scan copy it is built
+    /// exactly as often as its lines add up to, and never reached unnamed.
+    static func constructionFailures(_ text: String, file: String, lines sites: [String: [String: Int]]) -> [String] {
         var failures: [String] = []
         let copies = LidGuardStructureTests.constructorScanCopies(text)
-        for (type, line) in sites.sorted(by: { $0.key < $1.key }) {
-            failures += siteFailures(constructionPattern(type), in: text, file: file, allowed: [line: 1],
-                                     rule: "the one \(type) is built at its one site")
+        for (type, lines) in sites.sorted(by: { $0.key < $1.key }) {
+            let expected: Int = lines.values.reduce(0, +)
+            failures += siteFailures(constructionPattern(type), in: text, file: file, allowed: lines,
+                                     rule: "each \(type) is built at its pinned site")
             for copy in copies {
                 let built = matches(constructionPattern(type), in: copy).count
-                if built != 1 { failures.append("\(file) builds \(type) \(built) time(s) in a scan copy — exactly once") }
+                if built != expected { failures.append("\(file) builds \(type) \(built) time(s) in a scan copy — exactly \(expected)") }
                 if hits(indirectConstructionPattern(type), in: copy) {
                     failures.append("\(file) reaches \(type)'s constructor unnamed (an unapplied init, the metatype, "
                                     + "an alias, an extension, a subclass or a bound generic)")
@@ -2143,19 +2259,21 @@ struct ApprovalRecordPathStructureTests {
     }
 
     /// The record path's one record and one operation — and (S-PAIR-C1.5,
-    /// #170) the pairing record's one fetch.
-    static let recordPathConstructions = [
-        "CKRecord": "let record = CKRecord(recordType: ApprovalWire.RecordType.prompt.rawValue,",
-        "CKModifyRecordsOperation": "let operation = CKModifyRecordsOperation(recordsToSave: records, recordIDsToDelete: doomed)",
-        "CKFetchRecordsOperation": fetchConstruction,
+    /// #170) the pairing record's one fetch. REPLACED (#308, deliberate):
+    /// the fetch is built at TWO pinned lines, the pairing record's and the
+    /// decision records', each once, and nowhere else, however spelled.
+    static let recordPathConstructions: [String: [String: Int]] = [
+        "CKRecord": ["let record = CKRecord(recordType: ApprovalWire.RecordType.prompt.rawValue,": 1],
+        "CKModifyRecordsOperation": ["let operation = CKModifyRecordsOperation(recordsToSave: records, recordIDsToDelete: doomed)": 1],
+        "CKFetchRecordsOperation": [fetchConstruction: 1, decisionFetchConstruction: 1],
     ]
     static let fetchConstruction = "let operation = CKFetchRecordsOperation(recordIDs: [recordID(recordName)])"
 
     @Test func theRecordPathBuildsOneRecordAndOneOperation() throws {
         let file = Self.text(Self.recordPathFile, in: try Self.uncutSources())
-        let failures = Self.constructionFailures(file, file: Self.recordPathFile, sites: Self.recordPathConstructions)
+        let failures = Self.constructionFailures(file, file: Self.recordPathFile, lines: Self.recordPathConstructions)
         #expect(failures.isEmpty, "\(failures)")
-        let built = Self.recordPathConstructions["CKRecord"] ?? ""
+        let built = Self.recordPathConstructions["CKRecord"]?.keys.first ?? ""
         let mutants: [(String, String)] = [
             // The security re-check (#146), L6, as planted.
             ("L6: a second record, init-spelled", file + "\nextension ApprovalRecordWriter {\n"
@@ -2182,15 +2300,19 @@ struct ApprovalRecordPathStructureTests {
             ("an implicit init behind try?", file + "\nfunc spare() throws -> CKRecord { try? .init(coder: c) ?? r }"),
             ("the one record moved", file.replacingOccurrences(of: built, with: "let record = CKRecord.init(recordType: "
                 + "ApprovalWire.RecordType.prompt.rawValue,")),
-            // S-PAIR-C1.5 (#170): the pairing record's one fetch, however spelled.
-            ("a second fetch", file + "\nlet f = CKFetchRecordsOperation(recordIDs: [])"),
-            ("a second fetch, init-spelled", file + "\nlet f = CKFetchRecordsOperation.init(recordIDs: [])"),
+            // S-PAIR-C1.5 (#170), AMENDED (#308): the two fetches, however spelled.
+            ("a third fetch", file + "\nlet f = CKFetchRecordsOperation(recordIDs: [])"),
+            ("a third fetch, init-spelled", file + "\nlet f = CKFetchRecordsOperation.init(recordIDs: [])"),
             ("the fetch's metatype", file + "\nlet t = CKFetchRecordsOperation.self"),
             ("a fetch by implicit init", file + "\nfunc spare() -> CKFetchRecordsOperation {\n    return .init(recordIDs: [])\n}"),
+            ("the decision fetch built off its line", file.replacingOccurrences(
+                of: Self.decisionFetchConstruction, with: "let operation = CKFetchRecordsOperation.init(recordIDs: asked.map { decisionRecordID($0) })")),
+            ("the decision fetch built twice", file.replacingOccurrences(
+                of: Self.decisionFetchConstruction, with: Self.decisionFetchConstruction + "\n        let spare = CKFetchRecordsOperation(recordIDs: [])")),
         ]
         for (name, mutant) in mutants {
             #expect(mutant != file, "canary '\(name)' did not apply")
-            #expect(!Self.constructionFailures(mutant, file: Self.recordPathFile, sites: Self.recordPathConstructions).isEmpty,
+            #expect(!Self.constructionFailures(mutant, file: Self.recordPathFile, lines: Self.recordPathConstructions).isEmpty,
                     "canary '\(name)' was NOT caught")
         }
         // Each pattern compiles and bites through the lock's own engine (one
@@ -2211,7 +2333,7 @@ struct ApprovalRecordPathStructureTests {
             + "\nlet z = CKRecordZone.ID(zoneName: \"z\")\nextension CKRecord.ID {}\nfinal class Box: @unchecked Sendable {}"
             + "\nlet initial = [1].first\nstatic func make(_ id: CKRecord.ID) -> CKRecord? { nil }"
             + LidGuardStructureTests.wholeLineCommentsRemoved("\n    /// never CKRecord.init(…), never typealias R = CKRecord"),
-            file: Self.recordPathFile, sites: Self.recordPathConstructions).isEmpty)
+            file: Self.recordPathFile, lines: Self.recordPathConstructions).isEmpty)
     }
 
     /// The security delta check (#153), X1: `makeOperation(…).go()`, with
@@ -2233,39 +2355,52 @@ struct ApprovalRecordPathStructureTests {
     /// twice. The fetch factory (`makeFetchOperation`) is pinned the same way:
     /// declared once, reached by the source's one fetch submit, its operation
     /// built once (lock 8's construction check), configured and returned.
+    ///
+    /// AMENDED (#308 — deliberate): the retraction is the factory's one
+    /// caller that is not atomic; the record path's seam gains a fetch
+    /// requirement, spelled as the pairing seam's; and the decision fetch's
+    /// factory (`makeDecisionFetchOperation`) is pinned as the pairing
+    /// fetch's is: declared once, reached by the writer's one fetch submit,
+    /// its operation built once, configured and returned.
     static let pairingDeleteSubmit = "database.submit(ApprovalRecordWriter.makeOperation(saving: [], deleting: [Self.recordID(recordName)]) { outcome in"
     static let pairingFetchSubmit = "database.submit(Self.makeFetchOperation(recordName: recordName) { continuation.resume(returning: $0) })"
     static let fetchFactoryHead = "static func makeFetchOperation(recordName: String, completion: @escaping @Sendable (PairingFetch) -> Void)"
+    static let decisionFetchSubmit = "database.submit(Self.makeDecisionFetchOperation(promptIDs: ids, completion: completion))"
+    static let decisionFetchHead =
+        "static func makeDecisionFetchOperation(promptIDs: [PromptID], completion: @escaping @Sendable (DecisionRound) -> Void)"
     static let factorySites = [
         "static func makeOperation(saving records: [CKRecord], deleting doomed: [CKRecord.ID],": 1,
         "database.submit(Self.makeOperation(saving: [record], deleting: []) { outcome in": 1,
-        "database.submit(Self.makeOperation(saving: [], deleting: doomed) { outcome in": 1,
+        retractionSubmit: 1,
         pairingDeleteSubmit: 1,
     ]
     static let submitSites = [
         "func submit(_ operation: CKModifyRecordsOperation)": 2,
-        "func submit(_ operation: CKFetchRecordsOperation)": 1,
+        "func submit(_ operation: CKFetchRecordsOperation)": 2,
         "database.submit(Self.makeOperation(saving: [record], deleting: []) { outcome in": 1,
-        "database.submit(Self.makeOperation(saving: [], deleting: doomed) { outcome in": 1,
+        retractionSubmit: 1,
         pairingDeleteSubmit: 1,
         pairingFetchSubmit: 1,
+        decisionFetchSubmit: 1,
     ]
     /// Every line naming `operation`: the seams' parameters, then each
     /// factory building, configuring and returning its operation.
     static let operationSites = [
         "func submit(_ operation: CKModifyRecordsOperation)": 2,
-        "func submit(_ operation: CKFetchRecordsOperation)": 1,
+        "func submit(_ operation: CKFetchRecordsOperation)": 2,
         "let operation = CKModifyRecordsOperation(recordsToSave: records, recordIDsToDelete: doomed)": 1,
         "operation.savePolicy = .ifServerRecordUnchanged": 1,
-        "operation.isAtomic = true": 1,
-        "operation.configuration = configuration": 2,
+        "operation.isAtomic = atomic": 1,
+        "operation.configuration = configuration": 3,
         "operation.perRecordSaveBlock = { _, result in results.note(result.map { _ in () }, deleting: false) }": 1,
         "operation.perRecordDeleteBlock = { _, result in results.note(result, deleting: true) }": 1,
         "operation.modifyRecordsResultBlock = { batch in completion(results.outcome(batch: batch)) }": 1,
         fetchConstruction: 1,
         "operation.perRecordResultBlock = { _, result in fetched.note(result) }": 1,
-        "operation.fetchRecordsResultBlock = { batch in": 1,
-        "return operation": 2,
+        "operation.fetchRecordsResultBlock = { batch in": 2,
+        decisionFetchConstruction: 1,
+        "operation.perRecordResultBlock = { id, result in fetched.note(id.recordName, result) }": 1,
+        "return operation": 3,
     ]
     static let operationTypeSites = [
         "func submit(_ operation: CKModifyRecordsOperation)": 2,
@@ -2273,32 +2408,36 @@ struct ApprovalRecordPathStructureTests {
         "let operation = CKModifyRecordsOperation(recordsToSave: records, recordIDsToDelete: doomed)": 1,
     ]
     static let fetchTypeSites = [
-        "func submit(_ operation: CKFetchRecordsOperation)": 1,
-        "-> CKFetchRecordsOperation {": 1,
+        "func submit(_ operation: CKFetchRecordsOperation)": 2,
+        "-> CKFetchRecordsOperation {": 2,
         fetchConstruction: 1,
+        decisionFetchConstruction: 1,
     ]
     static let fetchFactorySites = [fetchFactoryHead: 1, pairingFetchSubmit: 1]
+    static let decisionFetchFactorySites = [decisionFetchHead: 1, decisionFetchSubmit: 1]
 
     /// `sources`: `uncutSources()`.
     static func seamFlowFailures(_ sources: Sources) -> [String] {
         let file = text(recordPathFile, in: sources)
         var failures = siteFailures(#"\bmakeOperation\b"#, in: file, file: recordPathFile, allowed: factorySites,
                                     rule: "the operation factory is reached only by the writer's two submits and the pairing deletion")
-        for factory in ["makeOperation", "makeFetchOperation"] {
+        for factory in ["makeOperation", "makeFetchOperation", "makeDecisionFetchOperation"] {
             for (name, text) in sources where name != recordPathFile && hits(#"\b"# + factory + #"\b"#, in: text) {
                 failures.append("'\(factory)' in \(name) — only the record path reaches its operation factories")
             }
         }
         failures += siteFailures(#"\bmakeFetchOperation\b"#, in: file, file: recordPathFile, allowed: fetchFactorySites,
                                  rule: "the fetch factory is reached only by the pairing source's one fetch")
+        failures += siteFailures(#"\bmakeDecisionFetchOperation\b"#, in: file, file: recordPathFile, allowed: decisionFetchFactorySites,
+                                 rule: "the decision fetch's factory is reached only by the writer's one fetch")
         failures += siteFailures(#"\bsubmit\b"#, in: file, file: recordPathFile, allowed: submitSites,
-                                 rule: "the seams are named only by their requirements, the writer's two submits and the pairing source's two")
+                                 rule: "the seams are named only by their requirements, the writer's three submits and the pairing source's two")
         failures += siteFailures(#"\boperation\b"#, in: file, file: recordPathFile, allowed: operationSites,
                                  rule: "each factory builds, configures and returns its operation, nothing else")
         failures += siteFailures(#"\bCKModifyRecordsOperation\b"#, in: file, file: recordPathFile, allowed: operationTypeSites,
                                  rule: "the operation type is named by the seams, the factory and the one construction")
         failures += siteFailures(#"\bCKFetchRecordsOperation\b"#, in: file, file: recordPathFile, allowed: fetchTypeSites,
-                                 rule: "the fetch operation's type is named by its seam, its factory and its one construction")
+                                 rule: "the fetch operation's type is named by the seams, the two factories and their constructions")
         return failures
     }
 
@@ -2329,6 +2468,19 @@ struct ApprovalRecordPathStructureTests {
             ("an unapplied factory", Self.mutate(sources, record) { $0 + "\nlet make = ApprovalRecordWriter.makeOperation" }),
             ("the factory reached from another file", Self.mutate(sources, ApprovalChannelStructureTests.intakeFile) {
                 $0 + "\nfunc f(r: R) { _ = W.makeOperation(saving: [r], deleting: []) { _ in } }" }),
+            // #308: the retraction alone is not atomic; the decision fetch
+            // goes to the seam from its one submit.
+            ("the retraction atomic again", Self.mutate(sources, record) {
+                $0.replacingOccurrences(of: "deleting: doomed, atomic: false)", with: "deleting: doomed, atomic: true)") }),
+            ("every operation atomic whatever it is handed", Self.mutate(sources, record) {
+                $0.replacingOccurrences(of: "operation.isAtomic = atomic", with: "operation.isAtomic = true") }),
+            ("the writer keeps the decision fetch", Self.mutate(sources, record) {
+                $0.replacingOccurrences(of: "database.submit(Self.makeDecisionFetchOperation(",
+                                        with: "let kept = (Self.makeDecisionFetchOperation(") }),
+            ("the decision fetch's factory reached from another file", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0 + "\nlet zz = ApprovalRecordWriter.makeDecisionFetchOperation" }),
+            ("a second fetch submit", Self.mutate(sources, record) {
+                $0 + "\nfunc f(d: any ApprovalRecordDatabase, o: CKFetchRecordsOperation) { d.submit(o) }" }),
             ("a default submit that runs it", Self.mutate(sources, record) {
                 $0 + "\nextension ApprovalRecordDatabase {\n    func submit(_ o: CKModifyRecordsOperation) { o.go() }\n}" }),
             ("a second submit", Self.mutate(sources, record) { $0 + "\nfunc f(d: any ApprovalRecordDatabase, o: Op) { d.submit(o) }" }),

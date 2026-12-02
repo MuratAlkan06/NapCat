@@ -156,8 +156,10 @@ struct PairingStructureTests {
     static let realItem = "pairedPhone" + "Keychain"
     static let realCalls = "security" + "Framework"
     /// AMENDED (#247): the slot is handed the real outstanding-Unpair record
-    /// on the same line (`realRecord`, lock 9).
-    static let wiringLine = "keys: PairedKeyStore(items: KeychainTopicStore." + realItem + ", unpairs: UnpairRecord." + realRecord + "),"
+    /// on the same line (`realRecord`, lock 9). AMENDED (#308): the app binds
+    /// its one slot to a local on that line, still its one construction, and
+    /// hands that one value to the pairing controller and the toggle.
+    static let wiringLine = "let keys = PairedKeyStore(items: KeychainTopicStore." + realItem + ", unpairs: UnpairRecord." + realRecord + ")"
     static let itemLine = "static let " + realItem + " = KeychainTopicStore(item: .pairedPhone, calls: ." + realCalls + ")"
 
     /// The slot and its item: built by the app's wiring alone; written by
@@ -597,11 +599,24 @@ struct PairingStructureTests {
     /// `ApprovalRecordPathStructureTests` lock 9f), and the intake hands it
     /// on. No approval file or the verifier names a pairing type anywhere
     /// else: none keeps a slot, a paired phone or a reading of one.
+    /// AMENDED (#308, deliberate): the toggle's three factories take the
+    /// app's one slot as a parameter (`makeIfEnabled`, `failDarkHost`,
+    /// `approvalsHost`) and hand it on, to the wiring's one decision call:
+    /// the toggle keeps no slot, reading or key, and reads none
+    /// (`toggleKeySites`).
     static let wiredSlotSites: [String: [String: Int]] = [
         ApprovalRecordPathStructureTests.verifierFile: [
             "static func verify(_ evidence: DecisionEvidence, copy: ForwardedCopy?, keys: PairedKeyStore,": 1],
         ApprovalChannelStructureTests.intakeFile: [
             "func receiveDecision(_ evidence: DecisionEvidence, copy: ForwardedCopy?, keys: PairedKeyStore,": 1],
+        ApprovalChannelStructureTests.toggleFile: ["keys: PairedKeyStore,": 3],
+    ]
+    /// #308: every `keys` in the toggle: its three parameters, the two
+    /// hand-ons and the one decision call.
+    static let toggleKeySites: [String: [String: Int]] = [
+        ApprovalChannelStructureTests.toggleFile: [
+            "keys: PairedKeyStore,": 3, "keys: keys,": 2, "keys: keys, toggleOn: toggleOn,": 2,
+            "intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)": 2],
     ]
 
     static func unwiredFailures(_ sources: Sources) -> [String] {
@@ -614,7 +629,9 @@ struct PairingStructureTests {
         let typePattern = #"\b(?:"# + pairingTypes.joined(separator: "|") + #")\b"#
         failures += appSiteFailures(typePattern, in: sources.filter { unwiredFiles.contains($0.name) }, allowed: wiredSlotSites,
                                     rule: "the slot reaches the decision path as itself, at the verifier's one entry, handed on by "
-                                        + "the intake (S-PAIR-C2)")
+                                        + "the intake (S-PAIR-C2) and by the toggle's wiring (#308)")
+        failures += appSiteFailures(#"\bkeys\b"#, in: sources.filter { $0.name == ApprovalChannelStructureTests.toggleFile },
+                                    allowed: toggleKeySites, rule: "the toggle hands the app's one slot on and keeps or reads none")
         let controller = text(controllerFile, in: sources)
         if ApprovalChannelStructureTests.count("RemoteApprovalsController", in: controller) != 1
             || !controller.contains("killSwitch: { [weak remoteApprovals] in remoteApprovals?.setEnabled(false) })") {
@@ -646,6 +663,15 @@ struct PairingStructureTests {
                 $0 + "\nlet zzKeys: PairedKeyStore? = nil" }),
             ("the toggle keeps a paired phone", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
                 $0 + "\nlet zzPhone: `PairedPhone`? = nil" }),
+            // #308: the toggle hands the slot on, and keeps or reads none.
+            ("the toggle keeps the slot in a stored member", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0.replacingOccurrences(of: "    private let latch: RemoteApprovalsLatch\n",
+                                        with: "    private let latch: RemoteApprovalsLatch\n    private let keys: PairedKeyStore\n") }),
+            ("the toggle reads the slot", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0.replacingOccurrences(of: "        let latch = RemoteApprovalsLatch()\n",
+                                        with: "        let latch = RemoteApprovalsLatch()\n        _ = keys.read()\n") }),
+            ("the toggle keeps a reading", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0 + "\nlet zzRead: PairedPhoneRead? = nil" }),
             ("the slot's entry moved", Self.mutate(sources, verifier) {
                 $0.replacingOccurrences(of: "copy: ForwardedCopy?, keys: PairedKeyStore,", with: "copy: ForwardedCopy?, keys: PairedKeyStore?,") }),
             ("the pairing arms", Self.mutate(sources, Self.controllerFile) { $0 + "\nlet zzArmed = { true }\nlet armed = zzArmed" }),

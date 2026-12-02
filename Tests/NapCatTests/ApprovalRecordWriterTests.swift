@@ -19,14 +19,17 @@ struct TestPrompt: GateApprovedPrompt {
 
 /// The record path's database seam, played by a test: it keeps every
 /// operation it is handed and, when given a script, plays CloudKit's part on
-/// it at once. Nothing reaches iCloud.
+/// it at once (#308: a fetch too, by its own script). Nothing reaches iCloud.
 final class ScriptedApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendable {
     private let lock = NSLock()
     private let script: ModifyOperationScript?
+    private let fetchScript: DecisionFetchScript?
     private var operations: [CKModifyRecordsOperation] = []
+    private var fetches: [CKFetchRecordsOperation] = []
 
-    init(_ script: ModifyOperationScript? = nil) {
+    init(_ script: ModifyOperationScript? = nil, fetch fetchScript: DecisionFetchScript? = nil) {
         self.script = script
+        self.fetchScript = fetchScript
     }
 
     func submit(_ operation: CKModifyRecordsOperation) {
@@ -36,10 +39,24 @@ final class ScriptedApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendabl
         script?.run(on: operation)
     }
 
+    func submit(_ operation: CKFetchRecordsOperation) {
+        lock.lock()
+        fetches.append(operation)
+        lock.unlock()
+        fetchScript?.run(on: operation)
+    }
+
     var submitted: [CKModifyRecordsOperation] {
         lock.lock()
         defer { lock.unlock() }
         return operations
+    }
+
+    /// #308: every fetch handed in, in order.
+    var fetched: [CKFetchRecordsOperation] {
+        lock.lock()
+        defer { lock.unlock() }
+        return fetches
     }
 }
 
@@ -209,30 +226,58 @@ struct ApprovalRecordWriterTests {
         #expect(log.audits == ["prompt=\(prompt.promptID.hex) record.write.\(ApprovalRecordAudit.code(row.expected))"])
     }
 
-    // MARK: - Retraction
+    // MARK: - Retraction (#308: the prompt's two records, by name)
 
-    /// The prompt's record and the decisions read for it, in the zone. A
-    /// record already gone counts as deleted.
-    @Test func aRetractionDeletesThePromptAndItsDecisions() throws {
+    /// The prompt's record and its decision record, both named from the
+    /// prompt ID alone, in the zone, in one operation that is not atomic and
+    /// saves nothing; the live check admits it. A record that is already
+    /// gone counts as deleted.
+    @Test func aRetractionNamesThePromptAndItsDecisionRecord() throws {
         let prompt = TestPrompt()
         let database = ScriptedApprovalDatabase(ModifyOperationScript([
             .deleted(0), .deleteFailed(1, Self.ck(.unknownItem, nil)), .batchSucceeded]))
         let log = RecordPathLog()
-        Self.writer(database, log).retract(prompt.promptID, decisions: ["decision-a"]) { log.note($0) }
+        Self.writer(database, log).retract(prompt.promptID) { log.note($0) }
+        #expect(database.submitted.count == 1, "one operation")
         let operation = try #require(database.submitted.first)
         #expect(operation.recordsToSave?.isEmpty ?? true)
         #expect(operation.recordIDsToDelete == [ApprovalRecordWriter.promptRecordID(prompt.promptID),
-                                                CKRecord.ID(recordName: "decision-a", zoneID: ApprovalRecordWriter.zoneID)])
+                                                CKRecord.ID(recordName: prompt.promptID.hex + "-decision",
+                                                            zoneID: ApprovalRecordWriter.zoneID)])
+        #expect(!operation.isAtomic, "each record is deleted on its own result")
+        #expect(ApprovalRecordGuard.admits(operation), "the live check admits it")
         #expect(log.all == [.confirmed])
         #expect(log.audits == ["prompt=\(prompt.promptID.hex) record.retract.confirmed"])
     }
 
+    /// The save stays atomic; so does the pairing record's deletion, of one
+    /// record.
+    @Test func onlyTheRetractionIsNotAtomic() throws {
+        let database = ScriptedApprovalDatabase()
+        Self.writer(database, RecordPathLog()).write(TestPrompt()) { _ in }
+        #expect(try #require(database.submitted.first).isAtomic)
+        #expect(ApprovalRecordWriter.makeOperation(saving: [], deleting: [CloudKitPairingRecords.recordID(String(repeating: "ab", count: 32))]) { _ in }
+            .isAtomic)
+    }
+
     static let retractRows: [OutcomeRow] = [
-        OutcomeRow(name: "deleted + batch success", steps: [.deleted(0), .batchSucceeded], expected: .confirmed),
-        OutcomeRow(name: "already gone + batch success", steps: [.deleteFailed(0, ck(.unknownItem, nil)), .batchSucceeded],
+        OutcomeRow(name: "both deleted + batch success", steps: [.deleted(0), .deleted(1), .batchSucceeded], expected: .confirmed),
+        OutcomeRow(name: "the prompt deleted, its decision record already gone + batch success",
+                   steps: [.deleted(0), .deleteFailed(1, ck(.unknownItem, nil)), .batchSucceeded], expected: .confirmed),
+        OutcomeRow(name: "both already gone + batch success",
+                   steps: [.deleteFailed(0, ck(.unknownItem, nil)), .deleteFailed(1, ck(.unknownItem, nil)), .batchSucceeded],
                    expected: .confirmed),
-        OutcomeRow(name: "refused (quotaExceeded) + batch success",
-                   steps: [.deleteFailed(0, ck(.quotaExceeded, nil)), .batchSucceeded], expected: .refused("quotaExceeded (25)")),
+        // CloudKit's Result overlay reads a batch partial failure as success
+        // (issue #139), so each record's own result decides.
+        OutcomeRow(name: "the prompt deleted, its decision record already gone + batch partial failure",
+                   steps: [.deleted(0), .deleteFailed(1, ck(.unknownItem, nil)), .batchFailed(ck(.partialFailure, nil))],
+                   expected: .confirmed),
+        OutcomeRow(name: "the prompt's deletion refused (quotaExceeded) + batch success",
+                   steps: [.deleteFailed(0, ck(.quotaExceeded, nil)), .deleteFailed(1, ck(.unknownItem, nil)), .batchSucceeded],
+                   expected: .refused("quotaExceeded (25)")),
+        OutcomeRow(name: "the decision record's deletion refused (quotaExceeded) + batch success",
+                   steps: [.deleted(0), .deleteFailed(1, ck(.quotaExceeded, nil)), .batchSucceeded], expected: .refused("quotaExceeded (25)")),
+        OutcomeRow(name: "one record unreported + batch success", steps: [.deleted(0), .batchSucceeded], expected: .unconfirmed),
         OutcomeRow(name: "no per-record result + batch success", steps: [.batchSucceeded], expected: .unconfirmed),
         OutcomeRow(name: "batch failure (serverResponseLost)", steps: [.batchFailed(ck(.serverResponseLost, nil))],
                    expected: .unconfirmed),
@@ -243,9 +288,123 @@ struct ApprovalRecordWriterTests {
     @Test(arguments: retractRows)
     func aRetractionHonoursTheRecordsOwnResult(_ row: OutcomeRow) {
         let log = RecordPathLog()
-        Self.writer(ScriptedApprovalDatabase(ModifyOperationScript(row.steps)), log)
-            .retract(TestPrompt().promptID) { log.note($0) }
+        let id = TestPrompt().promptID
+        Self.writer(ScriptedApprovalDatabase(ModifyOperationScript(row.steps)), log).retract(id) { log.note($0) }
         #expect(log.all == [row.expected])
+        #expect(log.audits == ["prompt=\(id.hex) record.retract.\(ApprovalRecordAudit.code(row.expected))"], "audited by its code")
+    }
+
+    // MARK: - The decision fetch (#308)
+
+    static let first = PromptID(high: 0x0a, low: 1)!
+    static let second = PromptID(high: 0x0b, low: 1)!
+
+    static func decisionID(_ id: PromptID) -> CKRecord.ID {
+        CKRecord.ID(recordName: id.hex + "-decision", zoneID: CKRecordZone.ID(zoneName: ApprovalWire.zoneName,
+                                                                              ownerName: CKCurrentUserDefaultName))
+    }
+
+    /// One fetch of exactly the decision records asked for, by ID — each
+    /// once, in prompt order, in this account's approvals zone — every field,
+    /// and the pairing fetch's configuration; the live check admits it.
+    @Test func theDecisionFetchAsksForTheDecisionRecordsByID() throws {
+        let operation = ApprovalRecordWriter.makeDecisionFetchOperation(promptIDs: [Self.second, Self.first, Self.second]) { _ in }
+        #expect(operation.recordIDs == [Self.decisionID(Self.first), Self.decisionID(Self.second)])
+        #expect(operation.desiredKeys == nil, "every field: the strict reading needs them all")
+        #expect(operation.configuration.qualityOfService == .userInitiated)
+        #expect(!operation.configuration.isLongLived)
+        #expect(operation.configuration.timeoutIntervalForRequest == LidGuardTuning.requestTimeout)
+        #expect(operation.configuration.timeoutIntervalForResource == LidGuardTuning.requestTimeout)
+        #expect(ApprovalRecordGuard.admits(operation))
+    }
+
+    /// Plays CloudKit's part on the real fetch of `ids`; the round it came
+    /// to, once.
+    static func round(_ ids: [PromptID], _ steps: [DecisionFetchScript.Step]) -> [DecisionRound] {
+        let rounds = ApprovalsInbox<DecisionRound>()
+        let operation = ApprovalRecordWriter.makeDecisionFetchOperation(promptIDs: ids) { rounds.put($0) }
+        DecisionFetchScript(steps).run(on: operation)
+        return rounds.all
+    }
+
+    static let answer = DecisionRecordReaderTests.phoneRecord(name: first.hex + "-decision", promptID: first.hex as NSString)
+    static func partial(_ inner: NSError) -> NSError {
+        NSError(domain: CKErrorDomain, code: CKError.Code.partialFailure.rawValue,
+                userInfo: [CKPartialErrorsByItemIDKey: [decisionID(first): inner]])
+    }
+
+    struct RoundRow: CustomTestStringConvertible, Sendable {
+        let name: String
+        let steps: [DecisionFetchScript.Step]
+        let reading: DecisionFetchReading
+        var retryAfter: Double? = nil
+        var testDescription: String { name }
+    }
+
+    static let roundRows: [RoundRow] = [
+        RoundRow(name: "the record + batch success", steps: [.record(0, answer), .batchSucceeded], reading: .answered(answer)),
+        RoundRow(name: "the record + batch failure: its own result first",
+                 steps: [.record(0, answer), .batchFailed(DecisionFetchScript.ck(.networkFailure))], reading: .answered(answer)),
+        RoundRow(name: "unknownItem + batch success", steps: [.failed(0, DecisionFetchScript.ck(.unknownItem)), .batchSucceeded],
+                 reading: .unanswered),
+        RoundRow(name: "unknownItem as the one item of a partial failure",
+                 steps: [.failed(0, partial(DecisionFetchScript.ck(.unknownItem))), .batchSucceeded], reading: .unanswered),
+        RoundRow(name: "another error of its own + batch success",
+                 steps: [.failed(0, DecisionFetchScript.ck(.networkFailure)), .batchSucceeded], reading: .unreached),
+        RoundRow(name: "another error of its own + batch invalidArguments",
+                 steps: [.failed(0, DecisionFetchScript.ck(.quotaExceeded)), .batchFailed(DecisionFetchScript.ck(.invalidArguments))],
+                 reading: .unreached),
+        RoundRow(name: "no result + batch invalidArguments (the live check's refusal)",
+                 steps: [.batchFailed(DecisionFetchScript.ck(.invalidArguments))], reading: .refused),
+        RoundRow(name: "no result + batch networkFailure", steps: [.batchFailed(DecisionFetchScript.ck(.networkFailure))],
+                 reading: .unreached),
+        RoundRow(name: "no result + batch success", steps: [.batchSucceeded], reading: .unreached),
+        RoundRow(name: "no result + batch partial failure", steps: [.batchFailed(partial(DecisionFetchScript.ck(.unknownItem)))],
+                 reading: .unreached),
+        RoundRow(name: "no result + batch requestRateLimited, retry after 10",
+                 steps: [.batchFailed(DecisionFetchScript.ck(.requestRateLimited, retryAfter: 10))], reading: .unreached, retryAfter: 10),
+        RoundRow(name: "serviceUnavailable after 30 on the record, 5 on the batch: the longest",
+                 steps: [.failed(0, DecisionFetchScript.ck(.serviceUnavailable, retryAfter: 30)),
+                         .batchFailed(DecisionFetchScript.ck(.requestRateLimited, retryAfter: 5))], reading: .unreached, retryAfter: 30),
+    ]
+
+    /// The reading, row by row: each record's own result first; the live
+    /// check's refusal is the one definite batch reading.
+    @Test(arguments: roundRows)
+    func aRoundReadsEachRecordsOwnResultFirst(_ row: RoundRow) throws {
+        let rounds = Self.round([Self.first], row.steps)
+        #expect(rounds.count == 1, "the completion runs once")
+        let round = try #require(rounds.first)
+        #expect(round.asked == [Self.first])
+        #expect(round.readings == [Self.first: row.reading])
+        #expect(round.retryAfter == row.retryAfter)
+    }
+
+    /// Several prompts: each its own reading; an ID's first result is its
+    /// own; the batch result called twice is heard once.
+    @Test func eachPromptTakesItsOwnFirstResultOnce() throws {
+        let other = DecisionRecordReaderTests.phoneRecord(name: Self.first.hex + "-decision", promptID: Self.first.hex as NSString)
+        let rounds = Self.round([Self.second, Self.first], [
+            .record(0, Self.answer), .record(0, other), .failed(1, DecisionFetchScript.ck(.unknownItem)), .batchSucceeded,
+            .batchFailed(DecisionFetchScript.ck(.invalidArguments))])
+        #expect(rounds.count == 1, "the batch result is heard once")
+        let round = try #require(rounds.first)
+        #expect(round.asked == [Self.first, Self.second])
+        #expect(round.readings == [Self.first: .answered(Self.answer), Self.second: .unanswered])
+    }
+
+    /// With no database (a build with no iCloud entitlement) nothing is
+    /// submitted and the round reads refused for every prompt.
+    @Test func noDatabaseSubmitsNoFetchAndReadsRefused() throws {
+        let rounds = ApprovalsInbox<DecisionRound>()
+        let writer = ApprovalRecordWriter(database: { nil }, audit: { _ in })
+        writer.fetchDecisions(of: [Self.first, Self.second]) { rounds.put($0) }
+        let round = try #require(rounds.all.first)
+        #expect(rounds.all.count == 1)
+        #expect(round.readings == [Self.first: .refused, Self.second: .refused] && round.retryAfter == nil)
+        let database = ScriptedApprovalDatabase()
+        ApprovalRecordWriter(database: { database }, audit: { _ in }).fetchDecisions(of: [Self.first]) { rounds.put($0) }
+        #expect(database.fetched.count == 1 && database.submitted.isEmpty, "control: with a database, one fetch")
     }
 
     // MARK: - The database, asked for once (#299)

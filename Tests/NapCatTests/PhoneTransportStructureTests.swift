@@ -628,9 +628,21 @@ struct PhoneTransportStructureTests {
     /// handed, at its one submit; its check is pinned whole, as the pairing
     /// database's is. (Its submit's head, its add, the check's operation
     /// head and its refusal are spelled as the pairing database's are, so
-    /// those lines count twice.)
+    /// those lines count twice.) AMENDED (#308, deliberate): it has a second
+    /// checked submit, a fetch's, spelled as the pairing database's; its
+    /// check gains ONE read shape, pinned whole with the rest — a fetch of 1
+    /// to `decisionFetchLimit` distinct decision records of this account's
+    /// approvals zone, each named by a decision record's one spelling — and
+    /// its two modify shapes are unchanged.
     static let approvalsSubmit = "func submit(_ operation: CKModifyRecordsOperation) {"
+    static let approvalsFetchSubmit = "func submit(_ operation: CKFetchRecordsOperation) {"
     static let approvalsCheck = "guard ApprovalRecordGuard.admits(operation) else { return ApprovalRecordGuard.refuse(operation) }"
+    static let approvalsLimit = "static let decisionFetchLimit = 256"
+    static let approvalsFetchIDs = "guard let ids = operation.recordIDs, (1...decisionFetchLimit).contains(ids.count), Set(ids).count == ids.count else {"
+    static let approvalsDecisionRecord: String = "static func isDecisionRecord(_ id: CKRecord.ID) -> Bool {"
+        + " guard isInApprovalsZone(id), let prompt = PromptID(hex: String(id.recordName.prefix(ApprovalWire.promptIDHexDigits))) else {"
+        + " return false }"
+        + " return id.recordName == ApprovalWire.decisionRecordName(for: prompt) }"
     static let approvalsGuardHead = "enum ApprovalRecordGuard {"
     static let approvalsSaving = "let saving: [CKRecord] = operation.recordsToSave ?? []"
     static let approvalsDoomed = "let doomed: [CKRecord.ID] = operation.recordIDsToDelete ?? []"
@@ -641,6 +653,8 @@ struct PhoneTransportStructureTests {
     /// prompt's, and at most its decision record), nothing else; a refusal
     /// tells the operation's own result block `invalidArguments`.
     static let approvalsGuardBody: String = [
+        approvalsLimit,
+        [guardFetchHead, approvalsFetchIDs, "return false }", "return ids.allSatisfy(isDecisionRecord) }"].joined(separator: " "),
         [guardDeleteHead, approvalsSaving, approvalsDoomed,
          "guard doomed.isEmpty else { return saving.isEmpty && isRetraction(doomed) }", approvalsSaveRule, "}"].joined(separator: " "),
         ["static func isNewPrompt(_ record: CKRecord) -> Bool {",
@@ -652,22 +666,25 @@ struct PhoneTransportStructureTests {
          "return false }",
          "return doomed.allSatisfy { $0.recordName == prompt.hex || $0.recordName == ApprovalWire.decisionRecordName(for: prompt) } }"]
             .joined(separator: " "),
+        approvalsDecisionRecord,
         ["static func isInApprovalsZone(_ id: CKRecord.ID) -> Bool {",
          "id.zoneID.zoneName == ApprovalWire.zoneName && id.zoneID.ownerName == CKCurrentUserDefaultName }"].joined(separator: " "),
+        [refuseFetchHead, refuseFetch, "}"].joined(separator: " "),
         [refuseDeleteHead, refuseDelete, "}"].joined(separator: " "),
     ].joined(separator: " ")
     /// Every `operation` line of the record path's live database and its
     /// check.
-    static let approvalsOperationSites: [String: Int] = [approvalsSubmit: 1, approvalsCheck: 2, pairingAdd: 1, guardDeleteHead: 1,
+    static let approvalsOperationSites: [String: Int] = [approvalsSubmit: 1, approvalsFetchSubmit: 1, approvalsCheck: 4, pairingAdd: 2,
+                                                         guardFetchHead: 1, approvalsFetchIDs: 1, guardDeleteHead: 1,
                                                          approvalsSaving: 1, approvalsDoomed: 1, approvalsSaveRule: 1,
-                                                         refuseDeleteHead: 1, refuseDelete: 1]
+                                                         refuseFetchHead: 1, refuseFetch: 1, refuseDeleteHead: 1, refuseDelete: 1]
 
     /// R3: every line naming the sender's `database`. (#299: the record
     /// path's live database holds one too, reads the private database once,
-    /// and adds what it is handed, at its one submit.)
+    /// and adds what it is handed, at its submits: #308, two.)
     static let databaseSites = ["private let database: CKDatabase": 3, "self.database = container.privateCloudDatabase": 3,
                                 "database.add(CloudKitMessageSender.makeSaveOperation(payload, completion: completion))": 1,
-                                pairingAdd: 3]
+                                pairingAdd: 4]
 
     static let alertLaneConstructions = [
         "CKRecord": "let record = CKRecord(recordType: AlertWire.recordType, recordID: recordID)",
@@ -680,9 +697,9 @@ struct PhoneTransportStructureTests {
 
     /// Each word, and every line of the alert-lane file allowed to name it.
     static let alertLaneSites: [(pattern: String, sites: [String: Int], rule: String)] = [
-        (#"\badd\b"#, [alertSave: 1, pairingAdd: 3],
+        (#"\badd\b"#, [alertSave: 1, pairingAdd: 4],
          "the database writes add the alert's own operation, the pairing database's two handed-in operations "
-             + "and the record path's database's one"),
+             + "and the record path's database's two"),
         (#"\bsave\b"#, ["func save(_ payload: CloudKitAlertPayload, completion: @escaping @Sendable ((any Error)?) -> Void)": 1,
                         "func save(_ payload: CloudKitAlertPayload, completion: @escaping @Sendable ((any Error)?) -> Void) {": 1,
                         "store.save(payload) { [weak self] error in": 1,
@@ -703,16 +720,16 @@ struct PhoneTransportStructureTests {
                                             "func submit(_ operation: CKModifyRecordsOperation) {": 2,
                                             guardDeleteHead: 2, refuseDeleteHead: 2],
          "the operation type is named by the factory, its one construction, the two live databases' submits and their checks"),
-        (#"\bCKFetchRecordsOperation\b"#, ["func submit(_ operation: CKFetchRecordsOperation) {": 1, guardFetchHead: 1, refuseFetchHead: 1],
-         "the fetch operation's type is named by the pairing database's submit and its check alone: nothing here builds one"),
-        (#"\bsubmit\b"#, pairingSubmits.merging([approvalsSubmit: 1]) { $0 + $1 },
-         "the live databases' three submits are declared here and called nowhere in this file"),
+        (#"\bCKFetchRecordsOperation\b"#, ["func submit(_ operation: CKFetchRecordsOperation) {": 2, guardFetchHead: 2, refuseFetchHead: 2],
+         "the fetch operation's type is named by the two live databases' fetch submits and their checks alone: nothing here builds one"),
+        (#"\bsubmit\b"#, pairingSubmits.merging([approvalsSubmit: 1, approvalsFetchSubmit: 1]) { $0 + $1 },
+         "the live databases' four submits are declared here and called nowhere in this file"),
         (#"\bdatabase\b"#, databaseSites,
          "the sender's two databases are held, read from the container and added to — nothing else touches either"),
         (#"\bPairingRecordGuard\b"#, [guardHead: 1, pairingCheck: 4],
          "the pairing database's check is declared once and called by its two submits alone"),
-        (#"\bApprovalRecordGuard\b"#, [approvalsGuardHead: 1, approvalsCheck: 2],
-         "the record path's database's check is declared once and called by its one submit alone"),
+        (#"\bApprovalRecordGuard\b"#, [approvalsGuardHead: 1, approvalsCheck: 4],
+         "the record path's database's check is declared once and called by its two submits alone"),
     ]
 
     /// Named nowhere in the alert-lane file: every other database write, the
@@ -751,7 +768,8 @@ struct PhoneTransportStructureTests {
                                       "the pairing database checks, then adds, each deletion"),
                                      (guardHead, guardBody, "the pairing database's check admits one pairing record each way"),
                                      (approvalsGuardHead, approvalsGuardBody,
-                                      "the record path's database's check admits a prompt's create-only save and its retraction alone")] {
+                                      "the record path's database's check admits the decision records' fetch, a prompt's create-only save "
+                                          + "and its retraction alone")] {
             guard let found = Self.body(after: head, in: file) else {
                 failures.append("'\(head)' not found in \(cloudKitFile) — \(rule)")
                 continue
@@ -762,7 +780,7 @@ struct PhoneTransportStructureTests {
             failures.append("\(name) names the pairing database's check — its two submits alone call it")
         }
         for (name, text) in sources where name != cloudKitFile && Lock.hits(#"\bApprovalRecordGuard\b"#, in: text) {
-            failures.append("\(name) names the record path's database's check — its one submit alone calls it")
+            failures.append("\(name) names the record path's database's check — its two submits alone call it")
         }
         for pattern in alertLaneBans where Lock.hits(pattern, in: file) {
             failures.append("'\(pattern)' in \(cloudKitFile) — the alert lane's one write is the alert's own add")
@@ -937,9 +955,10 @@ struct PhoneTransportStructureTests {
         "func submit(_ operation: CKModifyRecordsOperation) {", pairingSubmitBody, "}",
     ].joined(separator: " ")
     /// #299: the record path's live database, whole: the holders and its
-    /// one checked submit.
+    /// one checked submit. AMENDED (#308): and its checked fetch submit.
     static let approvalsDatabaseBody: String = [
         liveHolders, approvalsSubmit, approvalsCheck, pairingAdd, "}",
+        approvalsFetchSubmit, approvalsCheck, pairingAdd, "}",
     ].joined(separator: " ")
     static let liveClassExtension = #"\bextension\s+Live(?:PairingRecordDatabase|CloudKitAlertStore|PromptRecordDatabase)\b"#
 
@@ -951,7 +970,7 @@ struct PhoneTransportStructureTests {
             (alertStoreHead, alertStoreBody, "the live alert store is pinned whole: its holders, its account check and its one save"),
             (pairingDatabaseHead, pairingDatabaseBody, "the live pairing database is pinned whole: its holders and its two checked submits"),
             (approvalsDatabaseHead, approvalsDatabaseBody,
-             "the record path's live database is pinned whole: its holders and its one checked submit"),
+             "the record path's live database is pinned whole: its holders and its two checked submits"),
         ]
         for (head, pinned, rule) in classes {
             let found: [String] = bodies(after: head, in: file).map(flat)
@@ -1223,6 +1242,9 @@ struct PhoneTransportStructureTests {
         let sources = try LidGuardStructureTests.swiftSources(LidGuardStructureTests.wholeLineCommentsRemoved)
         #expect(Self.alertLaneWriteFailures(sources).isEmpty, "\(Self.alertLaneWriteFailures(sources))")
         let file = Self.cloudKitFile
+        // #308: the record path's fetch submit, as it is.
+        let approvalsFetch: String = "    func submit(_ operation: CKFetchRecordsOperation) {\n        " + Self.approvalsCheck
+            + "\n        database.add(operation)\n"
         let mutants: [(String, [(name: String, text: String)])] = [
             // The security re-check (#146), both alert-lane plants, as planted.
             ("the sender extended to add a hand-built operation", Self.mutate(sources, file) {
@@ -1282,6 +1304,7 @@ struct PhoneTransportStructureTests {
             + "\n        database.add(operation)\n"
         let senderText = sources.first(where: { $0.name == file })?.text ?? ""
         #expect(senderText.contains(fetchSubmit), "vacuity: RP3' plants inside the fetch submit")
+        #expect(senderText.contains(approvalsFetch), "vacuity: the record path's fetch submit is where its canaries plant")
         let r3: [(String, [(name: String, text: String)])] = [
             ("RP3': a read inside the pinned submit", Self.mutate(sources, file) {
                 $0.replacingOccurrences(of: fetchSubmit, with: fetchSubmit
@@ -1342,6 +1365,31 @@ struct PhoneTransportStructureTests {
             ("the record path's database adds a hand-built save", Self.mutate(sources, file) {
                 $0 + "\nextension LivePromptRecordDatabase { func f(_ r: CKRecord) { "
                     + "database.add(CKModifyRecordsOperation(recordsToSave: [r], recordIDsToDelete: nil)) } }" }),
+            // #308: the record path's fetch submit and its read shape.
+            ("the record path's fetch submit unchecked", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: approvalsFetch, with: "    func submit(_ operation: CKFetchRecordsOperation) {\n"
+                                            + "        database.add(operation)\n") }),
+            ("the record path's fetch refusal that adds anyway", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: approvalsFetch, with: "    func submit(_ operation: CKFetchRecordsOperation) {\n"
+                                            + "        guard ApprovalRecordGuard.admits(operation) else { return database.add(operation) }\n"
+                                            + "        database.add(operation)\n") }),
+            ("the read shape admits a prompt's own name", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "        return id.recordName == ApprovalWire.decisionRecordName(for: prompt)\n",
+                                        with: "        return id.recordName == ApprovalWire.decisionRecordName(for: prompt) || id.recordName == prompt.hex\n") }),
+            ("the read shape admits another zone", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "guard isInApprovalsZone(id), let prompt", with: "guard let prompt") }),
+            ("the read shape has no limit", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "(1...decisionFetchLimit).contains(ids.count)", with: "!ids.isEmpty") }),
+            ("the read shape admits a duplicate", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: ", Set(ids).count == ids.count else {", with: " else {") }),
+            ("the read shape's refusal tells nothing", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "    static func refuse(_ operation: CKFetchRecordsOperation) {\n"
+                                            + "        operation.fetchRecordsResultBlock?(.failure(CKError(.invalidArguments)))\n    }\n\n"
+                                            + "    static func refuse(_ operation: CKModifyRecordsOperation) {\n"
+                                            + "        operation.modifyRecordsResultBlock?(.failure(CKError(.invalidArguments)))",
+                                        with: "    static func refuse(_ operation: CKFetchRecordsOperation) {\n    }\n\n"
+                                            + "    static func refuse(_ operation: CKModifyRecordsOperation) {\n"
+                                            + "        operation.modifyRecordsResultBlock?(.failure(CKError(.invalidArguments)))") }),
         ]
         for (name, mutant) in mutants + r3 {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")

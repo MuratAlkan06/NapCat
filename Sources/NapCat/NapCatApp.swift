@@ -108,27 +108,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         self.lidGuard = lidGuard
 
+        // F4: the ONE paired-key slot (#308), bound once and handed to both
+        // the toggle's decision path and the pairing controller, so both read
+        // the same item and the same outstanding-Unpair record (#247: the
+        // slot reads that record in the approvals folder at every read).
+        // Construction does no I/O.
+        let keys = PairedKeyStore(items: KeychainTopicStore.pairedPhoneKeychain, unpairs: UnpairRecord.approvalsFolder)
         // F4 slice S2 (remote approvals). Same wiring-predicate gate, and it
         // needs the lid guard (which holds the alert topic, a secret the
         // category gate keeps on the Mac). Construction does no I/O: the seam
         // host is built and the policy probed only once the stored toggle is
-        // on (`reconcile()` below), and nothing is ever forwarded in this
-        // slice.
+        // on (`reconcile()` below), and nothing is ever forwarded: the host
+        // is never armed, so no decision is read either.
         let approvals = RemoteApprovalsController.makeIfEnabled(
             debugBattery: isDebugBattery,
             lidGuard: lidGuard,
+            keys: keys,
             defaults: defaults
         )
         remoteApprovals = approvals
         // F4 slice S-PAIR-C1 (pairing): beside the toggle it stops on
         // Unpair. Construction does no I/O; the paired-key slot is read as
         // Settings opens. A record name a ceremony left behind (NapCat quit
-        // or crashed mid-pairing) is deleted by that name now. #247: the slot
-        // reads the outstanding-Unpair record in the approvals folder at
-        // every read.
+        // or crashed mid-pairing) is deleted by that name now.
         let pairing = PairingController.makeIfEnabled(
             remoteApprovals: approvals,
-            keys: PairedKeyStore(items: KeychainTopicStore.pairedPhoneKeychain, unpairs: UnpairRecord.approvalsFolder),
+            keys: keys,
             defaults: defaults
         )
         pairing?.deleteRememberedRecord()
