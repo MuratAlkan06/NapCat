@@ -493,10 +493,13 @@ What is refused before the gate ever sees a prompt, or after:
   reader accepts, for an open request too (`relay: verdictWithheld`): it
   passes no answer back to Claude Code until the seam checks which program
   listens. Once it does, a verdict for a request the server never relayed,
-  already answered, or open on a link that has since closed is dropped. On
-  NapCat's side only a valid, signed decision inside the TTL for a forwarded
-  prompt becomes a verdict frame; an unsigned, wrong-version, early, late,
-  duplicate or retracted one is ignored and logged with its reason.
+  already answered, or open on a link that has since closed is dropped,
+  and so is one for an open request whose prompt the server's own reading
+  of the gate did not mark as a listed command (`relay: verdictNotListed`,
+  #314). On NapCat's side only a valid, signed decision inside the TTL for
+  a forwarded prompt becomes a verdict frame; an unsigned, wrong-version,
+  early, late, duplicate or retracted one is ignored and logged with its
+  reason.
 - **Peers:** another user by socket credentials or by audit token, or
   credentials that cannot be read, are closed before a byte is read. A
   socket outside a private directory, a symlink or any other kind of file at
