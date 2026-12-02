@@ -97,6 +97,24 @@ hook is reinstalled; the installer never installs such a copy. The README's
 [Claude busy detection](README.md#claude-busy-detection-track-b--optional-read-only)
 section has the details.
 
+## Remote approvals: what is sent
+
+Remote approvals (a preview, off by default) send a Claude Code permission
+prompt to the paired iPhone only while the switch is on, an iPhone is
+paired and the build can reach iCloud (a build signed for iCloud; a plain
+`make` build cannot). NapCat reads those three facts as each prompt opens,
+the switch first and again last; any of them missing, or one that cannot
+be read, keeps the prompt on the Mac. Only a Bash prompt whose whole
+command is one of a short list of build, test and status commands is
+sent; NapCat's safety gate keeps every other prompt on the Mac, and so
+does a prompt it cannot read. A sent prompt is one record in your own
+private iCloud database, in a zone of its own, holding the tool's name,
+NapCat's own copy of the command and the project label, each encrypted,
+and when the prompt opened and when its window ends. Switching off, the
+session's end, the window's end and the next launch each delete it. The
+channel server passes no answer back to Claude Code, so every dialog is
+answered in the terminal.
+
 ## The paired iPhone key
 
 Remote approvals (a preview, off by default) pair one iPhone with the Mac.

@@ -22,9 +22,9 @@ where a row and this note differ, the row wins. Companion to
 
 Each entry is something a prompt could carry and what happens to it. Nothing
 listed here is ever forwarded: a refused prompt stays fully answerable in the
-terminal. Once the feature is armed, NapCat logs it by its code, as
-`suppressed.gate.` followed by the code; while it is unarmed (every build so
-far), every prompt the gate classifies, refused or not, is logged
+terminal. While the arming check reads true (#316), NapCat logs it by its
+code, as `suppressed.gate.` followed by the code; while the check reads
+false, every prompt the gate classifies, refused or not, is logged
 `suppressed.notArmed` instead (see "Precedence"); a prompt the intake turns
 away before the gate (a frame its strict reader refuses, another server
 version or an unconfirmed client, a repeated request, a limit reached, no
@@ -121,8 +121,8 @@ unreadable every prompt is kept, logged with the gate's own code, unchanged:
 `floorUnreadable.topic`, or `unclassifiable.malformedToolName` or
 `unclassifiable.previewTooLarge`, which the gate checks before the floor
 (the intake keeps every prompt in that state too: one the gate keeps with
-the gate's code, any other with the floor's); and while the feature is
-unarmed (every build so far) each prompt the gate classified is logged
+the gate's code, any other with the floor's); and while the arming check
+reads false (#316) each prompt the gate classified is logged
 `suppressed.notArmed` instead of the gate's code.
 
 ## The never-sent floor

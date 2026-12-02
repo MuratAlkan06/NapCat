@@ -144,7 +144,8 @@ interactive Claude Code sessions, away from the keyboard.
 
 - **Opt-in.** Dark by default. Forwarding needs the Mac's switch on, a
   paired iPhone (pairing is the iPhone's Mac-visible opt-in) and a live
-  record path; no build arms it yet. The iPhone's own switch only pauses
+  record path, each read as the prompt opens (#316: "The arming
+  check"). The iPhone's own switch only pauses
   that iPhone (it stops showing and answering, and its pushes end once its
   prompt subscription is deleted: see "Kill switch") and tells the Mac
   nothing: while it is off, the Mac would still forward.
@@ -192,9 +193,11 @@ interactive Claude Code sessions, away from the keyboard.
 - **Audit trail** (a new Mac log category): every forwarded prompt, every gate
   suppression, every remote decision with its verdict, the prompt ID and
   timestamps (the log's own). Never tool input, never the alert topic, never
-  raw session IDs. While the feature is unarmed (every build so far), every
+  raw session IDs. While the arming check reads false (#316), every
   prompt the gate classifies is logged `suppressed.notArmed`, not by the
-  gate's code; a prompt the intake turns away before the gate (a frame its
+  gate's code; while it reads true, a prompt the gate keeps is logged by
+  the gate's own code (`suppressed.gate.` and the code); a prompt the
+  intake turns away before the gate (a frame its
   strict reader refuses, another server version or an unconfirmed client, a
   repeated request, a limit reached, no prompt ID to draw) is logged by its
   `seam.` code instead.
@@ -418,7 +421,8 @@ napcat-channel-version: 3
   closed code, never prompt text, a request ID, a session ID or the topic.
 - **Dark by default.** In S1 nothing constructed the host or ran the probe
   (lint-locked). Slice S2 wires both behind the Mac toggle, never armed (see
-  below); with the toggle off NapCat makes no socket, so a server finds
+  below; since #316 armed at one check, "The arming check"); with the
+  toggle off NapCat makes no socket, so a server finds
   nothing to connect to unless another program of this user listens at that
   path (or takes the path over while NapCat listens, which NapCat does not
   notice). Such a program would read the prompts of sessions started with
@@ -478,7 +482,8 @@ It builds controls only: nothing can be forwarded yet.
   shows. It shows as a
   Remote approvals row in the menu's Alerts card, under Session alerts, and as
   a group in Settings › Claude (the same action; the switch there is named for
-  what it does today, "Mac-only preview", and promises no iPhone answering).
+  what it does, since #316 "Preview: listed prompts to iPhone", and
+  promises no iPhone answering).
   Off is the kill switch, applied in process at once and never read back
   (#205): every open prompt is withdrawn, every channel server disconnected
   and the socket removed, and a later decision for a withdrawn prompt is
@@ -509,26 +514,29 @@ It builds controls only: nothing can be forwarded yet.
   while on (at enable, and when the menu or Settings opens) and Settings ›
   Claude shows its reading, there only: in this slice no reading changes what
   NapCat does, so none is a problem the panel must show. A lock replaces S1's
-  dark-by-default lock: the host is built in one place, never armed, with
-  the record store, which is asked to save nothing while the host is
-  unarmed (#299); it stays private to the toggle, its
+  dark-by-default lock: the host is built in one place, armed by the
+  arming check alone (#316; never armed before it), with the record
+  store, which is asked to save nothing for a prompt the check keeps
+  (#299); it stays private to the toggle, its
   listener and intake are built only inside it, and only the toggle's state
   machine starts it or runs the probe. Since #312, a launch that remembers
   prompt records deletes them whatever the toggle says (see "Withdrawals
   that hold").
-- **Fail-dark.** On, NapCat hears a wired session's prompts, classifies them,
-  logs each one the gate reads as `suppressed.notArmed` (the host is never
-  armed, so the log does not show the gate's code), and keeps every one on
-  the Mac; the row says so ("Local only — the iPhone app cannot answer
-  prompts yet"), and while no iPhone is paired
-  it says to pair one first ("Not paired — pair your iPhone in Settings ›
-  Claude", #205), as it does while a refused Unpair stands (#240: until a
-  deletion or a new pairing goes through; since #247 across relaunches) and
-  while the stored key cannot be read (#247).
-  No CloudKit record operation
-  exists in this slice. Before any slice makes forwarding real, two gates
-  apply: a pre-arming revision of the category gate (done: S-GATE, #145) and
-  an owner-run live test.
+- **Fail-dark.** On, NapCat hears a wired session's prompts and
+  classifies them. While the arming check reads false it logs each one the
+  gate reads as `suppressed.notArmed` and keeps every one on the Mac; on
+  and paired in a build that cannot reach iCloud, the row says so ("Local
+  only — this build cannot reach iCloud", #316), and while no iPhone is
+  paired it says to pair one first ("Not paired — pair your iPhone in
+  Settings › Claude", #205), as it does while a refused Unpair stands
+  (#240: until a deletion or a new pairing goes through; since #247 across
+  relaunches) and while the stored key cannot be read (#247). On, paired,
+  in a build that can reach iCloud, it says the listed prompts go to the
+  iPhone ("Armed — prompts for listed commands go to your iPhone", #316).
+  The row mirrors the facts at the last menu or Settings open; the arming
+  check reads them again as each prompt opens. No CloudKit record
+  operation existed in this slice; a revision of the category gate came
+  first (S-GATE, #145), and the owner runs the live test.
 - **The waiting buzz.** While the toggle is on and listening, the plain
   waiting push says how many permission prompts wired sessions just relayed,
   and of which kind, in fixed words ("— 1 Bash permission prompt"). Only
@@ -586,7 +594,8 @@ It builds controls only: nothing can be forwarded yet.
 ## Slice S3: the record path and the phone
 
 S3 adds the CloudKit record path on both devices and the phone's request
-screen, fail-dark: the Mac stays never armed, nothing in either app builds
+screen, fail-dark: the Mac stays never armed (until #316, "The arming
+check"), nothing in either app builds
 the record path's CloudKit half, and no decision reaches the channel
 server, because signed decisions (CL-1, pairing) come first. The path runs
 in tests and fakes only. Mechanism and rules live in the code and its tests;
@@ -611,7 +620,7 @@ this section points at them.
   conformer of `GateApprovedPrompt`; every withdrawal (the session's end,
   the kill switch, the TTL) retracts the record and its decision record
   by name (#308), and a read claim does nothing else. Since #299 the store
-  is the app's host's, which stays unarmed.
+  is the app's host's, which the arming check alone arms (#316).
 - **The phone** (`ios/NapCatPhone`). `RequestInbox` holds each request's
   window: until the Mac's expiry, and never longer than the record's own
   window after the phone first saw it (since #194; before it, the TTL). A
@@ -630,9 +639,11 @@ this section points at them.
   `-NapCatRequest` launch showed a request (a fixture, answered in memory);
   since #194 a live launch also lists, read only, the prompt records it
   reads in the approvals zone whose window was still open when the list was
-  last drawn, while the phone's switch is in effect. No Mac build writes one
-  yet, and the phone cannot check who wrote one (see "The phone's prompt
-  path"). Since #300 the live inbox's factory builds the CloudKit decision
+  last drawn, while the phone's switch is in effect. Since #316 a Mac
+  writes one for a listed prompt only through its arming check (see "The
+  arming check"), and the phone cannot check who wrote one (see "The
+  phone's prompt path"). Since #300 the live inbox's factory builds the
+  CloudKit decision
   writer at one site, behind the answer switch, which is off.
 - **The records.** Both types live in the approvals zone, with the readable
   fields encrypted as `ApprovalWire` lists them. The readers refuse a record
@@ -853,10 +864,10 @@ arms anything.
   or CloudKit; nothing names the verifier yet; and only the S0 type's own
   file is exempt from the scan. Nothing is wired: no reader, intake or
   lifecycle hands the verifier a claim, no key is stored, and the approval
-  files' one armed literal is still `armed: { false }`.
+  files' one armed literal was still `armed: { false }` (until #316).
 - **S-PAIR-B**. The phone signs. Nothing on the Mac changes:
   no Mac holds a paired key, the verifier is still unwired, and the
-  approval files' one armed literal is still `armed: { false }`.
+  approval files' one armed literal was still `armed: { false }`.
   - *The key* (`PhoneKeyring`, `SecureEnclaveSigner`,
     `KeychainSigningKeyStore`). Made in the Secure Enclave under one access
     control: for signing, after a match of the biometrics enrolled now,
@@ -924,7 +935,7 @@ arms anything.
     phone on its next answer, no passcode fallback ever offered, and a
     restored or new phone that arrives unpaired.
 - **S-PAIR-C1** (issue #168). The Mac pairs. Nothing arms:
-  the approval files' one armed literal is still `armed: { false }`, and
+  the approval files' one armed literal was still `armed: { false }`, and
   the verifier is still unwired (no reader, intake or lifecycle names it,
   and it names no stored key).
   - *The wire.* `ApprovalWire` gains the third record type,
@@ -1047,7 +1058,7 @@ arms anything.
 - **S-PAIR-C1.5** (issue #170). The live pairing transport:
   both devices learn to move the one pairing record for real. Nothing
   arms: the verifier is still unwired, and the approval files' one armed
-  literal is still `armed: { false }`.
+  literal was still `armed: { false }`.
   - *The Mac's fetch and delete* (`CloudKitPairingRecords`, in the record
     path's file). The app's one pairing record source (lint-locked to its
     declaration's line; the C1 stub is gone, named nowhere). It reaches
@@ -1151,7 +1162,7 @@ arms anything.
     Access.
 - **S-PAIR-C1.6** (issue #172). The phone goes live and the
   zone exists. Nothing arms: the verifier is still unwired, the approval
-  files' one armed literal is still `armed: { false }`, and the phone's
+  files' one armed literal was still `armed: { false }`, and the phone's
   decision writer is still built by no app source (since #300 the live
   inbox's factory builds it at one site, behind the answer switch, which
   is off).
@@ -1256,9 +1267,9 @@ arms anything.
     Match and still cancels: the phone can't tell a mismatch from a
     cancel, and both end alike, with Scan Again.
 - **S-PAIR-C2** (issue #181). The Mac counts verified decisions. Nothing
-  arms: the approval files' one armed literal is still `armed: { false }`,
-  the app's host still saves no prompt record, and nothing in the app reads
-  a decision record yet, so no decision reaches a real session.
+  armed then: the approval files' one armed literal was `armed: { false }`
+  (until #316), the app's host saved no prompt record, and nothing in the
+  app read a decision record yet, so no decision reached a real session.
   - *The one road.* The record store reads a decision record strictly
     (`CloudKitApprovalRecords.read`) and hands on its evidence (the fields
     as read, the signature's bytes unchecked) with the store's own copy of
@@ -1414,8 +1425,9 @@ arms anything.
   with "paired" among them. The pure form of "paired" landed with
   #205: remote answers are held unless the toggle is on, an iPhone is
   paired and a live record path exists, all three; the row says to pair
-  first, from the slot as last read at each menu or Settings open. Nothing
-  is handed to the host yet, which stays unarmed. Owed live drill: a
+  first, from the slot as last read at each menu or Settings open. The
+  host reads the same three facts itself, as each prompt opens, through
+  its arming check (#316). Owed live drill: a
   forwarded prompt with an NFD file name and non-ASCII text verifies end
   to end on real CloudKit, which also proves the whole-second time's round
   trip.
@@ -1423,9 +1435,10 @@ arms anything.
 ## The Mac's record path, unarmed (#299)
 
 #299 gives the record path its database and sends each save's
-outcome to the prompt's lifecycle. Nothing is armed: the app's one
-host is still built with `armed: { false }`, so no prompt is saved
-and nothing of iCloud is built for approvals.
+outcome to the prompt's lifecycle. In #299 nothing was armed: the
+app's one host was built with `armed: { false }`, so no prompt was
+saved and nothing of iCloud was built for approvals. Since #316 the
+host is armed by the arming check alone ("The arming check").
 
 - **The live database** (`LivePromptRecordDatabase`, in the container's
   file). The record path's seam has one app conformer, built behind the
@@ -1453,8 +1466,9 @@ and nothing of iCloud is built for approvals.
   is refused before anything is submitted, and the prompt stays on
   the Mac.
 - **Locks.** The store and its writer are built once, by the
-  toggle's factory, whose one production call passes
-  `armed: { false }`; the seam's conformer and its check are
+  toggle's factory, whose one production call passes the arming
+  check (#316; `armed: { false }` before it); the seam's conformer
+  and its check are
   pinned whole; the third container site sits behind the same
   probe guard; and the outcome reaches the lifecycle at one site,
   through one door of the host, pinned whole.
@@ -1462,8 +1476,8 @@ and nothing of iCloud is built for approvals.
 ## The owner's off, kept (#213)
 
 #213 keeps the owner's off while NapCat runs and pins the writers of
-the toggle's key. Nothing is armed: the app's one host is still built
-with `armed: { false }`.
+the toggle's key. In #213 nothing was armed: the app's one host was
+built with `armed: { false }` (until #316, "The arming check").
 
 - **The off is kept.** Turning remote approvals off in NapCat (the
   menu, Settings, or Unpair) is kept in process. From then on no read
@@ -1550,9 +1564,10 @@ is started with the development flag load the channel.
 
 #194 lets the phone list, read only, the prompt records it reads in the
 approvals zone whose window was still open when the list was last drawn,
-while its switch is in effect. No Mac build writes one yet, and the phone
-cannot check who wrote one. Nothing arms on either device, and in a live
-launch every answer goes to a writer that writes nothing
+while its switch is in effect. Since #316 a Mac writes one for a listed
+prompt only through its arming check ("The arming check"), and the
+phone cannot check who wrote one. Nothing arms on the phone, and in a
+live launch every answer goes to a writer that writes nothing
 (`UnsentDecisionWriter`), so the prompt screen is a preview with no answer
 buttons, and the inbox refuses an answer before it asks for a match.
 
@@ -1610,8 +1625,9 @@ buttons, and the inbox refuses an answer before it asks for a match.
 ## The gate's order (#253)
 
 #253 routes the category gate through the never-sent floor and the
-forwarding policy. Nothing is armed, and nothing forwards that did not
-before: the intake hands the gate the listed commands alone
+forwarding policy. Nothing was armed in #253 (until #316), and nothing
+forwards that did not before: the intake hands the gate the listed
+commands alone
 (`ApprovalForwardingSet.listedOnly`), no source reads a stored policy, the
 identity facts or the effective function, and `.forward` is still built
 once.
@@ -1790,7 +1806,7 @@ kind"), and a structure lock pins that one call.
 ## Names in more shell spellings (#276)
 
 The never-sent floor and the risky-name matcher read three more shell
-spellings. Nothing is armed.
+spellings. Nothing was armed in #276 (until #316).
 
 - **Parameter expansions.** The floor's name scan reads one more copy of
   each string: the copy without quotes and backslashes (the shell removes
@@ -1824,8 +1840,9 @@ spellings. Nothing is armed.
 ## The shell kind (#297)
 
 The gate reads a Bash prompt whose command is not a listed command as
-the shell kind of the forwarding policy. Nothing is armed and nothing
-more leaves the Mac: NapCat hands the gate the listed commands alone,
+the shell kind of the forwarding policy. Nothing was armed in #297
+(until #316), and nothing more leaves the Mac: NapCat hands the gate
+the listed commands alone,
 which do not admit the shell kind, so every such prompt is kept with
 the code it had before. A wider set is built only in tests.
 
@@ -1878,8 +1895,9 @@ the code it had before. A wider set is built only in tests.
 ## The prompt lifetime (#303)
 
 #303 lets the owner choose how long a forwarded prompt can be
-answered from the iPhone. Nothing is armed: the app's one host is
-still built with `armed: { false }`, so no prompt is saved.
+answered from the iPhone. In #303 nothing was armed: the app's one
+host was built with `armed: { false }` (until #316, "The arming
+check").
 
 - **The setting.** Settings › Claude, under Remote approvals: 5, 10,
   15, 30, 45 or 60 minutes. It is stored in NapCat's own preferences
@@ -1913,9 +1931,9 @@ still built with `armed: { false }`, so no prompt is saved.
 ## The Mac's decision read, unarmed (#308)
 
 #308 lets the Mac read the decision record of a forwarded
-prompt. Nothing is armed: the app's one host is still built with
-`armed: { false }`, so no prompt is forwarded, nothing is scheduled
-and nothing is read.
+prompt. In #308 nothing was armed: the app's one host was built with
+`armed: { false }`, so no prompt was forwarded, nothing was scheduled
+and nothing was read (until #316, "The arming check").
 
 - **What is read.** While a prompt is forwarded (its save
   confirmed, its window open, not withdrawn) the Mac asks every
@@ -1957,9 +1975,10 @@ and nothing is read.
 
 ## Withdrawals that hold (#312)
 
-#312 makes each withdrawal of a forwarded prompt hold. Nothing is
-armed: the app's one host is still built with `armed: { false }`, so
-no prompt is saved and nothing is remembered.
+#312 makes each withdrawal of a forwarded prompt hold. In #312 nothing
+was armed: the app's one host was built with `armed: { false }`, so no
+prompt was saved and nothing was remembered (until #316, "The arming
+check").
 
 - **Remembered records.** Before a prompt's record is submitted, the
   Mac remembers the prompt's ID and the end its record states, in
@@ -2037,3 +2056,56 @@ in the terminal. The server version stays 3.
   relayed, and read at one, right before the one verdict notification;
   the switch is still declared false once and read once, and its
   declaration is the whole statement.
+
+## The arming check (#316)
+
+#316 arms the app's one host at one check, read on the seam's queue as
+each prompt opens. The iPhone shows a prompt the Mac sends; the channel
+server still passes no answer back to Claude Code (version 3), so every
+dialog is answered in the terminal. A preview, off by default.
+
+- **The check** (`RemoteApprovalsController.armingCheck`). In this
+  order: the switch's latch (off: nothing more is read); the record
+  path, this process's own iCloud entitlement (a build signed for
+  iCloud has it; a plain `make` build and the test runner do not); the
+  app's one paired-key slot, `.paired` alone (no pairing, a slot that
+  cannot be read and an Unpair that has not gone through each count as
+  no pairing); and the latch again, after the slot's read returned.
+  Any false term keeps the prompt on the Mac, logged
+  `suppressed.notArmed`. Nothing is cached: each prompt reads each
+  fact. The debug simulator builds no host at all.
+- **What is sent.** The category gate classifies each prompt before the
+  check is read, as before: the never-sent floor first, then the listed
+  commands alone. With every term true, only a Bash prompt whose whole
+  command is one of the listed commands (`git status`, `git diff`,
+  `make test`, `swift build`, `swift test`, `npm test`) is saved, as one
+  PromptRequest record, create-only, in the approvals zone of your
+  private iCloud database: the tool's name, the gate's own copy of the
+  command and the project label (empty), each encrypted, and its
+  window. Every other prompt is kept, logged by the gate's own code
+  (`suppressed.gate.` and the code). A sent prompt is remembered before
+  its save is submitted, and withdrawn at the owner's off, at its
+  session's end, at its stated end and at the next launch.
+- **The row.** The menu row mirrors the facts at the last menu or
+  Settings open: on, paired and able to reach iCloud, "Armed — prompts
+  for listed commands go to your iPhone"; on and paired without it,
+  "Local only — this build cannot reach iCloud"; not paired, "Not
+  paired — …" as before. The check reads the facts itself as each
+  prompt opens; the row decides nothing. Settings names the switch
+  "Preview: listed prompts to iPhone".
+- **Locks.** The armed lock allows exactly one arming site: the
+  fail-dark factory hands the host the check, which is pinned whole
+  and named in the four targets at its declaration and that one call
+  alone; no closure literal follows `armed:` in the approval files,
+  and no `armed` declaration carries a default value. The host's
+  initializer is pinned whole. In the toggle the slot is read by the
+  check alone, and the entitlement probe is named on the record path's
+  one fact alone; the row's mirror is written in the model's refresh
+  from the toggle and read by the row's caption alone. Removing,
+  reordering or caching any term of the check fails the suite.
+- **Unchanged.** The channel server's answer switch (off) and version
+  (3), the phone app, the decision road, the verifier, the order of the
+  kill switch, the kept owner's off, the never-sent floor and the
+  listed-only policy ahead of any save, and the fail-closed rule:
+  anything the check or the gate cannot read keeps the prompt on the
+  Mac.
