@@ -73,6 +73,11 @@ struct PhoneTransportStructureTests {
     /// #299: the record path's database factory's one caller: the toggle's
     /// production closure, on the line that hands it to the one host.
     static let approvalsWiring = "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },"
+    /// #312: the launch pass's closure, the factory's second call in the
+    /// toggle: its deletions reach the live database through the same
+    /// factory, behind the same entitlement probe.
+    static let approvalsLaunch =
+        "withdrawRemembered: { remembered.withdrawAll(database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },"
     static let toggleFile = "RemoteApprovalsController.swift"
     /// The alert store factory's one caller: the sender's default store.
     static let storeDefault = "makeStore: @escaping @Sendable () -> (any CloudKitAlertStore)? = { CloudKitMessageSender.makeLiveStore() }"
@@ -87,7 +92,7 @@ struct PhoneTransportStructureTests {
          "the alert store's factory is declared once and named once, by the sender's default store"),
         (#"\bmakeLivePairingDatabase\b"#, [cloudKitFile: [pairingFactoryHead: 1], "PairingController.swift": [pairingWiring: 1]],
          "the pairing database's factory is declared once and named once, by the pairing controller's wiring"),
-        (#"\bmakeLiveApprovalsDatabase\b"#, [cloudKitFile: [approvalsFactoryHead: 1], toggleFile: [approvalsWiring: 1]],
+        (#"\bmakeLiveApprovalsDatabase\b"#, [cloudKitFile: [approvalsFactoryHead: 1], toggleFile: [approvalsWiring: 1, approvalsLaunch: 1]],
          "the record path's database factory is declared once and named once, by the toggle's production closure"),
     ]
 
@@ -226,13 +231,17 @@ struct PhoneTransportStructureTests {
             failures.append("makeLivePairingDatabase( at \(pairingCalls) — declared once, called once, by the pairing controller's wiring")
         }
         // #299: the record path's database factory, called once, by the
-        // toggle's production closure.
+        // toggle's production closure. AMENDED (#312): and once more, by the
+        // toggle's launch pass closure, whose line ends in the same closure
+        // text (so that text occurs twice, once in each pinned line).
         let approvalsCalls = sources.flatMap { source in
             Array(repeating: source.name, count: occurrences(of: "makeLiveApprovalsDatabase(", in: source.text))
         }
-        if approvalsCalls.sorted() != [cloudKitFile, toggleFile]
-            || occurrences(of: approvalsWiring, in: sources.first { $0.name == toggleFile }?.text ?? "") != 1 {
-            failures.append("makeLiveApprovalsDatabase( at \(approvalsCalls) — declared once, called once, by the toggle's production closure")
+        let toggleText: String = sources.first { $0.name == toggleFile }?.text ?? ""
+        if approvalsCalls.sorted() != [cloudKitFile, toggleFile, toggleFile]
+            || occurrences(of: approvalsWiring, in: toggleText) != 2 || occurrences(of: approvalsLaunch, in: toggleText) != 1 {
+            failures.append("makeLiveApprovalsDatabase( at \(approvalsCalls) — declared once, called twice, by the toggle's production "
+                            + "closure and its launch pass closure")
         }
         return failures
     }
@@ -326,12 +335,17 @@ struct PhoneTransportStructureTests {
                 $0 + "\nlet stray = LivePromptRecordDatabase(container: c)" }),
             ("the approvals factory called elsewhere", Self.mutate(sources, "NapCatApp.swift") {
                 $0 + "\nlet stray = CloudKitMessageSender.makeLiveApprovalsDatabase()" }),
-            ("the approvals factory called twice in the toggle", Self.mutate(sources, Self.toggleFile) {
+            ("the approvals factory called a third time in the toggle", Self.mutate(sources, Self.toggleFile) {
                 $0 + "\nlet stray = CloudKitMessageSender.makeLiveApprovalsDatabase()" }),
             ("the approvals factory unapplied", Self.mutate(sources, "NapCatApp.swift") {
                 $0 + "\nlet zzMake = CloudKitMessageSender.makeLiveApprovalsDatabase" }),
             ("the toggle hands the wiring another database", Self.mutate(sources, Self.toggleFile) {
                 $0.replacingOccurrences(of: Self.approvalsWiring, with: "database: { spare }) }, _ = CloudKitMessageSender.makeLiveApprovalsDatabase()") }),
+            // #312: the launch pass's closure, as pinned.
+            ("the launch pass handed another database", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: Self.approvalsLaunch,
+                                        with: "withdrawRemembered: { remembered.withdrawAll(database: { spare }) }, "
+                                            + "_ = CloudKitMessageSender.makeLiveApprovalsDatabase()") }),
         ]
         for (name, mutant) in canaries {
             #expect(!Self.containerFailuresInEveryCopy(mutant).isEmpty, "canary '\(name)' was NOT caught")

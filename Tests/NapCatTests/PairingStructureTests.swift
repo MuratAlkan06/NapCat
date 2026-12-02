@@ -867,6 +867,11 @@ struct PairingStructureTests {
     /// nowhere else.
     static let lifetimeReadLine: String = "RemoteApprovalsPolicy.promptLifetimeSeconds(stored: "
         + "defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsPromptLifetimeSeconds])"
+    /// AMENDED (#312): the remembered prompts are read from the app's own
+    /// persistent domain by their one reader, in the toggle's file, and from
+    /// nowhere else.
+    static let rememberedPromptsReadLine: String =
+        "defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsRememberedPrompts]"
     /// AMENDED (#285): the old plaintext topic key is moved and retired from
     /// the app's own persistent domain only — its two reads in the move and
     /// two in the retire step, each of the key alone.
@@ -894,12 +899,14 @@ struct PairingStructureTests {
         // by the remembered name's one reader — and (#205) once more, by the
         // remote-approvals toggle's one reader — and (#285) by the old topic
         // key's move and retire step, at their four pinned lines — and
-        // (#303) by the prompt lifetime's one reader.
+        // (#303) by the prompt lifetime's one reader — and (#312) by the
+        // remembered prompts' one reader.
         (#"\bpersistentDomain\b"#, [controllerFile: [readRememberedLine: 1],
-                                    ApprovalChannelStructureTests.toggleFile: [toggleReadLine: 1, lifetimeReadLine: 1],
+                                    ApprovalChannelStructureTests.toggleFile: [toggleReadLine: 1, lifetimeReadLine: 1,
+                                                                               rememberedPromptsReadLine: 1],
                                     topicMoveFile: topicMoveReadLines],
-         "the app's own persistent domain is read by the remembered name's reader, the toggle's, the prompt lifetime's and "
-            + "the old topic key's move and retire step, nothing else"),
+         "the app's own persistent domain is read by the remembered name's reader, the toggle's, the prompt lifetime's, "
+            + "the remembered prompts' and the old topic key's move and retire step, nothing else"),
         (#"\brememberedName\b"#, [controllerFile: [readRememberedLine: 1,
                                                    "nonisolated static func rememberedName(in domain: [String: Any]?) -> String? {": 1]],
          "the remembered name has one reader, called by makeIfEnabled alone"),
@@ -1033,6 +1040,17 @@ struct PairingStructureTests {
             ("a second reader of the prompt lifetime", Self.mutate(sources, toggle) {
                 $0 + "\nextension RemoteApprovalsController { static func zz(_ d: UserDefaults) -> Int { "
                     + "RemoteApprovalsPolicy.promptLifetimeSeconds(stored: d.persistentDomain(forName: \"x\")?[\"k\"]) } }" }),
+            // #312: the remembered prompts read through the search list, from
+            // the global domain, or by a second reader.
+            ("the remembered prompts read through the search list", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: Self.rememberedPromptsReadLine,
+                                        with: "defaults.object(forKey: DefaultsKey.remoteApprovalsRememberedPrompts)") }),
+            ("the remembered prompts read from the global domain", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: Self.rememberedPromptsReadLine,
+                                        with: "defaults.persistentDomain(forName: UserDefaults.globalDomain)?[DefaultsKey.remoteApprovalsRememberedPrompts]") }),
+            ("a second reader of the remembered prompts", Self.mutate(sources, toggle) {
+                $0 + "\nextension RemoteApprovalsController { static func zz(_ d: UserDefaults) -> Any? { "
+                    + "d.persistentDomain(forName: \"x\")?[DefaultsKey.remoteApprovalsRememberedPrompts] } }" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")

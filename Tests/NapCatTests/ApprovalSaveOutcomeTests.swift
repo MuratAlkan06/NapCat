@@ -19,11 +19,23 @@ import Testing
 /// keeps nothing it refuses; `reshape` changes an operation before that.
 /// #308: a decision fetch is held the same way (`reshapeFetch` changes it
 /// before the check), each also put in `fetchesHanded`, until the test
-/// answers it. Nothing reaches iCloud.
+/// answers it. Nothing reaches iCloud. #312: a deletion is answered as
+/// `answerDeletions` last said (deleted, by default; a script; or held until
+/// the test answers it), and every operation kept is noted in `journal`,
+/// the one ordered log a test's remembered list may write to as well.
 final class HeldApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendable {
+    /// How a deletion is answered as it is submitted.
+    enum DeletionAnswer: Sendable {
+        case deleted
+        case script([ModifyOperationScript.Step])
+        case held
+    }
+
     private let lock = NSLock()
     private var operations: [CKModifyRecordsOperation] = []
     private var fetchOperations: [CKFetchRecordsOperation] = []
+    private var deletionAnswer = DeletionAnswer.deleted
+    let journal = ApprovalsInbox<String>()
     private let inline: ModifyOperationScript?
     private let checked: Bool
     private let reshape: (@Sendable (CKModifyRecordsOperation) -> Void)?
@@ -73,14 +85,44 @@ final class HeldApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendable {
         }
         lock.lock()
         operations.append(operation)
+        let answer = deletionAnswer
         lock.unlock()
+        journal.put(Self.note(operation))
         handed.put(operation)
         if Self.saves(operation) {
             inline?.run(on: operation)
-        } else {
+            return
+        }
+        switch answer {
+        case .deleted:
             let deleted: [ModifyOperationScript.Step] = (operation.recordIDsToDelete ?? []).indices.map { .deleted($0) }
             ModifyOperationScript(deleted + [.batchSucceeded]).run(on: operation)
+        case .script(let steps):
+            ModifyOperationScript(steps).run(on: operation)
+        case .held:
+            break
         }
+    }
+
+    /// #312: how the deletions submitted from now on are answered.
+    func answerDeletions(_ answer: DeletionAnswer) {
+        lock.lock()
+        deletionAnswer = answer
+        lock.unlock()
+    }
+
+    /// #312: an operation as the journal notes it.
+    static func note(_ operation: CKModifyRecordsOperation) -> String {
+        saves(operation) ? "save " + (operation.recordsToSave ?? []).map(\.recordID.recordName).joined(separator: " ")
+            : "delete " + (operation.recordIDsToDelete ?? []).map(\.recordName).joined(separator: " ")
+    }
+
+    /// #312: every deletion kept, in order.
+    var deletionOperations: [CKModifyRecordsOperation] { all.filter { !Self.saves($0) } }
+
+    /// #312: CloudKit answers the `index`th deletion.
+    func answer(deletion index: Int, _ steps: [ModifyOperationScript.Step]) {
+        ModifyOperationScript(steps).run(on: deletionOperations[index])
     }
 
     static func saves(_ operation: CKModifyRecordsOperation) -> Bool { !(operation.recordsToSave ?? []).isEmpty }
@@ -146,17 +188,30 @@ final class ArmedApprovals {
     }
     let slotReads = ApprovalsInbox<SlotRead>()
     let seamQueue = QueueMark()
+    /// #312: the wiring's remembered list, in memory: each value it wrote,
+    /// in order, also noted in the database's journal.
+    let remembered: RememberedPromptList
+    let listWrites = ApprovalsInbox<[String: Int]>()
 
     /// `live` false: the database closure answers nil, as in a build with no
     /// iCloud entitlement. `lifetime` (#303): what the wiring's host reads
     /// as each prompt opens — the world's cell, which its toggle applies,
     /// and what the world's store holds; the wire's default unless given.
     /// `pollSeconds` (#308): the decision poll's period; by default longer
-    /// than any test runs.
+    /// than any test runs. `withdrawalSeconds` (#312): the deletion timer's
+    /// period, the same; `stored`: what the remembered list is read from.
     init(database: HeldApprovalDatabase = HeldApprovalDatabase(), secrets: [String]? = [], live: Bool = true,
-         lifetime: Int = ApprovalWire.promptTimeToLiveSeconds, pollSeconds: Double = 3_600) throws {
+         lifetime: Int = ApprovalWire.promptTimeToLiveSeconds, pollSeconds: Double = 3_600,
+         withdrawalSeconds: Double = 3_600, stored: Any? = nil) throws {
         let clock = self.clock
         let asks = self.asks
+        let writes = listWrites
+        let journal = database.journal
+        let list = RememberedPromptList(stored, write: { @Sendable value in
+            writes.put(value)
+            journal.put("write " + value.keys.sorted().map { "\($0)=\(value[$0] ?? 0)" }.joined(separator: " "))
+        })
+        remembered = list
         let cell = PromptLifetimeInForce(lifetime)
         let latch = RemoteApprovalsLatch()
         let items = FakeTopicStore()
@@ -176,8 +231,10 @@ final class ArmedApprovals {
                                                         asks.put(())
                                                         return live ? database : nil
                                                     }, audit: audit, keys: keys, toggleOn: { @Sendable in latch.isLatchedOn },
+                                                    remembered: list,
                                                     promptLifetime: { @Sendable in cell.currentSeconds },
                                                     now: { @Sendable in clock.now }, decisionPollSeconds: pollSeconds,
+                                                    withdrawalSeconds: withdrawalSeconds,
                                                     peerReader: SeamSocket.peer(of:))
         })
         world.lifetimeStored = lifetime
@@ -560,6 +617,7 @@ struct ApprovalSaveOutcomeLifetimeTests {
             socketPath: scratch.socketPath, armed: { true }, secrets: { @Sendable in [] }, database: { @Sendable in database },
             audit: { @Sendable in audits.put($0.code) },
             keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore())), toggleOn: { @Sendable in true },
+            remembered: RememberedPromptList(nil, write: { _ in }),
             promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds },
             peerReader: SeamSocket.peer(of:))
         weak var watched = host
@@ -583,7 +641,8 @@ struct ApprovalSaveOutcomeLifetimeTests {
         var host: ApprovalSeamHost? = RemoteApprovalsController.approvalsHost(
             socketPath: scratch.socketPath, armed: { true }, secrets: { @Sendable in [] }, database: { @Sendable in database },
             audit: { _ in }, keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore())),
-            toggleOn: { @Sendable in true }, promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds },
+            toggleOn: { @Sendable in true }, remembered: RememberedPromptList(nil, write: { _ in }),
+            promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds },
             decisionPollSeconds: period, peerReader: SeamSocket.peer(of:))
         weak var watched = host
         _ = host?.withIntake { $0.receive(IntakeHarness.prompt("abcde"), from: 1) }
@@ -596,6 +655,201 @@ struct ApprovalSaveOutcomeLifetimeTests {
         ArmedApprovals.answer(fetch, [nil])
         ArmedApprovals.wait(periods: 20, of: period)
         #expect(database.fetches.count == 1, "nothing is asked for afterwards")
+    }
+
+    /// #312: a host released with its deletion timer scheduled is gone, and
+    /// no deletion follows, even once one is due.
+    @Test func aReleasedHostWithItsDeletionTimerScheduledIsGone() throws {
+        let scratch = try ApprovalsScratch()
+        let database = HeldApprovalDatabase()
+        database.answerDeletions(.script(RoutedIntake.deletionRefused))
+        let clock = WaitingPromptContextTests.SeamClock()
+        let period = 0.02
+        var host: ApprovalSeamHost? = RemoteApprovalsController.approvalsHost(
+            socketPath: scratch.socketPath, armed: { true }, secrets: { @Sendable in [] }, database: { @Sendable in database },
+            audit: { _ in }, keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore())),
+            toggleOn: { @Sendable in true }, remembered: RememberedPromptList(nil, write: { _ in }),
+            promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds }, now: { @Sendable in clock.now },
+            withdrawalSeconds: period, peerReader: SeamSocket.peer(of:))
+        weak var watched = host
+        #expect(host?.start() == true, "listening, so the timer may be scheduled")
+        _ = host?.withIntake { $0.receive(IntakeHarness.prompt("abcde"), from: 1) }
+        let save: CKModifyRecordsOperation = try #require(database.handed.next())
+        ModifyOperationScript(ArmedApprovals.saved).run(on: save)
+        _ = host?.withIntake { $0.connectionClosed(1) }
+        let deadline = Date().addingTimeInterval(ApprovalsInbox<Void>.arrivalSeconds)
+        while host?.isWithdrawalTimerScheduled != true && Date() < deadline { usleep(5_000) }
+        #expect(host?.isWithdrawalTimerScheduled == true, "vacuity: a refused deletion scheduled the timer")
+        let sent: Int = database.deletions.count
+        host = nil
+        #expect(watched == nil, "nothing the wiring or the timer holds keeps the host")
+        clock.advance(3_600)
+        ArmedApprovals.wait(periods: 20, of: period)
+        #expect(database.deletions.count == sent, "no deletion follows")
+    }
+}
+
+/// #312: every withdrawal holds, over the app's own wiring, armed by the
+/// test: the prompt is remembered before its save is submitted; a deletion
+/// that is not confirmed is sent again while the host listens, by a timer
+/// the door schedules, which the kill switch and the host's release stop;
+/// one deletion of a prompt is out at a time. CloudKit is played; the
+/// remembered list is in memory.
+@MainActor
+struct ApprovalWithdrawalWiringTests {
+    static let period = 0.02
+
+    /// Waits, a bounded time, until the deletion timer reads `scheduled`.
+    func timerReads(_ armed: ArmedApprovals, _ scheduled: Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(ApprovalsInbox<Void>.arrivalSeconds)
+        while Date() < deadline {
+            if armed.world.host?.isWithdrawalTimerScheduled == scheduled { return true }
+            usleep(5_000)
+        }
+        return false
+    }
+
+    /// Waits, a bounded time, until `count` deletions were submitted.
+    func deletions(_ armed: ArmedApprovals, reach count: Int) -> Bool {
+        let deadline = Date().addingTimeInterval(ApprovalsInbox<Void>.arrivalSeconds)
+        while Date() < deadline {
+            armed.settled()
+            if armed.database.deletions.count >= count { return true }
+            usleep(5_000)
+        }
+        return false
+    }
+
+    /// The session of `id` ends.
+    func endSession(_ armed: ArmedApprovals, _ id: PromptID) {
+        _ = armed.world.host?.withIntake { intake in intake.prompts[id].map { intake.connectionClosed($0.connection) } }
+    }
+
+    /// One listed prompt: the remembered value is written once, holding
+    /// that prompt and the end its record states, before the save is
+    /// submitted.
+    @Test func thePromptIsRememberedBeforeItsSaveIsSubmitted() throws {
+        let armed = try ArmedApprovals()
+        armed.world.prompt("abcde")
+        let id: PromptID = try armed.nextSave()
+        let save: CKModifyRecordsOperation = try #require(armed.database.saves.first)
+        let expires: Date = try #require(save.recordsToSave?.first?[ApprovalWire.PromptField.expiresAt.rawValue] as? Date)
+        let end = Int(expires.timeIntervalSince1970.rounded(.up))
+        #expect(armed.database.journal.all == ["write \(id.hex)=\(end)", "save \(id.hex)"], "remembered, then submitted")
+        #expect(armed.listWrites.all == [[id.hex: end]])
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// A save not confirmed either way: kept on the Mac, one deletion of
+    /// its two records, each on its own result, and the prompt still
+    /// remembered.
+    @Test func anUnconfirmedSaveStaysRemembered() throws {
+        let armed = try ArmedApprovals()
+        armed.world.prompt("abcde")
+        let id: PromptID = try armed.nextSave()
+        armed.database.answer(save: 0, ArmedApprovals.timedOut)
+        #expect(armed.heard(id, "forwardFailed"))
+        armed.settled()
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id)])
+        #expect(armed.database.deletionOperations.allSatisfy { !$0.isAtomic })
+        #expect(armed.remembered.ends[id] != nil, "still remembered")
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// A withdrawal while a deletion of the same prompt is out: no second
+    /// deletion until the first's outcome; then exactly one more.
+    @Test func oneDeletionOfAPromptIsOutAtATime() throws {
+        let armed = try ArmedApprovals()
+        armed.database.answerDeletions(.held)
+        let (id, _) = try armed.forward()
+        endSession(armed, id)
+        #expect(armed.heard(id, "retracted.sessionEnded"))
+        armed.database.answer(save: 0, ArmedApprovals.saved)
+        armed.settled()
+        armed.settled()
+        #expect(armed.database.deletions.count == 1, "none while the first is out")
+        armed.database.answer(deletion: 0, RoutedIntake.deleted)
+        #expect(deletions(armed, reach: 2), "one more once it returned")
+        armed.database.answer(deletion: 1, RoutedIntake.deleted)
+        armed.settled()
+        armed.settled()
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id), ArmedApprovals.retraction(id)], "exactly one more")
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// A deletion refused while listening schedules the timer; the owner's
+    /// off stops it at once; the kill switch's own deletions, refused after
+    /// the stop, schedule nothing and send nothing more, even once due; and
+    /// the prompts stay remembered for the next launch.
+    @Test func theOwnersOffStopsTheDeletionTimer() throws {
+        let armed = try ArmedApprovals(lifetime: 300, withdrawalSeconds: Self.period)
+        armed.database.answerDeletions(.script(RoutedIntake.deletionRefused))
+        let (first, _) = try armed.forward("abcde")
+        armed.clock.advance(300)
+        let (second, _) = try armed.forward("bcdef")
+        _ = armed.world.host?.withIntake { $0.tick() }
+        #expect(armed.heard(first, "expired"))
+        #expect(timerReads(armed, true), "a refused deletion, while listening, schedules the timer")
+        armed.world.controller.setEnabled(false)
+        #expect(armed.world.host?.isWithdrawalTimerScheduled == false, "stopped at once")
+        #expect(armed.heard(second, "retracted.killSwitch"))
+        armed.settled()
+        let sent: Int = armed.database.deletions.count
+        #expect(sent == 2, "vacuity: the kill switch's own deletion was sent")
+        armed.clock.advance(3_600)
+        for _ in 0..<20 {
+            ArmedApprovals.wait(periods: 1, of: Self.period)
+            #expect(armed.world.host?.isWithdrawalTimerScheduled == false)
+        }
+        #expect(armed.database.deletions.count == sent, "nothing more")
+        #expect(Set(armed.remembered.ends.keys) == [first, second], "kept for the next launch")
+    }
+
+    /// Off with a deletion owed, then on again: once a new prompt's save
+    /// outcome passes the door, the timer is scheduled again and the owed
+    /// deletion is sent.
+    @Test func onAgainTheOwedDeletionIsSent() throws {
+        let armed = try ArmedApprovals(withdrawalSeconds: Self.period)
+        armed.database.answerDeletions(.script(RoutedIntake.deletionRefused))
+        let (id, _) = try armed.forward("abcde")
+        armed.world.controller.setEnabled(false)
+        #expect(armed.heard(id, "retracted.killSwitch"))
+        armed.settled()
+        #expect(armed.database.deletions.count == 1 && armed.world.host?.isWithdrawalTimerScheduled == false)
+        armed.database.answerDeletions(.deleted)
+        armed.clock.advance(CloudKitApprovalRecords.retryDelays[0])
+        armed.world.controller.setEnabled(true)
+        _ = try armed.forward("bcdef")
+        #expect(deletions(armed, reach: 2), "the owed deletion is sent")
+        #expect(armed.database.deletions.prefix(2) == [ArmedApprovals.retraction(id), ArmedApprovals.retraction(id)])
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// Answered from the iPhone, the prompt's deletion after its window is
+    /// sent by the timer, which then stops itself; confirmed, the prompt is
+    /// forgotten. Armed with nothing withdrawn, the timer is never
+    /// scheduled.
+    @Test func theTimerStopsItselfOnceNothingIsOwed() throws {
+        let armed = try ArmedApprovals(lifetime: 300, pollSeconds: Self.period, withdrawalSeconds: Self.period)
+        try armed.pair()
+        let (id, prompt) = try armed.forward()
+        let fetch: CKFetchRecordsOperation = try #require(armed.nextFetch())
+        ArmedApprovals.answer(fetch, [try ApprovalRecordRoutingTests.phoneDecision(for: prompt)])
+        #expect(armed.heard(id, "decided.remote.allow"))
+        #expect(timerReads(armed, true), "the deletion after the window is owed")
+        armed.clock.advance(300 + RememberedPromptList.graceSeconds)
+        #expect(deletions(armed, reach: 2), "sent two minutes after the end")
+        #expect(timerReads(armed, false), "nothing owed: the timer stopped itself")
+        armed.settled()
+        #expect(armed.remembered.ends.isEmpty && armed.listWrites.all.last == [:], "forgotten")
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id), ArmedApprovals.retraction(id)])
+        armed.world.controller.setEnabled(false)
+
+        let quiet = try ArmedApprovals(withdrawalSeconds: Self.period)
+        _ = try quiet.forward()
+        ArmedApprovals.wait(periods: 20, of: Self.period)
+        #expect(quiet.world.host?.isWithdrawalTimerScheduled == false, "never scheduled")
+        quiet.world.controller.setEnabled(false)
     }
 }
 
@@ -624,7 +878,9 @@ struct ApprovalRecordStoreSettleTests {
         let ids = ApprovalsInbox<PromptID>()
         let store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { database }, audit: { _ in }),
                                             ticks: { 0 },
+                                            remembered: RememberedPromptList(nil, write: { _ in }),
                                             onDecisions: { _ in },
+                                            onWithdrawal: { _, _ in },
                                             onSaveOutcome: { id, outcome in
                                                 ids.put(id)
                                                 reported.put(outcome)

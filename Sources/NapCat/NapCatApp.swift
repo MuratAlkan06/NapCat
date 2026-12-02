@@ -133,13 +133,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // F4 slice S-PAIR-C1 (pairing): beside the toggle it stops on
         // Unpair. Construction does no I/O; the paired-key slot is read as
         // Settings opens. A record name a ceremony left behind (NapCat quit
-        // or crashed mid-pairing) is deleted by that name now.
+        // or crashed mid-pairing) is deleted by that name now; so are the
+        // records of the remote-approval prompts a past run remembered
+        // (#312), by their IDs, whatever the toggle says, before it is read.
         let pairing = PairingController.makeIfEnabled(
             remoteApprovals: approvals,
             keys: keys,
             defaults: defaults
         )
         pairing?.deleteRememberedRecord()
+        approvals?.withdrawRememberedPrompts()
 
         // Track C (finish alert + waiting buzz). Same wiring-predicate gate;
         // shares the lid guard's destination/priming and the ONE sender. The

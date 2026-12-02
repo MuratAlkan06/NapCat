@@ -26,17 +26,32 @@ final class ScriptedApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendabl
     private let fetchScript: DecisionFetchScript?
     private var operations: [CKModifyRecordsOperation] = []
     private var fetches: [CKFetchRecordsOperation] = []
+    /// #312: how a deletion (an operation that saves nothing) is answered as
+    /// it is submitted, after `script`; nil: it is not.
+    private var deletions: ModifyOperationScript?
 
-    init(_ script: ModifyOperationScript? = nil, fetch fetchScript: DecisionFetchScript? = nil) {
+    init(_ script: ModifyOperationScript? = nil, fetch fetchScript: DecisionFetchScript? = nil,
+         deletions: ModifyOperationScript? = nil) {
         self.script = script
         self.fetchScript = fetchScript
+        self.deletions = deletions
     }
 
     func submit(_ operation: CKModifyRecordsOperation) {
         lock.lock()
         operations.append(operation)
+        let deletions = (operation.recordsToSave ?? []).isEmpty ? self.deletions : nil
         lock.unlock()
         script?.run(on: operation)
+        deletions?.run(on: operation)
+    }
+
+    /// #312: how the deletions submitted from now on are answered (nil:
+    /// held, until the test answers them).
+    func answerDeletions(_ steps: [ModifyOperationScript.Step]?) {
+        lock.lock()
+        deletions = steps.map { ModifyOperationScript($0) }
+        lock.unlock()
     }
 
     func submit(_ operation: CKFetchRecordsOperation) {
@@ -283,6 +298,20 @@ struct ApprovalRecordWriterTests {
                    expected: .unconfirmed),
         OutcomeRow(name: "batch failure (invalidArguments)", steps: [.batchFailed(ck(.invalidArguments, nil))],
                    expected: .refused("invalidArguments (12)")),
+        // #312: each record on its own — once both records reported deleted
+        // or already gone, the deletion is confirmed whatever the batch said.
+        OutcomeRow(name: "both deleted + batch failure (serverResponseLost)",
+                   steps: [.deleted(0), .deleted(1), .batchFailed(ck(.serverResponseLost, nil))], expected: .confirmed),
+        OutcomeRow(name: "the prompt deleted, its decision record already gone + batch failure (networkFailure)",
+                   steps: [.deleted(0), .deleteFailed(1, ck(.unknownItem, nil)), .batchFailed(ck(.networkFailure, nil))],
+                   expected: .confirmed),
+        OutcomeRow(name: "both deleted + batch failure (internalError)",
+                   steps: [.deleted(0), .deleted(1), .batchFailed(ck(.internalError, nil))], expected: .confirmed),
+        OutcomeRow(name: "the prompt's deletion refused + batch failure (internalError)",
+                   steps: [.deleteFailed(0, ck(.quotaExceeded, nil)), .deleted(1), .batchFailed(ck(.internalError, nil))],
+                   expected: .refused("quotaExceeded (25)")),
+        OutcomeRow(name: "one record unreported + batch failure (serverResponseLost)",
+                   steps: [.deleted(0), .batchFailed(ck(.serverResponseLost, nil))], expected: .unconfirmed),
     ]
 
     @Test(arguments: retractRows)
@@ -475,5 +504,202 @@ struct ApprovalRecordWriterTests {
             }
             #expect(line.hasPrefix("prompt=\(prompt.promptID.hex) record.write."))
         }
+    }
+}
+
+/// #312: the remembered prompts on their own — what a stored value names,
+/// failing closed, and the launch pass over a played database: one deletion
+/// of the two records of each remembered prompt, by its ID, in prompt
+/// order, saving, fetching and listing nothing; a prompt forgotten only on a
+/// confirmed deletion sent two minutes or more after its end. The wall clock
+/// is the test's. Nothing reaches iCloud or the defaults.
+struct RememberedPromptListTests {
+    static let now = 1_800_000_000
+    static let clock: @Sendable () -> Date = { Date(timeIntervalSince1970: TimeInterval(RememberedPromptListTests.now)) }
+    static let a = PromptID(high: 0xA0, low: 1)!
+    static let b = PromptID(high: 0xB0, low: 2)!
+
+    static func names(_ id: PromptID) -> [String] { [id.hex, id.hex + "-decision"] }
+
+    /// A list over `stored`, its writes collected.
+    static func list(_ stored: Any?, _ writes: ApprovalsInbox<[String: Int]>) -> RememberedPromptList {
+        RememberedPromptList(stored, now: clock, write: { writes.put($0) })
+    }
+
+    // MARK: - The launch pass
+
+    /// One passed, one not: exactly two deletions, each of a prompt's two
+    /// names, in prompt order, each on its own result; nothing saved or
+    /// fetched; the passed one forgotten, the other kept.
+    @Test func theLaunchPassDeletesEachRememberedPromptOnce() throws {
+        let writes = ApprovalsInbox<[String: Int]>()
+        let list = Self.list([Self.a.hex: Self.now - 600, Self.b.hex: Self.now + 1_800], writes)
+        let database = ScriptedApprovalDatabase(deletions: ModifyOperationScript(RoutedIntake.deleted))
+        let asks = ApprovalsInbox<Void>()
+        list.withdrawAll(database: { asks.put(()); return database }, audit: { _ in })
+        #expect(Self.a.hex < Self.b.hex, "vacuity: the order the rows state")
+        #expect(database.submitted.map { ($0.recordIDsToDelete ?? []).map(\.recordName) } == [Self.names(Self.a), Self.names(Self.b)])
+        #expect(database.submitted.allSatisfy { !$0.isAtomic && ($0.recordsToSave ?? []).isEmpty }, "nothing saved")
+        #expect(database.fetched.isEmpty, "nothing fetched")
+        #expect(asks.all.count == 1, "the database asked for once")
+        #expect(list.ends == [Self.b: Self.now + 1_800], "the passed prompt forgotten, the other kept")
+        #expect(writes.all == [[Self.b.hex: Self.now + 1_800]])
+    }
+
+    /// A relaunch: an armed run forwards a prompt; the value it last wrote
+    /// is read by a new list, whose launch pass deletes exactly that
+    /// prompt's two names.
+    @MainActor
+    @Test func aRelaunchDeletesWhatTheLastRunRemembered() throws {
+        let armed = try ArmedApprovals()
+        let (id, _) = try armed.forward()
+        armed.world.controller.setEnabled(false)
+        armed.settled()
+        let stored: [String: Int] = try #require(armed.listWrites.all.last)
+        #expect(stored.keys.sorted() == [id.hex], "vacuity: the run remembered its prompt")
+        let database = ScriptedApprovalDatabase(deletions: ModifyOperationScript(RoutedIntake.deleted))
+        RememberedPromptList(stored, write: { _ in }).withdrawAll(database: { database }, audit: { _ in })
+        #expect(database.submitted.map { ($0.recordIDsToDelete ?? []).map(\.recordName) } == [Self.names(id)])
+    }
+
+    /// A build with no iCloud entitlement: the database is asked for once,
+    /// nothing is submitted, each prompt is kept and its retraction logged
+    /// as refused by its code.
+    @Test func noDatabaseKeepsEveryPrompt() {
+        let writes = ApprovalsInbox<[String: Int]>()
+        let list = Self.list([Self.a.hex: Self.now - 600, Self.b.hex: Self.now - 600], writes)
+        let asks = ApprovalsInbox<Void>()
+        let lines = ApprovalsInbox<String>()
+        list.withdrawAll(database: { asks.put(()); return nil }, audit: { lines.put($0.code) })
+        #expect(asks.all.count == 1)
+        #expect(list.ends.count == 2 && writes.all.isEmpty, "both kept")
+        #expect(lines.all == [Self.a, Self.b].map { ApprovalRecordAudit.prompt($0, .retract, ApprovalRecordWriter.noDatabase).code })
+        #expect(lines.all.first == "prompt=\(Self.a.hex) record.retract.refused missingEntitlement (8)")
+    }
+
+    /// Nothing remembered — absent, or empty: the database is never asked
+    /// for, and nothing is written.
+    @Test(arguments: [nil, [String: Int]()] as [[String: Int]?])
+    func nothingRememberedAsksForNoDatabase(_ stored: [String: Int]?) {
+        let writes = ApprovalsInbox<[String: Int]>()
+        let asks = ApprovalsInbox<Void>()
+        Self.list(stored, writes).withdrawAll(database: { asks.put(()); return nil }, audit: { _ in })
+        #expect(asks.all.isEmpty, "never asked for")
+        #expect(writes.all.isEmpty, "nothing written")
+    }
+
+    /// A launch deletion refused or not confirmed: the prompt is kept, and
+    /// nothing more is sent this run.
+    @Test(arguments: [RoutedIntake.deletionRefused, RoutedIntake.deletionTimedOut])
+    func aFailedLaunchDeletionKeepsThePrompt(_ answer: [ModifyOperationScript.Step]) {
+        let writes = ApprovalsInbox<[String: Int]>()
+        let list = Self.list([Self.a.hex: Self.now - 600], writes)
+        let database = ScriptedApprovalDatabase(deletions: ModifyOperationScript(answer))
+        list.withdrawAll(database: { database }, audit: { _ in })
+        #expect(database.submitted.count == 1)
+        #expect(list.ends == [Self.a: Self.now - 600] && writes.all.isEmpty, "kept")
+    }
+
+    /// A database that answers inside `submit`: no deadlock, and every
+    /// outcome lands.
+    @Test func anAnswerInsideSubmitLandsForEveryPrompt() {
+        let writes = ApprovalsInbox<[String: Int]>()
+        let ids: [PromptID] = (1...3).map { PromptID(high: 0xC0, low: UInt64($0))! }
+        let list = Self.list(Dictionary(uniqueKeysWithValues: ids.map { ($0.hex, Self.now - 600) }), writes)
+        let database = ScriptedApprovalDatabase(deletions: ModifyOperationScript(RoutedIntake.deleted))
+        list.withdrawAll(database: { database }, audit: { _ in })
+        #expect(database.submitted.count == 3)
+        #expect(list.ends.isEmpty && writes.all.last == [:], "every outcome landed")
+    }
+
+    // MARK: - What a stored value names (fail closed)
+
+    struct ReadingRow: Sendable, CustomTestStringConvertible {
+        let name: String
+        let stored: @Sendable () -> Any
+        let ends: [PromptID: Int]
+        /// The stored value is exactly what it names, so it is never
+        /// written back.
+        var exact = false
+        var testDescription: String { name }
+    }
+
+    static let valid = PromptID(high: 0xD0, low: 9)!
+    static let readingRows: [ReadingRow] = [
+        ReadingRow(name: "an array", stored: { [valid.hex] }, ends: [:]),
+        ReadingRow(name: "text", stored: { valid.hex }, ends: [:]),
+        ReadingRow(name: "data", stored: { Data([1, 2]) }, ends: [:]),
+        ReadingRow(name: "a number", stored: { NSNumber(value: 5) }, ends: [:]),
+        ReadingRow(name: "more than the capacity", stored: {
+            Dictionary(uniqueKeysWithValues: (0...RememberedPromptList.capacity).map { (PromptID(high: 0xE0, low: UInt64($0 + 1))!.hex, 1) })
+        }, ends: [:]),
+        ReadingRow(name: "31 digits", stored: { [String(valid.hex.dropLast()): 1, valid.hex: 5] }, ends: [valid: 5]),
+        ReadingRow(name: "33 digits", stored: { [valid.hex + "0": 1, valid.hex: 5] }, ends: [valid: 5]),
+        ReadingRow(name: "uppercase", stored: { [valid.hex.uppercased(): 1, valid.hex: 5] }, ends: [valid: 5]),
+        ReadingRow(name: "all zero", stored: { [String(repeating: "0", count: 32): 1, valid.hex: 5] }, ends: [valid: 5]),
+        ReadingRow(name: "a 64-digit pairing name", stored: { [String(repeating: "ab", count: 32): 1, valid.hex: 5] }, ends: [valid: 5]),
+        ReadingRow(name: "a decision record's name", stored: { [valid.hex + "-decision": 1, valid.hex: 5] }, ends: [valid: 5]),
+        ReadingRow(name: "not hex", stored: { [String(repeating: "g", count: 32): 1, valid.hex: 5] }, ends: [valid: 5]),
+        ReadingRow(name: "a value in text", stored: { [valid.hex: "5"] }, ends: [:]),
+        ReadingRow(name: "a fraction", stored: { [valid.hex: NSNumber(value: 5.5)] }, ends: [:]),
+        ReadingRow(name: "an array value", stored: { [valid.hex: [5]] }, ends: [:]),
+        ReadingRow(name: "a date", stored: { [valid.hex: Date(timeIntervalSince1970: 5)] }, ends: [:]),
+        // As a property list hands them back, a Bool reads as 1 (long
+        // passed) and a whole Double as that whole number.
+        ReadingRow(name: "a Bool", stored: { [valid.hex: NSNumber(value: true)] }, ends: [valid: 1], exact: true),
+        ReadingRow(name: "a whole Double", stored: { [valid.hex: NSNumber(value: 5.0)] }, ends: [valid: 5], exact: true),
+        ReadingRow(name: "an end more than an hour ahead", stored: { [valid.hex: now + ApprovalWire.maxPromptTimeToLiveSeconds + 1] },
+                   ends: [valid: 0]),
+    ]
+
+    /// Each row names what it states, and nothing else; the launch pass
+    /// writes the stored value back as exactly what it names, before any
+    /// outcome arrives, whenever it held anything else.
+    @Test(arguments: readingRows)
+    func aDamagedValueNamesOnlyWhatItHolds(_ row: ReadingRow) {
+        let reading = RememberedPromptList.reading(row.stored(), now: Self.now)
+        #expect(reading.ends == row.ends)
+        #expect(reading.isExact == row.exact, "whether the stored value held anything else")
+        let writes = ApprovalsInbox<[String: Int]>()
+        let list = Self.list(row.stored(), writes)
+        list.withdrawAll(database: { ScriptedApprovalDatabase() }, audit: { _ in })
+        let named: [String: Int] = Dictionary(uniqueKeysWithValues: row.ends.map { ($0.key.hex, $0.value) })
+        #expect(writes.all == (row.exact ? [] : [named]), "written back as named")
+    }
+
+    /// A clean value — absent, empty, at most the capacity of whole numbers
+    /// under prompt IDs, an end up to an hour ahead — names itself and is
+    /// never written back.
+    @Test func aCleanValueIsNeverWrittenBack() {
+        let full: [String: Int] = Dictionary(uniqueKeysWithValues: (1...RememberedPromptList.capacity).map {
+            (PromptID(high: 0xE0, low: UInt64($0))!.hex, Self.now)
+        })
+        let clean: [[String: Int]] = [[:], [Self.valid.hex: Self.now + ApprovalWire.maxPromptTimeToLiveSeconds], full]
+        #expect(RememberedPromptList.reading(nil, now: Self.now) == ([:], true))
+        for value in clean {
+            let reading = RememberedPromptList.reading(value, now: Self.now)
+            #expect(reading.isExact && reading.ends.count == value.count)
+            let writes = ApprovalsInbox<[String: Int]>()
+            Self.list(value, writes).withdrawAll(database: { ScriptedApprovalDatabase() }, audit: { _ in })
+            #expect(writes.all.isEmpty, "never written back")
+        }
+    }
+
+    /// Remembering and forgetting: a known prompt keeps its end; a new one
+    /// is refused while the list is full, with nothing written; a forgotten
+    /// one is written out; forgetting an unknown one writes nothing.
+    @Test func rememberAndForget() {
+        let writes = ApprovalsInbox<[String: Int]>()
+        let list = Self.list(nil, writes)
+        #expect(list.remember(Self.a, until: 10))
+        #expect(list.remember(Self.a, until: 20) && list.ends == [Self.a: 10], "a known prompt keeps its end")
+        list.forget(Self.b)
+        list.forget(Self.a)
+        #expect(writes.all == [[Self.a.hex: 10], [:]])
+        let full = Self.list(Dictionary(uniqueKeysWithValues: (1...RememberedPromptList.capacity).map {
+            (PromptID(high: 0xE0, low: UInt64($0))!.hex, Self.now)
+        }), writes)
+        #expect(!full.remember(Self.a, until: 10), "full")
+        #expect(writes.all.count == 2, "nothing written")
     }
 }

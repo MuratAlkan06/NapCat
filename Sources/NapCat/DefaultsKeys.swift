@@ -133,6 +133,19 @@ enum DefaultsKey {
     /// (or 0) reads as OFF (`LidLockPolicy.enabled(stored:)`). The default
     /// is computed, never written. Read live at every lid close.
     static let lidCloseLockEnabled = "lidCloseLockEnabled"
+
+    // MARK: F4 — the remembered prompts (#312; the only key it adds)
+
+    /// The prompts whose remote-approval records NapCat may have saved
+    /// (a dictionary): each prompt's ID, as its record is named, and the end
+    /// its record states, in whole seconds since 1970 — prompt IDs and times
+    /// only. Written whole, by one keyed write, before a record is saved and
+    /// as each prompt is let go; at launch the two records of each prompt it
+    /// names are deleted. Read from the app's own persistent domain alone
+    /// (`RemoteApprovalsController.storedRememberedPrompts`), never through
+    /// the search list; anything else there, or a value of any other shape,
+    /// names nothing (`RememberedPromptList.reading`).
+    static let remoteApprovalsRememberedPrompts = "remoteApprovalsRememberedPrompts"
 }
 
 /// Keys NapCat used to write and no longer does. They are listed here — rather

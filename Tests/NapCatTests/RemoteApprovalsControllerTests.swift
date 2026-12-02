@@ -290,6 +290,11 @@ final class ApprovalsWorld {
     /// one): the unarmed host never asks.
     let databaseAsks = ApprovalsInbox<Void>()
     let database = ScriptedApprovalDatabase()
+    /// #312: the production factory's remembered list, in memory (never the
+    /// defaults), each value it wrote, and each launch pass the toggle ran.
+    let listWrites = ApprovalsInbox<[String: Int]>()
+    let remembered: RememberedPromptList
+    private(set) var launchPasses = 0
     let emitted = ApprovalsInbox<String>()
     let notes = ApprovalsInbox<ChannelNote>()
     let serverQueue = DispatchQueue(label: "test.approvals.server")
@@ -316,6 +321,9 @@ final class ApprovalsWorld {
         let record: @Sendable (ApprovalAuditEvent) -> Void = { audits.put($0.code) }
         let asks = databaseAsks
         let scripted = database
+        let listed = listWrites
+        let list = RememberedPromptList(nil, write: { @Sendable in listed.put($0) })
+        remembered = list
         let factory: RemoteApprovalsController.HostFactory = { [unowned self] path in
             let host = makeHost?(path, record)
                 ?? RemoteApprovalsController.failDarkHost(socketPath: path, secrets: { @Sendable in [] },
@@ -323,6 +331,7 @@ final class ApprovalsWorld {
                                                           keys: PairedKeyStore(items: FakeTopicStore(),
                                                                                unpairs: UnpairRecord(medium: FakeTopicStore())),
                                                           toggleOn: { @Sendable in latch.isLatchedOn },
+                                                          remembered: list,
                                                           database: { @Sendable in
                                                               asks.put(())
                                                               return scripted
@@ -345,6 +354,7 @@ final class ApprovalsWorld {
                 lifetimeWrites.append($0)
                 lifetimeStored = $0
             },
+            withdrawRemembered: { [unowned self] in launchPasses += 1 },
             makeHost: factory,
             probe: { [unowned self] in
                 probes += 1
@@ -1280,5 +1290,55 @@ struct RemoteApprovalsControllerTests {
         #expect(world.database.submitted.isEmpty, "nothing is submitted")
         #expect(!world.audits.all.contains { $0.hasSuffix(" forwarded") || $0.hasSuffix(" forwardFailed") })
         world.controller.setEnabled(false)
+    }
+}
+
+/// #312: through the production fail-dark factory, the remembered prompts
+/// stay untouched — no prompt is saved, so nothing is remembered, no
+/// deletion is sent and no deletion timer is ever scheduled — and the launch
+/// pass runs only when the app calls it.
+@MainActor
+struct RemoteApprovalsWithdrawalTests {
+    /// Twenty listed prompts, the toggle on, off and on: each kept on the
+    /// Mac unarmed; no remembered value written, no deletion timer, no
+    /// deletion, and the database never asked for.
+    @Test func theUnarmedHostRemembersAndDeletesNothing() throws {
+        let world = try ApprovalsWorld()
+        let letters: [Character] = Array("abcdefghijkmnopqrstu")
+        world.controller.setEnabled(true)
+        for letter in letters.prefix(10) {
+            world.prompt(String(repeating: letter, count: 5))
+            #expect(world.nextPrompt(endingIn: "suppressed.notArmed") != nil)
+        }
+        #expect(world.host?.isWithdrawalTimerScheduled == false)
+        world.controller.setEnabled(false)
+        #expect(world.host?.isWithdrawalTimerScheduled == false)
+        world.controller.setEnabled(true)
+        for letter in letters.dropFirst(10) {
+            world.prompt(String(repeating: letter, count: 5))
+            #expect(world.nextPrompt(endingIn: "suppressed.notArmed") != nil)
+        }
+        _ = world.host?.withIntake { _ in }
+        #expect(world.host?.isWithdrawalTimerScheduled == false)
+        #expect(world.listWrites.all.isEmpty, "nothing remembered")
+        #expect(world.remembered.ends.isEmpty)
+        #expect(world.database.submitted.isEmpty, "nothing saved or deleted")
+        #expect(world.databaseAsks.all.isEmpty, "the database is never asked for")
+        world.controller.setEnabled(false)
+    }
+
+    /// Building the toggle runs no launch pass; each call of the launch
+    /// method runs it once, whatever the toggle says.
+    @Test func theLaunchPassRunsOncePerCallAndNeverByItself() throws {
+        let world = try ApprovalsWorld()
+        #expect(world.launchPasses == 0, "building the toggle runs none")
+        world.controller.reconcile()
+        world.controller.setEnabled(true)
+        world.controller.setEnabled(false)
+        #expect(world.launchPasses == 0, "nor does the toggle")
+        world.controller.withdrawRememberedPrompts()
+        #expect(world.launchPasses == 1)
+        world.controller.withdrawRememberedPrompts()
+        #expect(world.launchPasses == 2)
     }
 }

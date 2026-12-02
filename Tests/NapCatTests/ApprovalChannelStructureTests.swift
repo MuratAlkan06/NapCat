@@ -1197,8 +1197,10 @@ struct ApprovalChannelStructureTests {
     /// called with the one armed literal — from the return type on.
     /// AMENDED (#303): it hands the wiring the lifetime it was handed.
     /// AMENDED (#308): and the slot and the gate it was handed.
+    /// AMENDED (#312): and the remembered list it was handed.
     static let failDarkBody: String = "-> ApprovalSeamHost { approvalsHost(socketPath: socketPath, armed: { false }, secrets: secrets, "
-        + "database: database, audit: audit, keys: keys, toggleOn: toggleOn, promptLifetime: promptLifetime, peerReader: peerReader) }"
+        + "database: database, audit: audit, keys: keys, toggleOn: toggleOn, remembered: remembered, "
+        + "promptLifetime: promptLifetime, peerReader: peerReader) }"
     /// The wiring, whole: its signature after the head's line, then the
     /// record store over the writer over the database closure, the host
     /// with `armed` passed through, and each save's outcome handed, through
@@ -1212,24 +1214,35 @@ struct ApprovalChannelStructureTests {
     /// is read before the reading is handed to the intake's one decision
     /// entry with that slot; the host's poll runs the store's ask step, the
     /// store held weakly; and the poll's period builds the host's limits.
+    /// AMENDED (#312): the remembered list is handed to the store; each
+    /// deletion's outcome is handed, from a third lock-held road, through
+    /// the host's later door to the store's settle step; the host's
+    /// deletion timer reads and runs the store's two steps, the store held
+    /// weakly; and the timer's period joins the host's limits.
     static let wiringHead: String = "nonisolated static func approvalsHost(socketPath: String, armed: @escaping () -> Bool,"
     static let wiringBody: String = [
         "secrets: @escaping @Sendable () -> [String]?,", "database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,",
         "audit: @escaping @Sendable (ApprovalAuditEvent) -> Void,",
         "keys: PairedKeyStore,", "toggleOn: @escaping @Sendable () -> Bool,",
+        "remembered: RememberedPromptList,",
         "promptLifetime: @escaping @Sendable () -> Int,",
         "now: @escaping @Sendable () -> Int = ApprovalSources.monotonicSeconds,",
         "decisionPollSeconds: Double = ApprovalSeamHost.Limits.standard.decisionPollSeconds,",
+        "withdrawalSeconds: Double = ApprovalSeamHost.Limits.standard.withdrawalSeconds,",
         "peerReader: @escaping @Sendable (Int32) -> SeamPeer?) -> ApprovalSeamHost {",
         "let outcomes = OSAllocatedUnfairLock<@Sendable (PromptID, ApprovalRecordOutcome) -> Void>(initialState: { _, _ in })",
         "let rounds = OSAllocatedUnfairLock<@Sendable (DecisionRound) -> Void>(initialState: { _ in })",
+        "let withdrawals = OSAllocatedUnfairLock<@Sendable (PromptID, ApprovalRecordOutcome) -> Void>(initialState: { _, _ in })",
         "let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),",
         "ticks: now,",
+        "remembered: remembered,",
         "onDecisions: { round in rounds.withLock { $0 }(round) },",
+        "onWithdrawal: { id, outcome in withdrawals.withLock { $0 }(id, outcome) },",
         "onSaveOutcome: { id, outcome in outcomes.withLock { $0 }(id, outcome) })",
-        "let limits = ApprovalSeamHost.Limits(decisionPollSeconds: decisionPollSeconds)",
+        "let limits = ApprovalSeamHost.Limits(decisionPollSeconds: decisionPollSeconds, withdrawalSeconds: withdrawalSeconds)",
         "let host = ApprovalSeamHost(socketPath: socketPath, armed: armed, secrets: secrets, records: records, audit: audit,",
         "now: now, promptLifetime: promptLifetime, pollDecisions: { [weak records] in records?.askForDecisions() },",
+        "withdrawalsOwed: { [weak records] in records?.owesWithdrawals == true }, withdrawDue: { [weak records] in records?.withdrawDue() },",
         "peerReader: peerReader, limits: limits)",
         "outcomes.withLock { $0 = { [weak host, weak records] id, outcome in", "guard let records else { return }",
         "host?.withIntakeLater { intake in intake.apply(records.settle(outcome, for: id) ? .saveAccepted : .saveFailed, to: id) }",
@@ -1237,6 +1250,9 @@ struct ApprovalChannelStructureTests {
         "rounds.withLock { $0 = { [weak host, weak records] round in", "guard let records else { return }",
         "host?.withIntakeLater { intake in", "for reading in records.arrive(round) where toggleOn() {",
         "intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)", "}", "}",
+        "} }",
+        "withdrawals.withLock { $0 = { [weak host, weak records] id, outcome in", "guard let records else { return }",
+        "host?.withIntakeLater { _ in records.settleWithdrawal(outcome, for: id) }",
         "} }", "return host",
     ].joined(separator: " ")
     /// The wiring's name in the four targets: its declaration and
@@ -1248,9 +1264,12 @@ struct ApprovalChannelStructureTests {
     static let sendTokens: [String] = ["CloudKit", "CKContainer", "CKDatabase", "CKRecord", "URLSession", "MessageSender"]
     /// #299: the toggle's lines naming them — the wiring's store, and the
     /// production factory's closure for the live database — each match.
+    /// AMENDED (#312): and the launch pass's closure, whose deletions reach
+    /// the live database through the same factory.
     static let toggleSendTokenSites: [String: Int] = [
         "let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),": 1,
         "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },": 2,
+        "withdrawRemembered: { remembered.withdrawAll(database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },": 2,
     ]
 
     /// A construction token however it is spelled: `T.init(` and `T (`
@@ -1311,6 +1330,27 @@ struct ApprovalChannelStructureTests {
             ("the store held strongly by the trigger", Self.mutate(sources, Self.toggleFile) {
                 $0.replacingOccurrences(of: "pollDecisions: { [weak records] in records?.askForDecisions() }",
                                         with: "pollDecisions: { records.askForDecisions() }") }),
+            // #312: the deletion's road — through the door, the store held
+            // weakly by every closure, one list.
+            ("the withdrawal outcome applied with no hop", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "host?.withIntakeLater { _ in records.settleWithdrawal(outcome, for: id) }",
+                                        with: "_ = host?.withIntake { _ in records.settleWithdrawal(outcome, for: id) }") }),
+            ("the store held strongly by the deletion timer", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "withdrawDue: { [weak records] in records?.withdrawDue() }",
+                                        with: "withdrawDue: { records.withdrawDue() }") }),
+            ("the store held strongly by the withdrawal road", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "withdrawals.withLock { $0 = { [weak host, weak records] id, outcome in",
+                                        with: "withdrawals.withLock { $0 = { [weak host, records] id, outcome in") }),
+            ("a second list built in the wiring", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "                                              remembered: remembered,\n",
+                                        with: "                                              remembered: RememberedPromptList(nil, write: { _ in }),\n") }),
+            ("the deletion's outcome handed to the store directly", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "onWithdrawal: { id, outcome in withdrawals.withLock { $0 }(id, outcome) },",
+                                        with: "onWithdrawal: { id, outcome in spareRecords?.settleWithdrawal(outcome, for: id) },") }),
+            ("the launch pass's factory called twice", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "remembered.withdrawAll(database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },",
+                                        with: "remembered.withdrawAll(database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },\n"
+                                            + "            spare: { CloudKitMessageSender.makeLiveApprovalsDatabase() },") }),
             ("the round handed to the store directly", Self.mutate(sources, Self.toggleFile) {
                 $0.replacingOccurrences(of: "onDecisions: { round in rounds.withLock { $0 }(round) },",
                                         with: "onDecisions: { round in _ = spareRecords?.arrive(round) },") }),

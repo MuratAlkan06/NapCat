@@ -19,7 +19,9 @@ final class RoutedIntake {
     var secrets: [String]? = []
     var now = 1_000
     var nextIDs: [PromptID?] = (1...8).map { PromptID(high: 0xB0, low: UInt64($0)) }
-    let database = ScriptedApprovalDatabase()
+    /// #312: each deletion is answered at once, deleted, unless the test
+    /// says otherwise (`database.answerDeletions`).
+    let database = ScriptedApprovalDatabase(deletions: ModifyOperationScript(RoutedIntake.deleted))
     var frames: [(ApprovalIntake.ConnectionKey, String)] = []
     var audits: [ApprovalAuditEvent] = []
     /// S-PAIR-C2: the paired-phone slot over an in-memory item (never the
@@ -37,12 +39,23 @@ final class RoutedIntake {
     let recordLog = RecordPathLog()
     /// #308: every decision round the store's fetches handed back.
     let rounds = ApprovalsInbox<DecisionRound>()
+    /// #312: what the store's remembered list is read from (set before the
+    /// store is first used), each value it wrote, and each deletion's and
+    /// each save's outcome as the writer handed it on, until delivered.
+    var rememberedStored: Any?
+    let listWrites = ApprovalsInbox<[String: Int]>()
+    let withdrawals = ApprovalsInbox<(PromptID, ApprovalRecordOutcome)>()
+    let saveOutcomes = ApprovalsInbox<(PromptID, ApprovalRecordOutcome)>()
+    lazy var remembered = RememberedPromptList(rememberedStored, now: { Self.wallClock },
+                                               write: { [writes = listWrites] in writes.put($0) })
 
     lazy var store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { [database = self.database] in database },
                                                                           audit: { [log = recordLog] in log.audit($0) }),
                                              now: { Self.wallClock }, ticks: { [unowned self] in now + storeClockAhead },
+                                             remembered: remembered,
                                              onDecisions: { [rounds = self.rounds] in rounds.put($0) },
-                                             onSaveOutcome: { _, _ in })
+                                             onWithdrawal: { [withdrawals = self.withdrawals] in withdrawals.put(($0, $1)) },
+                                             onSaveOutcome: { [saves = self.saveOutcomes] in saves.put(($0, $1)) })
     lazy var intake = ApprovalIntake(
         armed: { [unowned self] in armed }, secrets: { [unowned self] in secrets },
         newPromptID: { [unowned self] in nextIDs.isEmpty ? nil : nextIDs.removeFirst() },
@@ -53,6 +66,15 @@ final class RoutedIntake {
         promptLifetime: { [unowned self] in lifetime })
 
     static func id(_ n: UInt64) -> PromptID { PromptID(high: 0xB0, low: n)! }
+
+    /// #312: CloudKit's answers for a deletion of a prompt's two records.
+    static let deleted: [ModifyOperationScript.Step] = [.deleted(0), .deleted(1), .batchSucceeded]
+    static let deletionRefused: [ModifyOperationScript.Step] = [
+        .deleteFailed(0, ModifyOperationScript.ck(.quotaExceeded)), .deleted(1), .batchSucceeded,
+    ]
+    static let deletionTimedOut: [ModifyOperationScript.Step] = [
+        .batchFailed(ModifyOperationScript.ck(.networkFailure, underlying: CloudKitMessageSenderTests.url(.timedOut))),
+    ]
 
     func receive(_ request: String, tool: String = "Bash", preview: String = #"{"command":"git status"}"#,
                  from connection: Int = 1) {
@@ -85,8 +107,30 @@ final class RoutedIntake {
     /// #308: CloudKit confirmed `id`'s save, as the wiring hands it on: the
     /// store settles it first, then the lifecycle hears it.
     func confirm(_ id: PromptID) {
+        deliverWithdrawals()
         intake.apply(store.settle(.confirmed, for: id) ? .saveAccepted : .saveFailed, to: id)
     }
+
+    /// #312: every deletion's outcome handed back so far reaches the store,
+    /// as the wiring hands it on (the seam's queue runs them in order, so
+    /// before anything that arrives after them).
+    func deliverWithdrawals() {
+        while let (id, outcome) = withdrawals.next(within: 0) {
+            store.settleWithdrawal(outcome, for: id)
+        }
+    }
+
+    /// #312: every save's outcome handed back so far reaches the store, then
+    /// the prompt's lifecycle, as the wiring hands it on.
+    func deliverSaves() {
+        deliverWithdrawals()
+        while let (id, outcome) = saveOutcomes.next(within: 0) {
+            intake.apply(store.settle(outcome, for: id) ? .saveAccepted : .saveFailed, to: id)
+        }
+    }
+
+    /// #312: the deletions submitted so far.
+    var deletionOperations: [CKModifyRecordsOperation] { database.submitted.filter { $0.recordsToSave?.isEmpty ?? true } }
 
     /// #308: the poll's ask step. When it submits a fetch, CloudKit answers
     /// it with `steps` and the round comes back (`deliver`). Returns what
@@ -691,13 +735,17 @@ struct ApprovalDecisionRoundRoutingTests {
 
     /// A confirmation for a prompt the store no longer holds — withdrawn,
     /// or one the intake has already forgotten — makes nothing askable;
-    /// a held prompt's confirmation does.
+    /// a held prompt's confirmation does. #312: and it is not accepted:
+    /// the late record is deleted once more.
     @Test func aConfirmationForAPromptNoLongerHeldAsksForNothing() throws {
         let routed = RoutedIntake()
         routed.receive("abcde")
         let gone = RoutedIntake.id(1)
         routed.intake.killSwitch()
-        #expect(routed.store.settle(.confirmed, for: gone), "the record was accepted")
+        routed.deliverWithdrawals()
+        let before: Int = routed.deletionOperations.count
+        #expect(!routed.store.settle(.confirmed, for: gone), "not accepted, the late record is deleted once more")
+        #expect(routed.deletionOperations.count == before + 1 && routed.deletions.last == [gone.hex, gone.hex + "-decision"])
         #expect(routed.poll([.batchSucceeded]) == nil, "nothing is asked for")
         routed.receive("bcdef")
         let held = RoutedIntake.id(2)
@@ -722,5 +770,324 @@ struct ApprovalDecisionRoundRoutingTests {
         #expect(routed.intake.prompts[id]?.lifecycle.phase == .retracted(.killSwitch))
         routed.confirm(id)
         #expect(routed.poll([.batchSucceeded]) == nil, "nothing is asked for")
+    }
+}
+
+/// #312: every withdrawal holds, over the real intake, the real gate, the
+/// real record store and the real writer. A prompt is remembered before its
+/// save is submitted and forgotten when the save is refused or not fit to
+/// write, or when a deletion of its two records sent two minutes or more
+/// after its end is confirmed; one deletion of a prompt is out at a time;
+/// one that is not confirmed is sent again 10, 30 and 90 seconds after each
+/// failure, then kept for the next launch. Only CloudKit is played; the
+/// store's clock is the test's.
+struct ApprovalWithdrawalRoutingTests {
+    typealias Routing = ApprovalRecordRoutingTests
+
+    /// The end the default window's record states, in whole seconds.
+    static let statedEnd = Int(RoutedIntake.wallClock.timeIntervalSince1970) + ApprovalWire.promptTimeToLiveSeconds
+
+    /// The prompt's two names, as every deletion names them.
+    static func names(_ id: PromptID) -> [String] { [id.hex, id.hex + "-decision"] }
+
+    /// The store's deletion step, `count` times, the store's clock moved a
+    /// second before each.
+    static func tick(_ routed: RoutedIntake, seconds: Int) {
+        for _ in 0..<seconds {
+            routed.now += 1
+            routed.store.withdrawDue()
+        }
+    }
+
+    // MARK: - Remembered before the save; forgotten when nothing was written
+
+    /// A refused save, and a save not fit to write (a window over an hour
+    /// handed to the store): remembered before the save, then forgotten,
+    /// and nothing is deleted.
+    @Test func aRefusedOrUnfitSaveIsForgottenAndNothingIsDeleted() throws {
+        let refused = RoutedIntake()
+        refused.receive("abcde")
+        let id = RoutedIntake.id(1)
+        #expect(refused.listWrites.all == [[id.hex: Self.statedEnd]], "remembered before the save")
+        let save: CKModifyRecordsOperation = try #require(refused.database.submitted.first)
+        ModifyOperationScript([.saveFailed(0, ModifyOperationScript.ck(.quotaExceeded)), .batchSucceeded]).run(on: save)
+        refused.deliverSaves()
+        #expect(refused.intake.prompts[id]?.lifecycle.phase == .forwardFailed)
+        #expect(refused.listWrites.all.last == [:], "forgotten")
+        #expect(refused.remembered.ends.isEmpty && refused.deletionOperations.isEmpty, "nothing deleted")
+
+        let unfit = RoutedIntake()
+        unfit.lifetime = ApprovalWire.maxPromptTimeToLiveSeconds
+        unfit.storeClockAhead = -1
+        unfit.receive("abcde")
+        #expect(unfit.database.submitted.isEmpty, "not fit to write: nothing submitted")
+        #expect(unfit.listWrites.all.count == 1, "remembered before the save")
+        unfit.deliverSaves()
+        #expect(unfit.intake.prompts[id]?.lifecycle.phase == .forwardFailed)
+        #expect(unfit.listWrites.all.last == [:], "forgotten")
+        #expect(unfit.remembered.ends.isEmpty && unfit.deletionOperations.isEmpty)
+    }
+
+    /// A save not confirmed either way: kept on the Mac, its two records
+    /// deleted once, each on its own result, and the prompt still
+    /// remembered.
+    @Test func anUnconfirmedSaveIsDeletedOnceAndStaysRemembered() throws {
+        let routed = RoutedIntake()
+        routed.receive("abcde")
+        let id = RoutedIntake.id(1)
+        let save: CKModifyRecordsOperation = try #require(routed.database.submitted.first)
+        ModifyOperationScript(ArmedApprovals.timedOut).run(on: save)
+        routed.deliverSaves()
+        #expect(routed.intake.prompts[id]?.lifecycle.phase == .forwardFailed)
+        #expect(routed.deletionOperations.map { ($0.recordIDsToDelete ?? []).map(\.recordName) } == [Self.names(id)])
+        #expect(routed.deletionOperations.allSatisfy { !$0.isAtomic })
+        #expect(routed.remembered.ends[id] == Self.statedEnd, "still remembered")
+    }
+
+    /// The list full: the next forwardable prompt gets no save, reads as not
+    /// sent, and nothing is written for it. The list holds as many prompts as
+    /// the intake does.
+    @Test func aFullListKeepsTheNextPromptOnTheMac() throws {
+        #expect(RememberedPromptList.capacity == ApprovalIntake.maxPrompts)
+        let routed = RoutedIntake()
+        routed.rememberedStored = Dictionary(uniqueKeysWithValues: (1...RememberedPromptList.capacity).map {
+            (PromptID(high: 0xF0, low: UInt64($0))!.hex, Self.statedEnd)
+        })
+        #expect(routed.remembered.ends.count == RememberedPromptList.capacity, "vacuity: the list is full")
+        routed.receive("abcde")
+        let id = RoutedIntake.id(1)
+        #expect(routed.database.submitted.isEmpty, "no save submitted")
+        #expect(routed.listWrites.all.isEmpty, "nothing written")
+        routed.deliverSaves()
+        #expect(routed.intake.prompts[id]?.lifecycle.phase == .forwardFailed)
+        #expect(routed.remembered.ends[id] == nil)
+    }
+
+    // MARK: - Every withdrawal, and its outcome
+
+    enum Withdrawal: String, CaseIterable, Sendable {
+        case sessionEnded, killSwitch, expiryAtTick, expiryAtDecision, remoteDecision, unconfirmedSave, lateConfirmation
+    }
+
+    /// Each withdrawal sends one deletion at once, of exactly the prompt's
+    /// two names, each on its own result; after an early confirmed deletion
+    /// the prompt stays remembered, one more deletion owed.
+    @Test(arguments: Withdrawal.allCases)
+    func eachWithdrawalSendsOneDeletionOfTheTwoNames(_ withdrawal: Withdrawal) throws {
+        let routed = RoutedIntake()
+        try routed.pair(Routing.phone)
+        let id = RoutedIntake.id(1)
+        var prompt: CKRecord?
+        if [.expiryAtDecision, .remoteDecision].contains(withdrawal) {
+            prompt = try ApprovalDecisionRoundRoutingTests.confirmed(routed).1
+        } else {
+            routed.receive("abcde")
+        }
+        if withdrawal == .lateConfirmation {
+            routed.intake.killSwitch()
+        }
+        routed.deliverWithdrawals()
+        let before: Int = routed.deletionOperations.count
+        switch withdrawal {
+        case .sessionEnded: routed.intake.connectionClosed(1)
+        case .killSwitch: routed.intake.killSwitch()
+        case .expiryAtTick:
+            routed.now += ApprovalWire.promptTimeToLiveSeconds
+            routed.intake.tick()
+        case .expiryAtDecision:
+            routed.now += ApprovalWire.promptTimeToLiveSeconds
+            routed.arrive(try Routing.phoneDecision(for: try #require(prompt)))
+        case .remoteDecision: routed.arrive(try Routing.phoneDecision(for: try #require(prompt)))
+        case .unconfirmedSave: #expect(!routed.store.settle(.unconfirmed, for: id))
+        case .lateConfirmation: routed.confirm(id)
+        }
+        let sent: [CKModifyRecordsOperation] = Array(routed.deletionOperations.dropFirst(before))
+        #expect(sent.map { ($0.recordIDsToDelete ?? []).map(\.recordName) } == [Self.names(id)], "one deletion, of the two names")
+        #expect(sent.allSatisfy { !$0.isAtomic && ($0.recordsToSave ?? []).isEmpty })
+        routed.deliverWithdrawals()
+        #expect(routed.remembered.ends[id] == Self.statedEnd, "an early confirmed deletion keeps the prompt")
+        #expect(routed.store.owesWithdrawals, "one more deletion is owed")
+    }
+
+    struct FailedRow: Sendable, CustomTestStringConvertible {
+        let name: String
+        let answer: [ModifyOperationScript.Step]
+        var testDescription: String { name }
+    }
+
+    static let failed: [FailedRow] = [
+        FailedRow(name: "refused", answer: RoutedIntake.deletionRefused),
+        FailedRow(name: "not confirmed either way", answer: RoutedIntake.deletionTimedOut),
+    ]
+
+    /// Deletions that fail: sent again 10, 30 and 90 seconds after each
+    /// failure, never sooner; after the fourth, nothing more this run, and
+    /// the prompt stays remembered for the next launch.
+    @Test(arguments: failed)
+    func aFailedDeletionIsSentAgainThreeTimesThenKept(_ row: FailedRow) throws {
+        let routed = RoutedIntake()
+        routed.database.answerDeletions(row.answer)
+        routed.receive("abcde")
+        let id = RoutedIntake.id(1)
+        routed.intake.connectionClosed(1)
+        #expect(routed.deletionOperations.count == 1, "the first, at the withdrawal")
+        for (index, delay) in CloudKitApprovalRecords.retryDelays.enumerated() {
+            routed.deliverWithdrawals()
+            Self.tick(routed, seconds: delay - 1)
+            #expect(routed.deletionOperations.count == index + 1, "none sooner than \(delay) s")
+            Self.tick(routed, seconds: 1)
+            #expect(routed.deletionOperations.count == index + 2, "sent again \(delay) s after the failure")
+        }
+        routed.deliverWithdrawals()
+        for _ in 0..<50 {
+            routed.now += 144
+            routed.store.withdrawDue()
+        }
+        #expect(routed.deletionOperations.count == 4, "nothing more this run")
+        #expect(routed.deletionOperations.allSatisfy { ($0.recordIDsToDelete ?? []).map(\.recordName) == Self.names(id) })
+        #expect(!routed.store.owesWithdrawals)
+        #expect(routed.remembered.ends[id] == Self.statedEnd, "kept for the next launch")
+    }
+
+    /// Confirmed before the prompt's end: one more deletion two minutes
+    /// after the end its lifecycle fixed, not a second sooner; confirmed,
+    /// the prompt is forgotten. The window is the prompt's own.
+    @Test(arguments: [ApprovalWire.promptTimeToLiveSeconds, ApprovalWire.maxPromptTimeToLiveSeconds])
+    func oneMoreDeletionTwoMinutesAfterThePromptsOwnEnd(_ lifetime: Int) throws {
+        let routed = RoutedIntake()
+        routed.lifetime = lifetime
+        routed.receive("abcde")
+        let id = RoutedIntake.id(1)
+        let opened: Int = routed.now
+        let end: Int = opened + lifetime
+        routed.intake.connectionClosed(1)
+        routed.deliverWithdrawals()
+        #expect(routed.remembered.ends[id] != nil, "an early confirmed deletion forgets nothing")
+        if lifetime != ApprovalWire.promptTimeToLiveSeconds {
+            routed.now = opened + ApprovalWire.promptTimeToLiveSeconds + RememberedPromptList.graceSeconds
+            routed.store.withdrawDue()
+            #expect(routed.deletionOperations.count == 1, "never timed from the wire's default window")
+        }
+        routed.now = end + RememberedPromptList.graceSeconds - 1
+        routed.store.withdrawDue()
+        #expect(routed.deletionOperations.count == 1, "not a second sooner")
+        routed.now += 1
+        routed.store.withdrawDue()
+        #expect(routed.deletionOperations.count == 2, "two minutes after the end")
+        #expect(routed.deletionOperations.last.map { ($0.recordIDsToDelete ?? []).map(\.recordName) } == Self.names(id))
+        routed.deliverWithdrawals()
+        #expect(routed.listWrites.all.last == [:], "forgotten")
+        #expect(!routed.store.owesWithdrawals)
+    }
+
+    /// A deletion sent two minutes or more after the end and confirmed: the
+    /// prompt is forgotten at once, with no second deletion.
+    @Test func aLateDeletionConfirmedForgetsAtOnce() throws {
+        let routed = RoutedIntake()
+        routed.receive("abcde")
+        let id = RoutedIntake.id(1)
+        routed.now += ApprovalWire.promptTimeToLiveSeconds + RememberedPromptList.graceSeconds
+        routed.intake.connectionClosed(1)
+        #expect(routed.deletionOperations.count == 1)
+        routed.deliverWithdrawals()
+        #expect(routed.remembered.ends[id] == nil && routed.listWrites.all.last == [:], "forgotten at once")
+        Self.tick(routed, seconds: 3_600)
+        #expect(routed.deletionOperations.count == 1, "no second deletion")
+    }
+
+    /// A withdrawal while a deletion of the same prompt is out: no second
+    /// deletion until the first returns; then exactly one more.
+    @Test func oneDeletionOfAPromptIsOutAtATime() throws {
+        let routed = RoutedIntake()
+        routed.database.answerDeletions(nil)
+        routed.receive("abcde")
+        let id = RoutedIntake.id(1)
+        routed.intake.connectionClosed(1)
+        routed.store.retract(id)
+        routed.confirm(id)
+        #expect(routed.deletionOperations.count == 1, "none while the first is out")
+        ModifyOperationScript(RoutedIntake.deleted).run(on: routed.deletionOperations[0])
+        routed.deliverWithdrawals()
+        #expect(routed.deletionOperations.count == 2, "one more once it returned")
+        ModifyOperationScript(RoutedIntake.deleted).run(on: routed.deletionOperations[1])
+        routed.deliverWithdrawals()
+        #expect(routed.deletionOperations.count == 2, "exactly one more")
+        #expect(routed.remembered.ends[id] != nil && routed.store.owesWithdrawals, "the later deletion is still owed")
+    }
+
+    /// A refused deletion, then a confirmed one before the end: the
+    /// deletion after the window gets its own three tries.
+    @Test func theDeletionAfterTheWindowGetsItsOwnTries() throws {
+        let routed = RoutedIntake()
+        routed.database.answerDeletions(RoutedIntake.deletionRefused)
+        routed.receive("abcde")
+        let id = RoutedIntake.id(1)
+        let end: Int = routed.now + ApprovalWire.promptTimeToLiveSeconds
+        routed.intake.connectionClosed(1)
+        routed.deliverWithdrawals()
+        routed.database.answerDeletions(RoutedIntake.deleted)
+        Self.tick(routed, seconds: CloudKitApprovalRecords.retryDelays[0])
+        #expect(routed.deletionOperations.count == 2)
+        routed.deliverWithdrawals()
+        routed.database.answerDeletions(RoutedIntake.deletionRefused)
+        routed.now = end + RememberedPromptList.graceSeconds
+        routed.store.withdrawDue()
+        #expect(routed.deletionOperations.count == 3, "the deletion after the window")
+        for delay in CloudKitApprovalRecords.retryDelays {
+            routed.deliverWithdrawals()
+            Self.tick(routed, seconds: delay)
+        }
+        routed.deliverWithdrawals()
+        Self.tick(routed, seconds: 3_600)
+        #expect(routed.deletionOperations.count == 6, "three more tries of its own")
+        #expect(routed.remembered.ends[id] != nil)
+    }
+
+    // MARK: - Late or repeated confirmations
+
+    /// The window ends and a tick lets the prompt go; then its save is
+    /// confirmed: not accepted, its two records deleted once more, the
+    /// prompt unknown to the intake, never asked for, and remembered until a
+    /// deletion sent two minutes or more after its end is confirmed.
+    @Test func aConfirmationAfterThePromptWasLetGoDeletesOnceMore() throws {
+        let routed = RoutedIntake()
+        routed.receive("abcde")
+        let id = RoutedIntake.id(1)
+        routed.now += ApprovalWire.promptTimeToLiveSeconds
+        routed.intake.tick()
+        #expect(routed.intake.prompts[id] == nil, "vacuity: the intake let it go")
+        #expect(routed.deletionOperations.count == 1)
+        routed.confirm(id)
+        #expect(routed.deletionOperations.count == 2, "deleted once more")
+        #expect(routed.deletionOperations.last.map { ($0.recordIDsToDelete ?? []).map(\.recordName) } == Self.names(id))
+        #expect(routed.codes.last == "seam.unknownPrompt")
+        #expect(routed.poll([.batchSucceeded]) == nil, "never asked for")
+        routed.deliverWithdrawals()
+        #expect(routed.remembered.ends[id] != nil, "still remembered")
+        Self.tick(routed, seconds: RememberedPromptList.graceSeconds)
+        #expect(routed.deletionOperations.count == 3)
+        routed.deliverWithdrawals()
+        #expect(routed.remembered.ends[id] == nil, "forgotten")
+    }
+
+    /// Asked for once: a prompt read once (a refused reading), then
+    /// confirmed again, is never asked for again; confirmed twice before any
+    /// read, it is asked for in one fetch.
+    @Test func aPromptIsAskedForOnceFromItsFirstConfirmation() throws {
+        let routed = RoutedIntake()
+        try routed.pair(Routing.phone)
+        let (id, _) = try ApprovalDecisionRoundRoutingTests.confirmed(routed)
+        let unsigned: CKRecord = DecisionRecordReaderTests.phoneRecord(name: id.hex + "-decision", promptID: id.hex as NSString)
+        #expect(routed.poll([.record(0, unsigned), .batchSucceeded]) == [id.hex + "-decision"])
+        routed.confirm(id)
+        #expect(routed.poll([.batchSucceeded]) == nil, "not askable again")
+
+        let twice = RoutedIntake()
+        twice.receive("abcde")
+        let other = RoutedIntake.id(1)
+        twice.confirm(other)
+        twice.confirm(other)
+        #expect(twice.poll([ApprovalDecisionRoundRoutingTests.unknownItem(0), .batchSucceeded]) == [other.hex + "-decision"])
+        #expect(twice.database.fetched.count == 1, "one fetch")
     }
 }

@@ -25,7 +25,9 @@ import os
 //   deletion naming that record and the prompt's decision record, both
 //   derived from the prompt ID alone, each on its own result (#308). It
 //   also asks for decision records by their IDs, one fetch at a time (#308).
-//   Every verdict on an operation honours each record's own result (#139).
+//   Every verdict on an operation honours each record's own result (#139);
+//   since #312 a deletion that is not atomic is confirmed once each of its
+//   records reported itself deleted or already gone.
 // - The READER parses, validates and logs PromptDecision records in a
 //   closed vocabulary, and does nothing else. A reading is a claim, never a
 //   verdict: since S-PAIR-C2 (#181) the store hands a claim's evidence, with
@@ -42,7 +44,15 @@ import os
 //   forgotten; not confirmed either way, its record is deleted once. Since
 //   #308, on the seam's queue too, it asks for the decision records of the
 //   prompts whose saves were confirmed, one round at a time, and reads each
-//   answer once.
+//   answer once. Since #312 each withdrawal holds: one deletion of a prompt
+//   at a time, one that is not confirmed sent again three times, and one
+//   more deletion two minutes after the prompt's end; a save confirmed
+//   after its prompt was withdrawn is not accepted, and deleted once more.
+// - The REMEMBERED PROMPTS (#312): the ID and the stated end of each prompt
+//   whose record the Mac may have written, kept through one keyed write
+//   before the save is submitted, until a deletion sent two minutes or more
+//   after that end is confirmed; at launch, the two records of each are
+//   deleted once, by their names, and nothing is saved or read.
 // - The PAIRING RESPONSE READER (S-PAIR-C1, #168) reads a PairingResponse
 //   record strictly, field by field, into its bytes or a closed fault. It
 //   holds no key and checks no MAC or proof (the ceremony does, with its
@@ -51,8 +61,9 @@ import os
 //
 // UNARMED (lint-locked): the app builds the record store and its writer
 // once, in the toggle's wiring of its one host, which is never armed, so no
-// prompt is saved, no decision record is asked for and the database is
-// never asked for; and this file names nothing of the verdict API (the
+// prompt is saved, nothing is remembered, no decision record is asked for
+// and the database is never asked for; and this file names nothing of the
+// verdict API (the
 // seam, the intake, the lifecycle, the channel's verdict wire, the gate)
 // but the intake's record-sink protocol, once, as the record store's own
 // conformance.
@@ -97,7 +108,8 @@ protocol ApprovalRecordDatabase: AnyObject, Sendable {
 /// What one record operation came to.
 enum ApprovalRecordOutcome: Equatable, Sendable {
     /// Every record reported done (saved; deleted or already gone) and the
-    /// batch agreed.
+    /// batch agreed; or (#312) a deletion that is not atomic, every record
+    /// of which reported itself deleted or already gone.
     case confirmed
     /// A record's own failure, whatever its code, or a definitive batch
     /// refusal: nothing was committed. Carries the closed diagnostic code
@@ -269,6 +281,8 @@ final class ApprovalRecordWriter: Sendable {
     /// What `completion` receives (`RecordResults.outcome`):
     /// - a record's own failure → `refused(<its code>)`, whatever the batch
     ///   said — except a delete of a record already gone, which is done;
+    /// - (#312) not atomic, and every record reported done → `confirmed`,
+    ///   whatever the batch said;
     /// - every record reported done and the batch succeeded → `confirmed`;
     /// - the batch succeeded with a record unreported → `unconfirmed`;
     /// - the batch failed and no record failed → `batchOutcome`.
@@ -284,7 +298,7 @@ final class ApprovalRecordWriter: Sendable {
         configuration.timeoutIntervalForRequest = LidGuardTuning.requestTimeout
         configuration.timeoutIntervalForResource = LidGuardTuning.requestTimeout
         operation.configuration = configuration
-        let results = RecordResults(expected: records.count + doomed.count)
+        let results = RecordResults(expected: records.count + doomed.count, eachOnItsOwn: !atomic)
         operation.perRecordSaveBlock = { _, result in results.note(result.map { _ in () }, deleting: false) }
         operation.perRecordDeleteBlock = { _, result in results.note(result, deleting: true) }
         operation.modifyRecordsResultBlock = { batch in completion(results.outcome(batch: batch)) }
@@ -427,25 +441,44 @@ struct DecisionRound: Sendable {
 /// the tool and the gate's own copy of the preview, never the relayed text —
 /// and writes exactly that: it never classifies, and it holds no way back to
 /// the dialog. Confined to the seam's queue, like the intake (hence
-/// `@unchecked Sendable`: the wiring hands each save's outcome and each
-/// decision round back to it there, through the host's door, and the host's
-/// poll runs its ask step there, and nowhere else).
+/// `@unchecked Sendable`: the wiring hands each save's outcome, each
+/// deletion's outcome and each decision round back to it there, through the
+/// host's door, and the host's poll and deletion timer run its steps there,
+/// and nowhere else).
+///
+/// #312: a prompt is remembered (`RememberedPromptList`) before its save is
+/// submitted, and forgotten when the save is refused or not fit to write,
+/// or when a deletion sent two minutes or more after its end is confirmed.
+/// Each withdrawal deletes its two records, one deletion of a prompt at a
+/// time; one that is not confirmed is sent again 10, 30 and 90 seconds
+/// after each failure, then kept for the next launch.
 ///
 /// Built once, by the toggle's wiring of the app's one host (#299,
 /// lint-locked), which is never armed: the intake then asks it to save
-/// nothing, so it asks for no decision record either.
+/// nothing, so it remembers nothing and asks for no decision record either.
 final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
     private let writer: ApprovalRecordWriter
     private let now: () -> Date
     /// The intake's own monotonic clock: what is left of a prompt's window
     /// as its record is written.
     private let ticks: () -> Int
+    /// #312: the prompts whose records the Mac may have written.
+    private let remembered: RememberedPromptList
     /// Where each save's outcome goes, from the writer's completion (any
     /// queue): the prompt's ID and what CloudKit answered.
     private let onSaveOutcome: @Sendable (PromptID, ApprovalRecordOutcome) -> Void
     /// #308: where each decision round goes, from the fetch's completion
     /// (any queue), never back into the store directly.
     private let onDecisions: @Sendable (DecisionRound) -> Void
+    /// #312: where each deletion's outcome goes, from the writer's
+    /// completion (any queue), never back into the store directly.
+    private let onWithdrawal: @Sendable (PromptID, ApprovalRecordOutcome) -> Void
+    /// #312: the end each saved prompt's lifecycle fixed, on `ticks`.
+    private var ends: [PromptID: Int] = [:]
+    /// #312: the prompts whose records are still to be deleted.
+    private var owed: [PromptID: OwedWithdrawal] = [:]
+    /// #312: the prompts made askable at a confirmed save, until withdrawn.
+    private var askedOnce: Set<PromptID> = []
     /// S-PAIR-C2: the Mac's own copy of each prompt written and not yet
     /// retracted, the three fields exactly as written — what the verifier
     /// rebuilds the phone's `shown` digest from.
@@ -461,17 +494,27 @@ final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
     /// The longest pause iCloud's answer can set, in seconds.
     static let longestPause = 60
 
+    /// #312: how long after each failed deletion it is sent again, in
+    /// seconds; after the last, it is kept for the next launch.
+    static let retryDelays = [10, 30, 90]
+
     /// `now`: the wall clock a record states its window in.
     /// `ticks`: the monotonic clock the intake's lifecycles end on.
+    /// `remembered`: the prompts whose records the Mac may have written.
     /// `onDecisions`: called once for each decision round, with its answer.
+    /// `onWithdrawal`: called once for each deletion, with what it came to.
     /// `onSaveOutcome`: called once for each save, with what it came to.
     init(writer: ApprovalRecordWriter, now: @escaping () -> Date = Date.init, ticks: @escaping () -> Int,
+         remembered: RememberedPromptList,
          onDecisions: @escaping @Sendable (DecisionRound) -> Void,
+         onWithdrawal: @escaping @Sendable (PromptID, ApprovalRecordOutcome) -> Void,
          onSaveOutcome: @escaping @Sendable (PromptID, ApprovalRecordOutcome) -> Void) {
         self.writer = writer
         self.now = now
         self.ticks = ticks
+        self.remembered = remembered
         self.onDecisions = onDecisions
+        self.onWithdrawal = onWithdrawal
         self.onSaveOutcome = onSaveOutcome
     }
 
@@ -483,32 +526,48 @@ final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
     /// already over, or longer than the wire's longest, is not fit to write
     /// (`makePromptRecord`). The writer audits the outcome and hands it on
     /// (`onSaveOutcome`); until it is settled (`settle`) and the lifecycle
-    /// hears it, the prompt stays `saving`, and no decision can count.
+    /// hears it, the prompt stays `saving`, and no decision can count. #312:
+    /// the prompt and the end its record states are remembered first, in
+    /// whole seconds, before the save is submitted; a prompt the full list
+    /// cannot take is not submitted and reads as not fit to write.
     func save(_ id: PromptID, tool: ApprovalTool, inputPreview: String, expiresAt: Int) {
         let createdAt = now()
         let prompt = ForwardedPrompt(promptID: id, toolName: tool.rawValue, inputPreview: inputPreview, createdAt: createdAt,
                                      expiresAt: createdAt.addingTimeInterval(TimeInterval(expiresAt - ticks())))
         copies[id] = ForwardedCopy(promptID: id, toolName: prompt.toolName, inputPreview: prompt.inputPreview,
                                    projectLabel: prompt.projectLabel)
+        ends[id] = expiresAt
+        guard remembered.remember(id, until: RememberedPromptList.wholeSeconds(prompt.expiresAt)) else {
+            return onSaveOutcome(id, .rejected)
+        }
         let report = onSaveOutcome
         writer.write(prompt) { report(id, $0) }
     }
 
     /// A save's outcome, on the seam's queue, before the prompt's lifecycle
-    /// hears it: whether CloudKit accepted the record. Confirmed: accepted,
-    /// and (#308) its decision record is asked for from now on, while the
-    /// store holds its copy. Refused, or not fit to write: not accepted, and
-    /// the store forgets the prompt (nothing was committed, so nothing is
-    /// deleted). Not confirmed either way: not accepted, and the record is
-    /// deleted once, by its ID (`retract`).
+    /// hears it: whether CloudKit accepted the record. Confirmed, while the
+    /// store holds its copy: accepted, and (#308) its decision record is
+    /// asked for from now on, made askable once (#312). Confirmed for a
+    /// prompt the store no longer holds (#312: withdrawn, or never held):
+    /// not accepted, and the late record is deleted once more (`retract`).
+    /// Refused, or not fit to write: not accepted, and the store forgets the
+    /// prompt (nothing was committed, so nothing is deleted). Not confirmed
+    /// either way: not accepted, and the record is deleted once, by its ID.
     func settle(_ outcome: ApprovalRecordOutcome, for id: PromptID) -> Bool {
         switch outcome {
         case .confirmed:
-            if copies[id] != nil { asking.insert(id) }
+            guard copies[id] != nil else {
+                retract(id)
+                return false
+            }
+            if askedOnce.insert(id).inserted { asking.insert(id) }
             return true
         case .refused, .rejected:
             copies[id] = nil
             asking.remove(id)
+            askedOnce.remove(id)
+            ends[id] = nil
+            remembered.forget(id)
             return false
         case .unconfirmed:
             retract(id)
@@ -517,11 +576,87 @@ final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
     }
 
     /// #308: the store forgets the prompt, and the writer deletes its record
-    /// and its decision record, by the two names its ID derives.
+    /// and its decision record, by the two names its ID derives. #312: the
+    /// deletion's outcome is handed on (`withdraw`).
     func retract(_ id: PromptID) {
         copies[id] = nil
         asking.remove(id)
-        writer.retract(id) { _ in }
+        askedOnce.remove(id)
+        withdraw(id)
+    }
+
+    /// #312: the prompt's two records are to be deleted, with no try spent
+    /// yet: still remembered (again, if it was let go, until the later of
+    /// its stated end and now: best effort, a full list still sends), and
+    /// one deletion of it at a time — while one is out, one more is sent
+    /// once it returns.
+    private func withdraw(_ id: PromptID) {
+        var entry = owed[id] ?? OwedWithdrawal(end: ends[id] ?? ticks())
+        entry.tries = 0
+        entry.due = nil
+        _ = remembered.remember(id, until: RememberedPromptList.wholeSeconds(now()) + max(entry.end - ticks(), 0))
+        if entry.out {
+            entry.again = true
+            owed[id] = entry
+            return
+        }
+        owed[id] = entry
+        sendDeletion(id)
+    }
+
+    /// #312: the one deletion of the prompt's two records, its outcome
+    /// handed on with the prompt's ID.
+    private func sendDeletion(_ id: PromptID) {
+        owed[id]?.out = true
+        owed[id]?.sentAt = ticks()
+        let report = onWithdrawal
+        writer.retract(id) { report(id, $0) }
+    }
+
+    /// #312: a deletion's outcome, on the seam's queue (the wiring hands it
+    /// here through the host's door). One more wanted: sent now. Confirmed,
+    /// sent two minutes or more after the prompt's end: forgotten.
+    /// Confirmed sooner: one more deletion is due two minutes after that
+    /// end, with its own tries. Anything else: sent again after the next
+    /// delay, and after the last, kept for the next launch.
+    func settleWithdrawal(_ outcome: ApprovalRecordOutcome, for id: PromptID) {
+        guard var entry = owed[id] else { return }
+        entry.out = false
+        if entry.again {
+            entry.again = false
+            owed[id] = entry
+            return sendDeletion(id)
+        }
+        if outcome == .confirmed {
+            guard entry.sentAt < entry.end + RememberedPromptList.graceSeconds else {
+                owed[id] = nil
+                ends[id] = nil
+                remembered.forget(id)
+                return
+            }
+            entry.tries = 0
+            entry.due = entry.end + RememberedPromptList.graceSeconds
+        } else {
+            entry.tries += 1
+            entry.due = entry.tries <= Self.retryDelays.count ? ticks() + Self.retryDelays[entry.tries - 1] : nil
+        }
+        owed[id] = entry
+    }
+
+    /// #312: the host's deletion timer, on the seam's queue: each deletion
+    /// whose time has come and that is not out is sent, in prompt order.
+    func withdrawDue() {
+        let moment = ticks()
+        for id in owed.keys.sorted(by: { $0.hex < $1.hex }) {
+            guard let entry = owed[id], !entry.out, let due = entry.due, moment >= due else { continue }
+            owed[id]?.due = nil
+            sendDeletion(id)
+        }
+    }
+
+    /// #312: whether a deletion is waiting for its time (none out).
+    var owesWithdrawals: Bool {
+        owed.values.contains { !$0.out && $0.due != nil }
     }
 
     /// The waiting buzz is the alert lane's to supersede (a later slice).
@@ -588,16 +723,167 @@ private struct ForwardedPrompt: GateApprovedPrompt {
     let expiresAt: Date
 }
 
+/// #312: a prompt whose two records the store is still to delete. Times are
+/// on the store's monotonic clock.
+private struct OwedWithdrawal {
+    /// The end the prompt's lifecycle fixed.
+    let end: Int
+    /// Failed deletions since the last confirmed one or the last withdrawal.
+    var tries = 0
+    /// A deletion is out.
+    var out = false
+    /// One more deletion is wanted once the one out returns.
+    var again = false
+    /// When the deletion out was sent.
+    var sentAt = 0
+    /// When the next deletion is due; nil: none is scheduled.
+    var due: Int?
+
+    init(end: Int) {
+        self.end = end
+    }
+}
+
+/// #312: the prompts whose records the Mac may have written: each prompt's
+/// ID and the end its record states, in whole seconds since 1970. One list,
+/// built once by the toggle's wiring from what the app's own domain held,
+/// and shared by the record store and the launch pass; every change is
+/// written whole, as it is made, through the one keyed write it was handed.
+/// The stored value holds prompt IDs and times only.
+///
+/// What it reads (`reading`), failing closed: anything but a dictionary of
+/// at most `capacity` entries names nothing; an entry whose key is not a
+/// prompt ID's one spelling, or whose value is not a whole number, names
+/// nothing; an end more than the wire's longest window after the reading's
+/// own clock counts as passed. Nothing is deleted on account of an entry
+/// that names nothing, and the launch pass drops it from the stored value.
+final class RememberedPromptList: Sendable {
+    /// At most this many prompts are remembered: one the full list cannot
+    /// take is not sent.
+    static let capacity = 256
+    /// How long after a prompt's end its records are deleted once more.
+    static let graceSeconds = 120
+
+    private let entries: OSAllocatedUnfairLock<[PromptID: Int]>
+    /// The one keyed write of the whole value.
+    private let keep: @Sendable ([String: Int]) -> Void
+    private let now: @Sendable () -> Date
+    /// Whether the stored value held exactly what was kept.
+    private let isExact: Bool
+
+    /// `stored`: the value as the app's own domain holds it (nil: absent).
+    /// `now`: the wall clock. `write`: the one keyed write of the whole
+    /// value. Construction reads `stored` and writes nothing.
+    init(_ stored: Any?, now: @escaping @Sendable () -> Date = { Date() },
+         write: @escaping @Sendable ([String: Int]) -> Void) {
+        let read = Self.reading(stored, now: Self.wholeSeconds(now()))
+        entries = OSAllocatedUnfairLock(initialState: read.ends)
+        isExact = read.isExact
+        self.now = now
+        keep = write
+    }
+
+    /// A moment in whole seconds since 1970, rounded up.
+    static func wholeSeconds(_ moment: Date) -> Int {
+        Int(moment.timeIntervalSince1970.rounded(.up))
+    }
+
+    /// What a stored value names, at `now` (whole seconds since 1970), and
+    /// whether it held exactly that.
+    static func reading(_ stored: Any?, now: Int) -> (ends: [PromptID: Int], isExact: Bool) {
+        guard let stored else { return ([:], true) }
+        guard let value = stored as? [String: Any], value.count <= capacity else { return ([:], false) }
+        var ends: [PromptID: Int] = [:]
+        for (name, raw) in value {
+            guard let id = PromptID(hex: name), let end = raw as? Int else { continue }
+            ends[id] = end > now + ApprovalWire.maxPromptTimeToLiveSeconds ? 0 : end
+        }
+        let isExact = ends.count == value.count && ends.allSatisfy { value[$0.key.hex] as? Int == $0.value }
+        return (ends, isExact)
+    }
+
+    /// The whole value as it is written.
+    private static func stored(_ ends: [PromptID: Int]) -> [String: Int] {
+        Dictionary(uniqueKeysWithValues: ends.map { ($0.key.hex, $0.value) })
+    }
+
+    /// Remembers `id` until `end`, written before this returns. A known ID
+    /// keeps its end; a new one is refused (false, nothing written) while
+    /// the list is full.
+    func remember(_ id: PromptID, until end: Int) -> Bool {
+        let keep = self.keep
+        return entries.withLock { ends in
+            guard ends[id] == nil else { return true }
+            guard ends.count < Self.capacity else { return false }
+            ends[id] = end
+            keep(Self.stored(ends))
+            return true
+        }
+    }
+
+    /// Lets `id` go, written before this returns; nothing if it is not known.
+    func forget(_ id: PromptID) {
+        let keep = self.keep
+        entries.withLock { ends in
+            guard ends.removeValue(forKey: id) != nil else { return }
+            keep(Self.stored(ends))
+        }
+    }
+
+    /// What is remembered now.
+    var ends: [PromptID: Int] { entries.withLock { $0 } }
+
+    /// The launch pass, whatever the toggle says: the stored value is
+    /// written back first when it held anything that names nothing; then,
+    /// with anything remembered, one deletion of the two records of each
+    /// prompt, by its ID, in prompt order, through a writer of its own over
+    /// `database` (asked for once, and never with nothing remembered). A
+    /// prompt whose deletion is confirmed, sent two minutes or more after
+    /// its end, is forgotten; any other is kept for the next launch. It
+    /// saves, fetches and lists nothing, and never deletes a name it did
+    /// not remember.
+    func withdrawAll(database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,
+                     audit: @escaping @Sendable (ApprovalRecordAudit) -> Void = ApprovalRecordLog.record) {
+        let keep = self.keep
+        let exact = isExact
+        let kept: [PromptID: Int] = entries.withLock { ends in
+            if !exact { keep(Self.stored(ends)) }
+            return ends
+        }
+        guard !kept.isEmpty else { return }
+        let sentAt = Self.wholeSeconds(now())
+        let writer = ApprovalRecordWriter(database: database, audit: audit)
+        for id in kept.keys.sorted(by: { $0.hex < $1.hex }) {
+            writer.retract(id) { [self] outcome in settleLaunch(outcome, for: id, sentAt: sentAt) }
+        }
+    }
+
+    /// A launch deletion's outcome, on whatever queue CloudKit answers on.
+    private func settleLaunch(_ outcome: ApprovalRecordOutcome, for id: PromptID, sentAt: Int) {
+        guard outcome == .confirmed else { return }
+        let keep = self.keep
+        entries.withLock { ends in
+            guard let end = ends[id], sentAt >= end + Self.graceSeconds else { return }
+            ends[id] = nil
+            keep(Self.stored(ends))
+        }
+    }
+}
+
 /// Holds each record's own result until the batch result arrives, then says
-/// what the operation came to (`ApprovalRecordWriter.makeOperation`).
+/// what the operation came to (`ApprovalRecordWriter.makeOperation`). #312:
+/// an operation that is not atomic (`eachOnItsOwn`) is judged by each
+/// record's own result once every record has reported.
 private final class RecordResults: @unchecked Sendable {
     private let lock = NSLock()
     private let expected: Int
+    private let eachOnItsOwn: Bool
     private var reported = 0
     private var refusal: (any Error)?
 
-    init(expected: Int) {
+    init(expected: Int, eachOnItsOwn: Bool) {
         self.expected = expected
+        self.eachOnItsOwn = eachOnItsOwn
     }
 
     func note(_ result: Result<Void, any Error>, deleting: Bool) {
@@ -613,6 +899,7 @@ private final class RecordResults: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if let refusal { return .refused(CloudKitMessageSender.diagnosticCode(refusal)) }
+        if eachOnItsOwn, reported >= expected { return .confirmed }
         switch batch {
         case .success: return reported >= expected ? .confirmed : .unconfirmed
         case .failure(let error): return ApprovalRecordWriter.batchOutcome(error)

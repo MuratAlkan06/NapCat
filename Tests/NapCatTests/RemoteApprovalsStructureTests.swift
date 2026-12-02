@@ -129,10 +129,11 @@ struct RemoteApprovalsStructureTests {
         // #303: and the lifetime in force, read from its cell (one argument
         // more, between the secrets and the database). #308: and the app's
         // one slot and the latch's read, between the lifetime and the
+        // database. #312: and the remembered list, between the gate and the
         // database.
         if !flat(toggle).contains("makeHost: { Self.failDarkHost(socketPath: $0, secrets: { @Sendable in lidGuard.approvalSecrets }, "
                                   + "promptLifetime: { @Sendable in lifetime.currentSeconds }, "
-                                  + "keys: keys, toggleOn: { @Sendable in latch.isLatchedOn }, "
+                                  + "keys: keys, toggleOn: { @Sendable in latch.isLatchedOn }, remembered: remembered, "
                                   + "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) }") {
             failures.append("the production host must look for the lid guard's fail-closed secrets")
         }
@@ -232,7 +233,8 @@ struct RemoteApprovalsStructureTests {
     /// host released without `stop()` cancels its timers, and a listener
     /// released while listening stops. AMENDED (#308): the decision poll is
     /// cancelled by `stop()` and by the release too, and the poll's accessor
-    /// waits on the queue only from off it.
+    /// waits on the queue only from off it. AMENDED (#312): and so is the
+    /// deletion timer, and its accessor.
     static func lifetimeFailures(host: String, toggle: String, seam: String) -> [String] {
         func flat(_ text: String) -> String { MenuPanelStructureTests.flat(text) }
         var failures: [String] = []
@@ -241,16 +243,17 @@ struct RemoteApprovalsStructureTests {
             failures.append("'unowned' in \(name) — a closure that outlives the host would crash")
         }
         for function in ["func start() -> Bool {", "func stop() {", "func withIntake<Result>(_ body: (ApprovalIntake) -> Result) -> Result? {",
-                         "var isPollingDecisions: Bool {"] {
+                         "var isPollingDecisions: Bool {", "var isWithdrawalTimerScheduled: Bool {"] {
             if !flat(host).contains(function + " dispatchPrecondition(condition: .notOnQueue(queue))") {
                 failures.append("'\(function)' must refuse to run on the host's own queue")
             }
         }
-        if !flat(host).contains("deinit { for timer in idleTimers.values { timer.cancel() } decisionPoll?.cancel() }") {
+        if !flat(host).contains("deinit { for timer in idleTimers.values { timer.cancel() } decisionPoll?.cancel() withdrawalTimer?.cancel() }") {
             failures.append("a released host must cancel its timers")
         }
-        if !flat(host).contains("idleTimers.removeAll() decisionPoll?.cancel() decisionPoll = nil listener.stop() }") {
-            failures.append("the kill switch must stop the decision poll")
+        if !flat(host).contains("idleTimers.removeAll() decisionPoll?.cancel() decisionPoll = nil withdrawalTimer?.cancel() withdrawalTimer = nil "
+                                + "listener.stop() }") {
+            failures.append("the kill switch must stop the decision poll and the deletion timer")
         }
         if !flat(seam).contains("public var isListening: Bool { source != nil } deinit { stop() }") {
             failures.append("a released listener must stop")
@@ -272,15 +275,26 @@ struct RemoteApprovalsStructureTests {
             ("start on its own queue", host.replacingOccurrences(of: "func start() -> Bool {\n        dispatchPrecondition(condition: .notOnQueue(queue))",
                                                                  with: "func start() -> Bool {"), toggle, seam),
             ("timers outlive the host", host.replacingOccurrences(
-                of: "        for timer in idleTimers.values { timer.cancel() }\n        decisionPoll?.cancel()\n    }",
-                with: "        decisionPoll?.cancel()\n    }"), toggle, seam),
+                of: "        for timer in idleTimers.values { timer.cancel() }\n        decisionPoll?.cancel()\n        withdrawalTimer?.cancel()\n    }",
+                with: "        decisionPoll?.cancel()\n        withdrawalTimer?.cancel()\n    }"), toggle, seam),
             ("a listener left listening", host, toggle, seam.replacingOccurrences(of: "deinit {\n        stop()\n    }",
                                                                                  with: "deinit {}")),
             // #308: the decision poll.
-            ("the poll outlives the host", host.replacingOccurrences(of: "        decisionPoll?.cancel()\n    }\n", with: "    }\n"), toggle, seam),
+            ("the poll outlives the host", host.replacingOccurrences(
+                of: "        decisionPoll?.cancel()\n        withdrawalTimer?.cancel()\n    }\n",
+                with: "        withdrawalTimer?.cancel()\n    }\n"), toggle, seam),
             ("the poll outlives the kill switch", host.replacingOccurrences(
-                of: "            decisionPoll?.cancel()\n            decisionPoll = nil\n            listener.stop()",
+                of: "            decisionPoll?.cancel()\n            decisionPoll = nil\n            withdrawalTimer?.cancel()",
+                with: "            withdrawalTimer?.cancel()"), toggle, seam),
+            // #312: the deletion timer.
+            ("the withdrawal timer outlives the host", host.replacingOccurrences(
+                of: "        withdrawalTimer?.cancel()\n    }\n", with: "    }\n"), toggle, seam),
+            ("the withdrawal timer outlives the kill switch", host.replacingOccurrences(
+                of: "            withdrawalTimer?.cancel()\n            withdrawalTimer = nil\n            listener.stop()",
                 with: "            listener.stop()"), toggle, seam),
+            ("its accessor on its own queue", host.replacingOccurrences(
+                of: "var isWithdrawalTimerScheduled: Bool {\n        dispatchPrecondition(condition: .notOnQueue(queue))\n",
+                with: "var isWithdrawalTimerScheduled: Bool {\n"), toggle, seam),
             ("the poll read on its own queue", host.replacingOccurrences(
                 of: "var isPollingDecisions: Bool {\n        dispatchPrecondition(condition: .notOnQueue(queue))\n",
                 with: "var isPollingDecisions: Bool {\n"), toggle, seam),
@@ -784,6 +798,96 @@ struct RemoteApprovalsStructureTests {
         }
         #expect(words.map { $0.text } != sources.map { $0.text } && Self.switchCallerFailures(words).isEmpty,
                 "over-match: \(Self.switchCallerFailures(words))")
+    }
+
+    // MARK: - The remembered prompts (#312)
+
+    /// #312: the remembered prompts' key has one reader, on the app's own
+    /// domain, and one keyed write, the closure the toggle hands its one
+    /// list; the reader is called once, as that list is built; the list is
+    /// built once, by `makeIfEnabled`; the launch pass is declared once and
+    /// called once, by the app; and no line of the record path, the host or
+    /// the intake names a defaults store, so nothing on the seam's queue
+    /// reads one.
+    static let rememberedReadLine = "defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsRememberedPrompts]"
+    static let rememberedWriteLine =
+        "write: { @Sendable in UserDefaults.standard.set($0, forKey: DefaultsKey.remoteApprovalsRememberedPrompts) })"
+    static let rememberedKeySites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
+        (#"\bremoteApprovalsRememberedPrompts\b"#, [
+            "DefaultsKeys.swift": ["static let remoteApprovalsRememberedPrompts = \"remoteApprovalsRememberedPrompts\"": 2],
+            toggleFile: [rememberedReadLine: 1, rememberedWriteLine: 1]],
+         "the remembered prompts' key is read at one line, on the app's own domain, and written at one"),
+        (#"\bstoredRememberedPrompts\b"#, [
+            toggleFile: ["nonisolated static func storedRememberedPrompts(_ defaults: UserDefaults, domain: String) -> Any? {": 1,
+                         ApprovalRecordPathStructureTests.rememberedConstruction: 1]],
+         "the reader is declared once and called once, as the one list is built"),
+        (#"\bRememberedPromptList\s*(?:\.\s*init\s*)?\("#, [
+            toggleFile: [ApprovalRecordPathStructureTests.rememberedConstruction: 1]],
+         "the remembered list is built once, by makeIfEnabled"),
+        (#"\bwithdrawRememberedPrompts\b"#, [
+            toggleFile: ["func withdrawRememberedPrompts() {": 1], "NapCatApp.swift": ["approvals?.withdrawRememberedPrompts()": 1]],
+         "the launch pass is declared once and called once, by the app"),
+        (#"\b(?:setPersistentDomain|removePersistentDomain)\b"#, [:],
+         "no whole domain is written"),
+    ]
+    static let noDefaultsFiles: [String] = [ApprovalRecordPathStructureTests.recordPathFile, ApprovalChannelStructureTests.hostFile,
+                                             ApprovalChannelStructureTests.intakeFile]
+
+    static func rememberedKeyFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = ApprovalRecordPathStructureTests.vacuityFailures(sources)
+        for (pattern, allowed, rule) in rememberedKeySites {
+            failures += PairingStructureTests.appSiteFailures(pattern, in: sources, allowed: allowed, rule: rule)
+        }
+        for name in noDefaultsFiles {
+            if !sources.contains(where: { $0.name == name }) { failures.append("\(name) is not where the defaults ban looks") }
+            if ApprovalChannelStructureTests.text(name, in: sources).contains("UserDefaults") {
+                failures.append("'UserDefaults' in \(name) — nothing on the seam's queue reads defaults")
+            }
+        }
+        return ApprovalRecordPathStructureTests.unique(failures)
+    }
+
+    @Test func theRememberedPromptsHaveOneReaderAndOneWrite() throws {
+        let sources = try ApprovalChannelStructureTests.sources()
+        #expect(Self.rememberedKeyFailures(sources).isEmpty, "\(Self.rememberedKeyFailures(sources))")
+        let toggle: String = Self.toggleFile
+        let model: String = "MenuStateModel.swift"
+        let mutants: [(String, Sources)] = [
+            ("the key read through the search list", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: Self.rememberedReadLine, with: "defaults.object(forKey: DefaultsKey.remoteApprovalsRememberedPrompts)") }),
+            ("a second write", Self.mutate(sources, model) {
+                $0 + "\nfunc zz(_ d: Store) { d.set([:], forKey: DefaultsKey.remoteApprovalsRememberedPrompts) }" }),
+            ("a whole-domain write", Self.mutate(sources, toggle) {
+                $0 + "\nfunc zz(_ d: Store, v: Any) { d.setPersistentDomain([\"x\": v], forName: n) }" }),
+            ("a read in the record path", Self.mutate(sources, ApprovalRecordPathStructureTests.recordPathFile) {
+                $0 + "\nlet zz = UserDefaults.standard.dictionary(forKey: k)" }),
+            ("a read in the host", Self.mutate(sources, ApprovalChannelStructureTests.hostFile) {
+                $0 + "\nlet zz = UserDefaults.standard.dictionary(forKey: k)" }),
+            ("the launch call from the model", Self.mutate(sources, model) { $0 + "\nfunc zz(_ a: Spare?) { a?.withdrawRememberedPrompts() }" }),
+            ("a second launch call", Self.mutate(sources, "NapCatApp.swift") {
+                $0.replacingOccurrences(of: "approvals?.withdrawRememberedPrompts()\n",
+                                        with: "approvals?.withdrawRememberedPrompts()\n        approvals?.withdrawRememberedPrompts()\n") }),
+            ("a second list in the toggle", Self.mutate(sources, toggle) { $0 + "\nlet zz = RememberedPromptList(nil, write: { _ in })" }),
+            ("a second list, init-spelled", Self.mutate(sources, model) { $0 + "\nlet zz = RememberedPromptList.init(nil, write: { _ in })" }),
+            ("the reader called twice", Self.mutate(sources, toggle) {
+                $0 + "\nlet zz = Self.storedRememberedPrompts(d, domain: n)" }),
+            ("the key's write on another line", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: Self.rememberedWriteLine,
+                                        with: "write: { @Sendable in UserDefaults.standard.set($0, forKey: DefaultsKey.remoteApprovalsPromptLifetimeSeconds) })\n"
+                                            + "let zz = DefaultsKey.remoteApprovalsRememberedPrompts") }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.rememberedKeyFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        // Over-match controls: names that only contain the pinned ones, and a
+        // comment naming them.
+        let controls: Sources = Self.mutate(sources, model) {
+            $0 + "\nlet zzRemoteApprovalsRememberedPromptsCount = 0, storedRememberedPromptsSeen = false, rememberedPromptLists = 1"
+                + LidGuardStructureTests.codeOnly("\n// DefaultsKey.remoteApprovalsRememberedPrompts, RememberedPromptList(nil), withdrawRememberedPrompts()")
+        }
+        #expect(controls.map { $0.text } != sources.map { $0.text } && Self.rememberedKeyFailures(controls).isEmpty,
+                "over-match: \(Self.rememberedKeyFailures(controls))")
     }
 
     // MARK: - The S2 tests touch nothing live
