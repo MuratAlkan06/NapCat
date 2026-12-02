@@ -46,8 +46,11 @@ are 18×18 pixel art.
   of misbehaving. With Stay Awake on, closing the lid does the same whenever
   no other display is connected (Settings › General › **Lock when the lid
   closes**, on by default): NapCat locks, confirms the lock and only then turns
-  the display off. If that lock cannot be confirmed, the display is left on
-  and the menu shows a warning until the next confirmed lock.
+  the display off. With another display connected, the Mac stays signed in
+  while that display is connected; once the last one is disconnected with the
+  lid still closed, NapCat locks the same way shortly after. If that lock
+  cannot be confirmed, the display is left on and the menu shows a warning
+  until the next confirmed lock.
 - **Battery charge limit** (Apple Silicon only): switch it on from the
   menu, set it in Settings (50–100% in steps of 5, default 90%). Charging
   pauses at the limit and resumes when the battery drifts 5 points below it.
@@ -396,8 +399,11 @@ docked — and it works on Apple Silicon.
 With **Lock when the lid closes** on (the default), closing the lid while
 Stay Awake is on and no other display is connected locks your session and
 turns the display off; the Mac keeps running, and you unlock it as after any
-lock. With another display connected, the Mac stays signed in so you can keep
-working on that display.
+lock. With another display connected, the Mac stays signed in while that
+display is connected, so you can keep working on it; it locks the same way
+shortly after the last other display is disconnected with the lid still
+closed. A display that disconnects itself when it goes to sleep counts as
+disconnected.
 
 A one-time warning is shown before the first enable, because it is real: a
 closed, running MacBook in a bag or on a duvet can get hot. Give it
