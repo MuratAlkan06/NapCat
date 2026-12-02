@@ -194,6 +194,15 @@ final class MenuStateModel: ObservableObject {
     /// the process lifetime (resolved once at launch).
     @Published private(set) var lockScreenAvailable = false
 
+    // Locking when the lid closes (#309) mirrors. No controller (debugBattery
+    // mode) or no lid ⇒ no Settings row and never a line.
+    @Published private(set) var lidCloseLockVisible = false
+    @Published private(set) var lidCloseLockOn = false
+    /// When the last lid-close lock was not confirmed (in memory only).
+    @Published private(set) var lidCloseLockFailureAt: Double?
+    /// The lid could not be watched at the last arming refresh.
+    @Published private(set) var lidCloseLockSignalFailed = false
+
     // Track B (READ-ONLY detection) mirrors — sampled on menu open only.
     @Published private(set) var claudeTaskInFlight = false
     @Published private(set) var claudeHoldingAwake = false
@@ -300,6 +309,9 @@ final class MenuStateModel: ObservableObject {
     /// Non-nil beside the toggle — the pairing ceremony and the paired-key
     /// slot (F4 slice S-PAIR-C1).
     private let pairing: PairingController?
+    /// Non-nil outside debugBattery mode — the lid-close lock's switch and
+    /// lines (#309). Arming is MenuContentView's job.
+    private let lidLock: LidLockController?
 
     /// Stay-awake needs NSAlert flows and menu dismissal — owned by
     /// MenuContentView, reached through this hook.
@@ -357,6 +369,7 @@ final class MenuStateModel: ObservableObject {
         updateCheck: UpdateCheckController? = nil,
         remoteApprovals: RemoteApprovalsController? = nil,
         pairing: PairingController? = nil,
+        lidLock: LidLockController? = nil,
         stayAwakeTurnOn: StayAwakeTurnOnFeedback = StayAwakeTurnOnFeedback()
     ) {
         self.power = power
@@ -372,6 +385,7 @@ final class MenuStateModel: ObservableObject {
         self.updateCheck = updateCheck
         self.remoteApprovals = remoteApprovals
         self.pairing = pairing
+        self.lidLock = lidLock
         self.stayAwakeTurnOn = stayAwakeTurnOn
         refresh()
     }
@@ -392,6 +406,11 @@ final class MenuStateModel: ObservableObject {
         // on menu open (constructing the model must not query the service).
         loginItemStatus = loginItem?.status ?? .notRegistered
         lockScreenAvailable = screenLock?.isAvailable ?? false
+        // #309 mirrors — read straight off the controller (main actor).
+        lidCloseLockVisible = lidLock?.hasLid ?? false
+        lidCloseLockOn = lidLock?.isEnabled ?? false
+        lidCloseLockFailureAt = lidLock?.lastFailureAt
+        lidCloseLockSignalFailed = lidLock?.signalFailed ?? false
         // Track B mirrors — the controller is re-sampled by MenuContentView
         // on menu open before this refresh runs.
         claudeTaskInFlight = detection?.taskInFlight ?? false
@@ -454,6 +473,14 @@ final class MenuStateModel: ObservableObject {
         requestStayAwakeToggle?(desired)
     }
     func lockScreen() { requestLockScreen?() }
+
+    /// Settings › General's "Lock when the lid closes" switch: the
+    /// controller writes it and re-arms (no AppKit flow, so no hook).
+    func setLidCloseLockEnabled(_ enabled: Bool) {
+        lidLock?.setLidCloseLockEnabled(enabled)
+        refresh()
+    }
+
     func openSettings() { requestOpenSettings?() }
     func setLimitEnabled(_ enabled: Bool) { limiter.setEnabled(enabled) }
     func setLimit(_ newLimit: Int) { limiter.setLimit(newLimit) }
@@ -551,6 +578,13 @@ final class MenuStateModel: ObservableObject {
     // the pure mappings; the views compose these and never classify).
 
     var lockScreenStatus: PanelLine { Self.lockScreenStatus(available: lockScreenAvailable) }
+
+    /// #309: the lid-close lock's line — a failed lock, or a lid that could
+    /// not be watched — and nothing otherwise (never a "locked" line).
+    func lidCloseLockStatus(now: Double) -> PanelLine? {
+        Self.lidCloseLockStatus(failureAt: lidCloseLockFailureAt, signalFailed: lidCloseLockSignalFailed, now: now)
+    }
+
     var chargeLimitCaption: PanelLine? { Self.chargeLimitCaption(for: featureState) }
     var chargeLimitRowVisible: Bool { Self.chargeLimitRowVisible(for: featureState) }
     var launchAtLoginCaption: PanelLine? { Self.launchAtLoginCaption(for: loginItemStatus) }
@@ -687,7 +721,10 @@ final class MenuStateModel: ObservableObject {
     func settingsResidentSeverities(_ pane: SettingsPane) -> [PanelSeverity] {
         switch pane {
         case .general:
-            return Self.generalResidentSeverities(loginStatus: loginItemStatus, lockAvailable: lockScreenAvailable)
+            return Self.generalResidentSeverities(
+                loginStatus: loginItemStatus, lockAvailable: lockScreenAvailable,
+                lidCloseLock: Self.lidCloseLockSeverity(failureAt: lidCloseLockFailureAt,
+                                                        signalFailed: lidCloseLockSignalFailed))
         case .alerts:
             return alertsResidentSeverities
         case .claude:
@@ -730,11 +767,13 @@ final class MenuStateModel: ObservableObject {
         return severities
     }
 
-    /// General: the Launch at Login caption (approval / not found) and the
-    /// Lock Screen availability line.
+    /// General: the Launch at Login caption (approval / not found), the
+    /// Lock Screen availability line and (#309) the lid-close lock's line.
     nonisolated static func generalResidentSeverities(loginStatus: SMAppService.Status,
-                                                      lockAvailable: Bool) -> [PanelSeverity] {
-        [launchAtLoginCaption(for: loginStatus)?.severity ?? .nominal, lockScreenStatus(available: lockAvailable).severity]
+                                                      lockAvailable: Bool,
+                                                      lidCloseLock: PanelSeverity) -> [PanelSeverity] {
+        [launchAtLoginCaption(for: loginStatus)?.severity ?? .nominal, lockScreenStatus(available: lockAvailable).severity,
+         lidCloseLock]
     }
 
     // MARK: - Pure display mappings (unit-tested)
@@ -1764,6 +1803,42 @@ final class MenuStateModel: ObservableObject {
         }
         return PanelLine(text: "Lock Screen: available — locks and turns the display off; the Mac keeps running",
                          severity: .nominal)
+    }
+
+    // MARK: Locking when the lid closes (#309)
+
+    /// Settings › General › Lock Screen: the switch's title and caption.
+    nonisolated static let lidCloseLockTitle = "Lock when the lid closes"
+    nonisolated static let lidCloseLockCaption =
+        "With Stay Awake on and no other display connected, closing the lid locks your Mac and turns its display off, like the lock icon. Your Mac keeps running."
+    /// The line while the lid could not be watched.
+    nonisolated static let lidCloseLockSignalFailedText =
+        "Lock when the lid closes isn't working — watching the lid failed. Quit and reopen NapCat."
+
+    /// `Lid lock failed 5m ago — …`.
+    nonisolated static func lidCloseLockFailedText(when: String) -> String {
+        "Lid lock failed \(when) — your Mac stayed unlocked. Lock it with the lock icon or ⌃⌘Q."
+    }
+
+    /// The lid-close lock's line, a Settings-home line with its top-level
+    /// twin: a lock that was not confirmed is an error (it says when); else
+    /// a lid that could not be watched is a warning; else nothing. Never
+    /// nominal or info: no line ever says a lock happened.
+    nonisolated static func lidCloseLockStatus(failureAt: Double?, signalFailed: Bool, now: Double) -> PanelLine? {
+        if let failureAt {
+            let when = ClaudeActivityPolicy.relativeTime(seconds: Int(max(0, now - failureAt)))
+            return PanelLine(text: lidCloseLockFailedText(when: when), severity: .error)
+        }
+        if signalFailed {
+            return PanelLine(text: lidCloseLockSignalFailedText, severity: .warning)
+        }
+        return nil
+    }
+
+    /// The line's severity for the gear badge — the line's own, which does
+    /// not depend on the time.
+    nonisolated static func lidCloseLockSeverity(failureAt: Double?, signalFailed: Bool) -> PanelSeverity {
+        lidCloseLockStatus(failureAt: failureAt, signalFailed: signalFailed, now: failureAt ?? 0)?.severity ?? .nominal
     }
 
     /// Charge-limit message with severity: a write/verify error is an error,

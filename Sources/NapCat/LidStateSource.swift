@@ -1,0 +1,217 @@
+import CoreGraphics
+import Foundation
+import IOKit
+import IOKit.pwr_mgt
+import os
+
+/// The lid of a portable Mac, as the power-management root domain reports it.
+enum LidState: Equatable, Sendable {
+    case open
+    case closed
+}
+
+/// The lid signal behind a protocol, so the lid lock's tests drive it with a
+/// fake and never register anything with IOKit.
+///
+/// Registration is not a lifetime thing: `start` is called while the lid lock
+/// should watch (the switch on, the lock available, a lid, Stay Awake on) and
+/// `stop` as soon as it should not, so with Stay Awake off nothing is
+/// registered at all.
+@MainActor
+protocol LidStateSource: AnyObject {
+    /// Whether this Mac has a lid (the root domain carries the clamshell
+    /// property). Read once, at construction.
+    var hasLid: Bool { get }
+    /// The lid now; nil when it cannot be read.
+    func currentState() -> LidState?
+    /// Starts handing a fresh reading to `handler`, on the main actor, at
+    /// every clamshell message. False: the registration failed and nothing
+    /// is left registered, so a later call may try again. Idempotent while
+    /// running.
+    func start(_ handler: @escaping @MainActor (LidState?) -> Void) -> Bool
+    /// Drops the registration. Idempotent.
+    func stop()
+    var isRunning: Bool { get }
+}
+
+/// READER FILE (structural-isolation boundary): the only place the app
+/// registers for the root domain's general-interest messages, reads the
+/// clamshell property, or reads the online display list
+/// (`LidLockStructureTests` enforces this).
+///
+/// All of it is unprivileged: a general-interest notification, a registry
+/// property read and the CoreGraphics display list need no root, no
+/// entitlement and no permission prompt. Delivery runs on the main run loop
+/// in its common modes (the `IOKitPowerSource` pattern), so readings keep
+/// arriving while the menu is open; nothing here needs an acknowledgement.
+@MainActor
+final class IOKitLidStateSource: LidStateSource {
+    private static let logger = Logger(subsystem: "com.muratalkan.napcat", category: "lock")
+
+    let hasLid: Bool
+
+    private var handler: (@MainActor (LidState?) -> Void)?
+    private var rootDomain: io_registry_entry_t = 0
+    private var notifyPort: IONotificationPortRef?
+    private var notifier: io_object_t = 0
+    private var runLoopSource: CFRunLoopSource?
+    /// Deliberate self-retain while registered: the C callback holds an
+    /// opaque pointer to this object, so it must outlive the registration.
+    /// Balanced in `stop()`.
+    private var selfReference: Unmanaged<IOKitLidStateSource>?
+
+    /// One registry read: whether the clamshell property exists.
+    init() {
+        let root = Self.matchRootDomain()
+        hasLid = root != 0 && Self.clamshellProperty(of: root) != nil
+        if root != 0 {
+            IOObjectRelease(root)
+        }
+    }
+
+    var isRunning: Bool { notifyPort != nil }
+
+    func currentState() -> LidState? {
+        if rootDomain != 0 {
+            return Self.lidState(fromClamshellProperty: Self.clamshellProperty(of: rootDomain))
+        }
+        let root = Self.matchRootDomain()
+        guard root != 0 else { return nil }
+        defer { IOObjectRelease(root) }
+        return Self.lidState(fromClamshellProperty: Self.clamshellProperty(of: root))
+    }
+
+    func start(_ handler: @escaping @MainActor (LidState?) -> Void) -> Bool {
+        guard !isRunning else {
+            self.handler = handler
+            return true
+        }
+        let root = Self.matchRootDomain()
+        guard root != 0 else {
+            Self.logger.error("lid lock: could not watch the lid (kern \(KERN_FAILURE, privacy: .public))")
+            return false
+        }
+        guard let port = IONotificationPortCreate(kIOMainPortDefault) else {
+            IOObjectRelease(root)
+            Self.logger.error("lid lock: could not watch the lid (kern \(KERN_RESOURCE_SHORTAGE, privacy: .public))")
+            return false
+        }
+        let reference = Unmanaged.passRetained(self)
+        var object: io_object_t = 0
+        let result = IOServiceAddInterestNotification(port, root, kIOGeneralInterest, { refcon, _, messageType, _ in
+            guard let refcon else { return }
+            let source = Unmanaged<IOKitLidStateSource>.fromOpaque(refcon).takeUnretainedValue()
+            // The port's run-loop source is on the main run loop only.
+            MainActor.assumeIsolated { source.deliver(messageType: messageType) }
+        }, reference.toOpaque(), &object)
+        guard result == KERN_SUCCESS else {
+            // Tear down what was built, so a later refresh may retry.
+            reference.release()
+            IONotificationPortDestroy(port)
+            IOObjectRelease(root)
+            Self.logger.error("lid lock: could not watch the lid (kern \(result, privacy: .public))")
+            return false
+        }
+        let source = IONotificationPortGetRunLoopSource(port).takeUnretainedValue()
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        self.handler = handler
+        rootDomain = root
+        notifyPort = port
+        notifier = object
+        runLoopSource = source
+        selfReference = reference
+        Self.logger.notice("lid lock: watching the lid")
+        return true
+    }
+
+    func stop() {
+        guard let port = notifyPort else { return }
+        if let runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
+        }
+        IOObjectRelease(notifier)
+        IONotificationPortDestroy(port)
+        IOObjectRelease(rootDomain)
+        handler = nil
+        rootDomain = 0
+        notifyPort = nil
+        notifier = 0
+        runLoopSource = nil
+        Self.logger.notice("lid lock: stopped watching the lid")
+        let reference = selfReference
+        selfReference = nil
+        reference?.release()
+    }
+
+    /// The kernel sets the property before it sends the message, so the
+    /// property is read again here; the message's argument is not read.
+    private func deliver(messageType: UInt32) {
+        guard Self.isClamshellStateChange(messageType), let handler, rootDomain != 0 else { return }
+        handler(Self.lidState(fromClamshellProperty: Self.clamshellProperty(of: rootDomain)))
+    }
+
+    // MARK: - The clamshell property
+
+    /// `kAppleClamshellStateKey` from the SDK's power-management header:
+    /// true when the lid is closed, false when open, absent without a lid.
+    nonisolated static let clamshellStateKey = "AppleClamshellState"
+
+    /// Pure: a Bool reads as the lid; anything else, or nothing, is nil.
+    nonisolated static func lidState(fromClamshellProperty value: Any?) -> LidState? {
+        guard let closed = value as? Bool else { return nil }
+        return closed ? .closed : .open
+    }
+
+    private nonisolated static func matchRootDomain() -> io_registry_entry_t {
+        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+    }
+
+    private nonisolated static func clamshellProperty(of root: io_registry_entry_t) -> Any? {
+        IORegistryEntryCreateCFProperty(root, clamshellStateKey as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue()
+    }
+
+    // MARK: - Message constants
+
+    /// `iokit_family_msg(sub, message)` from the SDK's IOKit message header.
+    /// The macro does not import into Swift, so its arithmetic is reproduced
+    /// as written: `sys_iokit | sub | message`, where
+    /// `sys_iokit = err_system(0x38) = (0x38 & 0x3f) << 26` (0xE000_0000)
+    /// and a subsystem is `err_sub(n) = (n & 0xfff) << 14`.
+    nonisolated static func iokitFamilyMessage(subsystem: UInt32, _ message: UInt32) -> UInt32 {
+        let sysIOKit: UInt32 = (0x38 & 0x3F) << 26
+        let sub: UInt32 = (subsystem & 0xFFF) << 14
+        return sysIOKit | sub | message
+    }
+
+    /// `sub_iokit_powermanagement` is `err_sub(13)`.
+    nonisolated static let powerManagementSubsystem: UInt32 = 13
+
+    /// `kIOPMMessageClamshellStateChange`: 0xE003_4100. The root domain also
+    /// sends it when only the sleep-on-close flag changes (power plugged in
+    /// or out), which the close-edge rule reads as no close.
+    nonisolated static let clamshellStateChangeMessage = iokitFamilyMessage(subsystem: powerManagementSubsystem, 0x100)
+
+    nonisolated static func isClamshellStateChange(_ messageType: UInt32) -> Bool {
+        messageType == clamshellStateChangeMessage
+    }
+
+    // MARK: - Another display
+
+    /// Whether a display other than the built-in panel is online (active,
+    /// mirrored or sleeping): read at the close, never cached. nil when the
+    /// list cannot be read.
+    nonisolated static func otherDisplayOnline() -> Bool? {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success else { return nil }
+        guard count > 0 else { return false }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &displays, &count) == .success else { return nil }
+        return containsOtherDisplay(builtinFlags: displays.prefix(Int(count)).map { CGDisplayIsBuiltin($0) != 0 })
+    }
+
+    /// Pure core: one flag per online display, true for the built-in panel.
+    nonisolated static func containsOtherDisplay(builtinFlags: [Bool]) -> Bool {
+        builtinFlags.contains(false)
+    }
+}

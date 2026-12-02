@@ -622,6 +622,8 @@ struct MenuPanelStructureTests {
             // delivery settings, so its twin joins theirs.
             ("model.phoneAlertStatus(", lidTwins),
             ("model.lockScreenStatus", generalTwins),
+            // #309: the lid-close lock's line lives in Settings › General.
+            ("model.lidCloseLockStatus(", generalTwins),
             // F4 slice S2: the channel-policy reading lives in Settings ›
             // Claude, so its twin joins the Claude ones.
             ("model.remoteApprovalsPolicyLine", claudeTwins),

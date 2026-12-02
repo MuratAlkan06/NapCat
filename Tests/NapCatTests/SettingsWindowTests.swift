@@ -303,6 +303,87 @@ struct SettingsWindowTests {
         }
     }
 
+    // MARK: - Composition: General › Lock Screen › Lock when the lid closes (#309)
+
+    static let lidCloseLockCaption = "With Stay Awake on and no other display connected, closing the lid locks your "
+        + "Mac and turns its display off, like the lock icon. Your Mac keeps running."
+
+    /// The switch follows the availability line in the Lock Screen group,
+    /// then its line when there is one; drawn disabled (still present)
+    /// while the lock is unavailable; absent without the controller.
+    @Test func theLidCloseLockRowFollowsTheLockScreenLine() {
+        func lockSection(available: Bool, _ lidCloseLock: (isOn: Bool, enabled: Bool, status: PanelLine?)?) -> SettingsSection? {
+            MenuStateModel.generalPane(loginStatus: .enabled, featureState: .active, limit: 90, limitEnabled: true,
+                                       lockAvailable: available, lidCloseLock: lidCloseLock)
+                .sections.first { $0.title == "Lock Screen" }
+        }
+        let failed = PanelLine(text: "Lid lock failed 5m ago — your Mac stayed unlocked. Lock it with the lock icon or ⌃⌘Q.",
+                               severity: .error)
+        #expect(lockSection(available: true, nil) == Self.lockScreen(Self.lockAvailableLine), "no controller: no row")
+        #expect(lockSection(available: true, (isOn: true, enabled: true, status: nil)) == SettingsSection(
+            title: "Lock Screen", rows: [.line(Self.lockAvailableLine),
+                                         .lidCloseLock(isOn: true, enabled: true, caption: Self.lidCloseLockCaption)]))
+        #expect(lockSection(available: true, (isOn: false, enabled: true, status: failed)) == SettingsSection(
+            title: "Lock Screen", rows: [.line(Self.lockAvailableLine),
+                                         .lidCloseLock(isOn: false, enabled: true, caption: Self.lidCloseLockCaption),
+                                         .line(failed)]))
+        #expect(lockSection(available: false, (isOn: true, enabled: false, status: nil)) == SettingsSection(
+            title: "Lock Screen", rows: [.line(Self.lockUnavailableLine),
+                                         .lidCloseLock(isOn: true, enabled: false, caption: Self.lidCloseLockCaption)]))
+        #expect(MenuStateModel.lidCloseLockCaption == Self.lidCloseLockCaption)
+    }
+
+    /// Through the model: the row exists only with a controller and a lid,
+    /// follows the stored switch, is disabled while the lock is unavailable
+    /// (no lock API wired here), and its line follows a failure.
+    @Test @MainActor func theModelComposesTheLidCloseLockRow() {
+        func lockRows(_ model: MenuStateModel) -> [SettingsRow] {
+            model.generalPane(now: 1_800_000_000).sections.first { $0.title == "Lock Screen" }?.rows ?? []
+        }
+        let power = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true)
+        LidLockHarness.with { lid in
+            let limiter = ChargeLimiter(power: power, isAppleSilicon: true, defaults: lid.defaults)
+            let model = MenuStateModel(power: power, sleep: SleepStateController(), limiter: limiter,
+                                       screenLock: ScreenLockController(), lidLock: lid.controller)
+            #expect(lockRows(model) == [.line(Self.lockAvailableLine),
+                                        .lidCloseLock(isOn: true, enabled: true, caption: Self.lidCloseLockCaption)])
+            model.setLidCloseLockEnabled(false)
+            #expect(lockRows(model).last == .lidCloseLock(isOn: false, enabled: true, caption: Self.lidCloseLockCaption))
+            model.setLidCloseLockEnabled(true)
+            lid.knobs.now = 1_800_000_000 - 120
+            lid.controller.record(.lockNotVerified("x"), origin: .lidClose)
+            model.refresh()
+            #expect(lockRows(model).last == .line(PanelLine(
+                text: "Lid lock failed 2m ago — your Mac stayed unlocked. Lock it with the lock icon or ⌃⌘Q.", severity: .error)))
+
+            let noLockAPI = MenuStateModel(power: power, sleep: SleepStateController(), limiter: limiter, lidLock: lid.controller)
+            #expect(lockRows(noLockAPI).dropFirst().first
+                    == .lidCloseLock(isOn: true, enabled: false, caption: Self.lidCloseLockCaption),
+                    "present but disabled while the lock is unavailable")
+        }
+        LidLockHarness.with(hasLid: false) { lid in
+            let limiter = ChargeLimiter(power: power, isAppleSilicon: true, defaults: lid.defaults)
+            let model = MenuStateModel(power: power, sleep: SleepStateController(), limiter: limiter,
+                                       screenLock: ScreenLockController(), lidLock: lid.controller)
+            #expect(lockRows(model) == [.line(Self.lockAvailableLine)], "no lid: no row")
+        }
+        withModel { model, _ in
+            #expect(lockRows(model) == [.line(Self.lockAvailableLine)], "no controller (debugBattery wiring): no row")
+        }
+    }
+
+    /// The row's switch forwards to the model's one action, and is drawn
+    /// disabled from the row's own state.
+    @Test func theLidCloseLockSwitchForwardsToTheModel() throws {
+        let views = try Self.code(Self.settingsViewFile)
+        #expect(Self.occurrences(of: "set: { model.setLidCloseLockEnabled($0) }", in: views) == 1)
+        let row = try #require(views.components(separatedBy: "case let .lidCloseLock(isOn, enabled, caption):").dropFirst().first)
+        let body = String(row.prefix(700))
+        #expect(body.contains("Toggle(MenuStateModel.lidCloseLockTitle, isOn: Binding("))
+        #expect(body.contains(".disabled(!enabled)"))
+        #expect(body.contains("Text(caption)"))
+    }
+
     // MARK: - Composition: General › Updates (issue #111)
 
     static let updateDisclosure = "Contacts api.github.com about once a day, when you open the menu or Settings. "
@@ -1133,7 +1214,7 @@ struct SettingsWindowTests {
         let menuOpen = try body(of: "menuWillOpen")
         let settings = try body(of: "settingsWindowBecameKey")
         let reads = ["sleep.refreshObservedState()", "power.reprobeChargeControlIfNeeded()", "limiter.evaluate(reason: ",
-                     "loginItem.refresh()", "detection?.sample()", "lidGuard?.refreshArming()",
+                     "loginItem.refresh()", "detection?.sample()", "lidGuard?.refreshArming()", "lidLock?.refreshArming()",
                      "finishAlert?.reconcile()", "remoteApprovals?.refresh()", "updateCheck?.checkIfDue()",
                      "pairing?.refreshPaired()", "model.refresh()"]
         for (name, text) in [("menuWillOpen", menuOpen), ("settingsWindowBecameKey", settings)] {
@@ -1225,8 +1306,9 @@ struct SettingsWindowTests {
         (.notFound, false, .warning),
     ])
     func theGeneralGearBadge(login: SMAppService.Status, lock: Bool, badge: PanelSeverity) {
-        let severities = MenuStateModel.generalResidentSeverities(loginStatus: login, lockAvailable: lock)
-        #expect(severities.count == 2)
+        let severities = MenuStateModel.generalResidentSeverities(loginStatus: login, lockAvailable: lock,
+                                                                  lidCloseLock: .nominal)
+        #expect(severities.count == 3)
         #expect(MenuStateModel.worstSeverity(severities) == badge)
     }
 
@@ -1252,6 +1334,36 @@ struct SettingsWindowTests {
         #expect(noLock.lockScreenStatus.severity == .warning)
         #expect(noLock.settingsBadge == .warning)
         #expect(noLock.settingsBadge == noLock.settingsPanes.flatMap(noLock.settingsResidentSeverities).max())
+    }
+
+    /// #309: the lid-close lock's line raises the gear — an error after an
+    /// unconfirmed lid lock, a warning while the lid cannot be watched — and
+    /// the badge agrees with its oracle in each state.
+    @Test @MainActor func theLidCloseLockLineRaisesTheGear() {
+        let severities = MenuStateModel.generalResidentSeverities(loginStatus: .enabled, lockAvailable: true,
+                                                                  lidCloseLock: .error)
+        #expect(MenuStateModel.worstSeverity(severities) == .error)
+        let power = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true)
+        LidLockHarness.with { lid in
+            let limiter = ChargeLimiter(power: power, isAppleSilicon: true, defaults: lid.defaults)
+            let model = MenuStateModel(power: power, sleep: SleepStateController(), limiter: limiter,
+                                       screenLock: ScreenLockController(), lidLock: lid.controller)
+            #expect(model.settingsBadge == .nominal)
+            lid.source.startSucceeds = false
+            lid.controller.refreshArming()
+            model.refresh()
+            #expect(model.settingsBadge == .warning)
+            #expect(model.settingsBadge == Self.badgeOracle(model, now: lid.knobs.now))
+            lid.controller.record(.lockNotVerified("x"), origin: .lidClose)
+            model.refresh()
+            #expect(model.settingsBadge == .error)
+            #expect(model.settingsBadge == Self.badgeOracle(model, now: lid.knobs.now))
+            lid.controller.record(.success, origin: .button)
+            lid.source.startSucceeds = true
+            lid.controller.refreshArming()
+            model.refresh()
+            #expect(model.settingsBadge == .nominal)
+        }
     }
 
     /// Alerts' resident lines through the model: an armed lid guard is
@@ -1304,7 +1416,7 @@ struct SettingsWindowTests {
     /// its cards), plus the lid and session status lines with the pause's
     /// echo removed — never through `settingsResidentSeverities`.
     @MainActor static func badgeOracle(_ model: MenuStateModel, now: Double) -> PanelSeverity {
-        let lines: [PanelLine?] = [model.launchAtLoginCaption, model.lockScreenStatus]
+        let lines: [PanelLine?] = [model.launchAtLoginCaption, model.lockScreenStatus, model.lidCloseLockStatus(now: now)]
             + (model.claudeDetectionVisible ? [model.hookStatus, model.claudeAwakeLine, model.hookVersionStatus] : [])
         var severities = lines.compactMap { $0?.severity }
         if model.lidGuardVisible {
@@ -2001,6 +2113,7 @@ struct SettingsWindowTests {
         "lidGuardNtfyServer", "lidGuardPrimedAt", "claudeFinishAlertEnabled", "finishAlertMinimumRunSeconds",
         "phoneTransportEnabled", "settingsSelectedPane", "updateCheckAutoEnabled", "updateCheckLastAttempt",
         "updateCheckLatestTag", "remoteApprovalsEnabled", "pairingRecordToDelete", "remoteApprovalsPromptLifetimeSeconds",
+        "lidCloseLockEnabled",
     ]
     static let keychainItems = ["ntfyTopic", "pairedPhone"]
 
@@ -2091,6 +2204,8 @@ struct SettingsWindowTests {
         // the channel-policy reading surfaces below the cards.
         "remoteApprovalsStatus": "indentedCaption(model.remoteApprovalsStatus)",
         "remoteApprovalsPolicyLine": "SurfacedLine(line: model.remoteApprovalsPolicyLine)",
+        // #309: the lid-close lock's line surfaces below the cards.
+        "lidCloseLockStatus": "SurfacedLine(line: model.lidCloseLockStatus(",
     ]
 
     static func settingsLineMappings() throws -> Set<String> {

@@ -124,6 +124,15 @@ enum DefaultsKey {
     /// not one of the six, it reads as 30 minutes. Each prompt takes the
     /// lifetime in force as it opens and keeps it.
     static let remoteApprovalsPromptLifetimeSeconds = "remoteApprovalsPromptLifetimeSeconds"
+
+    // MARK: Locking when the lid closes (the only key it adds)
+
+    /// Whether closing the lid locks the Mac while Stay Awake is on (Bool).
+    /// Unset reads as ON, and so does a stored value that is not a Bool: it
+    /// fails toward locking, unlike `updateCheckAutoEnabled`; a stored false
+    /// (or 0) reads as OFF (`LidLockPolicy.enabled(stored:)`). The default
+    /// is computed, never written. Read live at every lid close.
+    static let lidCloseLockEnabled = "lidCloseLockEnabled"
 }
 
 /// Keys NapCat used to write and no longer does. They are listed here — rather

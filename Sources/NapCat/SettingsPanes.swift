@@ -181,6 +181,21 @@ struct SettingsRowView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        case let .lidCloseLock(isOn, enabled, caption):
+            // #309: a switch with its caption, like Pause detection; drawn
+            // disabled while the lock is unavailable (the line above says why).
+            VStack(alignment: .leading, spacing: PanelMetrics.tight) {
+                Toggle(MenuStateModel.lidCloseLockTitle, isOn: Binding(
+                    get: { isOn },
+                    set: { model.setLidCloseLockEnabled($0) }
+                ))
+                .toggleStyle(.switch)
+                .disabled(!enabled)
+                Text(caption)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         case let .pauseDetection(isOn, caption):
             VStack(alignment: .leading, spacing: PanelMetrics.tight) {
                 Toggle("Pause detection", isOn: Binding(

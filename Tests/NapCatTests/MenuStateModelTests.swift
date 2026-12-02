@@ -755,6 +755,82 @@ struct MenuStateModelTests {
                                                               severity: .warning))
         }
     }
+
+    // MARK: Locking when the lid closes (#309)
+
+    @MainActor
+    private func makeModel(lidLock: LidLockController?) -> MenuStateModel {
+        let simulator = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true)
+        let defaults = UserDefaults(suiteName: Self.testSuite)!
+        let limiter = ChargeLimiter(power: simulator, isAppleSilicon: true, defaults: defaults)
+        return MenuStateModel(power: simulator, sleep: SleepStateController(), limiter: limiter, lidLock: lidLock)
+    }
+
+    /// The mirrors follow the controller: visible with a lid, the switch's
+    /// stored value, the failure and the signal flag.
+    @Test @MainActor func theLidCloseLockMirrorsItsController() {
+        LidLockHarness.with { lid in
+            let model = makeModel(lidLock: lid.controller)
+            #expect(model.lidCloseLockVisible)
+            #expect(model.lidCloseLockOn, "unset reads ON")
+            #expect(model.lidCloseLockFailureAt == nil && !model.lidCloseLockSignalFailed)
+            #expect(model.lidCloseLockStatus(now: lid.knobs.now) == nil)
+
+            lid.controller.record(.lockNotVerified("x"), origin: .lidClose)
+            model.refresh()
+            #expect(model.lidCloseLockFailureAt == lid.knobs.now)
+            #expect(model.lidCloseLockStatus(now: lid.knobs.now)?.severity == .error)
+        }
+        LidLockHarness.with(hasLid: false) { lid in
+            #expect(!makeModel(lidLock: lid.controller).lidCloseLockVisible, "no lid: no row")
+        }
+    }
+
+    /// The switch forwards to the controller, which writes it and re-arms.
+    @Test @MainActor func theLidCloseLockSwitchForwardsAndReArms() {
+        LidLockHarness.with { lid in
+            let model = makeModel(lidLock: lid.controller)
+            lid.controller.refreshArming()
+            #expect(lid.controller.isObserving)
+            model.setLidCloseLockEnabled(false)
+            #expect(lid.defaults.object(forKey: DefaultsKey.lidCloseLockEnabled) as? Bool == false)
+            #expect(!lid.controller.isObserving, "off stops the watch")
+            #expect(!model.lidCloseLockOn)
+            model.setLidCloseLockEnabled(true)
+            #expect(lid.controller.isObserving, "on starts it again")
+            #expect(lid.source.startCalls == 2)
+            #expect(model.lidCloseLockOn)
+        }
+    }
+
+    /// A lid that could not be watched shows the warning line until a
+    /// refresh succeeds.
+    @Test @MainActor func aLidThatCannotBeWatchedShowsTheWarningLine() {
+        LidLockHarness.with { lid in
+            lid.source.startSucceeds = false
+            let model = makeModel(lidLock: lid.controller)
+            lid.controller.refreshArming()
+            model.refresh()
+            #expect(model.lidCloseLockSignalFailed)
+            #expect(model.lidCloseLockStatus(now: lid.knobs.now)
+                    == PanelLine(text: MenuStateModel.lidCloseLockSignalFailedText, severity: .warning))
+            lid.source.startSucceeds = true
+            lid.controller.refreshArming()
+            model.refresh()
+            #expect(model.lidCloseLockStatus(now: lid.knobs.now) == nil)
+        }
+    }
+
+    /// No controller (debugBattery mode): no row, no line, and the switch
+    /// does nothing.
+    @Test @MainActor func withoutAControllerThereIsNoLidCloseLock() {
+        let model = makeModel(lidLock: nil)
+        #expect(!model.lidCloseLockVisible)
+        #expect(!model.lidCloseLockOn)
+        #expect(model.lidCloseLockStatus(now: 1_800_000_000) == nil)
+        model.setLidCloseLockEnabled(true)
+        #expect(!model.lidCloseLockOn)
+    }
 }
 
 /// The injected clock for `StayAwakeTurnOnFeedback` (owner ruling e): it

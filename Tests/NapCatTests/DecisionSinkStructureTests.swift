@@ -3288,6 +3288,8 @@ struct DecisionSinkStructureTests {
         "func generalPane(now: Double) -> SettingsPaneContent {": 1, "nonisolated static func generalPane(": 1,
         "loginStatus: SMAppService.Status,": 1, "featureState: ChargeLimitFeatureState,": 1, "limit: Int,": 1, "limitEnabled: Bool,": 1,
         "lockAvailable: Bool,": 1, "updates: (autoEnabled: Bool, checking: Bool, caption: String)? = nil": 1, ") -> SettingsPaneContent {": 3,
+        // #309: the lid-close lock's one parameter.
+        "lidCloseLock: (isOn: Bool, enabled: Bool, status: PanelLine?)? = nil,": 1,
         "func alertsPane(now: Double) -> SettingsPaneContent {": 1, "nonisolated static func alertsPane(": 1, "server: PanelLine,": 1,
         "topic: PanelLine,": 1, "lidLastSend: PanelLine,": 1, "sessionAlerts: (minimumRunSeconds: Int, lastSend: PanelLine)?,": 1,
         "phone: (isOn: Bool, line: PanelLine?)?": 1, "var claudePane: SettingsPaneContent {": 1, "nonisolated static func claudePane(": 1,

@@ -76,6 +76,9 @@ enum SettingsRow: Equatable, Sendable {
     case minimumRun(label: String, seconds: Int, choices: [Int], caption: String)
     /// The phone transport checkbox (F3 stage 1) and its hint.
     case phoneAlerts(title: String, isOn: Bool, hint: String)
+    /// #309: "Lock when the lid closes" — the switch (drawn disabled while
+    /// the lock is unavailable) and what it does.
+    case lidCloseLock(isOn: Bool, enabled: Bool, caption: String)
     /// The detection kill switch (F3, 2026-10-18) and what pausing costs.
     case pauseDetection(isOn: Bool, caption: String)
     /// Where the busy hook comes from: the full installer command, the words
@@ -161,10 +164,14 @@ extension MenuStateModel {
 
     // MARK: General
 
-    /// `now` dates the Updates caption's "checked 2h ago".
+    /// `now` dates the Updates caption's "checked 2h ago" and the lid-close
+    /// lock's failure line.
     func generalPane(now: Double) -> SettingsPaneContent {
         Self.generalPane(loginStatus: loginItemStatus, featureState: featureState, limit: limit,
                          limitEnabled: limitEnabled, lockAvailable: lockScreenAvailable,
+                         lidCloseLock: lidCloseLockVisible ? (
+                             isOn: lidCloseLockOn, enabled: lockScreenAvailable,
+                             status: lidCloseLockStatus(now: now)) : nil,
                          updates: updateCheckVisible ? (
                              autoEnabled: updateCheckAutoEnabled, checking: updateCheckInFlight,
                              caption: Self.updateCheckCaption(checking: updateCheckInFlight,
@@ -177,7 +184,9 @@ extension MenuStateModel {
     /// Limit (hidden entirely without a battery — ADR §12 — with the same
     /// enable rules as the panel's controls and every feature caption; one
     /// note in place of the controls while the firmware gates charge
-    /// control — #84), Lock Screen availability, and (issue #111) Updates —
+    /// control — #84), Lock Screen availability — then (#309, while the
+    /// lid-close lock exists and this Mac has a lid) its switch with its
+    /// caption and its line, when there is one — and (issue #111) Updates —
     /// the check button with its caption, then the automatic-check checkbox
     /// with its disclosure — while the update check exists (nil in
     /// debugBattery mode).
@@ -187,6 +196,7 @@ extension MenuStateModel {
         limit: Int,
         limitEnabled: Bool,
         lockAvailable: Bool,
+        lidCloseLock: (isOn: Bool, enabled: Bool, status: PanelLine?)? = nil,
         updates: (autoEnabled: Bool, checking: Bool, caption: String)? = nil
     ) -> SettingsPaneContent {
         let login = launchAtLoginPresentation(for: loginStatus)
@@ -207,7 +217,12 @@ extension MenuStateModel {
                              caption: chargeLimitCaption(for: featureState)),
             ]))
         }
-        sections.append(SettingsSection(title: "Lock Screen", rows: [.line(lockScreenStatus(available: lockAvailable))]))
+        var lock: [SettingsRow] = [.line(lockScreenStatus(available: lockAvailable))]
+        if let lidCloseLock {
+            lock.append(.lidCloseLock(isOn: lidCloseLock.isOn, enabled: lidCloseLock.enabled, caption: lidCloseLockCaption))
+            if let status = lidCloseLock.status { lock.append(.line(status)) }
+        }
+        sections.append(SettingsSection(title: "Lock Screen", rows: lock))
         if let updates {
             sections.append(SettingsSection(title: "Updates", rows: [
                 .updateCheck(checking: updates.checking, caption: updates.caption),
