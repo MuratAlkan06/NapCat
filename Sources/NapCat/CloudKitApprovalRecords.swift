@@ -21,9 +21,11 @@ import os
 // - The WRITER saves one PromptRequest record per prompt the category gate
 //   already forwarded (`GateApprovedPrompt`: the writer never classifies),
 //   into the approvals zone, named by the prompt's random 128-bit ID, with
-//   every field a person could read stored encrypted, and RETRACTS it
-//   (deletes it and the decision records read for it). Every verdict on an
-//   operation honours each record's own result (issue #139).
+//   every field a person could read stored encrypted, and RETRACTS it: one
+//   deletion naming that record and the prompt's decision record, both
+//   derived from the prompt ID alone, each on its own result (#308). It
+//   also asks for decision records by their IDs, one fetch at a time (#308).
+//   Every verdict on an operation honours each record's own result (#139).
 // - The READER parses, validates and logs PromptDecision records in a
 //   closed vocabulary, and does nothing else. A reading is a claim, never a
 //   verdict: since S-PAIR-C2 (#181) the store hands a claim's evidence, with
@@ -33,11 +35,14 @@ import os
 //   gate, #145) is the intake's record sink over the writer: it writes the
 //   gate's forward answer as it is handed (the tool and the gate's own copy
 //   of the preview), keeps its own copy of what it wrote (S-PAIR-C2), and
-//   every withdrawal retracts the record together with the decisions read
-//   for it. Since #299 it hands each save's outcome on, and settles it on
-//   the seam's queue before the prompt's lifecycle hears it: confirmed, the
+//   every withdrawal retracts the record and its decision record by name.
+//   Since #299 it hands each save's outcome on, and settles it on the
+//   seam's queue before the prompt's lifecycle hears it: confirmed, the
 //   record was accepted; refused or not fit to write, the prompt is
-//   forgotten; not confirmed either way, its record is deleted once.
+//   forgotten; not confirmed either way, its record is deleted once. Since
+//   #308, on the seam's queue too, it asks for the decision records of the
+//   prompts whose saves were confirmed, one round at a time, and reads each
+//   answer once.
 // - The PAIRING RESPONSE READER (S-PAIR-C1, #168) reads a PairingResponse
 //   record strictly, field by field, into its bytes or a closed fault. It
 //   holds no key and checks no MAC or proof (the ceremony does, with its
@@ -46,10 +51,10 @@ import os
 //
 // UNARMED (lint-locked): the app builds the record store and its writer
 // once, in the toggle's wiring of its one host, which is never armed, so no
-// prompt is saved and the database is never asked for; nothing reads a
-// decision; and this file names nothing of the verdict API (the seam, the
-// intake, the lifecycle, the channel's verdict wire, the gate) but the
-// intake's record-sink protocol, once, as the record store's own
+// prompt is saved, no decision record is asked for and the database is
+// never asked for; and this file names nothing of the verdict API (the
+// seam, the intake, the lifecycle, the channel's verdict wire, the gate)
+// but the intake's record-sink protocol, once, as the record store's own
 // conformance.
 // UNPRIVILEGED — no sudo, no PLAN §4 command, no subprocess.
 
@@ -80,10 +85,12 @@ protocol GateApprovedPrompt: Sendable {
 /// and its ONE app conformer is the live database
 /// `CloudKitMessageSender.makeLiveApprovalsDatabase()` builds (#299: the
 /// container's own file, behind the entitlement probe), which runs only a
-/// prompt record's create-only save and a prompt's retraction (its own
-/// check, `ApprovalRecordGuard`) and is asked for only by the writer (both
+/// prompt record's create-only save, a prompt's retraction and (#308) a
+/// fetch of decision records by their IDs (its own check,
+/// `ApprovalRecordGuard`) and is asked for only by the writer (both
 /// lint-locked).
 protocol ApprovalRecordDatabase: AnyObject, Sendable {
+    func submit(_ operation: CKFetchRecordsOperation)
     func submit(_ operation: CKModifyRecordsOperation)
 }
 
@@ -153,28 +160,42 @@ final class ApprovalRecordWriter: Sendable {
         })
     }
 
-    /// Deletes the prompt's record and the decision records read for it (in
-    /// the approvals zone; any other ID is dropped). A record that is
-    /// already gone counts as deleted. With no database nothing is
-    /// submitted, and the retraction is refused.
-    func retract(_ id: PromptID, decisions: [String] = [],
-                 completion: @escaping @Sendable (ApprovalRecordOutcome) -> Void) {
+    /// #308: deletes the prompt's record and its decision record, the two
+    /// named from the prompt ID alone (`promptRecordID`, `decisionRecordID`)
+    /// and nothing else, in one operation that is not atomic: each record is
+    /// deleted on its own result, and a record that is already gone counts
+    /// as deleted. With no database nothing is submitted, and the
+    /// retraction is refused.
+    func retract(_ id: PromptID, completion: @escaping @Sendable (ApprovalRecordOutcome) -> Void) {
         guard let database = resolvedDatabase() else {
             audit(.prompt(id, .retract, Self.noDatabase))
             completion(Self.noDatabase)
             return
         }
-        let doomed = [Self.promptRecordID(id)] + decisions.map { CKRecord.ID(recordName: $0, zoneID: Self.zoneID) }
+        let doomed = [Self.promptRecordID(id), Self.decisionRecordID(id)]
         let audit = self.audit
-        database.submit(Self.makeOperation(saving: [], deleting: doomed) { outcome in
+        database.submit(Self.makeOperation(saving: [], deleting: doomed, atomic: false) { outcome in
             audit(.prompt(id, .retract, outcome))
             completion(outcome)
         })
     }
 
+    /// #308: asks for the decision records of `ids` in one fetch by their
+    /// IDs (`makeDecisionFetchOperation`), through the database the first
+    /// save asked for. `completion` receives the round once, on whatever
+    /// queue CloudKit answers on. With no database nothing is submitted and
+    /// the round reads refused for every prompt.
+    func fetchDecisions(of ids: [PromptID], completion: @escaping @Sendable (DecisionRound) -> Void) {
+        guard let database = resolvedDatabase() else {
+            let refused = ids.reduce(into: [PromptID: DecisionFetchReading]()) { $0[$1] = .refused }
+            return completion(DecisionRound(asked: ids, readings: refused, retryAfter: nil))
+        }
+        database.submit(Self.makeDecisionFetchOperation(promptIDs: ids, completion: completion))
+    }
+
     /// The database, asked for once (as `CloudKitPairingRecords` asks for
-    /// its own): the first write or retraction asks, every later one reuses
-    /// the answer, nil included.
+    /// its own): the first write, retraction or fetch asks, every later one
+    /// reuses the answer, nil included.
     private func resolvedDatabase() -> (any ApprovalRecordDatabase)? {
         let ask = database
         return resolution.withLock { state in
@@ -193,6 +214,12 @@ final class ApprovalRecordWriter: Sendable {
     /// A prompt's record is named by its random 128-bit ID, nothing else.
     static func promptRecordID(_ id: PromptID) -> CKRecord.ID {
         CKRecord.ID(recordName: id.hex, zoneID: zoneID)
+    }
+
+    /// #308: a prompt's decision record is named from the prompt's ID alone,
+    /// as the phone names it (`ApprovalWire.decisionRecordName`).
+    static func decisionRecordID(_ id: PromptID) -> CKRecord.ID {
+        CKRecord.ID(recordName: ApprovalWire.decisionRecordName(for: id), zoneID: zoneID)
     }
 
     /// THE one place a PromptRequest record is built: every
@@ -234,8 +261,10 @@ final class ApprovalRecordWriter: Sendable {
 
     /// THE record operation, built here so a test can play CloudKit's part
     /// on the real thing (`ModifyOperationScript`). A new record only (never
-    /// overwrite one), atomic in the custom zone, the same request/resource
-    /// ceiling as the alert lane, user-initiated priority.
+    /// overwrite one), atomic in the custom zone unless `atomic` is false
+    /// (#308: the retraction alone, so each record is deleted on its own
+    /// result), the same request/resource ceiling as the alert lane,
+    /// user-initiated priority.
     ///
     /// What `completion` receives (`RecordResults.outcome`):
     /// - a record's own failure → `refused(<its code>)`, whatever the batch
@@ -244,11 +273,11 @@ final class ApprovalRecordWriter: Sendable {
     /// - the batch succeeded with a record unreported → `unconfirmed`;
     /// - the batch failed and no record failed → `batchOutcome`.
     static func makeOperation(saving records: [CKRecord], deleting doomed: [CKRecord.ID],
-                              completion: @escaping @Sendable (ApprovalRecordOutcome) -> Void)
+                              atomic: Bool = true, completion: @escaping @Sendable (ApprovalRecordOutcome) -> Void)
         -> CKModifyRecordsOperation {
         let operation = CKModifyRecordsOperation(recordsToSave: records, recordIDsToDelete: doomed)
         operation.savePolicy = .ifServerRecordUnchanged
-        operation.isAtomic = true
+        operation.isAtomic = atomic
         let configuration = CKOperation.Configuration()
         configuration.qualityOfService = .userInitiated
         configuration.isLongLived = false
@@ -287,23 +316,124 @@ final class ApprovalRecordWriter: Sendable {
         }
         return .refused(CloudKitMessageSender.diagnosticCode(nsError))
     }
+
+    // MARK: - The decision fetch (#308)
+
+    /// THE decision fetch, built here so a test can play CloudKit's part on
+    /// the real thing: the decision records of the prompts asked about, by
+    /// their IDs alone (`decisionRecordID`), each once, in prompt order;
+    /// every field (the strict reading needs them all); the pairing fetch's
+    /// configuration. Each ID's first result is its own, and `completion`
+    /// receives the round once (`DecisionRound.reading`).
+    static func makeDecisionFetchOperation(promptIDs: [PromptID], completion: @escaping @Sendable (DecisionRound) -> Void)
+        -> CKFetchRecordsOperation {
+        let asked = Set(promptIDs).sorted { $0.hex < $1.hex }
+        let operation = CKFetchRecordsOperation(recordIDs: asked.map { decisionRecordID($0) })
+        let configuration = CKOperation.Configuration()
+        configuration.qualityOfService = .userInitiated
+        configuration.isLongLived = false
+        configuration.timeoutIntervalForRequest = LidGuardTuning.requestTimeout
+        configuration.timeoutIntervalForResource = LidGuardTuning.requestTimeout
+        operation.configuration = configuration
+        let fetched = FetchedDecisions()
+        operation.perRecordResultBlock = { id, result in fetched.note(id.recordName, result) }
+        operation.fetchRecordsResultBlock = { batch in
+            guard let round = fetched.finish(asked: asked, batch: batch) else { return }
+            completion(round)
+        }
+        return operation
+    }
+}
+
+/// What one decision fetch came to for one prompt it asked about (#308): a
+/// closed reading, each record's own result first.
+enum DecisionFetchReading: Equatable, Sendable {
+    /// The decision record came back; the record store reads it strictly.
+    case answered(CKRecord)
+    /// No decision record by that ID yet (`unknownItem`): asked again.
+    case unanswered
+    /// Nothing this round (any other error, or no result at all): asked
+    /// again.
+    case unreached
+    /// The live database's own check refused the fetch (`invalidArguments`,
+    /// with no result of its own): definite, never asked again.
+    case refused
+}
+
+/// One decision fetch's answer (#308): what came of each prompt it asked
+/// about, and the longest pause iCloud asked for. Built in this file alone,
+/// from the fetch's own callbacks or, with no database, as refused.
+struct DecisionRound: Sendable {
+    /// The prompts asked about, each once, in prompt order.
+    let asked: [PromptID]
+    /// What came of each.
+    let readings: [PromptID: DecisionFetchReading]
+    /// The largest `CKError.retryAfterSeconds` on the batch's error or any
+    /// record's (set for `requestRateLimited` and `serviceUnavailable`).
+    let retryAfter: Double?
+
+    fileprivate init(asked: [PromptID], readings: [PromptID: DecisionFetchReading], retryAfter: Double?) {
+        self.asked = asked
+        self.readings = readings
+        self.retryAfter = retryAfter
+    }
+
+    /// The closed reading, per prompt asked about, its record's own result
+    /// first (`results`, by record name):
+    /// - the record came back → `answered`;
+    /// - `unknownItem`, alone or as the one item of a partial failure →
+    ///   `unanswered`;
+    /// - any other error of its own → `unreached`;
+    /// - no result of its own, and the batch failed with `invalidArguments`
+    ///   (the live database's own check refuses this way) → `refused`;
+    /// - no result of its own otherwise → `unreached`.
+    static func reading(asked: [PromptID], results: [String: Result<CKRecord, any Error>],
+                        batch: Result<Void, any Error>) -> DecisionRound {
+        var readings: [PromptID: DecisionFetchReading] = [:]
+        for id in asked {
+            switch results[ApprovalWire.decisionRecordName(for: id)] {
+            case .success(let record)?:
+                readings[id] = .answered(record)
+            case .failure(let error)?:
+                readings[id] = ApprovalRecordWriter.isGone(CloudKitMessageSender.recordLevelError(error as NSError)) ? .unanswered : .unreached
+            case nil:
+                readings[id] = isRefusal(batch) ? .refused : .unreached
+            }
+        }
+        var errors: [any Error] = results.values.compactMap { result in
+            if case .failure(let error) = result { return error }
+            return nil
+        }
+        if case .failure(let error) = batch { errors.append(error) }
+        return DecisionRound(asked: asked, readings: readings,
+                             retryAfter: errors.compactMap { ($0 as? CKError)?.retryAfterSeconds }.max())
+    }
+
+    /// The live database's own check's refusal: the batch failed with
+    /// `invalidArguments`.
+    static func isRefusal(_ batch: Result<Void, any Error>) -> Bool {
+        guard case .failure(let error) = batch else { return false }
+        let nsError = error as NSError
+        return nsError.domain == CKErrorDomain && nsError.code == CKError.Code.invalidArguments.rawValue
+    }
 }
 
 // MARK: - The intake's record store (routed through the revised gate)
 
 /// The record store behind the intake: each prompt the category gate
 /// forwarded becomes one PromptRequest record, and each withdrawal (the
-/// session's end, the kill switch, the TTL) retracts it together with the
-/// decision records read for it. It is handed the gate's forward answer —
+/// session's end, the kill switch, the TTL) retracts it with its decision
+/// record, by their two names. It is handed the gate's forward answer —
 /// the tool and the gate's own copy of the preview, never the relayed text —
 /// and writes exactly that: it never classifies, and it holds no way back to
 /// the dialog. Confined to the seam's queue, like the intake (hence
-/// `@unchecked Sendable`: the wiring hands each save's outcome back to it
-/// there, through the host's door, and nowhere else).
+/// `@unchecked Sendable`: the wiring hands each save's outcome and each
+/// decision round back to it there, through the host's door, and the host's
+/// poll runs its ask step there, and nowhere else).
 ///
 /// Built once, by the toggle's wiring of the app's one host (#299,
 /// lint-locked), which is never armed: the intake then asks it to save
-/// nothing.
+/// nothing, so it asks for no decision record either.
 final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
     private let writer: ApprovalRecordWriter
     private let now: () -> Date
@@ -313,22 +443,35 @@ final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
     /// Where each save's outcome goes, from the writer's completion (any
     /// queue): the prompt's ID and what CloudKit answered.
     private let onSaveOutcome: @Sendable (PromptID, ApprovalRecordOutcome) -> Void
-    /// Every prompt written and not yet retracted, with the names of the
-    /// decision records read for it.
-    private var pending: [PromptID: Set<String>] = [:]
-    /// S-PAIR-C2: the Mac's own copy of each of those prompts, the three
-    /// fields exactly as written — what the verifier rebuilds the phone's
-    /// `shown` digest from.
+    /// #308: where each decision round goes, from the fetch's completion
+    /// (any queue), never back into the store directly.
+    private let onDecisions: @Sendable (DecisionRound) -> Void
+    /// S-PAIR-C2: the Mac's own copy of each prompt written and not yet
+    /// retracted, the three fields exactly as written — what the verifier
+    /// rebuilds the phone's `shown` digest from.
     private var copies: [PromptID: ForwardedCopy] = [:]
+    /// #308: the prompts whose save was confirmed while the store held
+    /// their copy, and whose decision record was not yet read or refused.
+    private var asking: Set<PromptID> = []
+    /// #308: whether a decision round is out (one at a time).
+    private var roundInFlight = false
+    /// #308: no round is asked for before this, on `ticks` (iCloud's pause).
+    private var quietUntil = Int.min
+
+    /// The longest pause iCloud's answer can set, in seconds.
+    static let longestPause = 60
 
     /// `now`: the wall clock a record states its window in.
     /// `ticks`: the monotonic clock the intake's lifecycles end on.
+    /// `onDecisions`: called once for each decision round, with its answer.
     /// `onSaveOutcome`: called once for each save, with what it came to.
     init(writer: ApprovalRecordWriter, now: @escaping () -> Date = Date.init, ticks: @escaping () -> Int,
+         onDecisions: @escaping @Sendable (DecisionRound) -> Void,
          onSaveOutcome: @escaping @Sendable (PromptID, ApprovalRecordOutcome) -> Void) {
         self.writer = writer
         self.now = now
         self.ticks = ticks
+        self.onDecisions = onDecisions
         self.onSaveOutcome = onSaveOutcome
     }
 
@@ -345,7 +488,6 @@ final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
         let createdAt = now()
         let prompt = ForwardedPrompt(promptID: id, toolName: tool.rawValue, inputPreview: inputPreview, createdAt: createdAt,
                                      expiresAt: createdAt.addingTimeInterval(TimeInterval(expiresAt - ticks())))
-        pending[id] = []
         copies[id] = ForwardedCopy(promptID: id, toolName: prompt.toolName, inputPreview: prompt.inputPreview,
                                    projectLabel: prompt.projectLabel)
         let report = onSaveOutcome
@@ -354,17 +496,19 @@ final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
 
     /// A save's outcome, on the seam's queue, before the prompt's lifecycle
     /// hears it: whether CloudKit accepted the record. Confirmed: accepted,
-    /// and nothing else changes. Refused, or not fit to write: not accepted,
-    /// and the store forgets the prompt (nothing was committed, so nothing
-    /// is deleted). Not confirmed either way: not accepted, and the record
-    /// is deleted once, by its ID (`retract`).
+    /// and (#308) its decision record is asked for from now on, while the
+    /// store holds its copy. Refused, or not fit to write: not accepted, and
+    /// the store forgets the prompt (nothing was committed, so nothing is
+    /// deleted). Not confirmed either way: not accepted, and the record is
+    /// deleted once, by its ID (`retract`).
     func settle(_ outcome: ApprovalRecordOutcome, for id: PromptID) -> Bool {
         switch outcome {
         case .confirmed:
+            if copies[id] != nil { asking.insert(id) }
             return true
         case .refused, .rejected:
-            pending[id] = nil
             copies[id] = nil
+            asking.remove(id)
             return false
         case .unconfirmed:
             retract(id)
@@ -372,31 +516,61 @@ final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
         }
     }
 
+    /// #308: the store forgets the prompt, and the writer deletes its record
+    /// and its decision record, by the two names its ID derives.
     func retract(_ id: PromptID) {
         copies[id] = nil
-        let decisions = pending.removeValue(forKey: id) ?? []
-        writer.retract(id, decisions: decisions.sorted()) { _ in }
+        asking.remove(id)
+        writer.retract(id) { _ in }
     }
 
     /// The waiting buzz is the alert lane's to supersede (a later slice).
     func supersedeWaitingAlert(_ id: PromptID) {}
 
-    /// A decision record read for a pending prompt joins that prompt's
-    /// retraction and does nothing else: a claim is never a verdict. A claim
-    /// for any other prompt is dropped.
-    func noteRead(_ claim: DecisionClaim) {
-        pending[claim.promptID]?.insert(claim.recordName)
+    /// #308: the host's poll, on the seam's queue. One round at a time, and
+    /// none before iCloud's pause ends: the decision records of the prompts
+    /// it is asking about, in one fetch; nothing while it asks about none.
+    /// The round's answer goes to `onDecisions`, never back here directly.
+    func askForDecisions() {
+        guard !roundInFlight, ticks() >= quietUntil, !asking.isEmpty else { return }
+        roundInFlight = true
+        writer.fetchDecisions(of: asking.sorted { $0.hex < $1.hex }, completion: onDecisions)
+    }
+
+    /// #308: a round's answer, on the seam's queue (the wiring hands it here
+    /// through the host's door). The next round may go out, after any pause
+    /// iCloud asked for (at most `longestPause`). A refused prompt is not
+    /// asked about again. Each prompt the store still holds whose decision
+    /// record came back is read once, strictly (`read`), and not asked about
+    /// again whatever the reading came to; a prompt it no longer holds is
+    /// skipped. Returns, in prompt order, each claim's evidence with the
+    /// store's own copy, for the verifier.
+    func arrive(_ round: DecisionRound, audit: (ApprovalRecordAudit) -> Void = ApprovalRecordLog.record)
+        -> [(evidence: DecisionEvidence, copy: ForwardedCopy?)] {
+        roundInFlight = false
+        if let retryAfter = round.retryAfter { quietUntil = ticks() + Self.pause(retryAfter) }
+        for id in round.asked where round.readings[id] == .refused { asking.remove(id) }
+        return round.asked.filter { copies[$0] != nil }.compactMap { id in
+            guard case .answered(let record)? = round.readings[id] else { return nil }
+            asking.remove(id)
+            return read(record, audit: audit)
+        }
+    }
+
+    /// iCloud's pause in whole seconds, at most `longestPause`; anything not
+    /// a finite number of seconds pauses that long.
+    static func pause(_ seconds: Double) -> Int {
+        guard seconds.isFinite else { return longestPause }
+        return Int(min(max(seconds, 0), Double(longestPause)).rounded(.up))
     }
 
     /// S-PAIR-C2 (#181): a decision record, read strictly and audited. A
-    /// claim joins its prompt's retraction (`noteRead`) and goes on, for the
-    /// verifier, as its evidence with this store's own copy of that prompt —
-    /// none once the prompt is retracted, or for one it never wrote. A
-    /// record that is not even a claim goes nowhere.
+    /// claim goes on, for the verifier, as its evidence with this store's
+    /// own copy of that prompt — none once the prompt is retracted, or for
+    /// one it never wrote. A record that is not even a claim goes nowhere.
     func read(_ record: CKRecord, audit: (ApprovalRecordAudit) -> Void = ApprovalRecordLog.record)
         -> (evidence: DecisionEvidence, copy: ForwardedCopy?)? {
         guard case .claim(let claim) = DecisionRecordReader.read(record, audit: audit) else { return nil }
-        noteRead(claim)
         return (claim.evidence, copies[claim.promptID])
     }
 }
@@ -460,7 +634,8 @@ enum DecisionRecordReading: Equatable, Sendable {
 
 /// A well-formed decision record: what it claims, and nothing more.
 struct DecisionClaim: Equatable, Sendable {
-    /// The record's own name (approvals zone), so a retraction can delete it.
+    /// The record's own name (approvals zone): since #308 always the
+    /// decision name of `promptID`, which the reader requires.
     let recordName: String
     let promptID: PromptID
     let claimedVerdict: ApprovalWire.Verdict
@@ -491,6 +666,9 @@ enum DecisionRecordFault: String, CaseIterable, Sendable {
     case misplacedField
     case wrongWireVersion
     case malformedPromptID
+    /// #308: the record's name is not the decision name of the prompt its
+    /// own field names (`ApprovalWire.decisionRecordName`).
+    case wrongRecordName
     case unknownVerdict
     case missingDecidedAt
     case malformedSignature
@@ -498,7 +676,7 @@ enum DecisionRecordFault: String, CaseIterable, Sendable {
 
 enum DecisionRecordReader {
     /// Reads one record and logs the reading (closed vocabulary). That is
-    /// all a reading does in this slice.
+    /// all a reading does here; the record store hands a claim's evidence on.
     static func read(_ record: CKRecord,
                      audit: (ApprovalRecordAudit) -> Void = ApprovalRecordLog.record) -> DecisionRecordReading {
         let reading = reading(of: record)
@@ -509,6 +687,8 @@ enum DecisionRecordReader {
     /// The strict reading: the record type and zone, then the exact field
     /// set (each field encrypted exactly when the wire encrypts it), then
     /// each value. Encrypted fields are read from the encrypted values only.
+    /// #308: the record's name must be the decision name of the prompt its
+    /// own field names, as the phone names it.
     static func reading(of record: CKRecord) -> DecisionRecordReading {
         guard record.recordType == ApprovalWire.RecordType.decision.rawValue else { return .malformed(.wrongRecordType) }
         guard record.recordID.zoneID.zoneName == ApprovalWire.zoneName else { return .malformed(.wrongZone) }
@@ -525,6 +705,9 @@ enum DecisionRecordReader {
         }
         guard let hex = record.encryptedValues[Field.promptID.rawValue] as? String,
               let promptID = PromptID(hex: hex) else { return .malformed(.malformedPromptID) }
+        guard record.recordID.recordName == ApprovalWire.decisionRecordName(for: promptID) else {
+            return .malformed(.wrongRecordName)
+        }
         guard let raw = record.encryptedValues[Field.verdict.rawValue] as? String,
               let verdict = ApprovalWire.Verdict(rawValue: raw) else { return .malformed(.unknownVerdict) }
         guard let decidedAt = record[Field.decidedAt.rawValue] as? Date else { return .malformed(.missingDecidedAt) }
@@ -760,6 +943,30 @@ private final class FetchedRecord: @unchecked Sendable {
         guard !finished else { return nil }
         finished = true
         return CloudKitPairingRecords.fetchOutcome(recordName: recordName, record: record, batch: batch)
+    }
+}
+
+/// #308: holds each decision record's own result, by its name, until the
+/// batch result arrives, then says what the round came to, once
+/// (`DecisionRound.reading`).
+private final class FetchedDecisions: @unchecked Sendable {
+    private let lock = NSLock()
+    private var results: [String: Result<CKRecord, any Error>] = [:]
+    private var finished = false
+
+    /// Each name's first result is its own.
+    func note(_ name: String, _ result: Result<CKRecord, any Error>) {
+        lock.lock()
+        defer { lock.unlock() }
+        if results[name] == nil { results[name] = result }
+    }
+
+    func finish(asked: [PromptID], batch: Result<Void, any Error>) -> DecisionRound? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else { return nil }
+        finished = true
+        return DecisionRound.reading(asked: asked, results: results, batch: batch)
     }
 }
 

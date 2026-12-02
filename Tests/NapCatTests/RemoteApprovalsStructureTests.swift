@@ -127,9 +127,12 @@ struct RemoteApprovalsStructureTests {
         // #299: the same call, now also handing the record path its live
         // database's factory (one argument more, the secrets unchanged).
         // #303: and the lifetime in force, read from its cell (one argument
-        // more, between the secrets and the database).
+        // more, between the secrets and the database). #308: and the app's
+        // one slot and the latch's read, between the lifetime and the
+        // database.
         if !flat(toggle).contains("makeHost: { Self.failDarkHost(socketPath: $0, secrets: { @Sendable in lidGuard.approvalSecrets }, "
                                   + "promptLifetime: { @Sendable in lifetime.currentSeconds }, "
+                                  + "keys: keys, toggleOn: { @Sendable in latch.isLatchedOn }, "
                                   + "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) }") {
             failures.append("the production host must look for the lid guard's fail-closed secrets")
         }
@@ -227,7 +230,9 @@ struct RemoteApprovalsStructureTests {
     /// Nothing the host hands out holds it (`[weak self]` only), the calls
     /// that wait on its queue refuse to run ON it (a deadlock otherwise), a
     /// host released without `stop()` cancels its timers, and a listener
-    /// released while listening stops.
+    /// released while listening stops. AMENDED (#308): the decision poll is
+    /// cancelled by `stop()` and by the release too, and the poll's accessor
+    /// waits on the queue only from off it.
     static func lifetimeFailures(host: String, toggle: String, seam: String) -> [String] {
         func flat(_ text: String) -> String { MenuPanelStructureTests.flat(text) }
         var failures: [String] = []
@@ -235,13 +240,17 @@ struct RemoteApprovalsStructureTests {
         where text.contains("unowned") {
             failures.append("'unowned' in \(name) — a closure that outlives the host would crash")
         }
-        for function in ["func start() -> Bool {", "func stop() {", "func withIntake<Result>(_ body: (ApprovalIntake) -> Result) -> Result? {"] {
+        for function in ["func start() -> Bool {", "func stop() {", "func withIntake<Result>(_ body: (ApprovalIntake) -> Result) -> Result? {",
+                         "var isPollingDecisions: Bool {"] {
             if !flat(host).contains(function + " dispatchPrecondition(condition: .notOnQueue(queue))") {
                 failures.append("'\(function)' must refuse to run on the host's own queue")
             }
         }
-        if !flat(host).contains("deinit { for timer in idleTimers.values { timer.cancel() } }") {
+        if !flat(host).contains("deinit { for timer in idleTimers.values { timer.cancel() } decisionPoll?.cancel() }") {
             failures.append("a released host must cancel its timers")
+        }
+        if !flat(host).contains("idleTimers.removeAll() decisionPoll?.cancel() decisionPoll = nil listener.stop() }") {
+            failures.append("the kill switch must stop the decision poll")
         }
         if !flat(seam).contains("public var isListening: Bool { source != nil } deinit { stop() }") {
             failures.append("a released listener must stop")
@@ -262,13 +271,23 @@ struct RemoteApprovalsStructureTests {
                                                              with: "{ [unowned self] in accept($0) }"), toggle, seam),
             ("start on its own queue", host.replacingOccurrences(of: "func start() -> Bool {\n        dispatchPrecondition(condition: .notOnQueue(queue))",
                                                                  with: "func start() -> Bool {"), toggle, seam),
-            ("timers outlive the host", host.replacingOccurrences(of: "for timer in idleTimers.values { timer.cancel() }\n    }",
-                                                                  with: "}"), toggle, seam),
+            ("timers outlive the host", host.replacingOccurrences(
+                of: "        for timer in idleTimers.values { timer.cancel() }\n        decisionPoll?.cancel()\n    }",
+                with: "        decisionPoll?.cancel()\n    }"), toggle, seam),
             ("a listener left listening", host, toggle, seam.replacingOccurrences(of: "deinit {\n        stop()\n    }",
                                                                                  with: "deinit {}")),
+            // #308: the decision poll.
+            ("the poll outlives the host", host.replacingOccurrences(of: "        decisionPoll?.cancel()\n    }\n", with: "    }\n"), toggle, seam),
+            ("the poll outlives the kill switch", host.replacingOccurrences(
+                of: "            decisionPoll?.cancel()\n            decisionPoll = nil\n            listener.stop()",
+                with: "            listener.stop()"), toggle, seam),
+            ("the poll read on its own queue", host.replacingOccurrences(
+                of: "var isPollingDecisions: Bool {\n        dispatchPrecondition(condition: .notOnQueue(queue))\n",
+                with: "var isPollingDecisions: Bool {\n"), toggle, seam),
         ]
-        for (name, host, toggle, seam) in mutants {
-            #expect(!Self.lifetimeFailures(host: host, toggle: toggle, seam: seam).isEmpty, "canary '\(name)' was NOT caught")
+        for (name, mutantHost, mutantToggle, mutantSeam) in mutants {
+            #expect(mutantHost != host || mutantToggle != toggle || mutantSeam != seam, "canary '\(name)' did not apply")
+            #expect(!Self.lifetimeFailures(host: mutantHost, toggle: mutantToggle, seam: mutantSeam).isEmpty, "canary '\(name)' passed the lock")
         }
     }
 
@@ -296,26 +315,34 @@ struct RemoteApprovalsStructureTests {
     static let latchInitLine: String =
         "init(socketPath: String, latch: RemoteApprovalsLatch, readStored: @escaping () -> Bool,"
     static let latchWriteLine: String = "latch.setLatched(state.phase == .listening)"
+    /// #308: the production factory's one construction, bound to a local,
+    /// and its one gate closure: the latch's read, handed to the wiring.
+    static let latchConstruction: String = "let latch = RemoteApprovalsLatch()"
+    static let latchGate: String = "toggleOn: { @Sendable in latch.isLatchedOn },"
     /// Where the four targets name the latch: its type at its declaration,
     /// the toggle's member, the init's parameter and its one construction
     /// (the production factory's argument); its write at its declaration and
     /// `run`'s one call; its read at its declaration alone; the toggle's
     /// member where it is kept and written; and the owner's two events at
     /// their declarations, the state machine's two cases, and `setEnabled`.
+    /// AMENDED (#308, deliberate): the production factory binds its one
+    /// construction to a local, hands that to the toggle, and reads it at
+    /// one more site, the gate closure it hands the host's wiring — the
+    /// latch's read, never the latch.
     static let latchSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
         (#"\bRemoteApprovalsLatch\b"#, [ApprovalChannelStructureTests.toggleFile: [
-            latchHead: 1, "private let latch: RemoteApprovalsLatch": 1, latchInitLine: 1, "latch: RemoteApprovalsLatch(),": 1]],
+            latchHead: 1, "private let latch: RemoteApprovalsLatch": 1, latchInitLine: 1, latchConstruction: 1]],
          "the latch is declared once, kept by the toggle, and built once, by its production factory"),
         (#"\bsetLatched\b"#, [ApprovalChannelStructureTests.toggleFile: [
             "@MainActor func setLatched(_ on: Bool) {": 1, latchWriteLine: 1]],
          "the latch is written at one site, in the toggle's run"),
         (#"\bisLatchedOn\b"#, [ApprovalChannelStructureTests.toggleFile: [
-            "var isLatchedOn: Bool { latched.withLock { $0 } }": 1]],
-         "the latch's read is at its declaration alone"),
+            "var isLatchedOn: Bool { latched.withLock { $0 } }": 1, latchGate: 1]],
+         "the latch's read is at its declaration and the production factory's one gate closure alone"),
         (#"\blatch\b"#, [ApprovalChannelStructureTests.toggleFile: [
             "private let latch: RemoteApprovalsLatch": 1, latchInitLine: 1, "self.latch = latch": 2,
-            "latch: RemoteApprovalsLatch(),": 1, latchWriteLine: 1]],
-         "the toggle keeps its latch and hands it to nothing"),
+            latchConstruction: 1, "latch: latch,": 2, latchGate: 1, latchWriteLine: 1]],
+         "the toggle keeps its latch and hands it to nothing; the host's wiring is handed its read alone"),
         (#"\bowner(?:Off|On)\b"#, [
             "RemoteApprovalsPolicy.swift": ["case ownerOff": 1, "case ownerOn(Bool)": 1, "case (.ownerOff, _):": 1,
                                             "case (.ownerOn(let readBack), _):": 1],
@@ -341,7 +368,7 @@ struct RemoteApprovalsStructureTests {
         return ApprovalRecordPathStructureTests.unique(failures)
     }
 
-    @Test func theLatchIsWrittenOnceAndReadAtItsDeclarationAlone() throws {
+    @Test func theLatchIsWrittenOnceAndReadAtItsDeclarationAndOneGate() throws {
         let sources = try ApprovalChannelStructureTests.pathSources()
         #expect(Self.latchFailures(sources).isEmpty, "\(Self.latchFailures(sources))")
         let toggle: String = ApprovalChannelStructureTests.toggleFile
@@ -375,6 +402,15 @@ struct RemoteApprovalsStructureTests {
                                         with: "makeHost: { [latch] in Self.failDarkHost(socketPath: $0, latch: latch, ") }),
             ("the latch handed out", Self.mutate(sources, toggle) {
                 $0 + "\nextension RemoteApprovalsController { func zz(_ f: (RemoteApprovalsLatch) -> Void) { f(latch) } }" }),
+            // #308: the gate is the production factory's one read.
+            ("a second read in the production factory", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: Self.latchGate, with: Self.latchGate + "\n            toggleOn: { @Sendable in latch.isLatchedOn },") }),
+            ("the read handed as armed", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: Self.latchGate, with: "armed: { @Sendable in latch.isLatchedOn },") }),
+            ("the latch object handed to the wiring", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: Self.latchGate, with: "toggleOn: latch,") }),
+            ("the latch built a second time for the gate", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: Self.latchGate, with: "toggleOn: { @Sendable in RemoteApprovalsLatch().isLatchedOn },") }),
             ("the off written before it is applied", Self.mutate(sources, toggle) {
                 $0.replacingOccurrences(of: "            run(.ownerOff)\n            writeStored(false)\n",
                                         with: "            writeStored(false)\n            run(.ownerOff)\n") }),
@@ -464,7 +500,8 @@ struct RemoteApprovalsStructureTests {
         "promptLifetime: { @Sendable in lifetime.currentSeconds },": 1,
         "promptLifetime: @escaping @Sendable () -> Int,": 2,
         "promptLifetime: promptLifetime, peerReader: peerReader)": 2,
-        "now: now, promptLifetime: promptLifetime, peerReader: peerReader)": 2,
+        // #308: the host's construction also takes the poll's trigger.
+        "now: now, promptLifetime: promptLifetime, pollDecisions: { [weak records] in records?.askForDecisions() },": 2,
         "var promptLifetimeSeconds: Int { promptLifetime.currentSeconds }": 1,
         "promptLifetime.adoptSeconds(readPromptLifetime())": 1,
     ]

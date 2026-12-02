@@ -35,10 +35,13 @@ final class RoutedIntake {
     var lifetime = ApprovalWire.promptTimeToLiveSeconds
     var storeClockAhead = 0
     let recordLog = RecordPathLog()
+    /// #308: every decision round the store's fetches handed back.
+    let rounds = ApprovalsInbox<DecisionRound>()
 
     lazy var store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { [database = self.database] in database },
                                                                           audit: { [log = recordLog] in log.audit($0) }),
                                              now: { Self.wallClock }, ticks: { [unowned self] in now + storeClockAhead },
+                                             onDecisions: { [rounds = self.rounds] in rounds.put($0) },
                                              onSaveOutcome: { _, _ in })
     lazy var intake = ApprovalIntake(
         armed: { [unowned self] in armed }, secrets: { [unowned self] in secrets },
@@ -78,13 +81,43 @@ final class RoutedIntake {
     func written(_ id: PromptID) -> CKRecord? {
         database.submitted.lazy.compactMap { $0.recordsToSave?.first }.first { $0.recordID.recordName == id.hex }
     }
+
+    /// #308: CloudKit confirmed `id`'s save, as the wiring hands it on: the
+    /// store settles it first, then the lifecycle hears it.
+    func confirm(_ id: PromptID) {
+        intake.apply(store.settle(.confirmed, for: id) ? .saveAccepted : .saveFailed, to: id)
+    }
+
+    /// #308: the poll's ask step. When it submits a fetch, CloudKit answers
+    /// it with `steps` and the round comes back (`deliver`). Returns what
+    /// the fetch asked for, by record name, or nil when nothing was asked.
+    @discardableResult
+    func poll(_ steps: [DecisionFetchScript.Step]) -> [String]? {
+        let before = database.fetched.count
+        store.askForDecisions()
+        guard database.fetched.count > before, let fetch = database.fetched.last else { return nil }
+        DecisionFetchScript(steps).run(on: fetch)
+        deliver()
+        return (fetch.recordIDs ?? []).map(\.recordName)
+    }
+
+    /// #308: every round handed back so far reaches the store's arrival
+    /// step, and each reading the verifier, as the wiring hands them on
+    /// (the gate reads on).
+    func deliver() {
+        while let round = rounds.next(within: 0) {
+            for reading in store.arrive(round, audit: { self.readings.append($0.code) }) {
+                intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys) { self.refusals.append($0.code) }
+            }
+        }
+    }
 }
 
 /// F4 slice S3, its last commit (#146): the Mac's record path routed through
 /// the revised gate (S-GATE). What the gate forwards reaches the writer as
 /// the gate's own copy, through the intake and the record store; what the
 /// gate keeps never does; every withdrawal reaches the writer's retraction,
-/// with the decisions read for that prompt; and a read claim answers nothing.
+/// by the prompt's two names (#308); and a read claim answers nothing.
 struct ApprovalRecordRoutingTests {
     typealias Field = ApprovalWire.PromptField
 
@@ -200,46 +233,44 @@ struct ApprovalRecordRoutingTests {
             routed.now += 1
             routed.intake.tick()
         }
-        #expect(routed.deletions == [[], [id.hex]])
+        #expect(routed.deletions == [[], [id.hex, id.hex + "-decision"]])
         let retraction = try #require(routed.database.submitted.last)
         #expect(retraction.recordsToSave?.isEmpty ?? true, "a retraction writes nothing")
-        #expect(retraction.recordIDsToDelete == [ApprovalRecordWriter.promptRecordID(id)])
+        #expect(retraction.recordIDsToDelete == [ApprovalRecordWriter.promptRecordID(id),
+                                                 CKRecord.ID(recordName: id.hex + "-decision", zoneID: ApprovalRecordWriter.zoneID)])
+        #expect(!retraction.isAtomic, "each record is deleted on its own result")
         #expect(routed.frames.isEmpty, "a withdrawal answers nothing")
     }
 
-    // MARK: - A decision read for a prompt joins its retraction, nothing more
+    // MARK: - Every retraction names the prompt's two records, and nothing read (#308)
 
-    /// A decision record as the phone writes one, as the Mac reads it.
-    static func claim(_ id: PromptID, named name: String, _ verdict: ApprovalWire.Verdict = .allow) -> DecisionClaim? {
-        let record = DecisionRecordReaderTests.phoneRecord(name: name, promptID: id.hex as NSString,
-                                                           verdict: verdict.rawValue as NSString)
-        if case .claim(let claim) = DecisionRecordReader.reading(of: record) { return claim }
-        return nil
-    }
-
-    @Test func aRetractionDeletesTheDecisionsReadForItsPrompt() throws {
+    /// Each prompt is retracted once, by the two names its ID derives — its
+    /// record and its decision record — whatever was read before: a
+    /// decision record read for it, or one for a prompt never written,
+    /// joins nothing and writes nothing. A late confirmation retracts the
+    /// same two names again.
+    @Test func aRetractionNamesThePromptsTwoRecordsAndNothingRead() throws {
         let routed = RoutedIntake()
         routed.receive("abcde")
         routed.receive("bcdef")
         let (first, second) = (RoutedIntake.id(1), RoutedIntake.id(2))
-        // The first is out on the phone: a verdict for it could be delivered now.
-        routed.intake.apply(.saveAccepted, to: first)
-        let answer = try #require(Self.claim(first, named: first.hex + "-decision"))
-        routed.store.noteRead(answer)
-        routed.store.noteRead(answer)
-        routed.store.noteRead(try #require(Self.claim(RoutedIntake.id(7), named: "stray", .deny)))
-        #expect(routed.database.submitted.count == 2, "a read claim writes nothing")
+        routed.confirm(first)
+        let stray = RoutedIntake.id(7)
+        _ = routed.store.read(DecisionRecordReaderTests.phoneRecord(name: stray.hex + "-decision", promptID: stray.hex as NSString),
+                              audit: { _ in })
+        _ = routed.store.read(DecisionRecordReaderTests.phoneRecord(name: first.hex + "-decision", promptID: first.hex as NSString),
+                              audit: { _ in })
+        #expect(routed.database.submitted.count == 2, "a read writes nothing")
         #expect(routed.frames.isEmpty, "and answers nothing: a claim is never a verdict")
 
         routed.intake.connectionClosed(1)
-        #expect(Set(routed.deletions.dropFirst(2)) == [[first.hex, first.hex + "-decision"], [second.hex]],
-                "each prompt is retracted once, with the decision records read for it (and no stray one)")
+        #expect(Set(routed.deletions.dropFirst(2)) == [[first.hex, first.hex + "-decision"], [second.hex, second.hex + "-decision"]],
+                "each prompt is retracted once, by its two names, and no stray one")
+        #expect(routed.database.submitted.dropFirst(2).allSatisfy { !$0.isAtomic })
 
-        // Withdrawn: a claim read later joins nothing. CloudKit accepting the
-        // second prompt's save late retracts its record again, alone.
-        routed.store.noteRead(try #require(Self.claim(second, named: "late")))
-        routed.intake.apply(.saveAccepted, to: second)
-        #expect(routed.deletions.last == [second.hex])
+        routed.confirm(second)
+        #expect(routed.deletions.last == [second.hex, second.hex + "-decision"])
+        #expect(routed.poll([.batchSucceeded]) == nil, "a confirmation for a withdrawn prompt asks for nothing")
         #expect(routed.frames.isEmpty)
     }
 
@@ -252,7 +283,8 @@ struct ApprovalRecordRoutingTests {
     /// signed lines, the signature's raw bytes, in a decision record as the
     /// phone writes one.
     static func phoneDecision(for prompt: CKRecord, _ verdict: ApprovalWire.Verdict = .allow, claiming claimed: ApprovalWire.Verdict? = nil,
-                              by key: P256.Signing.PrivateKey = phone, shown: (String, String, String)? = nil) throws -> CKRecord {
+                              by key: P256.Signing.PrivateKey = phone, shown: (String, String, String)? = nil,
+                              named name: String? = nil) throws -> CKRecord {
         let id: PromptID = try #require(PromptID(hex: prompt.recordID.recordName))
         let fields: (String, String, String)
         if let shown {
@@ -268,7 +300,7 @@ struct ApprovalRecordRoutingTests {
         let message: [UInt8] = try #require(ApprovalSigning.decisionMessage(wireVersion: ApprovalWire.wireVersion, promptID: id,
                                                                             verdict: verdict, decidedAt: decidedAt, shownDigest: Array(digest)))
         let signature: Data = try key.signature(for: message).rawRepresentation
-        return DecisionRecordReaderTests.phoneRecord(name: id.hex + "-decision", promptID: id.hex as NSString,
+        return DecisionRecordReaderTests.phoneRecord(name: name ?? id.hex + "-decision", promptID: id.hex as NSString,
                                                      verdict: (claimed ?? verdict).rawValue as NSString,
                                                      decidedAt: Date(timeIntervalSince1970: TimeInterval(decidedAt)) as NSDate,
                                                      signature: signature as NSData)
@@ -351,7 +383,8 @@ struct ApprovalRecordRoutingTests {
         let routed = RoutedIntake()
         try routed.pair(Self.phone)
         let (id, _) = try Self.forwarded(routed)
-        routed.arrive(DecisionRecordReaderTests.phoneRecord(promptID: id.hex as NSString, verdict: "approve" as NSString))
+        routed.arrive(DecisionRecordReaderTests.phoneRecord(name: id.hex + "-decision", promptID: id.hex as NSString,
+                                                            verdict: "approve" as NSString))
         #expect(routed.readings == ["decision.malformed.unknownVerdict"])
         #expect(routed.refusals.isEmpty && routed.frames.isEmpty)
         #expect(routed.intake.prompts[id]?.lifecycle.phase == .forwarded)
@@ -464,5 +497,230 @@ struct ApprovalRecordRoutingTests {
         let tail: [String] = Array(atEnd.codes.suffix(2))
         #expect(tail == ["prompt=\(late.hex) expired", "prompt=\(late.hex) ignored.expired"])
         #expect(atEnd.frames.isEmpty, "no frame")
+    }
+}
+
+/// #308: the record store's decision read, on its own, over the real intake,
+/// the real gate, the real verifier and the real writer: it asks, one round
+/// at a time, for the decision records of the prompts whose saves were
+/// confirmed and that it has not read yet, and reads each answer once.
+/// Only CloudKit is played, on the real fetch operation.
+struct ApprovalDecisionRoundRoutingTests {
+    typealias Routing = ApprovalRecordRoutingTests
+
+    /// A prompt relayed, saved and confirmed, as the wiring confirms it; its
+    /// ID and its record as written.
+    static func confirmed(_ routed: RoutedIntake, _ request: String = "abcde", id n: UInt64 = 1,
+                          from connection: Int = 1) throws -> (PromptID, CKRecord) {
+        routed.receive(request, from: connection)
+        let id = RoutedIntake.id(n)
+        routed.confirm(id)
+        return (id, try #require(routed.written(id)))
+    }
+
+    static func unknownItem(_ index: Int) -> DecisionFetchScript.Step { .failed(index, DecisionFetchScript.ck(.unknownItem)) }
+
+    /// Confirmed: one round asks for exactly that prompt's decision record;
+    /// the paired phone's signed answer is the one verdict, to the session
+    /// the prompt came from, and the prompt's two records are retracted.
+    @Test(arguments: ApprovalWire.Verdict.allCases)
+    func aConfirmedPromptsDecisionIsAskedForAndCounts(_ verdict: ApprovalWire.Verdict) throws {
+        let routed = RoutedIntake()
+        try routed.pair(Routing.phone)
+        let (id, prompt) = try Self.confirmed(routed)
+        let decision = try Routing.phoneDecision(for: prompt, verdict)
+        #expect(routed.poll([.record(0, decision), .batchSucceeded]) == [id.hex + "-decision"])
+        #expect(routed.frames.map(\.0) == [1])
+        #expect(routed.frames.map(\.1) == [ApprovalChannel.verdictFrame(ChannelRequestID("abcde")!, verdict)])
+        #expect(routed.codes.last == "prompt=\(id.hex) decided.remote.\(verdict.rawValue)")
+        #expect(routed.readings == ["prompt=\(id.hex) decision.signed claim=\(verdict.rawValue)"])
+        #expect(routed.deletions.last == [id.hex, id.hex + "-decision"])
+        #expect(routed.poll([.batchSucceeded]) == nil, "answered: never asked for again")
+    }
+
+    /// Not yet answered (`unknownItem`), or nothing this round: asked for
+    /// again next round, and nothing else happens. While a round is out, the
+    /// poll asks for nothing more.
+    @Test func noRecordYetIsAskedForAgainOneRoundAtATime() throws {
+        let routed = RoutedIntake()
+        try routed.pair(Routing.phone)
+        let (id, _) = try Self.confirmed(routed)
+        let before = routed.codes
+        #expect(routed.poll([Self.unknownItem(0), .batchSucceeded]) == [id.hex + "-decision"])
+        #expect(routed.poll([.batchFailed(DecisionFetchScript.ck(.networkFailure))]) == [id.hex + "-decision"])
+        #expect(routed.poll([.failed(0, DecisionFetchScript.ck(.internalError)), .batchSucceeded]) == [id.hex + "-decision"])
+        #expect(routed.codes == before && routed.frames.isEmpty && routed.readings.isEmpty)
+        routed.store.askForDecisions()
+        let out = routed.database.fetched.count
+        routed.store.askForDecisions()
+        routed.store.askForDecisions()
+        #expect(routed.database.fetched.count == out, "one round at a time")
+        DecisionFetchScript([Self.unknownItem(0), .batchSucceeded]).run(on: try #require(routed.database.fetched.last))
+        routed.deliver()
+        #expect(routed.poll([Self.unknownItem(0), .batchSucceeded]) == [id.hex + "-decision"], "the next round goes out")
+    }
+
+    /// A record under prompt A's decision name whose own field names prompt
+    /// B counts for neither: it is logged by its closed code, no lifecycle
+    /// hears it, and A is not asked for again.
+    @Test func aRecordUnderAnotherPromptsNameCountsForNeither() throws {
+        let routed = RoutedIntake()
+        try routed.pair(Routing.phone)
+        let (a, _) = try Self.confirmed(routed, "abcde", id: 1)
+        let (b, promptB) = try Self.confirmed(routed, "bcdef", id: 2)
+        let misnamed = try Routing.phoneDecision(for: promptB, named: a.hex + "-decision")
+        let before = routed.codes
+        #expect(routed.poll([.record(0, misnamed), Self.unknownItem(1), .batchSucceeded])
+            == [a.hex + "-decision", b.hex + "-decision"])
+        #expect(routed.readings == ["decision.malformed.wrongRecordName"])
+        #expect(routed.codes == before && routed.frames.isEmpty && routed.refusals.isEmpty)
+        #expect(routed.intake.prompts[a]?.lifecycle.phase == .forwarded && routed.intake.prompts[b]?.lifecycle.phase == .forwarded)
+        #expect(routed.poll([Self.unknownItem(0), .batchSucceeded]) == [b.hex + "-decision"], "A is not asked for again")
+    }
+
+    /// One reading per prompt: a decision the verifier refuses is logged
+    /// once by its code, the prompt stays open, and it is never asked for
+    /// again.
+    @Test(arguments: [Routing.Refusal.unsigned, .anotherKey, .aVerdictThePhoneDidNotSign, .signedOverAnotherCopy])
+    func aRefusedDecisionIsReadOnce(_ refusal: Routing.Refusal) throws {
+        let routed = RoutedIntake()
+        try routed.pair(Routing.phone)
+        let (id, prompt) = try Self.confirmed(routed)
+        let record: CKRecord
+        switch refusal {
+        case .unsigned: record = DecisionRecordReaderTests.phoneRecord(name: id.hex + "-decision", promptID: id.hex as NSString)
+        case .anotherKey: record = try Routing.phoneDecision(for: prompt, by: P256.Signing.PrivateKey())
+        case .aVerdictThePhoneDidNotSign: record = try Routing.phoneDecision(for: prompt, .deny, claiming: .allow)
+        default: record = try Routing.phoneDecision(for: prompt, shown: ("Bash", #"{"command":"git status","description":"x"}"#, ""))
+        }
+        let before = routed.codes
+        routed.poll([.record(0, record), .batchSucceeded])
+        #expect(routed.refusals == ["prompt=\(id.hex) decision.unverified.\(refusal.code)"])
+        #expect(routed.codes == before && routed.frames.isEmpty)
+        #expect(routed.intake.prompts[id]?.lifecycle.phase == .forwarded)
+        #expect(routed.poll([.record(0, try Routing.phoneDecision(for: prompt)), .batchSucceeded]) == nil, "never asked for again")
+        #expect(routed.refusals.count == 1 && routed.frames.isEmpty)
+    }
+
+    /// The live database's own check refused the fetch: definite, so those
+    /// prompts are not asked for again, and nothing else happens.
+    @Test func aRefusedFetchIsNotAskedForAgain() throws {
+        let routed = RoutedIntake()
+        try routed.pair(Routing.phone)
+        let (first, _) = try Self.confirmed(routed, "abcde", id: 1)
+        let (second, _) = try Self.confirmed(routed, "bcdef", id: 2)
+        let before = routed.codes
+        #expect(routed.poll([.batchFailed(DecisionFetchScript.ck(.invalidArguments))])
+            == [first.hex + "-decision", second.hex + "-decision"])
+        for _ in 0..<20 { #expect(routed.poll([.batchSucceeded]) == nil) }
+        #expect(routed.codes == before && routed.readings.isEmpty && routed.recordLog.audits.isEmpty)
+        #expect(routed.intake.prompts[first]?.lifecycle.phase == .forwarded)
+    }
+
+    /// iCloud's pause: none before the store's clock moved that far, then
+    /// one round; a pause longer than a minute is a minute.
+    @Test(arguments: [(10.0, 10), (600.0, 60), (0.4, 1)])
+    func aPauseIsKeptAndCapped(_ retryAfter: Double, _ seconds: Int) throws {
+        let routed = RoutedIntake()
+        try routed.pair(Routing.phone)
+        let (id, _) = try Self.confirmed(routed)
+        #expect(routed.poll([.batchFailed(DecisionFetchScript.ck(.requestRateLimited, retryAfter: retryAfter))]) == [id.hex + "-decision"])
+        routed.now += seconds - 1
+        #expect(routed.poll([Self.unknownItem(0), .batchSucceeded]) == nil, "still paused")
+        routed.now += 1
+        #expect(routed.poll([Self.unknownItem(0), .batchSucceeded]) == [id.hex + "-decision"], "the pause is over")
+    }
+
+    /// Two prompts from two sessions: one round names both, in prompt order;
+    /// an answer for one is that prompt's verdict alone, to its own session;
+    /// the other is asked for next round, and counts once.
+    @Test func twoPromptsShareARoundAndEachCountsOnce() throws {
+        let routed = RoutedIntake()
+        try routed.pair(Routing.phone)
+        let (first, _) = try Self.confirmed(routed, "abcde", id: 1, from: 1)
+        let (second, secondPrompt) = try Self.confirmed(routed, "bcdef", id: 2, from: 2)
+        let both = [first.hex + "-decision", second.hex + "-decision"]
+        #expect(both == both.sorted())
+        #expect(routed.poll([Self.unknownItem(0), .record(1, try Routing.phoneDecision(for: secondPrompt, .deny)), .batchSucceeded]) == both)
+        #expect(routed.frames.map(\.0) == [2])
+        #expect(routed.frames.map(\.1) == [ApprovalChannel.verdictFrame(ChannelRequestID("bcdef")!, .deny)])
+        let firstPrompt: CKRecord = try #require(routed.written(first))
+        #expect(routed.poll([.record(0, try Routing.phoneDecision(for: firstPrompt)), .batchSucceeded]) == [first.hex + "-decision"])
+        #expect(routed.frames.map(\.0) == [2, 1])
+        #expect(routed.poll([.batchSucceeded]) == nil)
+        #expect(routed.frames.count == 2, "each counts once")
+    }
+
+    /// The slot as the verifier reads it: an outstanding Unpair, or an item
+    /// that cannot be read, is no pairing — the signed decision does not
+    /// verify, logged once, and is not asked for again.
+    @Test(arguments: ["unpairOutstanding", "unreadable"])
+    func aSlotWithNoPairingRefusesTheDecision(_ state: String) throws {
+        let routed = RoutedIntake()
+        try routed.pair(Routing.phone)
+        let (id, prompt) = try Self.confirmed(routed)
+        if state == "unpairOutstanding" {
+            routed.items.setFailDeletes(true)
+            #expect(!routed.keys.unpair())
+            #expect(routed.keys.read() == .unpairOutstanding)
+        } else {
+            routed.items.setReadAnswer(.failed(status: -25_293))
+            #expect(routed.keys.read() == .unreadable)
+        }
+        routed.poll([.record(0, try Routing.phoneDecision(for: prompt)), .batchSucceeded])
+        #expect(routed.refusals == ["prompt=\(id.hex) decision.unverified.noPairedKey"])
+        #expect(routed.frames.isEmpty)
+        #expect(routed.poll([.batchSucceeded]) == nil, "not asked for again")
+    }
+
+    /// The slot is read at each verification: the first decision counts; an
+    /// Unpair recorded through the same slot value makes the second refuse.
+    @Test func theSlotIsReadAtEachVerification() throws {
+        let routed = RoutedIntake()
+        try routed.pair(Routing.phone)
+        let (_, firstPrompt) = try Self.confirmed(routed, "abcde", id: 1)
+        routed.poll([.record(0, try Routing.phoneDecision(for: firstPrompt)), .batchSucceeded])
+        #expect(routed.frames.count == 1)
+        let (second, secondPrompt) = try Self.confirmed(routed, "bcdef", id: 2)
+        routed.items.setFailDeletes(true)
+        #expect(!routed.keys.unpair())
+        routed.poll([.record(0, try Routing.phoneDecision(for: secondPrompt)), .batchSucceeded])
+        #expect(routed.frames.count == 1)
+        #expect(routed.refusals == ["prompt=\(second.hex) decision.unverified.noPairedKey"])
+    }
+
+    /// A confirmation for a prompt the store no longer holds — withdrawn,
+    /// or one the intake has already forgotten — makes nothing askable;
+    /// a held prompt's confirmation does.
+    @Test func aConfirmationForAPromptNoLongerHeldAsksForNothing() throws {
+        let routed = RoutedIntake()
+        routed.receive("abcde")
+        let gone = RoutedIntake.id(1)
+        routed.intake.killSwitch()
+        #expect(routed.store.settle(.confirmed, for: gone), "the record was accepted")
+        #expect(routed.poll([.batchSucceeded]) == nil, "nothing is asked for")
+        routed.receive("bcdef")
+        let held = RoutedIntake.id(2)
+        #expect(routed.store.settle(.confirmed, for: held))
+        #expect(routed.poll([.batchSucceeded]) == [held.hex + "-decision"], "control: a held prompt is asked for, alone")
+    }
+
+    /// The store keeps nothing it no longer holds: a round out while the
+    /// prompt is withdrawn reads nothing for it, and nothing makes it
+    /// askable again.
+    @Test func aRoundForAWithdrawnPromptChangesNothing() throws {
+        let routed = RoutedIntake()
+        try routed.pair(Routing.phone)
+        let (id, prompt) = try Self.confirmed(routed)
+        routed.store.askForDecisions()
+        let fetch: CKFetchRecordsOperation = try #require(routed.database.fetched.last)
+        routed.intake.killSwitch()
+        let after = routed.codes
+        DecisionFetchScript([.record(0, try Routing.phoneDecision(for: prompt)), .batchSucceeded]).run(on: fetch)
+        routed.deliver()
+        #expect(routed.readings.isEmpty && routed.refusals.isEmpty && routed.frames.isEmpty && routed.codes == after)
+        #expect(routed.intake.prompts[id]?.lifecycle.phase == .retracted(.killSwitch))
+        routed.confirm(id)
+        #expect(routed.poll([.batchSucceeded]) == nil, "nothing is asked for")
     }
 }

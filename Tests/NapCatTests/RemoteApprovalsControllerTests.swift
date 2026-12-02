@@ -320,6 +320,9 @@ final class ApprovalsWorld {
             let host = makeHost?(path, record)
                 ?? RemoteApprovalsController.failDarkHost(socketPath: path, secrets: { @Sendable in [] },
                                                           promptLifetime: { @Sendable in lifetime.currentSeconds },
+                                                          keys: PairedKeyStore(items: FakeTopicStore(),
+                                                                               unpairs: UnpairRecord(medium: FakeTopicStore())),
+                                                          toggleOn: { @Sendable in latch.isLatchedOn },
                                                           database: { @Sendable in
                                                               asks.put(())
                                                               return scripted
@@ -479,6 +482,32 @@ struct RemoteApprovalsControllerTests {
         #expect(world.audits.next() == "prompt=\(id.hex) ignored.notForwarded")
         #expect(world.emitted.next(within: 0.3) == nil, "no verdict reaches Claude Code")
         #expect(!world.audits.all.contains { $0.hasSuffix(" forwarded") }, "nothing was forwarded")
+        world.controller.setEnabled(false)
+    }
+
+    /// #308: the production host, switched on, off and on, hears twenty
+    /// listed prompts and keeps every one on this Mac: no decision poll is
+    /// ever scheduled, nothing is fetched or saved, and the database is never
+    /// asked for.
+    @Test func theProductionHostNeverPollsForADecision() throws {
+        let world = try ApprovalsWorld()
+        let letters: [Character] = Array(ApprovalChannel.requestIDAlphabet)
+        var kept: [PromptID] = []
+        for (round, requests) in [(0, 0..<10), (1, 10..<20)] {
+            world.controller.setEnabled(true)
+            for request in requests {
+                world.prompt(String(["r", "q", "s", letters[request / letters.count], letters[request % letters.count]]))
+                kept.append(try #require(world.nextPrompt(endingIn: "suppressed.notArmed")))
+                #expect(world.host?.isPollingDecisions == false)
+            }
+            usleep(200_000)
+            #expect(world.host?.isPollingDecisions == false)
+            if round == 0 { world.controller.setEnabled(false) }
+        }
+        #expect(Set(kept).count == 20, "twenty prompts, each kept")
+        #expect(!world.audits.all.contains { $0.hasSuffix(" forwarded") }, "nothing was forwarded")
+        #expect(world.database.fetched.isEmpty && world.database.submitted.isEmpty, "nothing fetched or saved")
+        #expect(world.databaseAsks.all.isEmpty, "the database is never asked for")
         world.controller.setEnabled(false)
     }
 
