@@ -676,6 +676,22 @@ struct LidLockControllerTests {
         }
     }
 
+    /// No reading yet, the property reads closed at the change, then cannot
+    /// be read at the end: the window ends with no decision and no request.
+    @Test func anUnreadableLidWithNoReadingAtTheEndLocksNothing() {
+        LidLockHarness.with(lid: nil) { lid in
+            lid.controller.refreshArming()
+            #expect(lid.controller.isObserving)
+            lid.source.state = .closed           // closed; its message not here yet
+            lid.source.displaysChange()
+            #expect(lid.clock.waits.count == 1, "closed at the change")
+            lid.source.state = nil
+            lid.clock.elapse()
+            #expect(lid.knobs.requests == 0)
+            #expect(lid.controller.lastDecision == nil, "no decision ran")
+        }
+    }
+
     /// The display path never writes the lid baseline: the property reads
     /// closed and a display change arrives before the clamshell message,
     /// and that message is still a close that locks at once. The window's

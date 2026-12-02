@@ -210,13 +210,24 @@ final class LidLockController {
 
     // MARK: - A display change
 
+    /// The lid as the display path reads it: now, or the last reading when
+    /// it cannot be read. With neither, nil, logged with one fixed line;
+    /// nothing locks then.
+    private func displayPathLid() -> LidState? {
+        guard let lid = source.currentState() ?? lastState else {
+            Self.logger.error("lid lock: displays changed — lid unreadable, not locking")
+            return nil
+        }
+        return lid
+    }
+
     /// A display reconfiguration ended while watching. With no window open
-    /// and the lid closed (read now; the last reading when it cannot be
-    /// read), one window opens; otherwise nothing. It never writes the lid
-    /// baseline, so a close whose message comes later is still a close.
+    /// and the lid closed (`displayPathLid`), one window opens; otherwise
+    /// nothing. It never writes the lid baseline, so a close whose message
+    /// comes later is still a close.
     private func displaysChanged() {
         guard pendingSettle == nil else { return }
-        guard (source.currentState() ?? lastState) == .closed else { return }
+        guard displayPathLid() == .closed else { return }
         settleCount &+= 1
         let id = settleCount
         pendingSettle = id
@@ -227,12 +238,13 @@ final class LidLockController {
     }
 
     /// The end of a settle window; a dropped one does nothing. The lid is
-    /// read again first (the last reading when it cannot be read), then
-    /// every other input, through the lid close's own decision.
+    /// read again first (`displayPathLid`), then every other input, through
+    /// the lid close's own decision.
     private func settleEnded(_ id: Int) {
         guard pendingSettle == id else { return }
         pendingSettle = nil
-        guard (source.currentState() ?? lastState) == .closed else {
+        guard let lid = displayPathLid() else { return }
+        guard lid == .closed else {
             Self.logger.notice("lid lock: displays changed — lid open, not locking")
             return
         }

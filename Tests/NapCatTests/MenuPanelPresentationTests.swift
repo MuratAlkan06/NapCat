@@ -103,7 +103,7 @@ struct MenuPanelPresentationTests {
         #expect(MenuStateModel.lidCloseLockStatus(failureAt: now + 30, signalFailed: false, now: now)?.text
                 .hasPrefix("Lid lock failed just now") == true, "a clock step back reads as just now")
         #expect(MenuStateModel.lidCloseLockStatus(failureAt: nil, signalFailed: true, now: now) == PanelLine(
-            text: "Lock when the lid closes isn't working — watching the lid failed. Quit and reopen NapCat.",
+            text: "Lock when the lid closes isn't working — watching the lid or displays failed. Quit and reopen NapCat.",
             severity: .warning))
         #expect(MenuStateModel.lidCloseLockStatus(failureAt: now - 7_200, signalFailed: true, now: now)?.severity == .error,
                 "the failure takes precedence")

@@ -12,7 +12,8 @@ import Testing
 /// lock icon's own path and never presents anything; the wiring points;
 /// and the log lint. Then (#320) the display callback: one stored callback,
 /// registered and removed with the lid, handing each change to the main
-/// actor; and one wait, the controller's live settle clock.
+/// actor; one wait, the controller's live settle clock; and one fixed line
+/// for a lid the display path cannot read.
 struct LidLockStructureTests {
     static let sourceFile = "Sources/NapCat/LidStateSource.swift"
     static let policyFile = "Sources/NapCat/LidLockPolicy.swift"
@@ -300,6 +301,69 @@ struct LidLockStructureTests {
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.sleepFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
+        }
+    }
+
+    // MARK: - An unreadable lid on the display path (#320)
+
+    static let unreadableLidLine = "Self.logger.error(\"lid lock: displays changed — lid unreadable, not locking\")"
+
+    /// The display path reads the lid through one helper, whose one nil
+    /// (no reading now and none before) logs one fixed line first. A
+    /// display change and the end of its window both read the lid through
+    /// it, never the source or the last reading directly.
+    static func unreadableLidFailures(_ rawController: String) -> [String] {
+        var failures: [String] = []
+        let code = LidGuardStructureTests.codeOnly(rawController)
+        let lines = occurrences(of: unreadableLidLine, in: code)
+        if lines != 1 {
+            failures.append("the unreadable-lid line is logged \(lines) times — expected once")
+        }
+        guard let range = LidGuardStructureTests.memberRange("private func displayPathLid() -> LidState? {", in: code) else {
+            return failures + ["displayPathLid not found — keep this lock updated"]
+        }
+        let helper = flat(String(code[range]))
+        let logged = "guard let lid = source.currentState() ?? lastState else { " + unreadableLidLine + " return nil } return lid"
+        if !helper.contains(logged) {
+            failures.append("displayPathLid logs the fixed line before its one nil")
+        }
+        let reads = [("private func displaysChanged()", "guard displayPathLid() == .closed else { return }"),
+                     ("private func settleEnded(", "guard let lid = displayPathLid() else { return }")]
+        for (member, read) in reads {
+            guard let body = LidGuardStructureTests.memberRange(member, in: code).map({ flat(String(code[$0])) }) else {
+                failures.append("\(member) not found — keep this lock updated")
+                continue
+            }
+            if !body.contains(read) {
+                failures.append("\(member) reads the lid through displayPathLid")
+            }
+            for token in ["currentState()", "lastState"] where body.contains(token) {
+                failures.append("'\(token)' in \(member) — the lid is read through displayPathLid")
+            }
+        }
+        return failures
+    }
+
+    @Test func anUnreadableLidOnTheDisplayPathIsLogged() throws {
+        let sources = try Self.rawSources()
+        let controller = Self.text(Self.controllerFile, in: sources)
+        #expect(Self.unreadableLidFailures(controller).isEmpty, "\(Self.unreadableLidFailures(controller))")
+        let logLine = "            " + Self.unreadableLidLine + "\n"
+        let mutants: [(String, String)] = [
+            ("the line dropped", controller.replacingOccurrences(of: logLine, with: "")),
+            ("the line logged twice", controller + "\nfunc zz() { " + Self.unreadableLidLine + " }"),
+            ("the line on the readable branch", controller.replacingOccurrences(of: logLine, with: "")
+                .replacingOccurrences(of: "        return lid\n", with: "        " + Self.unreadableLidLine + "\n        return lid\n")),
+            ("the change reads the lid directly", controller.replacingOccurrences(
+                of: "guard displayPathLid() == .closed else { return }",
+                with: "guard (source.currentState() ?? lastState) == .closed else { return }")),
+            ("the end reads the lid directly", controller.replacingOccurrences(
+                of: "guard let lid = displayPathLid() else { return }",
+                with: "guard let lid = source.currentState() ?? lastState else { return }")),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant != controller, "canary '\(name)' did not apply")
+            #expect(!Self.unreadableLidFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
         }
     }
 
