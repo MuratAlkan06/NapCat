@@ -2117,3 +2117,46 @@ dialog is answered in the terminal. A preview, off by default.
   listed-only policy ahead of any save, and the fail-closed rule:
   anything the check or the gate cannot read keeps the prompt on the
   Mac.
+
+## A deadline on every read of the paired key (#316)
+
+A read of the paired iPhone's key waits at most two seconds for the
+keychain, and one such read is made at a time. A read the keychain has
+not answered by then counts as unreadable: the prompt stays on the Mac,
+and an answer signed by that key is not verified. Its late answer is
+discarded; the next read asks the keychain again.
+
+- **Where.** The app's one paired-key slot is built over
+  `KeychainReadDeadline`, over the real item, at the app's one wiring
+  line, with the deadline's one constant (`seconds`, 2). Every read of
+  the item goes through it: the arming check's, the verifier's, and
+  the menu's and Settings' reads of the slot. The slot's read, the
+  check, the verifier, the keychain store, the intake and the host are
+  unchanged.
+- **How.** The wrapped read is made on the deadline's own serial queue
+  alone, so one thread at most waits on the keychain for the item. The
+  caller waits on its own semaphore until its deadline, on the
+  monotonic clock, any wait for an earlier read included. A read not
+  answered in time is a refused read (`.failed`, `ETIMEDOUT`), never
+  "no item", so an outstanding Unpair still holds. While that read is
+  out, every other read counts as unreadable at once and starts
+  nothing; when it returns, its answer is dropped. A call given up
+  before its turn starts no read. A write (Codes Match) and a deletion
+  (Unpair) go straight to the keychain store on the caller's thread.
+- **What each caller sees.** The arming check: `suppressed.notArmed`,
+  nothing sent; the prompts after it are kept at once. The verifier:
+  `decision.unverified.noPairedKey`, no verdict. The owner's off,
+  Unpair's kill switch, the quit and the waiting prompts' read each
+  return within one deadline. The menu and Settings › Claude read the
+  slot within one deadline too, and show the key as unreadable ("Key
+  unreadable — …"; with the switch on, the row reads "Not paired — …");
+  the switch and Unpair stay in reach.
+- **Logs.** Two fixed lines, category `keychain`: one when a read had
+  no answer in time, one when its late answer was dropped. Nothing of
+  the item is logged.
+- **Locks.** The wiring line is pinned with the deadline in it; the
+  deadline's type is named at its declaration, its initializer's
+  default and that line alone; its code is pinned whole, and its file
+  names no global or main queue, task, wall clock, sleep or wait
+  without a deadline; it prints and reflects as a fixed word; its
+  `write` is listed at its site.

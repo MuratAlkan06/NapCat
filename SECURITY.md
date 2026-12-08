@@ -104,7 +104,9 @@ prompt to the paired iPhone only while the switch is on, an iPhone is
 paired and the build can reach iCloud (a build signed for iCloud; a plain
 `make` build cannot). NapCat reads those three facts as each prompt opens,
 the switch first and again last; any of them missing, or one that cannot
-be read, keeps the prompt on the Mac. A switch-on stored before the switch
+be read, keeps the prompt on the Mac. A read of the paired key that the
+keychain has not answered within two seconds counts as one that cannot be
+read. A switch-on stored before the switch
 could send is not carried over: after that update the switch stays off
 until you switch it on. Only a Bash prompt whose whole command is one of a
 short list of build, test and status commands is sent; NapCat's safety
@@ -127,6 +129,13 @@ your login keychain: service `com.muratalkan.napcat`, account
 key**. The item holds the phone's P-256 public key, the short code both
 devices showed, and when it was paired, as text. It asks for no
 synchronization, so iCloud Keychain never carries it off this Mac.
+
+A read of the paired iPhone's key waits at most two seconds for the
+keychain, and one such read is made at a time. A read the keychain has not
+answered by then counts as unreadable: the prompt stays on the Mac, and an
+answer signed by that key is not verified. Its late answer is discarded;
+the next read asks the keychain again. Settings › Claude and the menu read
+the key the same way.
 
 It is not a secret, but it is what the Mac would trust a signed answer by,
 so its integrity matters: NapCat writes it only when you confirm, on the
