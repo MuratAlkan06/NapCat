@@ -1959,11 +1959,13 @@ struct DecisionSinkStructureTests {
     ]
     /// The relay's marks (#314): stored beside its open requests (the set's
     /// type spelled on its declaration's line), set as a prompt is relayed,
-    /// taken once for a verdict past the open check, and emptied when the
-    /// link closes. Nothing else names them: no mark comes from the seam.
+    /// dropped for its own ID by every request that arrives (#318), taken
+    /// once for a verdict past the open check, and emptied when the link
+    /// closes. Nothing else names them: no mark comes from the seam.
     static let relayListedSites: [String: Int] = [
         "private(set) var listed: Set<ChannelRequestID> = []": 1,
         "if Self.isListed(request) { listed.insert(request.requestID) }": 1,
+        "listed.remove(request.requestID)": 1,
         "guard listed.remove(requestID) != nil else {": 1,
         "listed.removeAll()": 1,
     ]
@@ -2144,14 +2146,16 @@ struct DecisionSinkStructureTests {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.connectionWordFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
         }
-        // #314: the relay's marks, named at today's four lines alone. A mark
-        // set in the receive from NapCat, the open requests copied in or
-        // joined in, the marks declared with another element type, and a
-        // second removal are each caught; names that only contain the
+        // #314, #318: the relay's marks, named at today's five lines alone.
+        // A mark set in the receive from NapCat, the open requests copied in
+        // or joined in, the marks declared with another element type, a
+        // second removal, and the arriving request's removal dropped or
+        // handed another ID are each caught; names that only contain the
         // word, and a whole-line comment naming it, are not.
         let seamHead: String = "    func receive(seamLine line: [UInt8]) {\n"
         let declaredMarks: String = "    private(set) var listed: Set<ChannelRequestID> = []\n"
-        for anchor in [seamHead, declaredMarks] {
+        let arrivalDrop: String = "        listed.remove(request.requestID)\n"
+        for anchor in [seamHead, declaredMarks, arrivalDrop] {
             #expect(ApprovalChannelStructureTests.count(anchor, in: Self.text(relay, in: sources)) == 1, "vacuity: '\(anchor.prefix(50))' is in the relay once")
         }
         let listedMutants: [(String, Sources)] = [
@@ -2167,6 +2171,9 @@ struct DecisionSinkStructureTests {
                 $0.replacingOccurrences(of: relayed, with: relayed + "        listed.remove(request.requestID)\n") }),
             ("the marks behind a block comment", Self.mutate(sources, relay) {
                 $0.replacingOccurrences(of: relayed, with: relayed + "        self./* x */listed.removeAll()\n") }),
+            ("the arriving request's removal dropped", Self.mutate(sources, relay) { $0.replacingOccurrences(of: arrivalDrop, with: "") }),
+            ("the arriving request's removal handed another ID", Self.mutate(sources, relay) {
+                $0.replacingOccurrences(of: arrivalDrop, with: "        listed.remove(ChannelRequestID(\"zzzzz\")!)\n") }),
         ]
         for (name, mutant) in listedMutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")

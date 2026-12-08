@@ -708,6 +708,19 @@ struct ApprovalChannelStructureTests {
     static let markLines: String = markLine + "        open.insert(request.requestID)\n        note(.relayed)\n"
     /// The link's close: the open requests and the marks cleared together.
     static let clearLines: String = "        open.removeAll()\n        listed.removeAll()\n        note(.seamClosed)\n"
+    /// The relay of a request and its first two statements (#318): every
+    /// request that arrives drops its own ID's mark, then records its ID
+    /// and is held as a repeat when the ID has arrived before, ahead of
+    /// every other guard.
+    static let relayHead: String = "    private func relay(_ request: ChannelPermissionRequest) {\n"
+    static let dropLine: String = "        listed.remove(request.requestID)\n"
+    static let recordLine: String = "        guard seen.insert(request.requestID).inserted else { return note(.heldRepeatedID) }\n"
+    /// The arrived IDs' two sites: their declaration and the record. They
+    /// are never removed or cleared.
+    static let seenSites: [String: Int] = [
+        "private var seen: Set<ChannelRequestID> = []": 1,
+        "guard seen.insert(request.requestID).inserted else { return note(.heldRepeatedID) }": 1,
+    ]
     /// The reading's two sites: its declaration and its one call.
     static let readingSites: [String: Int] = [
         "static func isListed(_ request: ChannelPermissionRequest) -> Bool {": 1,
@@ -716,10 +729,14 @@ struct ApprovalChannelStructureTests {
 
     /// `sources`: `pathSources()`. A request is marked once, as its prompt
     /// is relayed: right after its frame is sent and right before it is
-    /// held open, from the request Claude Code sent; the marks are cleared
-    /// with the open requests when the link closes; and the reading is
-    /// named in the four targets at its declaration and that one call
-    /// alone.
+    /// held open, from the request Claude Code sent; every request that
+    /// arrives drops its own ID's mark once, as the relay's first
+    /// statement, before any guard; it then records its ID, as the relay's
+    /// first guard, held as a repeat when the ID has arrived before, and
+    /// the IDs are named at their declaration and that record alone; the
+    /// marks are cleared with the open requests when the link closes; and
+    /// the reading is named in the four targets at its declaration and
+    /// that one call alone.
     static func markFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
         if !sources.contains(where: { $0.name == relayPath }) {
@@ -729,6 +746,14 @@ struct ApprovalChannelStructureTests {
         if count(markLines, in: relay) != 1 || count(sentAnchor + markLines, in: relay) != 1 {
             failures.append("the relay marks a request once, right after its frame is sent and right before it is held open (#314)")
         }
+        if count(relayHead + dropLine, in: relay) != 1 || count("listed.remove(request.requestID)", in: relay) != 1 {
+            failures.append("the relay drops an arriving request's own mark once, as its first statement, before any guard (#318)")
+        }
+        if count(relayHead + dropLine + recordLine, in: relay) != 1
+            || ApprovalRecordPathStructureTests.siteTally(#"\bseen\b"#, in: relay) != seenSites {
+            failures.append("the relay records an arriving request's ID right after the drop, ahead of every other guard, holds an ID that "
+                + "has arrived before as a repeat, and never removes a recorded ID (#318)")
+        }
         if count(clearLines, in: relay) != 1 {
             failures.append("the relay clears the marks with the open requests when the link closes (#314)")
         }
@@ -737,19 +762,77 @@ struct ApprovalChannelStructureTests {
         return failures
     }
 
-    @Test func theMarkIsSetAsAPromptIsRelayedAndClearedOnClose() throws {
+    @Test func theMarkIsDroppedAndTheIDRecordedOnArrivalSetAsAPromptIsRelayedAndClearedOnClose() throws {
         let sources = try Self.pathSources()
         #expect(Self.markFailures(sources).isEmpty, "\(Self.markFailures(sources))")
         let relay: String = Self.text(Self.relayPath, in: sources)
         let seamHead: String = "    func receive(seamLine line: [UInt8]) {\n"
-        for anchor in [Self.sentAnchor + Self.markLines, Self.clearLines, seamHead] {
+        for anchor in [Self.sentAnchor + Self.markLines, Self.clearLines, seamHead, Self.relayHead + Self.dropLine + Self.recordLine] {
             #expect(Self.count(anchor, in: relay) == 1, "vacuity: '\(anchor.prefix(50))' is in the relay once")
         }
+        #expect(ApprovalRecordPathStructureTests.siteTally(#"\bseen\b"#, in: relay) == Self.seenSites, "vacuity: the IDs at their two sites")
         let edited: (String, String) -> Sources = { old, new in
             Self.mutate(sources, Self.relayPath) { $0.replacingOccurrences(of: old, with: new) }
         }
         let opened: String = "        open.insert(request.requestID)\n        note(.relayed)\n"
-        let mutants: [(String, Sources)] = [
+        // The relay's guards, in order, the record first: the drop moved
+        // below any one of them, or below the mark, is caught; so is the
+        // record moved below any other one, or below the mark.
+        let body: String = relay.components(separatedBy: Self.relayHead).last?.components(separatedBy: Self.markLine).first ?? ""
+        let guards: [String] = body.components(separatedBy: "\n").filter { $0.hasPrefix("        guard ") }.map { $0 + "\n" }
+        #expect(guards.count == 7 && guards.allSatisfy { Self.count($0, in: relay) == 1 }, "vacuity: the relay's seven guards, each once")
+        #expect(guards.first == Self.recordLine, "vacuity: the record is the relay's first guard")
+        let undropped: Sources = edited(Self.relayHead + Self.dropLine, Self.relayHead)
+        let moved: (String) -> Sources = { line in
+            Self.mutate(undropped, Self.relayPath) { $0.replacingOccurrences(of: line, with: line + Self.dropLine) }
+        }
+        let repeatBranch: String = "        guard seen.insert(request.requestID).inserted else {\n            listed.remove(request.requestID)\n"
+            + "            return note(.heldRepeatedID)\n        }\n"
+        let movedBelowGuards: [(String, Sources)] = guards.enumerated().map { ("the drop moved below guard \($0.offset + 1)", moved($0.element)) }
+        let otherDrops: [(String, Sources)] = [
+            ("the drop removed", undropped),
+            ("the drop moved below the mark", moved(Self.markLine)),
+            ("the drop moved into the repeat's branch alone", Self.mutate(undropped, Self.relayPath) {
+                $0.replacingOccurrences(of: Self.recordLine, with: repeatBranch) }),
+            ("the drop on the open requests", edited(Self.relayHead + Self.dropLine, Self.relayHead + "        open.remove(request.requestID)\n")),
+            ("the drop on the seen IDs", edited(Self.relayHead + Self.dropLine, Self.relayHead + "        seen.remove(request.requestID)\n")),
+            ("the drop handed another ID", edited(Self.dropLine, "        listed.remove(ChannelRequestID(\"zzzzz\")!)\n")),
+            ("the drop behind a condition", edited(Self.dropLine, "        if seen.contains(request.requestID) { listed.remove(request.requestID) }\n")),
+            ("a second drop in the repeat's branch", edited(Self.recordLine, repeatBranch)),
+            ("a second drop after the mark", edited(Self.markLine, Self.markLine + Self.dropLine)),
+            ("a second drop in the receive from NapCat", edited(seamHead, seamHead + Self.dropLine)),
+        ]
+        // The record: removed, moved, split from its check, handed another
+        // ID or another note, or a recorded ID removed or cleared anywhere.
+        let unrecorded: Sources = edited(Self.recordLine, "")
+        let recordMoved: (String) -> Sources = { line in
+            Self.mutate(unrecorded, Self.relayPath) { $0.replacingOccurrences(of: line, with: line + Self.recordLine) }
+        }
+        let checkOnly: String = "        guard !seen.contains(request.requestID) else { return note(.heldRepeatedID) }\n"
+        let recordedLater: String = "        seen.insert(request.requestID)\n"
+        let recordBelowGuards: [(String, Sources)] = guards.dropFirst().enumerated().map {
+            ("the record moved below guard \($0.offset + 2)", recordMoved($0.element))
+        }
+        let otherRecords: [(String, Sources)] = [
+            ("the record removed", unrecorded),
+            ("the record moved below the mark", recordMoved(Self.markLine)),
+            ("the record ahead of the drop", edited(Self.dropLine + Self.recordLine, Self.recordLine + Self.dropLine)),
+            ("the check kept, the record removed", edited(Self.recordLine, checkOnly)),
+            ("the check kept, the record after the relay", Self.mutate(edited(Self.recordLine, checkOnly), Self.relayPath) {
+                $0.replacingOccurrences(of: opened, with: opened + recordedLater) }),
+            ("the record ahead of its check", edited(Self.recordLine, recordedLater + checkOnly)),
+            ("the record kept, the check removed", edited(Self.recordLine, "        _ = seen.insert(request.requestID)\n")),
+            ("the record handed another ID", edited(Self.recordLine, Self.recordLine.replacingOccurrences(of: "insert(request.requestID)",
+                                                                                                          with: "insert(ChannelRequestID(\"zzzzz\")!)"))),
+            ("a repeat held under another note", edited(Self.recordLine, Self.recordLine.replacingOccurrences(of: ".heldRepeatedID", with: ".heldNoSeam"))),
+            ("a second record after the mark", edited(Self.markLine, Self.markLine + recordedLater)),
+            ("the IDs cleared on close", edited(Self.clearLines, Self.clearLines + "        seen.removeAll()\n")),
+            ("the IDs cleared in the receive from NapCat", edited(seamHead, seamHead + "        seen.removeAll()\n")),
+            ("the IDs replaced", edited(opened, opened + "        seen = []\n")),
+            ("the IDs behind a block comment", edited(opened, opened + "        self./* x */seen.removeAll()\n")),
+            ("the IDs backticked", edited(opened, opened + "        `seen`.removeAll()\n")),
+        ]
+        let markMutants: [(String, Sources)] = [
             ("the mark ahead of the send", edited(Self.sentAnchor + Self.markLine, Self.markLine + Self.sentAnchor)),
             ("the mark after the note", edited(Self.markLines, opened + Self.markLine)),
             ("the mark dropped", edited(Self.markLine, "")),
@@ -764,14 +847,18 @@ struct ApprovalChannelStructureTests {
             ("the clear moved into the receive from NapCat", Self.mutate(edited("        listed.removeAll()\n", ""), Self.relayPath) {
                 $0.replacingOccurrences(of: seamHead, with: seamHead + "        listed.removeAll()\n") }),
         ]
+        let mutants: [(String, Sources)] = movedBelowGuards + otherDrops + recordBelowGuards + otherRecords + markMutants
+        #expect(recordBelowGuards.count == 6, "vacuity: the record moved below each of the six other guards")
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text } || mutant.count != sources.count, "canary '\(name)' did not apply")
             #expect(!Self.markFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
         }
-        // Over-match controls: names that only contain the reading's, and a
-        // whole-line comment naming it.
-        let controls: Sources = Self.mutate(sources, Self.hostFile) {
+        // Over-match controls: names that only contain the reading's or the
+        // IDs', and whole-line comments naming them.
+        let controls: Sources = Self.mutate(Self.mutate(sources, Self.hostFile) {
             $0 + "\nlet isListedCount = 0, wasListed = 1, zzIsListed = 2" + LidGuardStructureTests.codeOnly("\n/// never ChannelRelay.isListed(r)")
+        }, Self.relayPath) {
+            $0 + "\nlet unseen = 0, seenCount = 1, wasSeen = 2" + LidGuardStructureTests.codeOnly("\n/// never seen.removeAll()")
         }
         #expect(controls.map { $0.text } != sources.map { $0.text }, "the controls applied")
         #expect(Self.markFailures(controls).isEmpty, "over-match: \(Self.markFailures(controls))")
