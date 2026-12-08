@@ -3029,9 +3029,11 @@ struct ApprovalRecordPathStructureTests {
     /// that builds the app's own host (the toggle's production factory, the
     /// entitlement probe, the live database, the real defaults; the real
     /// keychain items no test file names at all, KeychainTopicStoreTests).
+    /// #316 adds the read deadline's: it runs the deadline, the slot and the
+    /// verifier over an item whose reads it holds.
     static let s3TestFiles = ["ApprovalRecordFakes.swift", "ApprovalRecordWriterTests.swift", "DecisionRecordReaderTests.swift",
                               "ApprovalRecordRoutingTests.swift", "ApprovalSaveOutcomeTests.swift", "ApprovalRecordGuardTests.swift",
-                              "ApprovalArmingGateTests.swift"]
+                              "ApprovalArmingGateTests.swift", "KeychainReadDeadlineTests.swift"]
 
     /// S2's list (defaults, keychain, the real home, processes, the probe,
     /// the toggle's production factory), plus CloudKit's live doors and

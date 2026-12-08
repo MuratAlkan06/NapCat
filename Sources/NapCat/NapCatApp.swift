@@ -117,8 +117,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the toggle's decision path and the pairing controller, so both read
         // the same item and the same outstanding-Unpair record (#247: the
         // slot reads that record in the approvals folder at every read).
-        // Construction does no I/O.
-        let keys = PairedKeyStore(items: KeychainTopicStore.pairedPhoneKeychain, unpairs: UnpairRecord.approvalsFolder)
+        // The item is read under a deadline (`KeychainReadDeadline`: a read
+        // the keychain has not answered within two seconds counts as
+        // unreadable). Construction does no I/O.
+        let keys = PairedKeyStore(items: KeychainReadDeadline(KeychainTopicStore.pairedPhoneKeychain), unpairs: UnpairRecord.approvalsFolder)
         // F4 slice S2 (remote approvals). Same wiring-predicate gate, and it
         // needs the lid guard (which holds the alert topic, a secret the
         // category gate keeps on the Mac). Construction does no I/O: the seam

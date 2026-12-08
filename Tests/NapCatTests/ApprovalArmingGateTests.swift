@@ -235,6 +235,10 @@ final class GatedApprovals {
     let recordPath: CountedFact
     let items = FakeTopicStore()
     let record = FakeTopicStore()
+    /// #316: in a world built with a read deadline, the slot's item as the
+    /// deadline wraps it (`items`, behind reads the test can hold); nil in
+    /// every other world, whose slot reads `items` directly.
+    let held: HeldItemStore?
     let keys: PairedKeyStore
     let slotReads = ApprovalsInbox<SlotRead>()
     let seamQueue = QueueMark()
@@ -247,10 +251,22 @@ final class GatedApprovals {
     /// read in place of the toggle's latch (nil: the latch, as the app
     /// hands it). `switchedOn`: the toggle is switched on (#316: false
     /// leaves it as built, with nothing stored, for a launch to read).
-    init(recordPath: Bool = true, toggleOn script: ScriptedSwitch? = nil, switchedOn: Bool = true) throws {
+    /// `deadline`: the slot is built over the read deadline, as the app
+    /// builds it, with this test deadline, over `held` (nil: over `items`).
+    init(recordPath: Bool = true, toggleOn script: ScriptedSwitch? = nil, switchedOn: Bool = true,
+         deadline: Double? = nil) throws {
         let path = CountedFact(recordPath)
         self.recordPath = path
-        let keys = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: record))
+        let slotItem: any TopicStore
+        if let deadline {
+            let wrapped = HeldItemStore(items)
+            held = wrapped
+            slotItem = KeychainReadDeadline(wrapped, seconds: deadline)
+        } else {
+            held = nil
+            slotItem = items
+        }
+        let keys = PairedKeyStore(items: slotItem, unpairs: UnpairRecord(medium: record))
         self.keys = keys
         let latch = RemoteApprovalsLatch()
         let reads = slotReads
@@ -579,5 +595,218 @@ struct ApprovalArmingFactoryTests {
         #expect(saved == [id.hex], "one listed prompt, saved once")
         #expect(gated.slotReads.all == [GatedApprovals.SlotRead(onSeamQueue: true, latched: true)])
         gated.world.controller.setEnabled(false)
+    }
+}
+
+/// #316: the production host factory with the slot built over the read
+/// deadline, as the app builds it, over an item whose reads the test holds.
+/// A read the keychain has not answered within the deadline counts as
+/// unreadable: the prompt stays on the Mac, a decision counts for nothing,
+/// and the owner's off, the waiting prompts, the quit, the menu's read and
+/// Unpair each return within one deadline.
+@MainActor
+struct ApprovalArmingDeadlineTests {
+    typealias Rows = DeadlineRows
+
+    /// The rows' deadline.
+    static let deadline: Double = 1
+
+    /// A pairing controller over the world's own slot (the menu's and
+    /// Settings' reads, and Unpair), over fakes.
+    static func pairing(over keys: PairedKeyStore, killSwitch: @escaping () -> Void = {}) -> PairingController {
+        PairingController(source: ScriptedPairingRecords(), keys: keys, readRemembered: { nil }, writeRemembered: { _ in },
+                          makeNonce: { nil }, killSwitch: killSwitch, audit: { _ in },
+                          makeTicker: { fire in ManualPairingTicker(fire) {} })
+    }
+
+    /// Reads the slot, a bounded time (the ceiling), until it reads paired.
+    static func readsPairedAgain(_ keys: PairedKeyStore) -> Bool {
+        let start: UInt64 = Rows.now()
+        while Rows.since(start) < Rows.nanoseconds(Rows.ceiling) {
+            if case .paired = keys.read() { return true }
+            usleep(5_000)
+        }
+        return false
+    }
+
+    /// The deadline in place, the item answering: a listed prompt is saved.
+    /// The item is read once, with the switch on, on the deadline's queue
+    /// (off the seam's queue and off the main thread), before the save.
+    @Test func aListedCommandIsSentWithTheDeadlineInPlace() throws {
+        let gated = try GatedApprovals(deadline: Self.deadline)
+        let held: HeldItemStore = try #require(gated.held)
+        try gated.pair()
+        gated.promptListed()
+        let save: CKModifyRecordsOperation = try #require(gated.database.handed.next(where: HeldApprovalDatabase.saves))
+        #expect(gated.slotReads.all == [GatedApprovals.SlotRead(onSeamQueue: false, latched: true)],
+                "read once, with the switch on, off the seam's queue, before the save")
+        #expect(held.calls.filter { $0.call == "read" }.map(\.onMain) == [false], "off the main thread")
+        let id: PromptID = try #require(HeldApprovalDatabase.prompt(of: save))
+        gated.database.answer(save: 0, ArmedApprovals.saved)
+        #expect(gated.heard(id, "forwarded"))
+        gated.world.controller.setEnabled(false)
+    }
+
+    /// The item read unanswered: the listed prompt stays on the Mac — not
+    /// saved, remembered or asked of iCloud — and the switch is read once
+    /// (the check's last read is not reached).
+    @Test func aListedPromptIsKeptWhileTheItemReadIsUnanswered() throws {
+        let script = ScriptedSwitch([true])
+        let gated = try GatedApprovals(toggleOn: script, deadline: Self.deadline)
+        let held: HeldItemStore = try #require(gated.held)
+        defer { held.release() }
+        try gated.pair()
+        held.hold()
+        gated.promptListed()
+        #expect(gated.world.nextPrompt(endingIn: "suppressed.notArmed") != nil)
+        gated.settled()
+        #expect(gated.nothingSent)
+        #expect(script.reads == 1, "the switch read once")
+        #expect(held.started == 1)
+        gated.world.controller.setEnabled(false)
+    }
+
+    /// The owner's off while the check waits on the item: it returns within
+    /// the deadline (and the ceiling); the prompt stays on the Mac.
+    @Test func theOwnersOffWhileTheCheckWaitsReturnsWithinTheDeadline() throws {
+        let gated = try GatedApprovals(deadline: Self.deadline)
+        let held: HeldItemStore = try #require(gated.held)
+        defer { held.release() }
+        try gated.pair()
+        held.hold()
+        gated.promptListed()
+        #expect(held.waitForStarted(1, within: Rows.ceiling), "the check waits on the item")
+        let start: UInt64 = Rows.now()
+        gated.world.controller.setEnabled(false)
+        let elapsed: UInt64 = Rows.since(start)
+        #expect(elapsed < Rows.nanoseconds(Self.deadline + Rows.ceiling), "\(elapsed) ns")
+        #expect(gated.world.nextPrompt(endingIn: "suppressed.notArmed") != nil)
+        #expect(gated.database.saves.isEmpty)
+    }
+
+    enum MainWait: String, CaseIterable, Sendable {
+        case waitingPrompts, shutdown
+    }
+
+    /// While the check waits on the item: the waiting prompts' read and, in
+    /// a second run, the quit each return within the deadline; the menu's
+    /// read of the slot then shows it unreadable, at once.
+    @Test(arguments: MainWait.allCases)
+    func theMainThreadsWaitsReturnWithinTheDeadline(_ wait: MainWait) throws {
+        let gated = try GatedApprovals(deadline: Self.deadline)
+        let held: HeldItemStore = try #require(gated.held)
+        defer { held.release() }
+        try gated.pair()
+        let pairing: PairingController = Self.pairing(over: gated.keys)
+        held.hold()
+        gated.promptListed()
+        #expect(held.waitForStarted(1, within: Rows.ceiling), "the check waits on the item")
+        let start: UInt64 = Rows.now()
+        switch wait {
+        case .waitingPrompts: _ = gated.world.controller.waitingPrompts()
+        case .shutdown: gated.world.controller.shutdown()
+        }
+        let elapsed: UInt64 = Rows.since(start)
+        #expect(elapsed < Rows.nanoseconds(Self.deadline + Rows.ceiling), "\(elapsed) ns")
+        let refreshed: UInt64 = Rows.now()
+        pairing.refreshPaired()
+        #expect(Rows.since(refreshed) < Rows.nanoseconds(Rows.ceiling))
+        #expect(pairing.paneState == .unreadable)
+        if wait == .waitingPrompts { gated.world.controller.setEnabled(false) }
+    }
+
+    /// Twenty listed prompts while the item read stays unanswered: each is
+    /// kept, one read is started, and the twenty and the off after them
+    /// take one deadline, not twenty.
+    @Test func twentyPromptsWhileTheItemReadIsUnansweredCostOneDeadline() throws {
+        let gated = try GatedApprovals(deadline: Self.deadline)
+        let held: HeldItemStore = try #require(gated.held)
+        defer { held.release() }
+        try gated.pair()
+        held.hold()
+        let requests: [String] = ApprovalChannel.requestIDAlphabet.prefix(20).map { "aaaa" + String($0) }
+        #expect(Set(requests).count == 20 && requests.allSatisfy { ChannelRequestID($0) != nil }, "vacuity: twenty request IDs")
+        let start: UInt64 = Rows.now()
+        for request in requests { gated.promptListed(request) }
+        var kept: Int = 0
+        for _ in requests where gated.world.nextPrompt(endingIn: "suppressed.notArmed") != nil { kept += 1 }
+        gated.world.controller.setEnabled(false)
+        let elapsed: UInt64 = Rows.since(start)
+        #expect(kept == 20, "every one kept")
+        #expect(elapsed < Rows.nanoseconds(Self.deadline + Rows.ceiling), "\(elapsed) ns for twenty prompts and the off")
+        #expect(held.started == 1, "one read started")
+        #expect(gated.nothingSent)
+    }
+
+    /// A signed Allow from the paired iPhone while the item read is
+    /// unanswered (the prompt forwarded while it answered): the verifier
+    /// reads the item once more and the decision counts for nothing — no
+    /// decided line, no verdict frame, the prompt still forwarded — and the
+    /// off returns within the deadline.
+    @Test func aDecisionWhileTheItemReadIsUnansweredCountsForNothing() throws {
+        let gated = try GatedApprovals(deadline: Self.deadline)
+        let held: HeldItemStore = try #require(gated.held)
+        defer { held.release() }
+        try gated.pair()
+        let (id, prompt) = try gated.forward()
+        let fetch: CKFetchRecordsOperation = try #require(gated.database.fetchesHanded.next(), "the poll asks for its decision")
+        held.hold()
+        let before: Int = held.started
+        ArmedApprovals.answer(fetch, [try ApprovalRecordRoutingTests.phoneDecision(for: prompt, .allow)])
+        #expect(held.waitForStarted(before + 1, within: Rows.ceiling), "the verifier reads the item")
+        gated.settled()
+        #expect(!gated.world.audits.all.contains { $0.hasPrefix("prompt=\(id.hex) decided.remote") }, "no decision")
+        #expect(gated.world.notes.next(within: 0.3, where: { $0 == .verdictWithheld }) == nil, "no verdict frame")
+        #expect(gated.world.lifecycle(id)?.phase == .forwarded)
+        #expect(held.started == before + 1)
+        let start: UInt64 = Rows.now()
+        gated.world.controller.setEnabled(false)
+        #expect(Rows.since(start) < Rows.nanoseconds(Self.deadline + Rows.ceiling))
+    }
+
+    /// Once the read returns, its late answer is dropped and the next read
+    /// asks again: the slot reads paired, and the next listed prompt is
+    /// saved.
+    @Test func afterTheReadReturnsTheNextPromptIsSent() throws {
+        let gated = try GatedApprovals(deadline: Self.deadline)
+        let held: HeldItemStore = try #require(gated.held)
+        defer { held.release() }
+        try gated.pair()
+        held.hold()
+        gated.promptListed("abcde")
+        #expect(gated.world.nextPrompt(endingIn: "suppressed.notArmed") != nil)
+        held.release()
+        #expect(Self.readsPairedAgain(gated.keys), "a fresh read")
+        let (id, _) = try gated.forward("bcdef")
+        gated.settled()
+        let saved: [String] = gated.database.saves.flatMap { ($0.recordsToSave ?? []).map(\.recordID.recordName) }
+        #expect(saved == [id.hex], "the next listed prompt, saved once")
+        gated.world.controller.setEnabled(false)
+    }
+
+    /// Unpair while the item read is unanswered, its kill switch the
+    /// toggle's off: it returns within the ceiling, and the seam is stopped
+    /// before the keychain is asked to delete the item.
+    @Test func unpairWhileTheItemReadIsUnansweredStopsTheSeamFirst() throws {
+        let gated = try GatedApprovals(deadline: Self.deadline)
+        let held: HeldItemStore = try #require(gated.held)
+        defer { held.release() }
+        try gated.pair()
+        let audits: ApprovalsInbox<String> = gated.world.audits
+        held.setObserver { @Sendable call in
+            if call == "delete" { audits.put("keychain.delete") }
+        }
+        let controller: RemoteApprovalsController = gated.world.controller
+        let pairing: PairingController = Self.pairing(over: gated.keys, killSwitch: { [weak controller] in controller?.setEnabled(false) })
+        held.hold()
+        gated.promptListed()
+        #expect(held.waitForStarted(1, within: Rows.ceiling), "the check waits on the item")
+        let start: UInt64 = Rows.now()
+        pairing.unpair()
+        #expect(Rows.since(start) < Rows.nanoseconds(Rows.ceiling))
+        let lines: [String] = audits.all
+        let stopped: Int = try #require(lines.firstIndex(of: "seam.stopped"), "\(lines)")
+        let deleted: Int = try #require(lines.firstIndex(of: "keychain.delete"), "\(lines)")
+        #expect(stopped < deleted, "the seam stopped before the deletion: \(lines)")
     }
 }

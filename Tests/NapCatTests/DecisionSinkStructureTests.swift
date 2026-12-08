@@ -3908,6 +3908,10 @@ struct DecisionSinkStructureTests {
             "let wrote = bytes.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress! + written, $0.count - written) }": 1],
         RecordPath.recordPathFile: [
             "func write(_ prompt: some GateApprovedPrompt, completion: @escaping @Sendable (ApprovalRecordOutcome) -> Void) {": 1],
+        // #316: the paired key's read deadline — its store's write, the name
+        // the store protocol requires; its body hands the text to the
+        // wrapped store, a method called on a value.
+        "KeychainReadDeadline.swift": ["func write(_ text: String) -> Bool {": 1],
     ]
 
     /// The channel server's one line naming `write`, its standard-output
