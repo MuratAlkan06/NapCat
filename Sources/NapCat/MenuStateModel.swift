@@ -1822,10 +1822,10 @@ final class MenuStateModel: ObservableObject {
     /// Settings › General › Lock Screen: the switch's title and caption.
     nonisolated static let lidCloseLockTitle = "Lock when the lid closes"
     nonisolated static let lidCloseLockCaption =
-        "With Stay Awake on and no other display connected, closing the lid locks your Mac and turns its display off, like the lock icon. Your Mac keeps running."
+        "With Stay Awake on and no other display connected, closing the lid locks your Mac and turns its display off, like the lock icon; so does disconnecting the last other display while the lid is closed. Your Mac keeps running."
     /// The line while the lid could not be watched.
     nonisolated static let lidCloseLockSignalFailedText =
-        "Lock when the lid closes isn't working — watching the lid failed. Quit and reopen NapCat."
+        "Lock when the lid closes isn't working — watching the lid or displays failed. Quit and reopen NapCat."
 
     /// `Lid lock failed 5m ago — …`.
     nonisolated static func lidCloseLockFailedText(when: String) -> String {

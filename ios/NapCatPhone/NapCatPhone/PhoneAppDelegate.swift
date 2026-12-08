@@ -14,14 +14,34 @@ import UserNotifications
 /// again (records are deduped by name, so a repeat costs nothing). The app
 /// declares no background modes, so these run only while the app is open
 /// or being opened from a push.
-final class PhoneAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+///
+/// Every push callback runs on the main actor, start to finish: the system
+/// calls the completion handler behind each `async` callback where the
+/// callback returns, and that handler must be called on the main thread.
+/// The notification center's conformance is `@preconcurrency` because its
+/// types are not marked Sendable; the system hands them over on the main
+/// thread, and they stay on the main actor.
+final class PhoneAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUserNotificationCenterDelegate {
     private static let logger = Logger(subsystem: "com.muratalkan.napcat.phone", category: "push")
 
-    let feed = AlertFeed.make(options: LaunchOptions.fromLaunchArguments(), now: Date())
+    let feed: AlertFeed
     /// The forwarded permission prompts (F4, slice S3; received live since
     /// #194, while the owner's switch is on). A `-NapCatRequest` launch holds a
     /// fixture one instead.
-    let inbox = RequestInbox.make(options: LaunchOptions.fromLaunchArguments(), now: Date())
+    let inbox: RequestInbox
+
+    /// The launch's delegate, over the launch's feed and inbox.
+    override convenience init() {
+        self.init(feed: AlertFeed.make(options: LaunchOptions.fromLaunchArguments(), now: Date()),
+                  inbox: RequestInbox.make(options: LaunchOptions.fromLaunchArguments(), now: Date()))
+    }
+
+    /// A delegate over a given feed and inbox (tests hand in fixtures).
+    init(feed: AlertFeed, inbox: RequestInbox) {
+        self.feed = feed
+        self.inbox = inbox
+        super.init()
+    }
 
     func application(
         _ application: UIApplication,
@@ -60,7 +80,8 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
 
     /// Foreground: fetch so the list updates, and still present the alert
     /// (banner, sound, Notification Center) per `ForegroundPresentation`.
-    nonisolated func userNotificationCenter(
+    @MainActor
+    func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
@@ -75,7 +96,8 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
 
     /// The owner tapped a push: the app is opening, so fetch now; a prompt's
     /// opens that prompt.
-    nonisolated func userNotificationCenter(
+    @MainActor
+    func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
@@ -87,15 +109,14 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         }
     }
 
-    /// The payload is read where it arrives; only the record name (a
-    /// `String`) crosses to the main actor.
+    /// An alert push: the record it names is fetched, then the list.
     @MainActor
     private func receivePush(named recordName: String?) async {
         await feed.receivePush(recordName: recordName)
     }
 
-    /// A prompt push: only its prompt ID crosses to the main actor. Tapped,
-    /// it is opened once held; either way the prompts are read once.
+    /// A prompt push. Tapped, its prompt is opened once held; either way
+    /// the prompts are read once.
     @MainActor
     private func receivePrompt(_ id: PromptID, opens: Bool) async {
         if opens { inbox.open(id) }

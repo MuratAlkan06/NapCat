@@ -1172,7 +1172,7 @@ struct RemoteApprovalsStructureTests {
                               "RemoteApprovalsPresentationTests.swift", "WaitingPromptContextTests.swift",
                               "ApprovalSecretsFailClosedTests.swift", "ApprovalSeamLimitsTests.swift",
                               "ApprovalSeamDeadlineTests.swift", "ChannelPolicyProbeBoundsTests.swift",
-                              "ApprovalSeamHostLifetimeTests.swift"]
+                              "ApprovalSeamHostLifetimeTests.swift", "ApprovalSeamCloseTests.swift"]
 
     /// S1's list (it bans any defaults store at all), plus what S2 could
     /// reach: the toggle's production factory (it resolves the real socket

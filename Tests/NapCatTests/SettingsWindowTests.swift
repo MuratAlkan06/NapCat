@@ -306,7 +306,8 @@ struct SettingsWindowTests {
     // MARK: - Composition: General › Lock Screen › Lock when the lid closes (#309)
 
     static let lidCloseLockCaption = "With Stay Awake on and no other display connected, closing the lid locks your "
-        + "Mac and turns its display off, like the lock icon. Your Mac keeps running."
+        + "Mac and turns its display off, like the lock icon; so does disconnecting the last other display while the "
+        + "lid is closed. Your Mac keeps running."
 
     /// The switch follows the availability line in the Lock Screen group,
     /// then its line when there is one; drawn disabled (still present)

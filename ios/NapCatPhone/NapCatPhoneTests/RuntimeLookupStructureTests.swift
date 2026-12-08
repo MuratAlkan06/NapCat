@@ -385,8 +385,7 @@ import Testing
         // label, UIKit's target-action among them; properties named like the
         // tokens; and a whole-line comment naming the lookups.
         let delegate: String = app.first { $0.path == Self.delegateFile }?.text ?? ""
-        #expect(delegate.contains("final class PhoneAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {"),
-                "vacuity: an NSObject subclass is in the scan")
+        #expect(delegate.contains(NotificationTapTests.conformance), "vacuity: an NSObject subclass is in the scan")
         let near: [String] = [
             "\nlet zzclass_x = 1, isObject_y = 2, Ivar_z = 3, objcName = 4, selector = 5, method = 6",
             "\n@objc protocol ZZP {}\nfinal class ZZC: NSObject { @objc func zz() {} }\nlet zzNSClassFromStringCount = 7",
