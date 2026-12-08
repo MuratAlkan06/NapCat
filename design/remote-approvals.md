@@ -377,8 +377,9 @@ napcat-channel-version: 3
   is true, a verdict goes back only for a request the server relayed and still
   holds open, only once, and only when the server's own reading of that prompt
   marked it as a listed command (#314). Every request that arrives first drops
-  its ID's mark; only a request that is relayed and read as a listed command is
-  marked. A request whose ID repeats is held and nothing is relayed for it
+  its ID's mark, then has its ID recorded, before any other check; only a
+  request that is relayed and read as a listed command is marked. A request
+  whose ID has arrived before is held and nothing is relayed for it
   (`relay: heldRepeatedID`, #318). The server never sends a channel message into
   the session, reads no Claude Code configuration and no environment,
   and connects to NapCat only when a prompt opens; once connected it keeps
@@ -2029,9 +2030,10 @@ in the terminal. The server version stays 3.
   open, never the prompt's text. The mark comes from what Claude Code
   sent, never from anything NapCat sends back, and it goes when the
   request is answered or the link closes. Every request that arrives
-  first drops its ID's mark; only a request that is relayed and read as
-  a listed command is marked. A request whose ID repeats is held and
-  nothing is relayed for it (`relay: heldRepeatedID`, #318).
+  first drops its ID's mark, then has its ID recorded for the session,
+  before any other check; only a request that is relayed and read as a
+  listed command is marked. A request whose ID has arrived before is
+  held and nothing is relayed for it (`relay: heldRepeatedID`, #318).
 - **A verdict.** The switch's guard comes first and withholds every
   verdict. A verdict is relayed only for a request the server relayed
   and still holds open, once, and only when that request is marked. A
@@ -2042,5 +2044,7 @@ in the terminal. The server version stays 3.
   its set and its topic; the mark is set at one site, as a prompt is
   relayed, dropped at one, as the first statement of the relay of a
   request, before any guard, and read at one, right before the one
-  verdict notification; the switch is still declared false once and
-  read once, and its declaration is the whole statement.
+  verdict notification; a request's ID is recorded at one site, as the
+  relay's first guard, right after the drop, and no recorded ID is
+  removed; the switch is still declared false once and read once, and
+  its declaration is the whole statement.

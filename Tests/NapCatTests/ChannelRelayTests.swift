@@ -830,13 +830,13 @@ struct ChannelRelayTests {
         #expect(harness.notes == [.relayed, .heldRepeatedID, .seamClosed, .relayed, .heldRepeatedID])
     }
 
-    /// Every request that arrives first drops its ID's mark (#318), whatever
-    /// branch then holds it: a marked request, a later handshake naming an
-    /// unconfirmed client, then the same ID again. It is held for the
-    /// client, its ID's mark is gone, another marked request keeps its own,
-    /// and nothing is relayed or written.
+    /// A marked request, a later handshake naming an unconfirmed client,
+    /// then the same ID again (#318): its ID has arrived before, so it is
+    /// held as a repeat and its mark is gone; another marked request keeps
+    /// its own, and nothing is relayed or written. A fresh ID after that
+    /// handshake is held for the client, as always.
     @Test(arguments: [#"{"command":"git status"}"#, #"{"command":"ls"}"#])
-    func anIDHeldForAnUnconfirmedClientDropsItsMark(_ repeated: String) throws {
+    func aMarkedIDAfterAnUnconfirmedHandshakeIsHeldAsARepeat(_ repeated: String) throws {
         let other: ChannelRequestID = ChannelRequestID("bcdef")!
         let harness = RelayHarness.initialized()
         harness.stdin(RelayHarness.permissionRequest("abcde"))
@@ -845,32 +845,67 @@ struct ChannelRelayTests {
         harness.stdin(Self.initializeLine(clientInfo: #"{"name":"claude-code","version":"2.1.327"}"#))
         harness.emitted.removeAll()
         harness.stdin(RelayHarness.permissionRequest("abcde", preview: repeated))
-        #expect(harness.notes == [.relayed, .relayed, .heldUnconfirmedClient], "held for the client")
+        #expect(harness.notes == [.relayed, .relayed, .heldRepeatedID], "held as a repeat")
         #expect(harness.relay.listed == [other], "the ID's mark is gone; the other request keeps its own")
+        harness.stdin(RelayHarness.permissionRequest("cdefg"))
+        #expect(harness.notes.last == .heldUnconfirmedClient, "a fresh ID is held for the client")
         let link = try #require(harness.link)
-        #expect(link.sent.count == 2 && !link.closed, "nothing is relayed for it")
+        #expect(link.sent.count == 2 && !link.closed, "nothing is relayed for either")
         for verdict in ApprovalWire.Verdict.allCases { link.deliver(RelayHarness.verdict("abcde", verdict)) }
         #expect(harness.emitted.isEmpty, "no answer is written to Claude Code")
-        #expect(harness.notes == [.relayed, .relayed, .heldUnconfirmedClient, .verdictWithheld, .verdictWithheld])
+        #expect(harness.notes == [.relayed, .relayed, .heldRepeatedID, .heldUnconfirmedClient, .verdictWithheld, .verdictWithheld])
         #expect(harness.relay.listed == [other])
     }
 
+    /// An ID first held before the handshake (#318): once the handshake
+    /// names the confirmed client, the same ID has arrived before, so it is
+    /// held as a repeat, whatever its prompt holds. Nothing is relayed or
+    /// marked for it and the seam is not reached; a fresh listed request
+    /// after it is relayed and marked as always.
+    @Test(arguments: [#"{"command":"git status"}"#, #"{"command":"ls"}"#, #"{"command":"make test"}"#])
+    func anIDFirstHeldBeforeTheHandshakeIsHeldAsARepeatAfterIt(_ repeated: String) throws {
+        let harness = RelayHarness()
+        harness.stdin(RelayHarness.permissionRequest("abcde"))
+        harness.stdin(RelayHarness.permissionRequest("abcde", preview: repeated))
+        #expect(harness.notes == [.heldBeforeInitialize, .heldRepeatedID], "before the handshake too")
+        harness.stdin(RelayHarness.initializeLine)
+        harness.emitted.removeAll()
+        harness.stdin(RelayHarness.permissionRequest("abcde", preview: repeated))
+        #expect(harness.notes == [.heldBeforeInitialize, .heldRepeatedID, .heldRepeatedID], "held as a repeat after it")
+        #expect(harness.connectAttempts == 0 && harness.links.isEmpty, "nothing is relayed for it")
+        #expect(harness.relay.listed.isEmpty, "and nothing is marked")
+        harness.stdin(RelayHarness.permissionRequest("bcdef", preview: Self.bash("swift build")))
+        let link = try #require(harness.link)
+        let request = ChannelPermissionRequest(requestID: ChannelRequestID("bcdef")!, toolName: "Bash", inputPreview: Self.bash("swift build"))
+        let frame: String = try #require(ApprovalChannel.promptFrame(request, client: ApprovalChannel.confirmedClients[0]))
+        #expect(link.sent == [frame], "only the fresh request is relayed")
+        #expect(harness.relay.listed == [ChannelRequestID("bcdef")!], "and marked")
+        for verdict in ApprovalWire.Verdict.allCases { link.deliver(RelayHarness.verdict("abcde", verdict)) }
+        #expect(harness.emitted.isEmpty, "no answer is written to Claude Code")
+        #expect(harness.notes == [.heldBeforeInitialize, .heldRepeatedID, .heldRepeatedID, .relayed, .verdictWithheld, .verdictWithheld])
+    }
+
     /// Each other branch that holds a request (#318): before the handshake,
-    /// past the most open requests, too large for a frame, with no seam,
-    /// after a failed send. The held request is not marked and takes no
-    /// other request's mark (only the link's close clears them). Its ID
-    /// once more: after the handshake it is fresh, so it is relayed and
-    /// marked; past the handshake it is held as a repeat and stays unmarked.
-    @Test(arguments: [ChannelNote.heldBeforeInitialize, .heldTooManyOpen, .heldTooLarge, .heldNoSeam, .heldSendFailed])
-    func aRequestHeldByAnotherBranchTakesNoOtherMark(_ branch: ChannelNote) throws {
+    /// for an unconfirmed client, past the most open requests, too large
+    /// for a frame, with no seam, after a failed send. The held request is
+    /// its ID's first arrival and keeps that branch's note; it is not
+    /// marked and takes no other request's mark (only the link's close
+    /// clears them). Its ID once more has arrived before, so it is held as
+    /// a repeat: nothing is relayed for it and it stays unmarked.
+    @Test(arguments: [ChannelNote.heldBeforeInitialize, .heldUnconfirmedClient, .heldTooManyOpen, .heldTooLarge, .heldNoSeam, .heldSendFailed])
+    func aRequestHeldByAnotherBranchTakesNoMarkAndItsIDIsThenARepeat(_ branch: ChannelNote) throws {
         let held: String = "bcdef"
-        let early: Bool = branch == .heldBeforeInitialize
+        let early: Bool = branch == .heldBeforeInitialize || branch == .heldUnconfirmedClient
         let harness: RelayHarness = early ? RelayHarness() : RelayHarness.initialized()
         if !early && branch != .heldNoSeam {
             harness.stdin(RelayHarness.permissionRequest("abcde"))
             #expect(harness.relay.listed == [Self.listedID], "vacuity: a marked request first, \(branch)")
         }
         switch branch {
+        case .heldUnconfirmedClient:
+            harness.stdin(Self.initializeLine(clientInfo: #"{"name":"claude-code","version":"2.1.327"}"#))
+            harness.stdin(RelayHarness.permissionRequest(held))
+            harness.stdin(RelayHarness.initializeLine)
         case .heldTooManyOpen:
             for id in Self.requestIDs(ApprovalChannel.maxOpenRequests - 1) {
                 harness.stdin(RelayHarness.permissionRequest(id, preview: Self.unlisted))
@@ -891,19 +926,22 @@ struct ChannelRelayTests {
             harness.stdin(RelayHarness.initializeLine)
         }
         #expect(harness.notes.last == branch, "held as \(branch): \(harness.notes)")
+        #expect(harness.notes.filter { $0 == branch }.count == 1, "\(branch): one first arrival")
         let kept: Set<ChannelRequestID> = branch == .heldTooManyOpen || branch == .heldTooLarge ? [Self.listedID] : []
         #expect(harness.relay.listed == kept, "\(branch): the held request is not marked and takes no other mark")
+        let sent: Int = harness.links.map { $0.sent.count }.reduce(0, +)
+        let attempts: Int = harness.connectAttempts
         harness.stdin(RelayHarness.permissionRequest(held))
-        let again: ChannelNote = early ? .relayed : .heldRepeatedID
-        let marks: Set<ChannelRequestID> = early ? [ChannelRequestID(held)!] : kept
-        #expect(harness.notes.last == again, "\(branch): the same ID once more")
-        #expect(harness.relay.listed == marks, "\(branch): the same ID once more")
+        #expect(harness.notes.last == .heldRepeatedID, "\(branch): the same ID once more is held as a repeat")
+        #expect(harness.links.map { $0.sent.count }.reduce(0, +) == sent && harness.connectAttempts == attempts,
+                "\(branch): nothing is relayed for it")
+        #expect(harness.relay.listed == kept, "\(branch): the same ID once more stays unmarked")
         #expect(harness.emitted.filter { $0.contains(ApprovalChannel.verdictMethod) }.isEmpty)
     }
 
-    /// The drop comes before every guard and the mark after the send
-    /// (#318): a first, fresh, listed request is still marked, and so is
-    /// every fresh listed request after it.
+    /// The drop and the record come before every other guard and the mark
+    /// after the send (#318): a first, fresh, listed request is still
+    /// relayed and marked, and so is every fresh listed request after it.
     @Test(arguments: ["git status", "make test", "swift build"])
     func aFreshListedRequestIsStillMarked(_ command: String) throws {
         let harness = RelayHarness.initialized()
