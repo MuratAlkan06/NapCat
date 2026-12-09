@@ -692,7 +692,8 @@ struct ApprovalSaveOutcomeLifetimeTests {
 /// #312: every withdrawal holds, over the app's own wiring, armed by the
 /// test: the prompt is remembered before its save is submitted; a deletion
 /// that is not confirmed is sent again while the host listens, by a timer
-/// the door schedules, which the kill switch and the host's release stop;
+/// the door and a start that listens schedule, which the kill switch and
+/// the host's release stop;
 /// one deletion of a prompt is out at a time. CloudKit is played; the
 /// remembered list is in memory.
 @MainActor
@@ -805,9 +806,8 @@ struct ApprovalWithdrawalWiringTests {
         #expect(Set(armed.remembered.ends.keys) == [first, second], "kept for the next launch")
     }
 
-    /// Off with a deletion owed, then on again: once a new prompt's save
-    /// outcome passes the door, the timer is scheduled again and the owed
-    /// deletion is sent.
+    /// Off with a deletion owed, then on again and a new prompt forwarded:
+    /// the owed deletion is sent.
     @Test func onAgainTheOwedDeletionIsSent() throws {
         let armed = try ArmedApprovals(withdrawalSeconds: Self.period)
         armed.database.answerDeletions(.script(RoutedIntake.deletionRefused))
@@ -822,6 +822,53 @@ struct ApprovalWithdrawalWiringTests {
         _ = try armed.forward("bcdef")
         #expect(deletions(armed, reach: 2), "the owed deletion is sent")
         #expect(armed.database.deletions.prefix(2) == [ArmedApprovals.retraction(id), ArmedApprovals.retraction(id)])
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// Off with a deletion owed, then on again with no new prompt: the
+    /// timer is scheduled as the host starts listening, so the deletion
+    /// whose time has come is sent with nothing passing the door, and
+    /// nothing is saved again.
+    @Test func aDueDeletionResumesAtSwitchOn() throws {
+        let armed = try ArmedApprovals(withdrawalSeconds: Self.period)
+        armed.database.answerDeletions(.script(RoutedIntake.deletionRefused))
+        let (id, _) = try armed.forward("abcde")
+        armed.world.controller.setEnabled(false)
+        #expect(armed.heard(id, "retracted.killSwitch"))
+        armed.settled()
+        #expect(armed.database.deletions.count == 1 && armed.world.host?.isWithdrawalTimerScheduled == false)
+        armed.database.answerDeletions(.deleted)
+        armed.clock.advance(CloudKitApprovalRecords.retryDelays[0])
+        armed.world.controller.setEnabled(true)
+        #expect(deletions(armed, reach: 2), "the due deletion is sent at switch-on")
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id), ArmedApprovals.retraction(id)])
+        #expect(armed.database.saves.count == 1, "nothing is saved again")
+        armed.world.controller.setEnabled(false)
+    }
+
+    /// Off with a deletion owed, then on again where nothing can listen (a
+    /// file at the socket path): the deletion timer is not scheduled and
+    /// nothing more is sent.
+    @Test func aStartThatDoesNotListenSchedulesNoDeletion() throws {
+        let armed = try ArmedApprovals(withdrawalSeconds: Self.period)
+        armed.database.answerDeletions(.script(RoutedIntake.deletionRefused))
+        let (id, _) = try armed.forward("abcde")
+        armed.world.controller.setEnabled(false)
+        #expect(armed.heard(id, "retracted.killSwitch"))
+        armed.settled()
+        #expect(armed.database.deletions.count == 1)
+        armed.database.answerDeletions(.deleted)
+        armed.clock.advance(CloudKitApprovalRecords.retryDelays[0])
+        let path: String = armed.world.scratch.socketPath
+        #expect(FileManager.default.createFile(atPath: path, contents: Data("keep".utf8)))
+        armed.world.controller.setEnabled(true)
+        #expect(armed.world.audits.next(where: { $0 == "seam.listenFailed" }) != nil, "vacuity: nothing listens")
+        #expect(armed.world.host?.isWithdrawalTimerScheduled == false, "nothing scheduled")
+        ArmedApprovals.wait(periods: 20, of: Self.period)
+        armed.settled()
+        #expect(armed.world.host?.isWithdrawalTimerScheduled == false)
+        #expect(armed.database.deletions.count == 1, "nothing more is sent")
+        try FileManager.default.removeItem(atPath: path)
         armed.world.controller.setEnabled(false)
     }
 

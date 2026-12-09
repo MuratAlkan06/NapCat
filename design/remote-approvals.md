@@ -211,7 +211,9 @@ interactive Claude Code sessions, away from the keyboard.
   foreground, pull to refresh, close of Settings or the launch's pairing
   sheet, or prompt push while the app stays open, and one still owed when
   the app quits is not retried by a later launch, so that subscription
-  stays and its pushes still come. Quitting NapCat is also a hard stop.
+  stays and its pushes still come. Quitting NapCat is the same stop,
+  final. A prompt whose deletion NapCat has not seen confirmed by then
+  stays remembered, and the next launch deletes its records.
 
 ## Constraints
 
@@ -225,13 +227,15 @@ interactive Claude Code sessions, away from the keyboard.
   still remembers (#312); a pairing the owner starts looks the record up
   every few seconds until it ends. While a prompt is forwarded, the Mac
   asks for its decision record every few seconds until the prompt ends
-  (#308). Two minutes after a withdrawn prompt's window ends, its records
-  are deleted once more (#312). The phone reads only while its own
-  switch is in effect: when its app is opened or brought forward, as its
-  switch is turned on, on a pull to refresh, as Settings or the launch's
-  pairing sheet closes, or when a prompt push reaches the open app or is
-  tapped (owner ruling: such a read is not idle cost). Per-prompt cost is
-  bounded to that prompt's pushes and record operations.
+  (#308). Two minutes after a withdrawn prompt's window ends, while
+  remote approvals are on and listening, its records are deleted once
+  more (#312); otherwise the next launch deletes them. The phone reads
+  only while its own switch is in effect: when its app is opened or
+  brought forward, as its switch is turned on, on a pull to refresh, as
+  Settings or the launch's pairing sheet closes, or when a prompt push
+  reaches the open app or is tapped (owner ruling: such a read is not
+  idle cost). Per-prompt cost is bounded to that prompt's pushes and
+  record operations.
 - Existing hard rules stay intact: the app never invokes sudo for this
   feature, the debug simulator is unaffected, and the busy-hook contract is
   unchanged.
@@ -270,8 +274,8 @@ interactive Claude Code sessions, away from the keyboard.
    and the two minutes after it, is still running), zero CloudKit
    operations attributable to F4 on both devices over an observation window
    in which the iPhone app is not opened, no pairing runs, and NapCat is not
-   relaunched while a pairing record or a prompt's records are still to be
-   deleted.
+   relaunched, and remote approvals are not switched on, while a pairing
+   record or a prompt's records are still to be deleted.
 10. Unwired session: prompts behave exactly as today, including the existing
     waiting buzz.
 
@@ -498,7 +502,9 @@ It builds controls only: nothing can be forwarded yet.
   ignored and logged. Since #213 the owner's off is kept while NapCat
   runs: no later read of the stored toggle turns it on, only the owner
   switching it on again in NapCat. The off is still written, for the
-  next launch. Quitting NapCat is the same stop, final.
+  next launch. Quitting NapCat is the same stop, final. A prompt whose
+  deletion NapCat has not seen confirmed by then stays remembered, and
+  the next launch deletes its records.
 - **The Advanced section (#252).** The group in Settings › Claude ends
   with a collapsed Advanced section: a switch for each riskier kind of
   prompt (admin commands; Claude settings and startup files; secrets), a
@@ -691,8 +697,7 @@ this section points at them.
   the record; the alert lane's side is wired, see the waiting buzz bullet),
   the project label, and signed
   decisions (CL-1) before any decision counts. Also owed before arming
-  when this slice landed (an item is marked done as the slice that does
-  it lands):
+  when this slice landed:
   - Done (#308): the Mac reader requires the `<promptID>-decision` name
     and every retraction names the prompt's record and its decision
     record. Done (#312): a retraction that is not confirmed is sent
@@ -2003,13 +2008,16 @@ check").
   each delete the prompt's record and its decision record, by their
   names, one deletion of a prompt at a time. One that is not
   confirmed is sent again three times, 10, 30 and 90 seconds after
-  each failure, while remote approvals are on and listening; what is
-  still remembered when they stop is deleted at the next launch.
-- **After the window.** Two minutes after the end a prompt's record
-  states, its two records are deleted once more, so a decision saved
-  after the withdrawal does not stay. A save confirmed after its
-  prompt was withdrawn is not accepted, and its record is deleted
-  once more.
+  each failure, while remote approvals are on and listening; a
+  deletion still due when they stop is sent once they are switched
+  on again, and what is still remembered at the next launch is
+  deleted then.
+- **After the window.** While remote approvals are on and listening,
+  a prompt's two records are deleted once more two minutes after the
+  end its record states, so a decision saved after the withdrawal
+  does not stay; for a prompt still remembered when they stop, the
+  next launch sends that deletion. A save confirmed after its prompt
+  was withdrawn is not accepted, and its record is deleted once more.
 - **At launch.** Whatever the toggle says, in a build with the iCloud
   entitlement, NapCat sends one deletion of the two records of each
   prompt it remembers, by their IDs; that pass saves and reads
@@ -2028,12 +2036,12 @@ check").
   its first confirmed save until its withdrawal; a confirmation
   heard again does not ask for it again.
 - **Locks.** The remembered value has one reader, on NapCat's own
-  domain, and one keyed write. The deletion timer is scheduled at one
-  site, only while the host listens and a deletion is owed, and stops
-  with the kill switch and the host's release. The launch pass
-  reaches the live database through the same factory, behind the
-  same entitlement probe, and deletes through the record path's one
-  retraction.
+  domain, and one keyed write. The deletion timer is scheduled at two
+  sites, the later door and a start that listens, only while the host
+  listens and a deletion is owed, and stops with the kill switch and
+  the host's release. The launch pass reaches the live database
+  through the same factory, behind the same entitlement probe, and
+  deletes through the record path's one retraction.
 
 ## The channel server's listed-command check (#314)
 

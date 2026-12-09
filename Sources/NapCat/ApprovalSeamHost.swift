@@ -24,8 +24,8 @@ import os
 // with the last forwarded prompt, the kill switch and the host's release.
 // #312: while it listens and a deletion is owed, and never otherwise, a
 // second timer on that queue sends each deletion whose time has come
-// (`withdrawDue`); the door schedules it, and it stops when none is owed,
-// with the kill switch and with the host's release.
+// (`withdrawDue`); the door and a start that listens schedule it, and it
+// stops when none is owed, with the kill switch and with the host's release.
 
 /// The audit trail's log category (`approvals`): one closed-vocabulary line
 /// per event, never prompt text, a request ID, a session ID or the topic.
@@ -84,7 +84,8 @@ final class ApprovalSeamHost: @unchecked Sendable {
     private let pollDecisions: () -> Void
     /// #312: whether a deletion is owed, and the step that sends the ones
     /// whose time has come; run on the seam's queue, by the deletion timer
-    /// (and the first by the door's epilogue) alone.
+    /// (and the first by the door's epilogue and a start that listens)
+    /// alone.
     private let withdrawalsOwed: () -> Bool
     private let withdrawDue: () -> Void
     private var connections: [ApprovalIntake.ConnectionKey: SeamConnection] = [:]
@@ -129,19 +130,25 @@ final class ApprovalSeamHost: @unchecked Sendable {
 
     /// Starts listening (from any queue but the host's own: it waits on
     /// it). False when the seam's directory or socket path is unusable;
-    /// nothing then listens.
+    /// nothing then listens, and nothing is scheduled. #312: once it
+    /// listens, the deletion timer is scheduled if a deletion is owed and
+    /// none is, so one still due from before the last stop is sent without
+    /// waiting for the door.
     func start() -> Bool {
         dispatchPrecondition(condition: .notOnQueue(queue))
         return queue.sync {
-            listener.start(onConnection: { [weak self] in self?.accept($0) },
-                           onRefused: { [weak self] in self?.audit(.peerRefused) })
+            guard listener.start(onConnection: { [weak self] in self?.accept($0) },
+                                 onRefused: { [weak self] in self?.audit(.peerRefused) }) else { return false }
+            scheduleWithdrawalsIfOwed()
+            return true
         }
     }
 
     /// The kill switch (from any queue but the host's own): every open
     /// prompt is withdrawn, every server is disconnected, the decision poll
     /// stops (#308), the deletion timer stops (#312: a deletion it could not
-    /// confirm is kept for the next launch), and the socket is removed.
+    /// confirm is kept, for a start that listens or the next launch), and
+    /// the socket is removed.
     func stop() {
         dispatchPrecondition(condition: .notOnQueue(queue))
         queue.sync {
@@ -251,10 +258,11 @@ final class ApprovalSeamHost: @unchecked Sendable {
         pollDecisions()
     }
 
-    /// #312: the deletion timer's one scheduling, from the later door: a
-    /// repeating timer on the seam's queue, every `Limits.withdrawalSeconds`,
-    /// holding the host weakly — only while the host listens, a deletion is
-    /// owed and none is scheduled. It never waits.
+    /// #312: the deletion timer's one scheduling, from the later door and
+    /// from a start that listens: a repeating timer on the seam's queue,
+    /// every `Limits.withdrawalSeconds`, holding the host weakly — only
+    /// while the host listens, a deletion is owed and none is scheduled. It
+    /// never waits.
     private func scheduleWithdrawalsIfOwed() {
         guard withdrawalTimer == nil, listener.isListening, withdrawalsOwed() else { return }
         let timer = DispatchSource.makeTimerSource(queue: queue)
