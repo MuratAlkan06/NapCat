@@ -527,9 +527,10 @@ paired an iPhone in Settings › Claude): not a secret, but what the Mac would
 trust a signed answer by. **Unpair…** in Settings › Claude asks the keychain
 to delete it too; if the keychain refuses, the item stays, and
 Settings › Claude says so and offers **Try Again** until a deletion or a new
-pairing goes through. While NapCat's record of the refused Unpair (a small
-file in `~/Library/Application Support/NapCat/approvals/`) names the item,
-that holds across relaunches too.
+pairing goes through. While NapCat's record of the refused Unpair names the
+item, that holds across relaunches too. The record is kept twice — a small
+file in `~/Library/Application Support/NapCat/approvals/` and a value in
+NapCat's preferences — and either is enough.
 
 ## Debug battery simulator
 

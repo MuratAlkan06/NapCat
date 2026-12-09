@@ -721,8 +721,11 @@ this section points at them.
     relaunch (the outstanding-Unpair record, see slice S-PAIR's slot); an
     item that is there but unreadable has its own line in Settings ›
     Claude, and Unpair… removes it; Unpair runs the kill switch before the
-    keychain call; Try Again acts only on the item the refused Unpair was
-    asked to remove. Its follow-up is tracked on #268.
+    keychain call; Try Again deletes only while the record holds what the
+    slot reads. Done (#268): the record is kept twice, in its file and in
+    NapCat's own preferences, and either copy alone holds the key across
+    relaunches; a write the Mac refused is tried again while NapCat runs
+    and as it quits.
   - The tracked pre-arming issues: #149 (Read's pages/offset/limit strictly
     validated), #150 (serverVersion bump and an intake-side client
     re-check; done, see slice S1's seam and intake), #221 (no answer
@@ -841,11 +844,13 @@ arms anything.
   removed and offers Try Again until a deletion or a new pairing goes
   through (#240). Since #247 the Unpair is recorded before the keychain
   call, and the slot, the decision verifier's read included, reads the key
-  it names as no pairing until it is gone, across relaunches. Re-enrolling Face ID
-  invalidates the phone's key in hardware; the phone then unpairs itself
-  and asks to pair again. A new or restored phone arrives unpaired (Secure
-  Enclave keys never leave their device). Each case is recovered by the
-  same ceremony. There is no rotation, no key ID and no second phone.
+  it names as no pairing until it is gone, across relaunches. Since #268
+  the record is kept in two copies, and either holds the key. Re-enrolling
+  Face ID invalidates the phone's key in hardware; the phone then unpairs
+  itself and asks to pair again. A new or restored phone arrives unpaired
+  (Secure Enclave keys never leave their device). Each case is recovered
+  by the same ceremony. There is no rotation, no key ID and no second
+  phone.
 - **Not built, by design:** certificate chains, trust-on-first-use or
   rotation protocols, several devices, App Attest, password-authenticated
   key exchange, Mac-signed prompt records, and any encryption of decisions
@@ -974,27 +979,44 @@ arms anything.
     Mac holds the old key or the new one, never a mix; Unpair asks the
     keychain to delete it (a refused deletion leaves it in place).
     A stored text in any other form reads as no pairing.
-  - *The outstanding-Unpair record* (#247, `UnpairRecord`). Unpair writes
-    it before the keychain is asked to delete the key: two lines,
+  - *The outstanding-Unpair record* (#247, #268, `UnpairRecord`). Unpair
+    writes it before the keychain is asked to delete the key: two lines,
     `napcat-unpair-v1` and `item:` followed by the SHA-256 of the stored
     item's text in lowercase hex (no secret: the item holds a public key),
     or `item:unknown` when the keychain refused the read as Unpair ran. It
-    is one file in the approvals folder beside the seam's socket,
-    `unpair-outstanding`, mode 0600, read as a regular file only and never
-    through a symlink, written to a fresh file and renamed over the old one;
-    the folder is made 0700 when missing, and a folder that is not a real
-    directory of this user's takes no write. Every read of the slot reads
-    it before the item, and that one reading decides: while it holds what
-    the slot holds, the slot reads
-    `unpairOutstanding`, which counts as no pairing. Fail-closed: a record
-    that names no item, that cannot be read, or that reads in any other
-    form holds whatever item is stored (an empty slot is held by none). It
-    is removed only after the keychain deleted the item, after a new key was
-    written over it, or when Try Again finds the item it names gone. The
-    running NapCat also keeps its own copy from before the write, so the
-    refusal holds in the running app whether or not the record is written;
-    a record the disk will not remove stands, there and here. No new secret
-    and no new keychain item.
+    is kept twice. One copy is a file in the approvals folder beside the
+    seam's socket, `unpair-outstanding`, mode 0600, read as a regular file
+    only and never through a symlink, written to a fresh file and renamed
+    over the old one; the folder is made 0700 when missing, and a folder
+    that is not a real directory of this user's takes no write. The other
+    copy (#268) is the same text under one key of NapCat's own
+    preferences, `remoteApprovalsUnpairOutstanding`, read from that domain
+    alone and never through the defaults search list; its write counts
+    once the preferences are saved and the text reads back. Unpair writes
+    the file, then the preferences copy, each whatever the other answered.
+    Every read of the slot reads the running NapCat's own copy, the file
+    and the preferences copy before the item, and that one reading
+    decides: while any of them holds what the slot holds, the slot reads
+    `unpairOutstanding`, which counts as no pairing. Either stored copy
+    alone is enough, and no copy's absence ends what another holds.
+    Fail-closed: a copy that names no item, that cannot be read, or that
+    reads in any other form (in the preferences: a value that is not text,
+    or longer than the file may be) holds whatever item is stored (an empty
+    slot is held by none). Both copies are removed, each whatever the
+    other answered, only after the keychain deleted the item, after a new
+    key was written over it, or when Try Again finds that the record holds
+    nothing stored; nothing else removes or rewrites a copy. The running
+    NapCat also keeps its own copy from before the first write, so the
+    refusal holds in the running app whatever the writes answer; a copy the
+    Mac will not remove stands, there and here. A write the Mac refused
+    stays owed for the run and is tried again as the menu or Settings
+    opens, after each Unpair or Try Again, and as NapCat quits, after the
+    kill switch; only the run that made a record writes it. While neither
+    write has been kept, Settings › Claude says so on a line of its own and
+    the `pairing` log says `pairing.unpairUnrecorded`, then
+    `pairing.unpairRecorded` once one is kept. A prompt that names the
+    preferences key is kept on the Mac. No new secret and no new keychain
+    item.
   - *The ceremony* (`PairingCeremonyState`, a pure state machine, and
     `PairingController`, its shell). Pair iPhone… in Settings › Claude
     makes a fresh nonce, remembers the record's name (never the nonce) for
@@ -1047,12 +1069,16 @@ arms anything.
     failed — the iPhone's key couldn't be removed from your keychain",
     whatever the slot reads after; its twin below the menu's cards says
     "Unpair failed — try again in Settings › Claude" (the panel has no Try
-    Again), and the gear carries the badge. The pane's buttons are Try
-    Again — already confirmed, so no second alert; nothing unless the pane
-    shows the refusal; the kill switch first; and (#247) bound to the item
-    that Unpair recorded: Try Again removes only the item the refused
-    Unpair named, and only while the slot still holds it (a pane that
-    shows a pairing offers no Try Again) — and Pair iPhone….
+    Again), and the gear carries the badge. While neither copy of the
+    record has been kept (#268), the pane's line is "Unpair failed — the
+    iPhone's key is still in your keychain; NapCat refuses that key and
+    keeps trying to save the Unpair", its twin below the cards says
+    "Unpair failed — not saved yet; try again in Settings › Claude", and
+    the buttons are the same. The pane's buttons are Try Again — already
+    confirmed, so no second alert; nothing unless the pane shows the
+    refusal; the kill switch first; and (#247) bound to the record: Try
+    Again deletes only while the record holds what the slot reads (a pane
+    that shows a pairing offers no Try Again) — and Pair iPhone….
     Until a deletion or a new pairing goes through, the Remote approvals
     switch counts no pairing: switched back on, it says to pair first. Since
     #247 the refusal is the slot's outstanding-Unpair record, so it survives
