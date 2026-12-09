@@ -690,7 +690,9 @@ this section points at them.
   outcome, and the Mac finding the phone's prompt subscription as it saves
   the record; the alert lane's side is wired, see the waiting buzz bullet),
   the project label, and signed
-  decisions (CL-1) before any decision counts. Also owed before arming:
+  decisions (CL-1) before any decision counts. Also owed before arming
+  when this slice landed (an item is marked done as the slice that does
+  it lands):
   - Done (#308): the Mac reader requires the `<promptID>-decision` name
     and every retraction names the prompt's record and its decision
     record. Done (#312): a retraction that is not confirmed is sent
@@ -713,8 +715,7 @@ this section points at them.
     item that is there but unreadable has its own line in Settings ›
     Claude, and Unpair… removes it; Unpair runs the kill switch before the
     keychain call; Try Again acts only on the item the refused Unpair was
-    asked to remove. Still owed (#268): a refused Unpair holds across
-    relaunches in every case.
+    asked to remove. Its follow-up is tracked on #268.
   - The tracked pre-arming issues: #149 (Read's pages/offset/limit strictly
     validated), #150 (serverVersion bump and an intake-side client
     re-check; done, see slice S1's seam and intake), #221 (no answer
@@ -2149,8 +2150,8 @@ discarded; the next read asks the keychain again.
   check, the verifier, the keychain store, the intake and the host are
   unchanged.
 - **How.** The wrapped read is made on the deadline's own serial queue
-  alone, so one thread at most waits on the keychain for the item. The
-  caller waits on its own semaphore until its deadline, on the
+  alone, so one thread at most waits on the keychain for a read of the
+  item. The caller waits on its own semaphore until its deadline, on the
   monotonic clock, any wait for an earlier read included. A read not
   answered in time is a refused read (`.failed`, `ETIMEDOUT`), never
   "no item", so an outstanding Unpair still holds. While that read is

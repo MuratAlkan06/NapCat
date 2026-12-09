@@ -956,8 +956,8 @@ not), and the iPhone shows it. NapCat reads those three facts as each
 prompt opens; every other prompt stays on this Mac, and so does every
 prompt while any of them is missing or cannot be read. A read of the
 paired iPhone's key that the keychain has not answered within two seconds
-counts as one that cannot be read, and the next read asks the keychain
-again. A switch-on stored
+counts as one that cannot be read; once the keychain has answered it, the
+next read asks the keychain again. A switch-on stored
 before the switch could send is not carried over: after that update the
 switch stays off until you switch it on. This build's channel server
 passes no answer back to Claude Code, so you answer every dialog in the
