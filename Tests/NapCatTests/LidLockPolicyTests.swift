@@ -229,6 +229,8 @@ struct LidLockPolicyTests {
                    displays: [display(vendor: 1715, model: code("virt"))], online: false),
         DisplayRow(name: "the vendor 0xFFFFFFFF with an identified model counts as none",
                    displays: [display(vendor: 0xFFFF_FFFF, model: 10017)], online: false),
+        DisplayRow(name: "the vendor 0 with an identified model counts as none",
+                   displays: [display(vendor: 0, model: 10017)], online: false),
         DisplayRow(name: "an identified vendor with the model 0xFFFFFFFF counts as none",
                    displays: [display(vendor: 1715, model: 0xFFFF_FFFF)], online: false),
         DisplayRow(name: "an identified vendor with the generic model counts",
@@ -258,17 +260,17 @@ struct LidLockPolicyTests {
         }
     }
 
-    /// Every display of a grid (five vendor numbers by five model numbers,
+    /// Every display of a grid (six vendor numbers by five model numbers,
     /// built in or not) against an oracle written apart from the rule: on
     /// its own, after the panel, before a display without an identified
     /// monitor, and beside an identified monitor (which always counts).
     @Test func everyDisplayOfAGridAgainstAnOracle() {
-        let vendors: [UInt32] = [Self.code("unkn"), 0xFFFF_FFFF, 0x610, 1715, 0x10AC]
+        let vendors: [UInt32] = [Self.code("unkn"), 0xFFFF_FFFF, 0, 0x610, 1715, 0x10AC]
         let models: [UInt32] = [Self.code("virt"), 0xFFFF_FFFF, Self.genericModel, 10017, 0xA05F]
         func oracle(builtin: Bool, vendor: UInt32, model: UInt32) -> Bool {
             if builtin { return false }
             switch vendor {
-            case Self.code("unkn"), UInt32.max: return false
+            case Self.code("unkn"), UInt32.max, 0: return false
             default: break
             }
             switch model {
@@ -293,7 +295,7 @@ struct LidLockPolicyTests {
             }
         }
         #expect(counted == 9, "vacuity: three identified vendors by three identified models, none built in")
-        #expect(none == 41, "vacuity: every other display of the grid")
+        #expect(none == 51, "vacuity: every other display of the grid")
     }
 
     /// Each four-character number is its four ASCII characters, the first in
@@ -311,6 +313,7 @@ struct LidLockPolicyTests {
         #expect(LidLockPolicy.unidentifiedModel == 0x7669_7274)
         #expect(LidLockPolicy.noMonitor == 0xFFFF_FFFF)
         #expect(LidLockPolicy.noMonitor == UInt32.max)
+        #expect(LidLockPolicy.noVendor == 0)
     }
 
     // MARK: - The clamshell property

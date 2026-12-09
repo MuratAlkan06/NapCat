@@ -92,9 +92,11 @@ enum LidLockPolicy {
     static let unidentifiedModel: UInt32 = 0x7669_7274
     /// The vendor or model number of a display with no monitor on it.
     static let noMonitor: UInt32 = 0xFFFF_FFFF
+    /// A vendor number of zero names no vendor.
+    static let noVendor: UInt32 = 0
 
     /// The vendor and model numbers that identify no monitor.
-    static let unidentifiedVendors: Set<UInt32> = [unknownVendor, noMonitor]
+    static let unidentifiedVendors: Set<UInt32> = [noVendor, unknownVendor, noMonitor]
     static let unidentifiedModels: Set<UInt32> = [unidentifiedModel, noMonitor]
 
     /// A display counts as another display only when it is not the built-in
