@@ -223,19 +223,21 @@ interactive Claude Code sessions, away from the keyboard.
   no polling and no background traffic from this feature on either
   device. The Mac then makes no CloudKit request for it, apart from
   one deletion at a launch that still remembers a pairing record a past
-  pairing could not delete, and one deletion for each prompt a launch
-  still remembers (#312); a pairing the owner starts looks the record up
-  every few seconds until it ends. While a prompt is forwarded, the Mac
-  asks for its decision record every few seconds until the prompt ends
-  (#308). Two minutes after a withdrawn prompt's window ends, while
+  pairing could not delete, one deletion for each prompt a launch still
+  remembers, and the deletions still due when remote approvals are
+  switched on again (#312); a pairing the owner starts looks the record
+  up every few seconds until it ends. While a prompt is forwarded, the
+  Mac asks for its decision record every few seconds until the prompt
+  ends (#308). Two minutes after a withdrawn prompt's window ends, while
   remote approvals are on and listening, its records are deleted once
-  more (#312); otherwise the next launch deletes them. The phone reads
-  only while its own switch is in effect: when its app is opened or
-  brought forward, as its switch is turned on, on a pull to refresh, as
-  Settings or the launch's pairing sheet closes, or when a prompt push
-  reaches the open app or is tapped (owner ruling: such a read is not
-  idle cost). Per-prompt cost is bounded to that prompt's pushes and
-  record operations.
+  more (#312); otherwise a deletion still due is sent once they are
+  switched on again, and the next launch deletes what it still
+  remembers. The phone reads only while its own switch is in effect:
+  when its app is opened or brought forward, as its switch is turned on,
+  on a pull to refresh, as Settings or the launch's pairing sheet
+  closes, or when a prompt push reaches the open app or is tapped (owner
+  ruling: such a read is not idle cost). Per-prompt cost is bounded to
+  that prompt's pushes and record operations.
 - Existing hard rules stay intact: the app never invokes sudo for this
   feature, the debug simulator is unaffected, and the busy-hook contract is
   unchanged.
@@ -2015,9 +2017,11 @@ check").
 - **After the window.** While remote approvals are on and listening,
   a prompt's two records are deleted once more two minutes after the
   end its record states, so a decision saved after the withdrawal
-  does not stay; for a prompt still remembered when they stop, the
-  next launch sends that deletion. A save confirmed after its prompt
-  was withdrawn is not accepted, and its record is deleted once more.
+  does not stay; a deletion still due when they stop is sent once
+  they are switched on again, and a prompt still remembered at the
+  next launch has its records deleted then. A save confirmed after
+  its prompt was withdrawn is not accepted, and its record is
+  deleted once more.
 - **At launch.** Whatever the toggle says, in a build with the iCloud
   entitlement, NapCat sends one deletion of the two records of each
   prompt it remembers, by their IDs; that pass saves and reads
