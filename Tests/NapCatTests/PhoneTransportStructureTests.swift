@@ -449,6 +449,78 @@ struct PhoneTransportStructureTests {
         #expect(Self.probeWordFailures(Self.mutate(sources, model) { $0 + near }).isEmpty)
     }
 
+    // MARK: - The entitlement probe's value and decision, whole (#316)
+
+    /// The probe's value and its decision, together and whole, once in the
+    /// sender's file: `isEntitled` is `grants` over this process's two
+    /// entitlement values, each read by its own key; `grants` asks for both
+    /// the CloudKit service and NapCat's container. And `grants` is named at
+    /// those two declarations alone in the four targets.
+    static let probeDeclarationsWhole: String = "static let isEntitled: Bool = grants("
+        + " services: entitlementValue(servicesEntitlement), containers: entitlementValue(containersEntitlement) )"
+        + " static func grants(services: Any?, containers: Any?) -> Bool {"
+        + " guard let services = services as? [String], services.contains(cloudKitService) else { return false }"
+        + " guard let containers = containers as? [String], containers.contains(AlertWire.containerIdentifier) else { return false }"
+        + " return true }"
+    static let probeDecisionSites: [String: [String: Int]] = [
+        cloudKitFile: ["static let isEntitled: Bool = grants(": 1, "static func grants(services: Any?, containers: Any?) -> Bool {": 1],
+    ]
+
+    static func probeDeclarationFailures(_ sources: [(name: String, text: String)]) -> [String] {
+        var failures: [String] = PairingStructureTests.appSiteFailures(#"\bgrants\b"#, in: sources, allowed: probeDecisionSites,
+                                                                       rule: "the probe's decision is named by its declaration "
+                                                                           + "and the probe's value alone, in the four targets")
+        let flat: String = MenuPanelStructureTests.flat(ApprovalChannelStructureTests.text(cloudKitFile, in: sources))
+        if ApprovalChannelStructureTests.count(probeDeclarationsWhole, in: flat) != 1 {
+            failures.append("the probe's value and its decision are in \(cloudKitFile) once, together — exactly as pinned")
+        }
+        return ApprovalRecordPathStructureTests.unique(failures)
+    }
+
+    @Test func theEntitlementProbesValueAndDecisionArePinnedWhole() throws {
+        let sources: [(name: String, text: String)] = try ApprovalChannelStructureTests.pathSources()
+        #expect(Self.probeDeclarationFailures(sources).isEmpty, "\(Self.probeDeclarationFailures(sources))")
+        let model: String = "MenuStateModel.swift"
+        let file: String = Self.cloudKitFile
+        let canaries: [(String, [(name: String, text: String)])] = [
+            ("the value made true", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "static let isEntitled: Bool = grants(", with: "static let isEntitled: Bool = true || grants(") }),
+            ("the value widened after its decision", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "        containers: entitlementValue(containersEntitlement)\n    )\n",
+                                        with: "        containers: entitlementValue(containersEntitlement)\n    ) || zzGranted\n") }),
+            ("the two entitlement keys swapped", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "services: entitlementValue(servicesEntitlement),",
+                                        with: "services: entitlementValue(containersEntitlement),") }),
+            ("the decision returning true first", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "    static func grants(services: Any?, containers: Any?) -> Bool {\n",
+                                        with: "    static func grants(services: Any?, containers: Any?) -> Bool {\n        if zzGranted { return true }\n") }),
+            ("the service check dropped", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "services.contains(cloudKitService)", with: "!services.isEmpty") }),
+            ("the container check dropped", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "containers.contains(AlertWire.containerIdentifier)", with: "!containers.isEmpty") }),
+            ("a second decision in another file", Self.mutate(sources, model) {
+                $0 + "\nextension CloudKitEntitlementProbe {\n    static func grants(services: [String]?, containers: [String]?) -> Bool { true }\n}" }),
+            ("the decision named a second time in the file", Self.mutate(sources, file) {
+                $0 + "\nlet zzGranted = CloudKitEntitlementProbe.grants(services: [\"CloudKit\"], containers: [AlertWire.containerIdentifier])" }),
+        ]
+        for (name, mutant) in canaries {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.probeDeclarationFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        // Vacuity: the two declarations are where the lock reads them.
+        let text: String = ApprovalChannelStructureTests.text(file, in: sources)
+        #expect(ApprovalRecordPathStructureTests.siteTally(#"\bgrants\b"#, in: text) == Self.probeDecisionSites[file],
+                "vacuity: the probe's decision is declared and named in \(file)")
+        // Over-match controls: names that only contain the decision's name,
+        // and comments naming it.
+        let near: [(name: String, text: String)] = Self.mutate(sources, model) {
+            $0 + "\nlet zzGrants = 1, grantsCount = 2, isGranted = 3"
+                + LidGuardStructureTests.codeOnly("\n// CloudKitEntitlementProbe.grants(services: s, containers: c)")
+        }
+        #expect(near.map { $0.text } != sources.map { $0.text } && Self.probeDeclarationFailures(near).isEmpty,
+                "over-match: \(Self.probeDeclarationFailures(near))")
+    }
+
     // MARK: - The live classes, named by their heads and factories alone (round 3, F-E)
 
     /// The re-check's round-3 plants (its shadow.py), verbatim. Each appends
