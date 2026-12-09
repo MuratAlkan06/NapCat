@@ -588,6 +588,73 @@ struct RememberedPromptListTests {
         #expect(writes.all.isEmpty, "nothing written")
     }
 
+    struct JunkRow: Sendable, CustomTestStringConvertible {
+        let name: String
+        let stored: @Sendable () -> Any
+        var testDescription: String { name }
+    }
+
+    /// Six shapes of a stored value that names no prompt.
+    static let junkRows: [JunkRow] = [
+        JunkRow(name: "an array", stored: { [valid.hex] }),
+        JunkRow(name: "text", stored: { valid.hex }),
+        JunkRow(name: "a number", stored: { NSNumber(value: 5) }),
+        JunkRow(name: "more than the capacity", stored: {
+            Dictionary(uniqueKeysWithValues: (0...RememberedPromptList.capacity).map { (PromptID(high: 0xE0, low: UInt64($0 + 1))!.hex, 1) })
+        }),
+        JunkRow(name: "names that name no prompt", stored: {
+            [valid.hex.uppercased(): 1, valid.hex + "-decision": 1, String(repeating: "ab", count: 32): 1]
+        }),
+        JunkRow(name: "a value that names no end", stored: { [valid.hex: "5"] }),
+    ]
+
+    /// A stored value that names no prompt asks for no database: it is
+    /// written back once, as an empty value, and nothing is sent or logged.
+    @Test(arguments: junkRows)
+    func aValueThatNamesNothingAsksForNoDatabase(_ row: JunkRow) {
+        #expect(RememberedPromptList.reading(row.stored(), now: Self.now) == ([:], false), "vacuity: it names nothing")
+        let writes = ApprovalsInbox<[String: Int]>()
+        let asks = ApprovalsInbox<Void>()
+        let lines = ApprovalsInbox<String>()
+        Self.list(row.stored(), writes).withdrawAll(database: { asks.put(()); return nil }, audit: { lines.put($0.code) })
+        #expect(asks.all.isEmpty, "never asked for")
+        #expect(writes.all == [[:]], "written back once, empty")
+        #expect(lines.all.isEmpty, "nothing logged")
+    }
+
+    struct GraceRow: Sendable, CustomTestStringConvertible {
+        /// The prompt's end, in seconds after the launch pass's clock.
+        let end: Int
+        let forgotten: Bool
+        var testDescription: String { "an end \(end) s from now, \(forgotten ? "forgotten" : "kept")" }
+    }
+
+    static let graceRows: [GraceRow] = [
+        GraceRow(end: -600, forgotten: true), GraceRow(end: -121, forgotten: true), GraceRow(end: -120, forgotten: true),
+        GraceRow(end: -119, forgotten: false), GraceRow(end: -1, forgotten: false), GraceRow(end: 0, forgotten: false),
+        GraceRow(end: 1_800, forgotten: false),
+    ]
+
+    /// The launch pass's two-minute rule: a prompt whose deletion is
+    /// confirmed is forgotten only when that deletion was sent two minutes
+    /// or more after the prompt's end; one sent sooner is kept for the next
+    /// launch, and nothing is written for it.
+    @Test(arguments: graceRows)
+    func aConfirmedLaunchDeletionForgetsOnlyTwoMinutesAfterTheEnd(_ row: GraceRow) {
+        #expect(RememberedPromptList.graceSeconds == 120, "vacuity: the rule's two minutes")
+        let end: Int = Self.now + row.end
+        let writes = ApprovalsInbox<[String: Int]>()
+        let list = Self.list([Self.a.hex: end], writes)
+        let database = ScriptedApprovalDatabase(deletions: ModifyOperationScript(RoutedIntake.deleted))
+        list.withdrawAll(database: { database }, audit: { _ in })
+        #expect(database.submitted.map { ($0.recordIDsToDelete ?? []).map(\.recordName) } == [Self.names(Self.a)],
+                "one deletion of the prompt's two records, confirmed")
+        let ends: [PromptID: Int] = row.forgotten ? [:] : [Self.a: end]
+        let written: [[String: Int]] = row.forgotten ? [[:]] : []
+        #expect(list.ends == ends, "forgotten two minutes after its end, kept for the next launch before")
+        #expect(writes.all == written, "written only when forgotten")
+    }
+
     /// A launch deletion refused or not confirmed: the prompt is kept, and
     /// nothing more is sent this run.
     @Test(arguments: [RoutedIntake.deletionRefused, RoutedIntake.deletionTimedOut])

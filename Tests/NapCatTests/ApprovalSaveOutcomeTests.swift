@@ -1119,6 +1119,45 @@ struct ApprovalDecisionReadTests {
         #expect(armed.database.deletions == [ArmedApprovals.retraction(id)])
     }
 
+    /// The latch is read for each reading of a round. Two forwarded prompts
+    /// are answered in one round, and the owner's off lands while the
+    /// round's first reading has the slot read: the later reading meets the
+    /// latch off and reaches no verifier (the slot is read once), and the
+    /// kill switch withdraws its prompt, undecided.
+    @Test func theLatchIsReadForEachReadingOfARound() throws {
+        let armed = try ArmedApprovals(pollSeconds: Self.period)
+        try armed.pair()
+        let (first, firstPrompt) = try armed.forward("abcde")
+        let (second, secondPrompt) = try armed.forward("bcdef")
+        let both: [String] = [first.hex + "-decision", second.hex + "-decision"].sorted()
+        let later: PromptID = first.hex < second.hex ? second : first
+        let latch = armed.world.latch
+        let entered = ApprovalsInbox<Void>()
+        let reads = ApprovalsInbox<Bool>()
+        armed.items.setObserver { @Sendable call in
+            guard call == "read" else { return }
+            reads.put(latch.isLatchedOn)
+            entered.put(())
+            let deadline = Date().addingTimeInterval(5)
+            while latch.isLatchedOn && Date() < deadline { usleep(1_000) }
+        }
+        var round: CKFetchRecordsOperation? = armed.nextFetch()
+        while let fetch = round, (fetch.recordIDs ?? []).map(\.recordName) != both {
+            ArmedApprovals.answer(fetch, Array(repeating: nil, count: fetch.recordIDs?.count ?? 0))
+            round = armed.nextFetch()
+        }
+        let shared: CKFetchRecordsOperation = try #require(round, "one round names both")
+        let byName: [String: CKRecord] = [first.hex + "-decision": try Routing.phoneDecision(for: firstPrompt),
+                                          second.hex + "-decision": try Routing.phoneDecision(for: secondPrompt)]
+        ArmedApprovals.answer(shared, both.map { byName[$0] })
+        #expect(entered.next() != nil, "the round's first reading has the slot read")
+        armed.world.controller.setEnabled(false)
+        #expect(armed.heard(later, "retracted.killSwitch"), "the kill switch withdraws the later reading's prompt")
+        armed.settled()
+        #expect(reads.all == [true], "the slot is read once: the later reading met the latch off and reached no verifier")
+        #expect(!lifecycleLines(armed, later).contains { $0.hasSuffix(" decided.remote.allow") }, "the later prompt is not decided")
+    }
+
     /// A round still out when the kill switch ran lands with a signed Allow:
     /// nothing happens.
     @Test func aRoundLandingAfterTheKillSwitchChangesNothing() throws {
