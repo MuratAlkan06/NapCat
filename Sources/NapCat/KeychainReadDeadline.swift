@@ -21,7 +21,7 @@ import os
 //
 // How: the wrapped read is made only on this store's own serial queue, never
 // on the caller's thread, the main queue, a global queue or the cooperative
-// pool, so one thread at most is ever held by the keychain for the item. A
+// pool, so one thread at most is ever held by a read of the item. A
 // call's read starts only after the call began. The caller waits on its own
 // semaphore until its deadline, on the monotonic clock (`DispatchTime`), any
 // wait for an earlier call's read included. A call given up before its turn
