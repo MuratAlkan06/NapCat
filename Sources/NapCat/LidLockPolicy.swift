@@ -42,6 +42,15 @@ struct LidLockInputs: Equatable, Sendable {
     var lockInFlight: Bool
 }
 
+/// One online display, as the lid lock reads it: whether it is the
+/// built-in panel, and the vendor and model numbers macOS gives the monitor
+/// on it.
+struct LidLockDisplayReading: Equatable, Sendable {
+    var isBuiltin: Bool
+    var vendor: UInt32
+    var model: UInt32
+}
+
 /// What a lock outcome does to the panel's lid-lock failure line.
 enum LidLockFailureEffect: Equatable, Sendable {
     case set
@@ -73,6 +82,34 @@ enum LidLockPolicy {
         if inputs.screenLocked == true { return .skip(.alreadyLocked) }
         if inputs.lockInFlight { return .skip(.lockInFlight) }
         return .lock
+    }
+
+    /// The vendor number of a display whose monitor macOS cannot identify:
+    /// the four characters 'unkn'.
+    static let unknownVendor: UInt32 = 0x756E_6B6E
+    /// A model number that identifies no monitor: the four characters
+    /// 'virt'.
+    static let unidentifiedModel: UInt32 = 0x7669_7274
+    /// The vendor or model number of a display with no monitor on it.
+    static let noMonitor: UInt32 = 0xFFFF_FFFF
+
+    /// The vendor and model numbers that identify no monitor.
+    static let unidentifiedVendors: Set<UInt32> = [unknownVendor, noMonitor]
+    static let unidentifiedModels: Set<UInt32> = [unidentifiedModel, noMonitor]
+
+    /// A display counts as another display only when it is not the built-in
+    /// panel and both its vendor number and its model number identify a
+    /// monitor. A display without an identified monitor counts as none, so
+    /// the lock runs.
+    static func countsAsAnotherDisplay(_ display: LidLockDisplayReading) -> Bool {
+        !display.isBuiltin
+            && !unidentifiedVendors.contains(display.vendor)
+            && !unidentifiedModels.contains(display.model)
+    }
+
+    /// Another display is online when any one online display counts.
+    static func anotherDisplayOnline(_ displays: [LidLockDisplayReading]) -> Bool {
+        displays.contains { countsAsAnotherDisplay($0) }
     }
 
     /// Only open to closed is a close. A lid already closed when watching

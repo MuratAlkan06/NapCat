@@ -13,7 +13,8 @@ import Testing
 /// and the log lint. Then (#320) the display callback: one stored callback,
 /// registered and removed with the lid, handing each change to the main
 /// actor; one wait, the controller's live settle clock; and one fixed line
-/// for a lid the display path cannot read.
+/// for a lid the display path cannot read. Then (#330) the display reader:
+/// every display's three reads, answered with the lid lock's rule.
 struct LidLockStructureTests {
     static let sourceFile = "Sources/NapCat/LidStateSource.swift"
     static let policyFile = "Sources/NapCat/LidLockPolicy.swift"
@@ -116,6 +117,7 @@ struct LidLockStructureTests {
 
     static let ownedTokens = ["IOServiceAddInterestNotification", "IONotificationPortGetRunLoopSource", "AppleClamshellState",
                               "IORegistryEntryCreateCFProperty", "CGGetOnlineDisplayList", "CGDisplayIsBuiltin",
+                              "CGDisplayVendorNumber", "CGDisplayModelNumber",
                               "CGDisplayRegisterReconfigurationCallback", "CGDisplayRemoveReconfigurationCallback"]
 
     /// Each token is named in the lid source alone (whole-line comments
@@ -160,10 +162,108 @@ struct LidLockStructureTests {
                 $0 + "\nlet zzDisplays = CGDisplayRegisterReconfigurationCallback(nil, nil)" }),
             ("a display removal in the controller", Self.mutate(sources, Self.controllerFile) {
                 $0 + "\nlet zzDisplays = CGDisplayRemoveReconfigurationCallback(nil, nil)" }),
+            ("a vendor number read in the model", Self.mutate(sources, "Sources/NapCat/MenuStateModel.swift") {
+                $0 + "\nlet zzVendor = CGDisplayVendorNumber(1)" }),
+            ("a model number read in the policy", Self.mutate(sources, Self.policyFile) {
+                $0 + "\nlet zzModel = CGDisplayModelNumber(1)" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.ownerFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
+        }
+    }
+
+    // MARK: - The display reader (#330)
+
+    static let readerHead = "nonisolated static func otherDisplayOnline() -> Bool? {"
+    static let readerReads = "LidLockDisplayReading(isBuiltin: CGDisplayIsBuiltin(display) != 0, "
+        + "vendor: CGDisplayVendorNumber(display), model: CGDisplayModelNumber(display))"
+    static let readerAnswer = "return LidLockPolicy.anotherDisplayOnline(readings)"
+    /// The reader's statements, in order, whitespace folded.
+    static let readerStatements = [
+        "guard CGGetOnlineDisplayList(0, nil, &count) == .success else { return nil }",
+        "guard count > 0 else { return false }",
+        "guard CGGetOnlineDisplayList(count, &displays, &count) == .success else { return nil }",
+        "let readings = displays.prefix(Int(count)).map { display in " + readerReads + " }",
+        readerAnswer,
+    ]
+    static let controllerInput = "otherDisplayOnline: @escaping @MainActor () -> Bool? = IOKitLidStateSource.otherDisplayOnline,"
+
+    /// The one reader reads, for every online display, its built-in flag and
+    /// its monitor's vendor and model numbers, and answers with the lid
+    /// lock's rule for them: a list that cannot be read is nil and an empty
+    /// one is none; nothing else returns. Each of the three reads, and the
+    /// rule, is named once in the lid source, in the reader; the
+    /// controller's display input is the reader.
+    static func readerFailures(source rawSource: String, controller rawController: String) -> [String] {
+        var failures: [String] = []
+        let code = LidGuardStructureTests.codeOnly(rawSource)
+        for token in ["CGDisplayIsBuiltin(", "CGDisplayVendorNumber(", "CGDisplayModelNumber(", "LidLockPolicy.anotherDisplayOnline("]
+        where occurrences(of: token, in: code) != 1 {
+            failures.append("'\(token)' is named \(occurrences(of: token, in: code)) times in \(sourceFile) — expected once")
+        }
+        if let range = LidGuardStructureTests.memberRange(readerHead, in: code) {
+            let body = flat(String(code[range]))
+            var searchFrom = body.startIndex
+            for statement in readerStatements {
+                guard let found = body.range(of: statement, range: searchFrom..<body.endIndex) else {
+                    failures.append("the reader lost, or moved, '\(statement)'")
+                    continue
+                }
+                searchFrom = found.upperBound
+            }
+            let returns = occurrences(of: "return ", in: body)
+            if returns != 4 {
+                failures.append("the reader returns \(returns) ways — expected 4: nil twice, none for an empty list, the rule's answer")
+            }
+            for token in ["CGDisplayIsBuiltin(", "CGDisplayVendorNumber(", "CGDisplayModelNumber(", "LidLockPolicy.anotherDisplayOnline("]
+            where !body.contains(token) {
+                failures.append("'\(token)' is outside the reader")
+            }
+        } else {
+            failures.append("otherDisplayOnline not found — keep this lock updated")
+        }
+        let controller = flat(LidGuardStructureTests.codeOnly(rawController))
+        if occurrences(of: "IOKitLidStateSource.otherDisplayOnline", in: controller) != 1 || !controller.contains(controllerInput) {
+            failures.append("the controller's display input is the reader, once")
+        }
+        return failures
+    }
+
+    @Test func theDisplayReaderReadsEveryDisplayAndAnswersWithTheRule() throws {
+        let sources = try Self.rawSources()
+        let source = Self.text(Self.sourceFile, in: sources)
+        let controller = Self.text(Self.controllerFile, in: sources)
+        #expect(Self.readerFailures(source: source, controller: controller).isEmpty,
+                "\(Self.readerFailures(source: source, controller: controller))")
+        let answerLine = "        " + Self.readerAnswer + "\n"
+        let mutants: [(String, String, String)] = [
+            ("the reader answers without the rule", source.replacingOccurrences(
+                of: Self.readerAnswer, with: "return readings.contains { !$0.isBuiltin }"), controller),
+            ("the built-in flag not read", source.replacingOccurrences(
+                of: "isBuiltin: CGDisplayIsBuiltin(display) != 0", with: "isBuiltin: false"), controller),
+            ("the vendor number not read", source.replacingOccurrences(
+                of: "vendor: CGDisplayVendorNumber(display)", with: "vendor: 1"), controller),
+            ("the model number not read", source.replacingOccurrences(
+                of: "model: CGDisplayModelNumber(display)", with: "model: 1"), controller),
+            ("an unreadable list counts as a display", source.replacingOccurrences(
+                of: "guard CGGetOnlineDisplayList(0, nil, &count) == .success else { return nil }",
+                with: "guard CGGetOnlineDisplayList(0, nil, &count) == .success else { return true }"), controller),
+            ("an unreadable second read counts as a display", source.replacingOccurrences(
+                of: "guard CGGetOnlineDisplayList(count, &displays, &count) == .success else { return nil }",
+                with: "guard CGGetOnlineDisplayList(count, &displays, &count) == .success else { return true }"), controller),
+            ("one display read for all", source.replacingOccurrences(
+                of: "displays.prefix(Int(count)).map { display in", with: "displays.prefix(1).map { display in"), controller),
+            ("a second way to answer", source.replacingOccurrences(
+                of: answerLine, with: "        if readings.count > 1 { return true }\n" + answerLine), controller),
+            ("a vendor number read outside the reader", source + "\nfunc zz() -> UInt32 { CGDisplayVendorNumber(1) }", controller),
+            ("a second rule call", source + "\nfunc zz() -> Bool { LidLockPolicy.anotherDisplayOnline([]) }", controller),
+            ("the controller's input bypasses the reader", source, controller.replacingOccurrences(
+                of: "= IOKitLidStateSource.otherDisplayOnline,", with: "= { false },")),
+        ]
+        for (name, mutantSource, mutantController) in mutants {
+            #expect(mutantSource != source || mutantController != controller, "canary '\(name)' did not apply")
+            #expect(!Self.readerFailures(source: mutantSource, controller: mutantController).isEmpty, "canary '\(name)' was NOT caught")
         }
     }
 

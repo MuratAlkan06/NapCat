@@ -46,7 +46,8 @@ are 18×18 pixel art.
   of misbehaving. With Stay Awake on, closing the lid does the same whenever
   no other display is connected (Settings › General › **Lock when the lid
   closes**, on by default): NapCat locks, confirms the lock and only then turns
-  the display off. With another display connected, the Mac stays signed in
+  the display off. Only a display whose monitor macOS identifies counts as
+  connected. With another display connected, the Mac stays signed in
   while that display is connected; once the last one is disconnected with the
   lid still closed, NapCat locks the same way shortly after. If that lock
   cannot be confirmed, the display is left on and the menu shows a warning
@@ -408,7 +409,9 @@ lock. With another display connected, the Mac stays signed in while that
 display is connected, so you can keep working on it; it locks the same way
 shortly after the last other display is disconnected with the lid still
 closed. A display that disconnects itself when it goes to sleep counts as
-disconnected.
+disconnected. A display counts as connected only while macOS identifies the
+monitor on it; if it cannot, NapCat treats the display as disconnected and
+locks.
 
 A one-time warning is shown before the first enable, because it is real: a
 closed, running MacBook in a bag or on a duvet can get hot. Give it
