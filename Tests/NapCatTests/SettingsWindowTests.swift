@@ -2114,7 +2114,7 @@ struct SettingsWindowTests {
         "lidGuardNtfyServer", "lidGuardPrimedAt", "claudeFinishAlertEnabled", "finishAlertMinimumRunSeconds",
         "phoneTransportEnabled", "settingsSelectedPane", "updateCheckAutoEnabled", "updateCheckLastAttempt",
         "updateCheckLatestTag", "remoteApprovalsSendingEnabled", "pairingRecordToDelete", "remoteApprovalsPromptLifetimeSeconds",
-        "lidCloseLockEnabled", "remoteApprovalsRememberedPrompts",
+        "lidCloseLockEnabled", "remoteApprovalsRememberedPrompts", "remoteApprovalsUnpairOutstanding",
     ]
     static let keychainItems = ["ntfyTopic", "pairedPhone"]
 

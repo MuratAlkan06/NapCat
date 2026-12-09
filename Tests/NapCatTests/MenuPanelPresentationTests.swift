@@ -1470,6 +1470,39 @@ struct MenuPanelPresentationTests {
         }
     }
 
+    /// #268, through the model: a refused Unpair whose record neither stored
+    /// copy took has its own warning in Settings › Claude, on the gear's
+    /// badge and below the cards, with the refused Unpair's buttons; the
+    /// Remote approvals toggle counts no pairing.
+    @Test @MainActor func aRefusedUnpairNotYetSavedIsAWarningAndPairsNothing() throws {
+        let approvals = try ApprovalsWorld()
+        let pairing = PairingWorld()
+        try withDetection { detection in
+            detection.sample()
+            try withModel(detection: detection, remoteApprovals: approvals.controller, pairing: pairing.controller) { model, _, _ in
+                let phone: PairedPhone = try PairedKeyStoreTests.phone()
+                #expect(pairing.keys.commit(phone))
+                pairing.controller.refreshPaired()
+                model.refresh()
+                #expect(model.remoteApprovalsPaired && model.settingsBadge == .nominal, "vacuity: paired, nothing else raises the badge")
+
+                pairing.items.setFailDeletes(true)
+                pairing.unpairMedium.setFailWrites(true)
+                pairing.unpairCopy.setFailWrites(true)
+                pairing.controller.unpair()
+                model.refresh()
+                let settingsWarning = PanelLine(text: MenuStateModel.unpairUnrecordedLine, severity: .warning)
+                let warning = PanelLine(text: MenuStateModel.unpairUnrecordedPanelLine, severity: .warning)
+                #expect(model.pairingPane == .unpairUnrecorded && model.pairingLine == warning)
+                #expect(model.claudePane.sections.last?.rows.suffix(4) == [
+                    .pairingStatus(line: settingsWarning, fingerprint: nil, hint: nil), .pairingButtons(paired: false, retry: true),
+                    SettingsWindowTests.lifetimeRow(1_800), MenuStateModel.approvalsAdvancedRow])
+                #expect(model.settingsBadge == .warning, "the gear says where it lives")
+                #expect(!model.remoteApprovalsPaired, "a refused Unpair is not a pairing")
+            }
+        }
+    }
+
     /// Without the detection stack there is no Claude state to report, so the
     /// footer shows no status caption at all instead of claiming "idle".
     @Test @MainActor func debugWiringShowsNoClaudeStatus() throws {

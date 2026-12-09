@@ -219,6 +219,11 @@ enum PairingAudit: Equatable, Sendable {
     /// A remembered name with no pairing record name's shape: nothing is
     /// deleted by it, and it is forgotten (S-PAIR-C1.5, #170).
     case leftoverMalformed
+    /// #268: this run's outstanding-Unpair record is owed by both stored
+    /// copies (logged at each try again while so), and the try again that
+    /// kept the first copy.
+    case unpairUnrecorded
+    case unpairRecorded
 
     var code: String {
         switch self {
@@ -234,6 +239,8 @@ enum PairingAudit: Equatable, Sendable {
         case .leftoverDeleted: return "pairing.leftover.deleted"
         case .leftoverKept: return "pairing.leftover.kept"
         case .leftoverMalformed: return "pairing.leftover.malformed"
+        case .unpairUnrecorded: return "pairing.unpairUnrecorded"
+        case .unpairRecorded: return "pairing.unpairRecorded"
         }
     }
 }

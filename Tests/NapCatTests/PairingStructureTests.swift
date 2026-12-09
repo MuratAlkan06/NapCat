@@ -107,6 +107,22 @@ import Testing
 /// 10. The slot's item is read under the deadline: its type is named at its
 ///     declaration, its initializer's default and the wiring alone, and its
 ///     code is pinned whole.
+///
+/// AMENDED (#268): lock 9's real record is built over two stored copies —
+/// the file and a copy in the app's own preferences, whose binding is
+/// declared and named in the record's file alone; lock 8 pins the slot's
+/// two new uses of the record and the pane's case that reads its standing;
+/// lock 6 counts the copy's one read of the app's own persistent domain;
+/// and lock 11 is new —
+///
+/// 11. The record's code and its second copy's sites: the record's
+///     mutations, its reading and its standing, the copy's store and the
+///     file's write are pinned whole; the two stored copies are reached by
+///     the record's reading, its Unpair write, its clear and its try again
+///     alone; the try again is called from the slot, the controller (as the
+///     menu or Settings opens, and as NapCat quits, right after the kill
+///     switch) alone; and the copy's key is named at its declaration and in
+///     the copy's store alone.
 struct PairingStructureTests {
     typealias Sources = ApprovalChannelStructureTests.Sources
 
@@ -925,6 +941,13 @@ struct PairingStructureTests {
         "return defaults.persistentDomain(forName: domain)?[key] == nil": 1,
     ]
 
+    /// AMENDED (#268): the outstanding-Unpair record's second copy is read
+    /// from the app's own persistent domain by its store's one read, in the
+    /// record's file, and from nowhere else.
+    static let recordFile: String = "UnpairRecord.swift"
+    static let copyReadLine: String =
+        "guard let stored = defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsUnpairOutstanding] else {"
+
     static let freshSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
         (#"\bsecureNonce\b"#, [controllerFile: [secureNonceHead: 1, nonceDefaultLine: 1]],
          "the system nonce is defined once and is the init's default, nothing else"),
@@ -942,13 +965,14 @@ struct PairingStructureTests {
         // remote-approvals toggle's one reader — and (#285) by the old topic
         // key's move and retire step, at their four pinned lines — and
         // (#303) by the prompt lifetime's one reader — and (#312) by the
-        // remembered prompts' one reader.
+        // remembered prompts' one reader — and (#268) by the outstanding-Unpair
+        // record's second copy's one read.
         (#"\bpersistentDomain\b"#, [controllerFile: [readRememberedLine: 1],
                                     ApprovalChannelStructureTests.toggleFile: [toggleReadLine: 1, lifetimeReadLine: 1,
                                                                                rememberedPromptsReadLine: 1],
-                                    topicMoveFile: topicMoveReadLines],
+                                    topicMoveFile: topicMoveReadLines, recordFile: [copyReadLine: 1]],
          "the app's own persistent domain is read by the remembered name's reader, the toggle's, the prompt lifetime's, "
-            + "the remembered prompts' and the old topic key's move and retire step, nothing else"),
+            + "the remembered prompts', the old topic key's move and retire step and the Unpair record's copy, nothing else"),
         (#"\brememberedName\b"#, [controllerFile: [readRememberedLine: 1,
                                                    "nonisolated static func rememberedName(in domain: [String: Any]?) -> String? {": 1]],
          "the remembered name has one reader, called by makeIfEnabled alone"),
@@ -1093,6 +1117,18 @@ struct PairingStructureTests {
             ("a second reader of the remembered prompts", Self.mutate(sources, toggle) {
                 $0 + "\nextension RemoteApprovalsController { static func zz(_ d: UserDefaults) -> Any? { "
                     + "d.persistentDomain(forName: \"x\")?[DefaultsKey.remoteApprovalsRememberedPrompts] } }" }),
+            // #268: the Unpair record's copy read through the search list,
+            // from the global domain, or by a second reader.
+            ("the Unpair record's copy read through the search list", Self.mutate(sources, Self.recordFile) {
+                $0.replacingOccurrences(of: "defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsUnpairOutstanding]",
+                                        with: "defaults.object(forKey: DefaultsKey.remoteApprovalsUnpairOutstanding)") }),
+            ("the Unpair record's copy read from the global domain", Self.mutate(sources, Self.recordFile) {
+                $0.replacingOccurrences(of: "defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsUnpairOutstanding]",
+                                        with: "defaults.persistentDomain(forName: UserDefaults.globalDomain)?"
+                                            + "[DefaultsKey.remoteApprovalsUnpairOutstanding]") }),
+            ("a second reader of the Unpair record's copy", Self.mutate(sources, Self.recordFile) {
+                $0 + "\nextension UnpairRecordPreference { func zz() -> Any? { "
+                    + "defaults.persistentDomain(forName: \"x\")?[DefaultsKey.remoteApprovalsUnpairOutstanding] } }" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
@@ -1104,6 +1140,8 @@ struct PairingStructureTests {
         for line in [Self.toggleReadLine, Self.toggleReaderCall, Self.lifetimeReadLine] {
             #expect(ApprovalChannelStructureTests.count(line, in: Self.text(toggle, in: sources)) == 1, "vacuity: '\(line.prefix(40))'")
         }
+        #expect(ApprovalChannelStructureTests.count(Self.copyReadLine, in: Self.text(Self.recordFile, in: sources)) == 1,
+                "vacuity: the Unpair record's copy is read where the canaries plant")
         let wordsOnly: Sources = Self.mutate(sources, "MenuStateModel.swift") { $0 + "\nlet storedToggles = 1, persistentDomains = 2" }
         #expect(wordsOnly.map { $0.text } != sources.map { $0.text } && Self.freshFailures(wordsOnly).isEmpty,
                 "over-match: \(Self.freshFailures(wordsOnly))")
@@ -1731,19 +1769,27 @@ struct PairingStructureTests {
     ]
     /// Every mention of `unpairFailed` behind a dot in the controller: the
     /// pane's case, from the slot's reading, and the audit's, nothing through
-    /// `self` or a key path.
+    /// `self` or a key path. AMENDED (#268): the pane's case reads the
+    /// record's standing too, and is `unpairUnrecorded` while neither stored
+    /// copy has been kept.
+    static let paneStateLine: String =
+        "case .unpairOutstanding: return keys.unpairStanding == .unrecorded ? .unpairUnrecorded : .unpairFailed"
     static let refusalMemberSites: [String: [String: Int]] = [
-        controllerFile: ["case .unpairOutstanding: return .unpairFailed": 1, "audit(gone ? .unpaired : .unpairFailed)": 2],
+        controllerFile: [paneStateLine: 1, "audit(gone ? .unpaired : .unpairFailed)": 2],
     ]
     /// #247: every mention of the record, in every file — the slot's member
     /// and init, its read's reading (taken before the item is read), Unpair's
     /// record, Try Again's check, its removals (after a key written, after
     /// Try Again found the item gone, after a deletion) — and the app's
-    /// wiring, which hands the real one in.
+    /// wiring, which hands the real one in. AMENDED (#268): and the slot's
+    /// two new uses, one each — the record's standing (no I/O) and its try
+    /// again of the writes this run still owes.
     static let recordSites: [String: [String: Int]] = [
         slotFile: ["private let unpairs: UnpairRecord": 1, "init(items: any TopicStore, unpairs: UnpairRecord) {": 1,
                    "self.unpairs = unpairs": 2, "let outstanding = unpairs.reading()": 1,
-                   "unpairs.record(items.read())": 1, "guard unpairs.holds(items.read()) else {": 1, "unpairs.clear()": 3],
+                   "unpairs.record(items.read())": 1, "guard unpairs.holds(items.read()) else {": 1, "unpairs.clear()": 3,
+                   "var unpairStanding: UnpairRecord.Standing { unpairs.standing }": 1,
+                   "func keepUnpairRecord() { unpairs.writeOwed() }": 1],
         "NapCatApp.swift": [wiringLine: 1],
     ]
     static let recordMemberSites: [String: [String: Int]] = [slotFile: ["self.unpairs = unpairs": 1]]
@@ -1903,16 +1949,29 @@ struct PairingStructureTests {
     /// keep a second copy for the run); and no test file names either
     /// binding (spelled split here), so no test reaches the real folder.
     /// Files are read by their paths from the repository root.
+    ///
+    /// AMENDED (#268): the real record is built over two stored copies, the
+    /// real file and the real copy in the app's own preferences
+    /// (`realPreference`). That copy's binding is declared once and named
+    /// once, both in the record's file; its store is built at that one
+    /// site; and no test file names the binding (spelled split here), so no
+    /// test reaches the app's own preferences.
     static let recordPath = "Sources/NapCat/UnpairRecord.swift"
     static let appWiringPath = "Sources/NapCat/NapCatApp.swift"
     static let realRecord = "approvals" + "Folder"
-    static let realRecordLine = "static let " + realRecord + " = UnpairRecord(medium: UnpairRecordFile." + realRecord + ")"
+    static let realPreference = "own" + "Preferences"
+    static let realRecordLine = "static let " + realRecord + " = UnpairRecord(medium: UnpairRecordFile." + realRecord
+        + ", preference: UnpairRecordPreference." + realPreference + ")"
     static let realFileLine = "static let " + realRecord + " = UnpairRecordFile(path: SeamPaths.homeDirectory().map {"
+    static let realPreferenceLine = "static let " + realPreference
+        + " = UnpairRecordPreference(defaults: .standard, domain: Bundle.main.bundleIdentifier, flush: {"
     static let realRecordSites: [String: [String: Int]] = [
         recordPath: [realRecordLine: 2, realFileLine: 1],
         appWiringPath: [wiringLine: 1],
     ]
-    static let recordConstructionSites: [String: [String: Int]] = [recordPath: [realRecordLine: 1, realFileLine: 1]]
+    static let realPreferenceSites: [String: [String: Int]] = [recordPath: [realPreferenceLine: 1, realRecordLine: 1]]
+    static let recordConstructionSites: [String: [String: Int]] = [
+        recordPath: [realRecordLine: 1, realFileLine: 1, realPreferenceLine: 1]]
 
     /// The Swift files of `directories`, by path, comment-stripped or raw.
     static func filesByPath(_ directories: [String], strip: (String) -> String) throws -> Sources {
@@ -1934,11 +1993,16 @@ struct PairingStructureTests {
         }
         var failures = appSiteFailures(#"\b"# + realRecord + #"\b"#, in: sources, allowed: realRecordSites,
                                        rule: "the real record and its file are declared in the record's file and named by the app's wiring alone")
+        failures += appSiteFailures(#"\b"# + realPreference + #"\b"#, in: sources, allowed: realPreferenceSites,
+                                    rule: "the real preferences copy is declared once and named once, by the real record, in its file")
         let construction = ApprovalRecordPathStructureTests.constructionPattern("UnpairRecord") + "|"
-            + ApprovalRecordPathStructureTests.constructionPattern("UnpairRecordFile")
+            + ApprovalRecordPathStructureTests.constructionPattern("UnpairRecordFile") + "|"
+            + ApprovalRecordPathStructureTests.constructionPattern("UnpairRecordPreference")
         failures += appSiteFailures(construction, in: sources, allowed: recordConstructionSites,
-                                    rule: "a record and a record file are built in the record's file alone, as the real ones")
+                                    rule: "a record, a record file and a preferences copy are built in the record's file alone, as the real ones")
         failures += tests.filter { $0.text.contains(realRecord) }.map { "\($0.name) names the real record — no test reaches the approvals folder" }
+        failures += tests.filter { $0.text.contains(realPreference) }
+            .map { "\($0.name) names the real preferences copy — no test reaches the app's own preferences" }
         return ApprovalRecordPathStructureTests.unique(failures)
     }
 
@@ -1948,6 +2012,9 @@ struct PairingStructureTests {
         #expect(Self.realRecordFailures(sources: sources, tests: tests).isEmpty, "\(Self.realRecordFailures(sources: sources, tests: tests))")
         #expect(tests.contains { $0.name == "Tests/NapCatTests/UnpairRecordTests.swift" }, "vacuity: the record's own tests are read")
         let planted: (String, String) -> Sources = { path, line in
+            sources.map { $0.name == path ? ($0.name, $0.text + "\n" + line) : $0 }
+        }
+        let appended: (String, String) -> Sources = { path, line in
             sources.map { $0.name == path ? ($0.name, $0.text + "\n" + line) : $0 }
         }
         let mutants: [(String, Sources, Sources)] = [
@@ -1960,6 +2027,23 @@ struct PairingStructureTests {
              tests),
             ("a test naming the real record", sources, tests.map {
                 $0.name == "Tests/NapCatTests/UnpairRecordTests.swift" ? ($0.name, $0.text + "\nlet zz = UnpairRecord." + Self.realRecord) : $0 }),
+            // #268: the real preferences copy.
+            ("a second preferences copy built in the app", appended(Self.appWiringPath,
+                                                                   "let zz = UnpairRecordPreference(defaults: .standard, domain: d, flush: { true })"),
+             tests),
+            ("a preferences copy built init-spelled in the model", appended("Sources/NapCat/MenuStateModel.swift",
+                                                                           "let zz = UnpairRecordPreference.init(defaults: d, domain: nil, flush: f)"),
+             tests),
+            ("the real preferences copy named by the model", appended("Sources/NapCat/MenuStateModel.swift",
+                                                                     "let zz = UnpairRecordPreference." + Self.realPreference), tests),
+            ("the real preferences copy written from the controller", appended("Sources/NapCat/PairingController.swift",
+                                                                              "let zz = UnpairRecordPreference." + Self.realPreference + ".delete()"),
+             tests),
+            ("a second record over the real preferences copy", appended(Self.recordPath, "let zz = UnpairRecord(medium: UnpairRecordFile("
+                + "path: nil), preference: UnpairRecordPreference." + Self.realPreference + ")"), tests),
+            ("a test naming the real preferences copy", sources, tests.map {
+                $0.name == "Tests/NapCatTests/UnpairRecordTests.swift"
+                    ? ($0.name, $0.text + "\nlet zz = UnpairRecordPreference." + Self.realPreference) : $0 }),
         ]
         for (name, mutantSources, mutantTests) in mutants {
             #expect(mutantSources.map { $0.text } != sources.map { $0.text } || mutantTests.map { $0.text } != tests.map { $0.text },
@@ -1968,7 +2052,8 @@ struct PairingStructureTests {
         }
         // Over-match controls: names that only contain the pinned ones.
         #expect(Self.realRecordFailures(sources: planted("Sources/NapCat/MenuStateModel.swift",
-                                                         "let zzApprovalsFolderCount = 1, UnpairRecordFiles = 2, isUnpairRecord = 3"),
+                                                         "let zzApprovalsFolderCount = 1, UnpairRecordFiles = 2, isUnpairRecord = 3,"
+                                                             + " zzOwnPreferencesCount = 4, UnpairRecordPreferences = 5"),
                                         tests: tests).isEmpty)
     }
 
@@ -2168,5 +2253,330 @@ struct PairingStructureTests {
                 "over-match: \(Self.deadlineFailures(near))")
         let commented: Sources = appended(deadline, LidGuardStructureTests.codeOnly("/// never DispatchQueue.global(), never Task { }, never wait()"))
         #expect(Self.deadlineFailures(commented).isEmpty, "over-match: \(Self.deadlineFailures(commented))")
+    }
+
+    // MARK: - 11. The record's code and its second copy's sites (#268)
+
+    /// The record's file, its slot, the controller, the key list and the
+    /// app, by path.
+    static let slotPath = "Sources/NapCat/PairedKeyStore.swift"
+    static let controllerPath = "Sources/NapCat/PairingController.swift"
+    static let keysPath = "Sources/NapCat/DefaultsKeys.swift"
+
+    /// Each pinned whole, in the record's file once (comment-stripped,
+    /// flattened): the record's reading, a reading's hold, its Unpair write,
+    /// its clear, its try again, its standing, a stored copy's reading, the
+    /// one-at-a-time rule; the copy's binding, read, write and removal; and
+    /// the file's write, its fresh file (`mkostemp`) included.
+    static let recordCode: [(what: String, code: String)] = [
+        ("the record's reading", MenuPanelStructureTests.flat("""
+            func reading() -> Reading {
+                Reading(records: [locked { kept }, Self.stored(in: medium), Self.stored(in: preference)])
+            }
+            """)),
+        ("a reading's hold", MenuPanelStructureTests.flat("""
+            func holds(_ held: TopicStoreRead) -> Bool {
+                if case .notFound = held { return false }
+                let item = UnpairRecord.digest(of: held)
+                return records.contains { named in
+                    guard let named else { return false }
+                    guard let recorded = named.item, let item else { return true }
+                    return recorded == item
+                }
+            }
+            """)),
+        ("Unpair's record", MenuPanelStructureTests.flat("""
+            func record(_ held: TopicStoreRead) {
+                mutate {
+                    let named = Named(item: Self.digest(of: held))
+                    let text = Self.text(of: named)
+                    locked {
+                        kept = named
+                        fileOwed = true
+                        copyOwed = true
+                    }
+                    let fileWritten = medium.write(text)
+                    let copyWritten = preference.write(text)
+                    locked {
+                        fileOwed = !fileWritten
+                        copyOwed = !copyWritten
+                    }
+                }
+            }
+            """)),
+        ("the clear", MenuPanelStructureTests.flat("""
+            func clear() {
+                mutate {
+                    locked {
+                        fileOwed = false
+                        copyOwed = false
+                    }
+                    let fileGone = medium.delete()
+                    let copyGone = preference.delete()
+                    guard fileGone, copyGone else { return }
+                    locked { kept = nil }
+                }
+            }
+            """)),
+        ("the try again", MenuPanelStructureTests.flat("""
+            func writeOwed() {
+                mutate {
+                    let (named, file, copy) = locked { (kept, fileOwed, copyOwed) }
+                    guard let named, file || copy else { return }
+                    let text = Self.text(of: named)
+                    if file, medium.write(text) { locked { fileOwed = false } }
+                    if copy, preference.write(text) { locked { copyOwed = false } }
+                }
+            }
+            """)),
+        ("the standing", MenuPanelStructureTests.flat("""
+            var standing: Standing {
+                locked {
+                    guard kept != nil else { return .none }
+                    return fileOwed && copyOwed ? .unrecorded : .kept
+                }
+            }
+            """)),
+        ("a stored copy's reading", MenuPanelStructureTests.flat("""
+            private static func stored(in store: any TopicStore) -> Named? {
+                switch store.read() {
+                case .notFound: return nil
+                case .found(let text): return named(from: text) ?? Named(item: nil)
+                case .failed: return Named(item: nil)
+                }
+            }
+            """)),
+        ("one mutation at a time", MenuPanelStructureTests.flat("""
+            private func mutate(_ body: () -> Void) {
+                mutation.lock()
+                defer { mutation.unlock() }
+                body()
+            }
+            """)),
+        ("the copy's binding", MenuPanelStructureTests.flat(realPreferenceLine + """
+                UserDefaults.standard.synchronize()
+            })
+            """)),
+        ("the copy's read", MenuPanelStructureTests.flat("""
+            func read() -> TopicStoreRead {
+                guard let domain else { return .failed(status: -1) }
+            """ + "\n" + copyReadLine + """
+                    return .notFound
+                }
+                guard let text = stored as? String, text.utf8.count <= UnpairRecordFile.maxBytes else { return .failed(status: -1) }
+                return .found(text)
+            }
+            """)),
+        ("the copy's write", MenuPanelStructureTests.flat("""
+            func write(_ text: String) -> Bool {
+                guard domain != nil else { return false }
+                defaults.set(text, forKey: DefaultsKey.remoteApprovalsUnpairOutstanding)
+                return flush() && read() == .found(text)
+            }
+            """)),
+        ("the copy's removal", MenuPanelStructureTests.flat("""
+            func delete() -> Bool {
+                guard domain != nil else { return false }
+                defaults.removeObject(forKey: DefaultsKey.remoteApprovalsUnpairOutstanding)
+                return flush() && read() == .notFound
+            }
+            """)),
+        ("the file's write", MenuPanelStructureTests.flat("""
+            func write(_ text: String) -> Bool {
+                guard let path, let slash = path.lastIndex(of: "/"), Self.prepareFolder(String(path[..<slash])) else { return false }
+                var template = Array((path + ".XXXXXX").utf8CString)
+                let descriptor = mkostemp(&template, O_CLOEXEC)
+                guard descriptor >= 0 else { return false }
+                let temporary = template.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+                let bytes = Array(text.utf8)
+                var written = 0
+                while written < bytes.count {
+                    let wrote = bytes.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress! + written, $0.count - written) }
+                    if wrote < 0 && errno == EINTR { continue }
+                    guard wrote > 0 else { break }
+                    written += wrote
+                }
+                let synced = written == bytes.count && fsync(descriptor) == 0
+                let closed = close(descriptor) == 0
+                guard synced, closed, rename(temporary, path) == 0 else {
+                    unlink(temporary)
+                    return false
+                }
+                return true
+            }
+            """)),
+    ]
+
+    /// The controller's try again and its refresh, whole: the standing read
+    /// before and after, the slot's try again between, no slot read; and the
+    /// refresh tries again first.
+    static let controllerCode: [(what: String, code: String)] = [
+        ("the controller's try again", MenuPanelStructureTests.flat("""
+            func keepUnpairRecord() {
+                let before = keys.unpairStanding
+                keys.keepUnpairRecord()
+                let after = keys.unpairStanding
+                if after == .unrecorded {
+                    audit(.unpairUnrecorded)
+                } else if before == .unrecorded, after == .kept {
+                    audit(.unpairRecorded)
+                }
+                if (before == .unrecorded) != (after == .unrecorded) { onPaneChange?() }
+            }
+            """)),
+        ("the refresh", MenuPanelStructureTests.flat("""
+            func refreshPaired() {
+                keepUnpairRecord()
+                let read = keys.read()
+                guard read != paired else { return }
+                paired = read
+                onPaneChange?()
+            }
+            """)),
+    ]
+
+    /// The quit: the kill switch, then the try again, adjacent, in the
+    /// shutdown revert.
+    static let quitPair: String = "remoteApprovals?.shutdown() pairing?.keepUnpairRecord()"
+
+    /// Every `medium` and `preference` in the record's own file (both are
+    /// private to the record, so the compiler keeps every other file off
+    /// them): the two stored copies kept, handed in, read by the reading,
+    /// written by Unpair's record and the try again, removed by the clear.
+    static let recordStoreSites: [String: Int] = [
+        realRecordLine: 2, "private let medium: any TopicStore": 1, "private let preference: any TopicStore": 1,
+        "init(medium: any TopicStore, preference: any TopicStore) {": 2, "self.medium = medium": 2,
+        "self.preference = preference": 2,
+        "Reading(records: [locked { kept }, Self.stored(in: medium), Self.stored(in: preference)])": 2,
+        "let fileWritten = medium.write(text)": 1, "let copyWritten = preference.write(text)": 1,
+        "let fileGone = medium.delete()": 1, "let copyGone = preference.delete()": 1,
+        "if file, medium.write(text) { locked { fileOwed = false } }": 1,
+        "if copy, preference.write(text) { locked { copyOwed = false } }": 1]
+
+    static let copySites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
+        (#"\bkeepUnpairRecord\b"#, [
+            slotPath: ["func keepUnpairRecord() { unpairs.writeOwed() }": 1],
+            controllerPath: ["func keepUnpairRecord() {": 1, "keys.keepUnpairRecord()": 1, "keepUnpairRecord()": 1],
+            appWiringPath: ["pairing?.keepUnpairRecord()": 1]],
+         "the try again is declared by the slot and the controller, and called by the refresh and the quit alone"),
+        (#"\bwriteOwed\b"#, [recordPath: ["func writeOwed() {": 1], slotPath: ["func keepUnpairRecord() { unpairs.writeOwed() }": 1]],
+         "the record's try again is called by the slot's alone"),
+        (#"\bunpairStanding\b"#, [
+            slotPath: ["var unpairStanding: UnpairRecord.Standing { unpairs.standing }": 1],
+            controllerPath: [paneStateLine: 1, "let before = keys.unpairStanding": 1, "let after = keys.unpairStanding": 1]],
+         "the standing is read by the pane's case and the controller's try again alone"),
+        (#"\bremoteApprovalsUnpairOutstanding\b"#, [
+            keysPath: ["static let remoteApprovalsUnpairOutstanding = \"remoteApprovalsUnpairOutstanding\"": 2],
+            recordPath: [copyReadLine: 1, "defaults.set(text, forKey: DefaultsKey.remoteApprovalsUnpairOutstanding)": 1,
+                         "defaults.removeObject(forKey: DefaultsKey.remoteApprovalsUnpairOutstanding)": 1]],
+         "the copy's key is declared once and named by the copy's read, write and removal alone"),
+    ]
+
+    /// `sources`: the four targets, comment-stripped, by path.
+    static func copyFailures(_ sources: Sources) -> [String] {
+        let record = text(recordPath, in: sources)
+        let app = text(appWiringPath, in: sources)
+        guard record.contains("final class UnpairRecord"), record.contains("struct UnpairRecordPreference"),
+              text(controllerPath, in: sources).contains("final class PairingController"), !app.isEmpty else {
+            return ["the record's file, the controller or the app is missing — the copy lock would be vacuous"]
+        }
+        var failures: [String] = []
+        for (what, code) in recordCode where ApprovalChannelStructureTests.count(code, in: MenuPanelStructureTests.flat(record)) != 1 {
+            failures.append("\(what) — exactly as pinned, once")
+        }
+        let controller = MenuPanelStructureTests.flat(text(controllerPath, in: sources))
+        for (what, code) in controllerCode where ApprovalChannelStructureTests.count(code, in: controller) != 1 {
+            failures.append("\(what) — exactly as pinned, once")
+        }
+        let revert = LidGuardStructureTests.memberRange("private func revertStayAwakeIfNeeded(", in: app)
+        if revert.map({ ApprovalChannelStructureTests.count(quitPair, in: MenuPanelStructureTests.flat(app[$0])) }) != 1 {
+            failures.append("the quit tries the owed writes again right after the kill switch, in the shutdown revert")
+        }
+        failures += appSiteFailures(#"\b(?:medium|preference)\b"#, in: sources.filter { $0.name == recordPath },
+                                    allowed: [recordPath: recordStoreSites],
+                                    rule: "the record's two stored copies are read by its reading, written by its Unpair write and its try "
+                                        + "again, and removed by its clear, nothing else")
+        for (pattern, allowed, rule) in copySites {
+            failures += appSiteFailures(pattern, in: sources, allowed: allowed, rule: rule)
+        }
+        return ApprovalRecordPathStructureTests.unique(failures)
+    }
+
+    @Test func theRecordsSecondCopyIsReadWrittenAndTriedAgainAtItsSites() throws {
+        let sources = try Self.filesByPath(ApprovalChannelStructureTests.directories, strip: LidGuardStructureTests.codeOnly)
+        #expect(Self.copyFailures(sources).isEmpty, "\(Self.copyFailures(sources))")
+        let record = Self.recordPath
+        let edited: (String, String, String) -> Sources = { path, old, new in
+            sources.map { $0.name == path ? ($0.name, $0.text.replacingOccurrences(of: old, with: new)) : $0 }
+        }
+        let appended: (String, String) -> Sources = { path, line in
+            sources.map { $0.name == path ? ($0.name, $0.text + "\n" + line) : $0 }
+        }
+        let bent: [(String, String, String, String)] = [
+            ("the reading leaves the copy out", record, ", Self.stored(in: preference)])", "])"),
+            ("a hold needs every copy", record, "return records.contains { named in", "return records.allSatisfy { named in"),
+            ("Unpair's record writes no copy", record, "            let copyWritten = preference.write(text)\n",
+             "            let copyWritten = false\n"),
+            ("the copy written only after the file", record, "let copyWritten = preference.write(text)",
+             "let copyWritten = fileWritten && preference.write(text)"),
+            ("the clear stops at a refused file removal", record, "            let fileGone = medium.delete()\n",
+             "            guard medium.delete() else { return }\n            let fileGone = true\n"),
+            ("the clear drops this run's copy after one removal", record, "guard fileGone, copyGone else { return }",
+             "guard fileGone || copyGone else { return }"),
+            ("the clear leaves the owing", record, "            locked {\n                fileOwed = false\n                copyOwed = false\n            }\n",
+             ""),
+            ("the try again writes both", record, "if file, medium.write(text)", "if medium.write(text)"),
+            ("the standing kept while owed by both", record, "return fileOwed && copyOwed ? .unrecorded : .kept", "return .kept"),
+            ("the copy read through the search list", record,
+             "defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsUnpairOutstanding]",
+             "defaults.object(forKey: DefaultsKey.remoteApprovalsUnpairOutstanding)"),
+            ("a value of another shape read as no copy", record,
+             "String, text.utf8.count <= UnpairRecordFile.maxBytes else { return .failed(status: -1) }",
+             "String, text.utf8.count <= UnpairRecordFile.maxBytes else { return .notFound }"),
+            ("the copy's write counted unsaved", record, "return flush() && read() == .found(text)", "return true"),
+            ("the copy's binding saves nothing", record, "        UserDefaults.standard.synchronize()\n", "        true\n"),
+            ("the file written with no fresh file", record, "let descriptor = mkostemp(&template, O_CLOEXEC)",
+             "let descriptor = open(path, O_WRONLY | O_CREAT, 0o600)"),
+            ("the refresh with no try again", Self.controllerPath, "        keepUnpairRecord()\n        let read = keys.read()\n",
+             "        let read = keys.read()\n"),
+            ("the controller's try again reads the slot", Self.controllerPath, "        keys.keepUnpairRecord()\n",
+             "        keys.keepUnpairRecord()\n        _ = keys.read()\n"),
+            ("the quit's try again removed", Self.appWiringPath, "        pairing?.keepUnpairRecord()\n", ""),
+            ("the quit's try again before the kill switch", Self.appWiringPath,
+             "        remoteApprovals?.shutdown()\n        pairing?.keepUnpairRecord()\n",
+             "        pairing?.keepUnpairRecord()\n        remoteApprovals?.shutdown()\n"),
+        ]
+        for (name, path, old, new) in bent {
+            #expect(ApprovalChannelStructureTests.count(old, in: Self.text(path, in: sources)) == 1, "vacuity: '\(name)' applies once")
+            let mutant: Sources = edited(path, old, new)
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.copyFailures(mutant).isEmpty, "the lock must fail on '\(name)'")
+        }
+        let elsewhere: [(String, Sources)] = [
+            ("a second writer of the copy", appended(record, "extension UnpairRecord { func zz() { _ = preference.write(\"x\") } }")),
+            ("a second removal of the file", appended(record, "extension UnpairRecord { func zz() { _ = medium.delete() } }")),
+            ("the try again called from the model", appended("Sources/NapCat/MenuStateModel.swift",
+                                                             "func zz(_ p: PairingController?) { p?.keepUnpairRecord() }")),
+            ("the record's try again called from the controller", appended(Self.controllerPath,
+                                                                           "func zz(_ r: UnpairRecord) { r.writeOwed() }")),
+            ("the standing read by the model", appended("Sources/NapCat/MenuStateModel.swift",
+                                                        "func zz(_ k: PairedKeyStore) -> Bool { k.unpairStanding == .kept }")),
+            ("the copy's key written elsewhere", appended("Sources/NapCat/MenuStateModel.swift",
+                                                          "func zz(_ d: UserDefaults) { d.set(\"x\", forKey: DefaultsKey.remoteApprovalsUnpairOutstanding) }")),
+        ]
+        for (name, mutant) in elsewhere {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.copyFailures(mutant).isEmpty, "the lock must fail on '\(name)'")
+        }
+        // Over-match controls: words that only contain the pinned names, and
+        // a whole-line comment naming the shapes.
+        let near: Sources = appended("Sources/NapCat/MenuStateModel.swift",
+                                     "let zzMediums = 1, preferences = 2, keepUnpairRecords = 3, writeOwedCount = 4, unpairStandings = 5"
+                                         + LidGuardStructureTests.codeOnly("\n/// never pairing?.keepUnpairRecord() here, never preference.write(x)"))
+        #expect(near.map { $0.text } != sources.map { $0.text } && Self.copyFailures(near).isEmpty, "over-match: \(Self.copyFailures(near))")
+        let nearRecord: Sources = appended(record, "let zzMediums = 1, preferences = 2, mediumCount = 3, preferenceCount = 4"
+                                               + LidGuardStructureTests.codeOnly("\n/// never medium.write(x), never preference.delete()"))
+        #expect(nearRecord.map { $0.text } != sources.map { $0.text } && Self.copyFailures(nearRecord).isEmpty,
+                "over-match: \(Self.copyFailures(nearRecord))")
     }
 }

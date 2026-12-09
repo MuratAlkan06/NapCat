@@ -63,6 +63,10 @@ enum PairingPaneState: Equatable, Sendable {
     /// (`PairedPhoneRead.unpairOutstanding`) until a deletion or a new
     /// pairing goes through, across relaunches.
     case unpairFailed
+    /// #268: as `unpairFailed`, while neither stored copy of this run's
+    /// outstanding-Unpair record has been kept: NapCat refuses the key, and
+    /// keeps trying to save the Unpair.
+    case unpairUnrecorded
     /// #247: an item is stored that NapCat cannot read (the keychain refused
     /// the read, or the text is not a pairing this build reads) and no
     /// Unpair of it is outstanding: no pairing, with Unpair… to remove it.
@@ -161,7 +165,9 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
     // MARK: - What Settings and the sheet render
 
     /// A refused Unpair shows first, in every phase: the slot reads it as
-    /// outstanding (#247), whether or not the item itself still reads.
+    /// outstanding (#247), whether or not the item itself still reads; and
+    /// (#268) on a line of its own while neither stored copy of the record
+    /// has been kept.
     var paneState: PairingPaneState {
         let running: Bool
         switch state.phase {
@@ -169,7 +175,7 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
         case .idle, .paired, .ended: running = false
         }
         switch paired {
-        case .unpairOutstanding: return .unpairFailed
+        case .unpairOutstanding: return keys.unpairStanding == .unrecorded ? .unpairUnrecorded : .unpairFailed
         case .paired(let phone):
             return running ? .rotating(phone.fingerprint, since: phone.pairedAt) : .paired(phone.fingerprint, since: phone.pairedAt)
         case .unreadable: return running ? .pairing : .unreadable
@@ -183,8 +189,11 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
 
     // MARK: - Driving the ceremony
 
-    /// Re-reads the slot (Settings opening, and after every change to it).
+    /// Re-reads the slot (Settings opening, and after every change to it),
+    /// after trying again any write of the outstanding-Unpair record this
+    /// run still owes (#268).
     func refreshPaired() {
+        keepUnpairRecord()
         let read = keys.read()
         guard read != paired else { return }
         paired = read
@@ -234,14 +243,33 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
 
     /// #240: Try Again, after a refused Unpair — already confirmed, so no
     /// alert: the kill switch, then the outstanding Unpair's own deletion
-    /// (#247), bound to the item that Unpair recorded: an item written since
-    /// is never deleted by it. Nothing while the pane shows no refusal.
+    /// (#247). Try Again deletes only while the record holds what the slot
+    /// reads. Nothing while the pane shows no refusal.
     func retryUnpair() {
         guard paired == .unpairOutstanding else { return }
         killSwitch()
         let gone = keys.retryUnpair()
         audit(gone ? .unpaired : .unpairFailed)
         refreshPaired()
+    }
+
+    /// #268: writes this run's outstanding-Unpair record to each stored copy
+    /// still owed — as the menu or Settings opens, as a pairing begins,
+    /// after each Unpair or Try Again (`refreshPaired`), and as NapCat quits,
+    /// after the kill switch. It reads no slot. While neither copy has kept
+    /// the record, each try logs `pairing.unpairUnrecorded`; the try that
+    /// keeps the first copy logs `pairing.unpairRecorded`. The pane hears of
+    /// it when it moves into or out of that state.
+    func keepUnpairRecord() {
+        let before = keys.unpairStanding
+        keys.keepUnpairRecord()
+        let after = keys.unpairStanding
+        if after == .unrecorded {
+            audit(.unpairUnrecorded)
+        } else if before == .unrecorded, after == .kept {
+            audit(.unpairRecorded)
+        }
+        if (before == .unrecorded) != (after == .unrecorded) { onPaneChange?() }
     }
 
     /// Launch: a record name remembered from a ceremony that never ended

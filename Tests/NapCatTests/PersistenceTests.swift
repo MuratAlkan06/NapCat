@@ -48,6 +48,9 @@ struct PersistenceTests {
         #expect(DefaultsKey.lidCloseLockEnabled == "lidCloseLockEnabled")
         // #312: the remembered prompts (prompt IDs and times only).
         #expect(DefaultsKey.remoteApprovalsRememberedPrompts == "remoteApprovalsRememberedPrompts")
+        // #268: the outstanding-Unpair record's second copy (a digest or
+        // `unknown`, no secret).
+        #expect(DefaultsKey.remoteApprovalsUnpairOutstanding == "remoteApprovalsUnpairOutstanding")
         // The 2026-10-18 redesign's `menuPanelStyle` scaffold is no longer a
         // live key — retired at the design freeze (RetiredDefaultsKey).
     }

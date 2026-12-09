@@ -551,6 +551,26 @@ struct PairingPresentationTests {
         }
     }
 
+    /// #268: a refused Unpair whose record neither stored copy has kept yet
+    /// has its own line — a warning, its severity word first for VoiceOver,
+    /// with no code and no hint — and the refused Unpair's buttons (Try
+    /// Again, then Pair iPhone…). The panel's twin is the same warning in its
+    /// own words: not saved yet, and where to try again.
+    @Test func aRefusedUnpairNotYetSavedShowsItsOwnWarning() {
+        let text = "Unpair failed — the iPhone's key is still in your keychain; NapCat refuses that key and keeps trying to "
+            + "save the Unpair"
+        let line = PanelLine(text: text, severity: .warning)
+        #expect(MenuStateModel.pairingStatusLine(.unpairUnrecorded) == line)
+        #expect(MenuStateModel.pairingRows(.unpairUnrecorded) == [
+            .pairingStatus(line: line, fingerprint: nil, hint: nil), .pairingButtons(paired: false, retry: true)])
+        #expect(PanelSeverityTint.spoken(line) == "Warning: " + text)
+        #expect(MenuStateModel.placement(ofSettingsLine: line.severity) == .topLevel, "a warning never hides in Settings")
+        let panelText = "Unpair failed — not saved yet; try again in Settings › Claude"
+        #expect(MenuStateModel.pairingPanelLine(.unpairUnrecorded) == PanelLine(text: panelText, severity: .warning))
+        #expect(MenuStateModel.pairingStatusLine(.unpairUnrecorded) != MenuStateModel.pairingStatusLine(.unpairFailed))
+        #expect(MenuStateModel.pairingPanelLine(.unpairUnrecorded) != MenuStateModel.pairingPanelLine(.unpairFailed))
+    }
+
     /// #247: a stored item NapCat cannot read has its own line — a warning,
     /// its severity word first for VoiceOver, with no code and no hint —
     /// then Pair a New iPhone… (which replaces it) and Unpair… (the same

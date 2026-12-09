@@ -444,6 +444,30 @@ struct DecisionVerifierTests {
         #expect(DecisionVerifier.verify(evidence, copy: Self.copy, keys: repaired) { _ in } == .unverified(.signatureInvalid))
     }
 
+    /// #268: the refused Unpair's file write refused too, so only the
+    /// record's second copy (in NapCat's preferences) stands: after a
+    /// relaunch, a decision the held key signed, exactly right, does not
+    /// verify. With that copy gone, it would.
+    @Test func theRecordsSecondCopyAloneVerifiesNothingAfterARelaunch() throws {
+        let items = FakeTopicStore()
+        let file = FakeTopicStore()
+        let copy = FakeTopicStore()
+        let keys = try Self.slot(items, unpairs: UnpairRecord(medium: file, preference: copy))
+        let evidence = try Self.signed()
+        #expect(Self.decision(DecisionVerifier.verify(evidence, copy: Self.copy, keys: keys) { _ in }) != nil, "vacuity: it verifies")
+        items.setFailDeletes(true)
+        file.setFailWrites(true)
+        #expect(!keys.unpair())
+        #expect(items.storedValue != nil && file.storedValue == nil && copy.storedValue != nil, "vacuity: the copy alone")
+
+        let relaunched = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: file, preference: copy))
+        #expect(DecisionVerifier.verify(evidence, copy: Self.copy, keys: relaunched) { _ in } == .unverified(.noPairedKey),
+                "the copy alone keeps the refusal")
+        copy.replaceValue(nil)
+        #expect(Self.decision(DecisionVerifier.verify(evidence, copy: Self.copy, keys: relaunched) { _ in }) != nil,
+                "vacuity: the copy was what held it")
+    }
+
     /// Fail-closed: a record that cannot be read — the read refused, a
     /// text not the record's form, or the item's digest garbled — holds
     /// whatever key the slot holds, even when no Unpair ever ran; and a
