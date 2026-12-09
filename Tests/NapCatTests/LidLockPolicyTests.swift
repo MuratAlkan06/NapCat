@@ -7,8 +7,9 @@ import Testing
 
 /// The lid lock's pure rules (#309): the decision at a close, the close
 /// edge, when to watch, the stored switch, the display rule's core, what a
-/// lock outcome does to the failure line, and the message constants; and
-/// (#320) which display callbacks count, the settle time and the triggers.
+/// lock outcome does to the failure line, and the message constants;
+/// (#320) which display callbacks count, the settle time and the triggers;
+/// and (#330) which displays count as another display.
 /// No IOKit, no display list, no display callback, no lock.
 struct LidLockPolicyTests {
     static let met = LidLockInputs(enabled: true, lockAvailable: true, stayAwake: true, otherDisplayOnline: false,
@@ -183,16 +184,136 @@ struct LidLockPolicyTests {
         #expect(LidLockPolicy.lidLockMayBeConstructed(debugBattery: false))
     }
 
-    // MARK: - Another display
+    // MARK: - Another display (#330)
 
-    /// The display rule's core: a display that is not the built-in panel
-    /// counts; the panel alone, or nothing, does not.
-    @Test func anotherDisplayIsAnyDisplayButThePanel() {
-        #expect(!IOKitLidStateSource.containsOtherDisplay(builtinFlags: []))
-        #expect(!IOKitLidStateSource.containsOtherDisplay(builtinFlags: [true]))
-        #expect(IOKitLidStateSource.containsOtherDisplay(builtinFlags: [true, false]))
-        #expect(IOKitLidStateSource.containsOtherDisplay(builtinFlags: [false]))
-        #expect(IOKitLidStateSource.containsOtherDisplay(builtinFlags: [false, true, false]))
+    /// A four-character number as macOS spells one: each character's ASCII
+    /// value, the first character in the highest byte.
+    static func code(_ characters: String) -> UInt32 {
+        characters.utf8.reduce(0) { $0 << 8 | UInt32($1) }
+    }
+
+    static func display(builtin: Bool = false, vendor: UInt32, model: UInt32) -> LidLockDisplayReading {
+        LidLockDisplayReading(isBuiltin: builtin, vendor: vendor, model: model)
+    }
+
+    /// Fakes: the built-in panel and a monitor, both with numbers macOS
+    /// identifies, and a display without an identified monitor.
+    static let panel = display(builtin: true, vendor: 0x610, model: 0xA05F)
+    static let monitor = display(vendor: 1715, model: 10017)
+    static let unidentified = display(vendor: code("unkn"), model: code("virt"))
+    /// The generic model number (0x717).
+    static let genericModel: UInt32 = 0x717
+
+    struct DisplayRow: CustomTestStringConvertible, Sendable {
+        let name: String
+        let displays: [LidLockDisplayReading]
+        let online: Bool
+        var testDescription: String { name }
+    }
+
+    static let displayRows: [DisplayRow] = [
+        DisplayRow(name: "no display counts as none", displays: [], online: false),
+        DisplayRow(name: "the built-in panel alone counts as none", displays: [panel], online: false),
+        DisplayRow(name: "the panel and an identified monitor count", displays: [panel, monitor], online: true),
+        DisplayRow(name: "an identified monitor alone counts", displays: [monitor], online: true),
+        DisplayRow(name: "a display without an identified monitor counts as none", displays: [unidentified], online: false),
+        DisplayRow(name: "the panel and a display without an identified monitor count as none",
+                   displays: [panel, unidentified], online: false),
+        DisplayRow(name: "an identified monitor listed after a display without one counts",
+                   displays: [unidentified, monitor], online: true),
+        DisplayRow(name: "an identified monitor listed before a display without one counts",
+                   displays: [monitor, unidentified], online: true),
+        DisplayRow(name: "the vendor 'unkn' with the generic model counts as none",
+                   displays: [display(vendor: code("unkn"), model: genericModel)], online: false),
+        DisplayRow(name: "an identified vendor with the model 'virt' counts as none",
+                   displays: [display(vendor: 1715, model: code("virt"))], online: false),
+        DisplayRow(name: "the vendor 0xFFFFFFFF with an identified model counts as none",
+                   displays: [display(vendor: 0xFFFF_FFFF, model: 10017)], online: false),
+        DisplayRow(name: "the vendor 0 with an identified model counts as none",
+                   displays: [display(vendor: 0, model: 10017)], online: false),
+        DisplayRow(name: "an identified vendor with the model 0xFFFFFFFF counts as none",
+                   displays: [display(vendor: 1715, model: 0xFFFF_FFFF)], online: false),
+        DisplayRow(name: "an identified vendor with the generic model counts",
+                   displays: [display(vendor: 1715, model: genericModel)], online: true),
+    ]
+
+    /// Another display is online when any one display counts; one counts
+    /// only when it is not the built-in panel and both its vendor number and
+    /// its model number identify a monitor.
+    @Test(arguments: displayRows)
+    func whichDisplaysCountAsAnotherDisplay(row: DisplayRow) {
+        #expect(LidLockPolicy.anotherDisplayOnline(row.displays) == row.online)
+    }
+
+    /// The built-in panel never counts, whatever numbers it reads, alone or
+    /// beside a second built-in reading.
+    @Test func theBuiltInPanelNeverCounts() {
+        let numbers: [(vendor: UInt32, model: UInt32)] = [
+            (0x610, 0xA05F), (1715, 10017), (1715, Self.genericModel), (Self.code("unkn"), Self.code("virt")),
+            (0xFFFF_FFFF, 0xFFFF_FFFF),
+        ]
+        for (vendor, model) in numbers {
+            let builtIn = Self.display(builtin: true, vendor: vendor, model: model)
+            #expect(!LidLockPolicy.countsAsAnotherDisplay(builtIn), "\(builtIn)")
+            #expect(!LidLockPolicy.anotherDisplayOnline([builtIn]), "\(builtIn)")
+            #expect(!LidLockPolicy.anotherDisplayOnline([builtIn, Self.panel]), "\(builtIn)")
+        }
+    }
+
+    /// Every display of a grid (six vendor numbers by five model numbers,
+    /// built in or not) against an oracle written apart from the rule: on
+    /// its own, after the panel, before a display without an identified
+    /// monitor, and beside an identified monitor (which always counts).
+    @Test func everyDisplayOfAGridAgainstAnOracle() {
+        let vendors: [UInt32] = [Self.code("unkn"), 0xFFFF_FFFF, 0, 0x610, 1715, 0x10AC]
+        let models: [UInt32] = [Self.code("virt"), 0xFFFF_FFFF, Self.genericModel, 10017, 0xA05F]
+        func oracle(builtin: Bool, vendor: UInt32, model: UInt32) -> Bool {
+            if builtin { return false }
+            switch vendor {
+            case Self.code("unkn"), UInt32.max, 0: return false
+            default: break
+            }
+            switch model {
+            case Self.code("virt"), UInt32.max: return false
+            default: return true
+            }
+        }
+        var counted = 0
+        var none = 0
+        for builtin in [false, true] {
+            for vendor in vendors {
+                for model in models {
+                    let reading = Self.display(builtin: builtin, vendor: vendor, model: model)
+                    let expected = oracle(builtin: builtin, vendor: vendor, model: model)
+                    #expect(LidLockPolicy.countsAsAnotherDisplay(reading) == expected, "\(reading)")
+                    #expect(LidLockPolicy.anotherDisplayOnline([reading]) == expected, "\(reading)")
+                    #expect(LidLockPolicy.anotherDisplayOnline([Self.panel, reading]) == expected, "\(reading)")
+                    #expect(LidLockPolicy.anotherDisplayOnline([reading, Self.unidentified]) == expected, "\(reading)")
+                    #expect(LidLockPolicy.anotherDisplayOnline([reading, Self.monitor]), "\(reading)")
+                    if expected { counted += 1 } else { none += 1 }
+                }
+            }
+        }
+        #expect(counted == 9, "vacuity: three identified vendors by three identified models, none built in")
+        #expect(none == 51, "vacuity: every other display of the grid")
+    }
+
+    /// Each four-character number is its four ASCII characters, the first in
+    /// the highest byte; a display with no monitor reads all ones.
+    @Test func theNumbersThatIdentifyNoMonitor() {
+        let named: [(value: UInt32, characters: String)] = [
+            (LidLockPolicy.unknownVendor, "unkn"), (LidLockPolicy.unidentifiedModel, "virt"),
+        ]
+        for (value, characters) in named {
+            #expect(characters.utf8.count == 4 && characters.utf8.allSatisfy { $0 < 0x80 }, "vacuity: \(characters)")
+            #expect([24, 16, 8, 0].map { UInt8(truncatingIfNeeded: value >> $0) } == Array(characters.utf8), "\(characters)")
+            #expect(value == Self.code(characters), "\(characters)")
+        }
+        #expect(LidLockPolicy.unknownVendor == 0x756E_6B6E)
+        #expect(LidLockPolicy.unidentifiedModel == 0x7669_7274)
+        #expect(LidLockPolicy.noMonitor == 0xFFFF_FFFF)
+        #expect(LidLockPolicy.noMonitor == UInt32.max)
+        #expect(LidLockPolicy.noVendor == 0)
     }
 
     // MARK: - The clamshell property
