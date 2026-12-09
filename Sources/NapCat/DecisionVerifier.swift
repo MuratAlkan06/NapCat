@@ -34,9 +34,10 @@ import os
 // key from the slot (`PairedKeyStore.read()`) at each verification, here and
 // nowhere else, keeping nothing: a verification after an Unpair finds no
 // key and refuses — the key is gone, or (#247) the slot reads the Unpair as
-// outstanding until its removal goes through, across relaunches. NOTHING
-// ARMS: the approval files' one armed literal is still `armed: { false }`,
-// so no decision reaches a real session.
+// outstanding until its removal goes through, across relaunches. The
+// app's one host is armed by the toggle's arming check alone (#316), and
+// the channel server passes no answer back to Claude Code (#221), so no
+// decision reaches a real session.
 // UNPRIVILEGED — no sudo, no PLAN §4 command, no subprocess.
 
 /// A decision record's fields exactly as decoded, before any check: what

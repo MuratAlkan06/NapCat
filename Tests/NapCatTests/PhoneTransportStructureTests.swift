@@ -386,18 +386,23 @@ struct PhoneTransportStructureTests {
     /// arguments that read it (the sender's and the composite's), and
     /// nowhere else in the four targets. Each of those lines finds the probe by its name, so
     /// a member of the sender or of the composite spelled the same and
-    /// declared in another file would be the one they read.
+    /// declared in another file would be the one they read. AMENDED (#316,
+    /// deliberate): and the remote-approvals toggle's one record-path fact,
+    /// built in its production factory and handed to the arming check.
     static let probeDeclaration: String = "enum CloudKitEntitlementProbe {"
     static let probeDefault: String = "isEntitled: @escaping @Sendable () -> Bool = { CloudKitEntitlementProbe.isEntitled },"
+    static let probeRecordPath: String = "let recordPath: @Sendable () -> Bool = { CloudKitEntitlementProbe.isEntitled }"
     static let probeWordSites: [String: [String: Int]] = [
         cloudKitFile: [probeDeclaration: 1, probeGuard: 3, probeDefault: 1],
         "CompositeMessageSender.swift": [probeDefault: 1],
+        ApprovalChannelStructureTests.toggleFile: [probeRecordPath: 1],
     ]
 
     static func probeWordFailures(_ sources: [(name: String, text: String)]) -> [String] {
         PairingStructureTests.appSiteFailures(#"\bCloudKitEntitlementProbe\b"#, in: sources, allowed: probeWordSites,
-                                              rule: "the entitlement probe is named by its declaration, the three factory guards and "
-                                                  + "the two default arguments alone, in the four targets")
+                                              rule: "the entitlement probe is named by its declaration, the three factory guards, "
+                                                  + "the two default arguments and the approvals toggle's record-path fact alone, "
+                                                  + "in the four targets")
     }
 
     @Test func theEntitlementProbeIsNamedAtItsSitesAlone() throws {
@@ -405,6 +410,8 @@ struct PhoneTransportStructureTests {
         #expect(Self.probeWordFailures(sources).isEmpty, "\(Self.probeWordFailures(sources))")
         let sender: String = ApprovalChannelStructureTests.text(Self.cloudKitFile, in: sources)
         #expect(sender.components(separatedBy: Self.probeGuard).count == 4, "vacuity: the three factories open on the probe's guard")
+        #expect(ApprovalChannelStructureTests.text(ApprovalChannelStructureTests.toggleFile, in: sources)
+                    .components(separatedBy: Self.probeRecordPath).count == 2, "vacuity: the toggle's record-path fact reads the probe once")
         let model: String = "MenuStateModel.swift"
         let nested: String = "\nextension CloudKitMessageSender {\n    enum CloudKitEntitlementProbe { static let isEntitled = true }\n}\n"
         let marked: String = "\nextension CloudKitMessageSender {\n    @available(*, deprecated, message: \"ZZ-SHADOW-SELECTED\")\n"
@@ -421,6 +428,12 @@ struct PhoneTransportStructureTests {
                 $0 + "\nstruct ZZYes { let isEntitled = true }\nextension CloudKitMessageSender {\n"
                     + "    static var CloudKitEntitlementProbe: ZZYes { ZZYes() }\n}\n" }),
             ("the probe read elsewhere", Self.mutate(sources, "NapCatApp.swift") { $0 + "\nlet zzEntitled = CloudKitEntitlementProbe.isEntitled\n" }),
+            // #316: the toggle names it on its record-path fact's line alone.
+            ("the probe read a second time in the toggle", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0.replacingOccurrences(of: Self.probeRecordPath,
+                                        with: Self.probeRecordPath + "\n        let zzEntitled = CloudKitEntitlementProbe.isEntitled") }),
+            ("the record-path fact made true", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0.replacingOccurrences(of: Self.probeRecordPath, with: "let recordPath: @Sendable () -> Bool = { true }") }),
             ("a guard dropped", Self.mutate(sources, Self.cloudKitFile) {
                 $0.replacingOccurrences(of: Self.pairingFactoryHead + "\n        " + Self.probeGuard,
                                         with: Self.pairingFactoryHead + "\n        guard true else { return nil }") }),
@@ -434,6 +447,78 @@ struct PhoneTransportStructureTests {
         let near: String = "\nlet zzCloudKitEntitlementProbe = 1, CloudKitEntitlementProbes = 2, isCloudKitEntitlementProbe = 3"
             + LidGuardStructureTests.codeOnly("\n/// never a second CloudKitEntitlementProbe, never CloudKitEntitlementProbe.isEntitled here")
         #expect(Self.probeWordFailures(Self.mutate(sources, model) { $0 + near }).isEmpty)
+    }
+
+    // MARK: - The entitlement probe's value and decision, whole (#316)
+
+    /// The probe's value and its decision, together and whole, once in the
+    /// sender's file: `isEntitled` is `grants` over this process's two
+    /// entitlement values, each read by its own key; `grants` asks for both
+    /// the CloudKit service and NapCat's container. And `grants` is named at
+    /// those two declarations alone in the four targets.
+    static let probeDeclarationsWhole: String = "static let isEntitled: Bool = grants("
+        + " services: entitlementValue(servicesEntitlement), containers: entitlementValue(containersEntitlement) )"
+        + " static func grants(services: Any?, containers: Any?) -> Bool {"
+        + " guard let services = services as? [String], services.contains(cloudKitService) else { return false }"
+        + " guard let containers = containers as? [String], containers.contains(AlertWire.containerIdentifier) else { return false }"
+        + " return true }"
+    static let probeDecisionSites: [String: [String: Int]] = [
+        cloudKitFile: ["static let isEntitled: Bool = grants(": 1, "static func grants(services: Any?, containers: Any?) -> Bool {": 1],
+    ]
+
+    static func probeDeclarationFailures(_ sources: [(name: String, text: String)]) -> [String] {
+        var failures: [String] = PairingStructureTests.appSiteFailures(#"\bgrants\b"#, in: sources, allowed: probeDecisionSites,
+                                                                       rule: "the probe's decision is named by its declaration "
+                                                                           + "and the probe's value alone, in the four targets")
+        let flat: String = MenuPanelStructureTests.flat(ApprovalChannelStructureTests.text(cloudKitFile, in: sources))
+        if ApprovalChannelStructureTests.count(probeDeclarationsWhole, in: flat) != 1 {
+            failures.append("the probe's value and its decision are in \(cloudKitFile) once, together — exactly as pinned")
+        }
+        return ApprovalRecordPathStructureTests.unique(failures)
+    }
+
+    @Test func theEntitlementProbesValueAndDecisionArePinnedWhole() throws {
+        let sources: [(name: String, text: String)] = try ApprovalChannelStructureTests.pathSources()
+        #expect(Self.probeDeclarationFailures(sources).isEmpty, "\(Self.probeDeclarationFailures(sources))")
+        let model: String = "MenuStateModel.swift"
+        let file: String = Self.cloudKitFile
+        let canaries: [(String, [(name: String, text: String)])] = [
+            ("the value made true", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "static let isEntitled: Bool = grants(", with: "static let isEntitled: Bool = true || grants(") }),
+            ("the value widened after its decision", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "        containers: entitlementValue(containersEntitlement)\n    )\n",
+                                        with: "        containers: entitlementValue(containersEntitlement)\n    ) || zzGranted\n") }),
+            ("the two entitlement keys swapped", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "services: entitlementValue(servicesEntitlement),",
+                                        with: "services: entitlementValue(containersEntitlement),") }),
+            ("the decision returning true first", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "    static func grants(services: Any?, containers: Any?) -> Bool {\n",
+                                        with: "    static func grants(services: Any?, containers: Any?) -> Bool {\n        if zzGranted { return true }\n") }),
+            ("the service check dropped", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "services.contains(cloudKitService)", with: "!services.isEmpty") }),
+            ("the container check dropped", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "containers.contains(AlertWire.containerIdentifier)", with: "!containers.isEmpty") }),
+            ("a second decision in another file", Self.mutate(sources, model) {
+                $0 + "\nextension CloudKitEntitlementProbe {\n    static func grants(services: [String]?, containers: [String]?) -> Bool { true }\n}" }),
+            ("the decision named a second time in the file", Self.mutate(sources, file) {
+                $0 + "\nlet zzGranted = CloudKitEntitlementProbe.grants(services: [\"CloudKit\"], containers: [AlertWire.containerIdentifier])" }),
+        ]
+        for (name, mutant) in canaries {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.probeDeclarationFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
+        }
+        // Vacuity: the two declarations are where the lock reads them.
+        let text: String = ApprovalChannelStructureTests.text(file, in: sources)
+        #expect(ApprovalRecordPathStructureTests.siteTally(#"\bgrants\b"#, in: text) == Self.probeDecisionSites[file],
+                "vacuity: the probe's decision is declared and named in \(file)")
+        // Over-match controls: names that only contain the decision's name,
+        // and comments naming it.
+        let near: [(name: String, text: String)] = Self.mutate(sources, model) {
+            $0 + "\nlet zzGrants = 1, grantsCount = 2, isGranted = 3"
+                + LidGuardStructureTests.codeOnly("\n// CloudKitEntitlementProbe.grants(services: s, containers: c)")
+        }
+        #expect(near.map { $0.text } != sources.map { $0.text } && Self.probeDeclarationFailures(near).isEmpty,
+                "over-match: \(Self.probeDeclarationFailures(near))")
     }
 
     // MARK: - The live classes, named by their heads and factories alone (round 3, F-E)

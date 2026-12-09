@@ -2113,7 +2113,7 @@ struct SettingsWindowTests {
         "stayAwakeIntent", "heatWarningAcknowledged", "limit", "limitEnabled", "debugBattery", "lidGuardEnabled",
         "lidGuardNtfyServer", "lidGuardPrimedAt", "claudeFinishAlertEnabled", "finishAlertMinimumRunSeconds",
         "phoneTransportEnabled", "settingsSelectedPane", "updateCheckAutoEnabled", "updateCheckLastAttempt",
-        "updateCheckLatestTag", "remoteApprovalsEnabled", "pairingRecordToDelete", "remoteApprovalsPromptLifetimeSeconds",
+        "updateCheckLatestTag", "remoteApprovalsSendingEnabled", "pairingRecordToDelete", "remoteApprovalsPromptLifetimeSeconds",
         "lidCloseLockEnabled", "remoteApprovalsRememberedPrompts",
     ]
     static let keychainItems = ["ntfyTopic", "pairedPhone"]

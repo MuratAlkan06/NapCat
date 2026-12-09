@@ -7,12 +7,12 @@ import NapCatWire
 // effects it returns, so every rule here is a table row in
 // RemoteApprovalsPolicyTests.
 //
-// Fail-dark: nothing in this slice can forward a prompt. Listening only
-// means NapCat hears a wired session's prompts and keeps them local, because
-// no build arms forwarding: arming is the Mac's decision, and it waits on
-// the Mac's live record path and the seam's check of which program listens
-// (still owed; #221 holds every answer until then), among the items owed
-// before arming.
+// Fail-dark: nothing here forwards a prompt. Listening means NapCat hears a
+// wired session's prompts; a prompt leaves this Mac only through the
+// toggle's arming check (#316, in RemoteApprovalsController: the switch, a
+// live record path and a paired iPhone, read as each prompt opens), and
+// every other prompt is kept local. The channel server passes no answer
+// back to Claude Code (#221).
 
 /// Where the Mac side of remote approvals stands.
 enum RemoteApprovalsPhase: Equatable, Sendable {
@@ -21,7 +21,8 @@ enum RemoteApprovalsPhase: Equatable, Sendable {
     /// (the seam checks the listener's user, not which program it is).
     case off
     /// Switched on and listening on the seam: prompts are classified and
-    /// audited, and stay on this Mac.
+    /// audited; one goes to the paired iPhone only through the arming check
+    /// (#316), and every other stays on this Mac.
     case listening
     /// Switched on, but the seam's socket could not be opened (or has not
     /// been confirmed yet): nothing listens and every prompt stays local.
@@ -148,8 +149,8 @@ enum RemoteApprovalsHold: Equatable, Sendable {
     case off
     /// The toggle is on, but no iPhone is paired.
     case notPaired
-    /// On and paired, but no live record path reaches the iPhone (none
-    /// exists in this build).
+    /// On and paired, but no live record path reaches the iPhone (#316: this
+    /// build cannot reach iCloud).
     case noRecordPath
 }
 
@@ -163,8 +164,8 @@ enum RemoteApprovalsPolicy {
     /// Whether remote answers are held, and why: nil only when the toggle is
     /// on, an iPhone is paired and the live record path exists; otherwise the
     /// first of those that fails, in that order. The caller reads each fact.
-    /// In this build the answer only shapes what the toggle row says: nothing
-    /// is handed to the seam host, which stays unarmed.
+    /// The answer only shapes what the toggle row says: nothing is handed to
+    /// the seam host, whose arming check (#316) reads the facts itself.
     static func hold(enabled: Bool, paired: Bool, recordPath: Bool) -> RemoteApprovalsHold? {
         guard enabled else { return .off }
         guard paired else { return .notPaired }
@@ -172,7 +173,8 @@ enum RemoteApprovalsPolicy {
         return nil
     }
 
-    /// `remoteApprovalsEnabled` as stored, read twice (#205): `stored` is
+    /// The switch's key (`DefaultsKey.remoteApprovalsSendingEnabled`, #316)
+    /// as stored, read twice (#205): `stored` is
     /// what the app's OWN persistent domain holds, `searched` what the
     /// defaults search list reads — where a launch argument, a managed
     /// setting or a per-host value (`defaults -currentHost`) outranks the

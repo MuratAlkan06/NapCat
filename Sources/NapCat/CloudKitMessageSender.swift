@@ -73,7 +73,8 @@ import Security
 /// with its decision record; and (#308) a fetch by ID of one to 256 decision
 /// records — once its own check (`ApprovalRecordGuard`) has passed them, and
 /// refuses anything else. It is asked for only on the record path's first
-/// save or retraction, which an unarmed host never makes.
+/// save or retraction, which the host makes only for a prompt its arming
+/// check let through (#316).
 ///
 /// UNPRIVILEGED — no sudo, no PLAN §4 command, no subprocess.
 final class CloudKitMessageSender: MessageSender, @unchecked Sendable {

@@ -29,6 +29,9 @@ import Testing
 ///    itself, at the verifier's one entry, handed on by the intake — no
 ///    approval file or the verifier names a pairing type anywhere else,
 ///    `PairedPhoneRead` included (a C1 security review probe's shape).
+///    AMENDED (#316), deliberately: the toggle reads the slot at exactly one
+///    site more, the arming check (its parameter, its one read, `.paired`
+///    alone, and the one call that hands it on); pairing still arms nothing.
 /// 4. The C1 tests touch nothing live.
 /// 5. The sheet's keys: Esc ends it in every state; nothing answers Return.
 /// 6. The nonce is fresh — the system's random source fills all of it — and
@@ -96,6 +99,14 @@ import Testing
 /// AMENDED (#247): lock 8 runs the kill switch before the slot's Unpair.
 ///
 /// AMENDED (#247): lock 8 binds Try Again to the item the record holds.
+///
+/// AMENDED (#316): lock 1's wiring line builds the read deadline over the
+/// real item; lock 7 counts the deadline among the types that redact
+/// themselves; and lock 10 is new —
+///
+/// 10. The slot's item is read under the deadline: its type is named at its
+///     declaration, its initializer's default and the wiring alone, and its
+///     code is pinned whole.
 struct PairingStructureTests {
     typealias Sources = ApprovalChannelStructureTests.Sources
 
@@ -159,7 +170,11 @@ struct PairingStructureTests {
     /// on the same line (`realRecord`, lock 9). AMENDED (#308): the app binds
     /// its one slot to a local on that line, still its one construction, and
     /// hands that one value to the pairing controller and the toggle.
-    static let wiringLine = "let keys = PairedKeyStore(items: KeychainTopicStore." + realItem + ", unpairs: UnpairRecord." + realRecord + ")"
+    /// AMENDED (#316, deliberate): the real item reaches the slot through
+    /// the read deadline, built on that same line over the real item, with
+    /// the deadline's one constant (lock 10).
+    static let wiringLine = "let keys = PairedKeyStore(items: KeychainReadDeadline(KeychainTopicStore." + realItem
+        + "), unpairs: UnpairRecord." + realRecord + ")"
     static let itemLine = "static let " + realItem + " = KeychainTopicStore(item: .pairedPhone, calls: ." + realCalls + ")"
 
     /// The slot and its item: built by the app's wiring alone; written by
@@ -580,7 +595,7 @@ struct PairingStructureTests {
         }).isEmpty)
     }
 
-    // MARK: - 3. Nothing arms; the slot is wired to the verifier alone
+    // MARK: - 3. Pairing arms nothing; the slot is read by the arming check and the verifier alone
 
     /// AMENDED for S-PAIR-C2 (#181), deliberately: `PairedPhoneRead` joined
     /// the list — `\bPairedPhone\b` does not match it, so a verifier handed a
@@ -603,20 +618,31 @@ struct PairingStructureTests {
     /// app's one slot as a parameter (`makeIfEnabled`, `failDarkHost`,
     /// `approvalsHost`) and hand it on, to the wiring's one decision call:
     /// the toggle keeps no slot, reading or key, and reads none
-    /// (`toggleKeySites`).
+    /// (`toggleKeySites`). AMENDED (#316, deliberate): the toggle READS the
+    /// slot at exactly one site, the arming check, which takes it as its
+    /// fourth parameter (one line more naming the slot's type), reads it on
+    /// one line, `.paired` alone, and is handed it on the fail-dark
+    /// factory's one call of the check; it still keeps no slot, reading or
+    /// key, and a read anywhere else in the toggle still fails.
+    static let armingCheckSlotParameter = "keys: PairedKeyStore) -> @Sendable () -> Bool {"
+    static let armingCheckSlotRead = "guard case .paired = keys.read() else { return false }"
+    static let armingCheckSlotCall =
+        "approvalsHost(socketPath: socketPath, armed: armingCheck(toggleOn: toggleOn, recordPath: recordPath, keys: keys),"
     static let wiredSlotSites: [String: [String: Int]] = [
         ApprovalRecordPathStructureTests.verifierFile: [
             "static func verify(_ evidence: DecisionEvidence, copy: ForwardedCopy?, keys: PairedKeyStore,": 1],
         ApprovalChannelStructureTests.intakeFile: [
             "func receiveDecision(_ evidence: DecisionEvidence, copy: ForwardedCopy?, keys: PairedKeyStore,": 1],
-        ApprovalChannelStructureTests.toggleFile: ["keys: PairedKeyStore,": 3],
+        ApprovalChannelStructureTests.toggleFile: ["keys: PairedKeyStore,": 3, armingCheckSlotParameter: 1],
     ]
     /// #308: every `keys` in the toggle: its three parameters, the two
-    /// hand-ons and the one decision call.
+    /// hand-ons and the one decision call. AMENDED (#316): and the arming
+    /// check's parameter, its one read and the one call that hands it on.
     static let toggleKeySites: [String: [String: Int]] = [
         ApprovalChannelStructureTests.toggleFile: [
             "keys: PairedKeyStore,": 3, "keys: keys,": 2, "keys: keys, toggleOn: toggleOn,": 2,
-            "intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)": 2],
+            "intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)": 2,
+            armingCheckSlotParameter: 1, armingCheckSlotRead: 1, armingCheckSlotCall: 2],
     ]
 
     static func unwiredFailures(_ sources: Sources) -> [String] {
@@ -631,7 +657,8 @@ struct PairingStructureTests {
                                     rule: "the slot reaches the decision path as itself, at the verifier's one entry, handed on by "
                                         + "the intake (S-PAIR-C2) and by the toggle's wiring (#308)")
         failures += appSiteFailures(#"\bkeys\b"#, in: sources.filter { $0.name == ApprovalChannelStructureTests.toggleFile },
-                                    allowed: toggleKeySites, rule: "the toggle hands the app's one slot on and keeps or reads none")
+                                    allowed: toggleKeySites,
+                                    rule: "the toggle hands the app's one slot on, keeps none, and reads it in the arming check alone")
         let controller = text(controllerFile, in: sources)
         if ApprovalChannelStructureTests.count("RemoteApprovalsController", in: controller) != 1
             || !controller.contains("killSwitch: { [weak remoteApprovals] in remoteApprovals?.setEnabled(false) })") {
@@ -640,12 +667,15 @@ struct PairingStructureTests {
         return failures
     }
 
-    @Test func nothingArmsAndTheSlotIsWiredToTheVerifierAlone() throws {
+    @Test func theSlotIsReadByTheArmingCheckAndTheVerifierAlone() throws {
         let sources = try ApprovalChannelStructureTests.sources()
         #expect(Self.unwiredFailures(sources).isEmpty, "\(Self.unwiredFailures(sources))")
         let verifier: String = ApprovalRecordPathStructureTests.verifierFile
         let head: String = "enum DecisionVerifier {\n"
         #expect(Self.text(verifier, in: sources).contains(head), "vacuity: the verifier's body is where the in-body canary plants")
+        let checkRead: String = "            " + Self.armingCheckSlotRead + "\n"
+        #expect(ApprovalChannelStructureTests.count(checkRead, in: Self.text(ApprovalChannelStructureTests.toggleFile, in: sources)) == 1,
+                "vacuity: the arming check's read is in the toggle once")
         let mutants: [(String, Sources)] = [
             ("the verifier keeps a slot", Self.mutate(sources, verifier) { $0 + "\nenum ZZ { static var keys: PairedKeyStore? }" }),
             ("the intake reads the slot", Self.mutate(sources, ApprovalChannelStructureTests.intakeFile) {
@@ -672,6 +702,15 @@ struct PairingStructureTests {
                                         with: "        let latch = RemoteApprovalsLatch()\n        _ = keys.read()\n") }),
             ("the toggle keeps a reading", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
                 $0 + "\nlet zzRead: PairedPhoneRead? = nil" }),
+            // #316: the arming check's one read, and no other.
+            ("a second read in the arming check", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0.replacingOccurrences(of: checkRead, with: checkRead + "            _ = keys.read()\n") }),
+            ("the check's read kept as a reading", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0.replacingOccurrences(of: checkRead, with: "            let zzRead: PairedPhoneRead = keys.read()\n"
+                                            + "            guard case .paired = zzRead else { return false }\n") }),
+            ("the check handed another slot", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0.replacingOccurrences(of: "recordPath: recordPath, keys: keys),",
+                                        with: "recordPath: recordPath, keys: PairedKeyStore(items: spare, unpairs: spareRecord)),") }),
             ("the slot's entry moved", Self.mutate(sources, verifier) {
                 $0.replacingOccurrences(of: "copy: ForwardedCopy?, keys: PairedKeyStore,", with: "copy: ForwardedCopy?, keys: PairedKeyStore?,") }),
             ("the pairing arms", Self.mutate(sources, Self.controllerFile) { $0 + "\nlet zzArmed = { true }\nlet armed = zzArmed" }),
@@ -696,10 +735,11 @@ struct PairingStructureTests {
 
     /// AMENDED (S-PAIR-C1.5, #170): and the live transport's tests, which
     /// play CloudKit's part on the real operations through a scripted
-    /// database — never the live one or its factory.
+    /// database — never the live one or its factory. AMENDED (#316): and
+    /// the slot's read deadline's, over an item whose reads they hold.
     static let testFiles = ["PairingCeremonyTests.swift", "PairingControllerTests.swift", "PairingPresentationTests.swift",
                             "PairingResponseReaderTests.swift", "PairedKeyStoreTests.swift", "PairingFingerprintVectorTests.swift",
-                            "CloudKitPairingRecordsTests.swift"]
+                            "CloudKitPairingRecordsTests.swift", "KeychainReadDeadlineTests.swift"]
     /// The live parts: the real keychain items and bindings (split so no
     /// test file spells them), the real defaults, the app's factories, the
     /// live tick, the system random source, the announcer, and CloudKit's
@@ -858,8 +898,10 @@ struct PairingStructureTests {
     /// persistent domain too — by its one reader, which its factory alone
     /// calls, on the app's own domain name — so a launch argument, the global
     /// domain or a registered default can never turn it on.
+    /// AMENDED (#316): the line names the switch's own key; the key it used
+    /// before is retired and never read.
     static let toggleReadLine: String =
-        "RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsEnabled],"
+        "RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsSendingEnabled],"
     static let toggleReaderHead: String = "nonisolated static func storedToggle(_ defaults: UserDefaults, domain: String) -> Bool {"
     static let toggleReaderCall: String = "readStored: { Self.storedToggle(defaults, domain: Bundle.main.bundleIdentifier ?? \"\") },"
     /// AMENDED (#303): the prompt lifetime is read from the app's own
@@ -1015,8 +1057,8 @@ struct PairingStructureTests {
             // global domain, or by a second caller; and a third reader of the
             // persistent domain beside the two, in the toggle or the model.
             ("the toggle read through the search list alone", Self.mutate(sources, toggle) {
-                $0.replacingOccurrences(of: "stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsEnabled],",
-                                        with: "stored: defaults.object(forKey: DefaultsKey.remoteApprovalsEnabled),") }),
+                $0.replacingOccurrences(of: "stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsSendingEnabled],",
+                                        with: "stored: defaults.object(forKey: DefaultsKey.remoteApprovalsSendingEnabled),") }),
             ("the toggle read from the global domain", Self.mutate(sources, toggle) {
                 $0.replacingOccurrences(of: "domain: Bundle.main.bundleIdentifier ?? \"\") },", with: "domain: UserDefaults.globalDomain) },") }),
             ("the toggle's reader called again", Self.mutate(sources, "MenuStateModel.swift") {
@@ -1124,7 +1166,10 @@ struct PairingStructureTests {
     /// declaration.
     static let floorFile = "ApprovalFloor.swift"
     static let topicMirror = "public " + enumMirror
+    /// #316: the paired key's read deadline, which holds the slot's item.
+    static let deadlineFile = "KeychainReadDeadline.swift"
     /// Each line holds two matches (the type and its construction).
+    /// AMENDED (#316, deliberate): the read deadline's one redaction line.
     static let mirrorSites: [String: [String: Int]] = [
         ceremonyFile: [structMirror: 2, enumMirror: 2],
         sheetFile: [structMirror: 2, "nonisolated " + structMirror: 2],
@@ -1132,6 +1177,7 @@ struct PairingStructureTests {
         slotFile: [structMirror: 2],
         storeFile: [structMirror: 2],
         floorFile: [topicMirror: 2],
+        deadlineFile: [classMirror: 2],
     ]
     /// R1: `customMirror` is named once on each of those lines — its
     /// declaration — and nowhere else.
@@ -1151,6 +1197,12 @@ struct PairingStructureTests {
     /// fixed words name no type: a `PairingController(` or a
     /// `KeychainTopicStore` in a string would be a site of locks 6 and 1.
     static let controllerDeclaration = "final class PairingController: ObservableObject, " + redactionConformances + " {"
+    /// #316: the read deadline's conformance is on its declaration too (no
+    /// extension is added), its members in its body.
+    static let deadlineDeclaration = "final class KeychainReadDeadline: TopicStore, " + redactionConformances + ", @unchecked Sendable {"
+    /// AMENDED (#316, deliberate): the read deadline holds the slot's item,
+    /// so it redacts itself, as a type: its declaration and its three
+    /// members, pinned whole.
     static let redactions: [(file: String, block: String)] = [
         (ceremonyFile, redaction("PairingCeremonyState", "PairingCeremonyState(redacted)", structMirror)),
         (ceremonyFile, redaction("PairingEvent", "PairingEvent(redacted)", enumMirror)),
@@ -1163,11 +1215,15 @@ struct PairingStructureTests {
         (floorFile, "public enum ApprovalFloorTopic: Sendable, " + redactionConformances + " {"),
         (floorFile, "public var description: String { \"alert topic (redacted)\" } public var debugDescription: String { description } "
             + topicMirror),
+        (deadlineFile, deadlineDeclaration),
+        (deadlineFile, members("keychain read deadline (redacted)", classMirror)),
     ]
     /// The types that redact themselves, file by file, and the members that
     /// do it: each declared once per type, in its redaction (no other
-    /// `description` and the like in their files).
-    static let redactingTypes = [ceremonyFile: 2, sheetFile: 2, controllerFile: 1, slotFile: 1, storeFile: 1, floorFile: 1]
+    /// `description` and the like in their files). AMENDED (#316): and the
+    /// read deadline.
+    static let redactingTypes = [ceremonyFile: 2, sheetFile: 2, controllerFile: 1, slotFile: 1, storeFile: 1, floorFile: 1,
+                                 deadlineFile: 1]
     static let redactionMembers = [#"\bvar\s+description\b"#, #"\bvar\s+debugDescription\b"#, #"\bvar\s+customMirror\b"#]
     static let qrViewSites: [String: [String: Int]] = [
         sheetFile: ["QRCodeView(payload: payload)": 1, "struct QRCodeView: View {": 1, "extension QRCodeView" + conformance: 1],
@@ -1914,5 +1970,203 @@ struct PairingStructureTests {
         #expect(Self.realRecordFailures(sources: planted("Sources/NapCat/MenuStateModel.swift",
                                                          "let zzApprovalsFolderCount = 1, UnpairRecordFiles = 2, isUnpairRecord = 3"),
                                         tests: tests).isEmpty)
+    }
+
+    // MARK: - 10. The slot's item is read under the deadline (#316)
+
+    /// A read of the paired key waits at most the deadline's one constant
+    /// for the keychain, one read at a time, a late answer dropped. The
+    /// deadline's type is named at its declaration, its initializer's
+    /// default and the app's wiring line alone, where it is built once, over
+    /// the real item, with no deadline of its own (lock 1 pins that line
+    /// whole). Its code is pinned whole — its read, the reader's turn, its
+    /// constants, its queue, its members — and its file names no global or
+    /// main queue, no task, no wall clock, no sleep and no wait without a
+    /// deadline. Files are read by their paths from the repository root.
+    static let deadlinePath = "Sources/NapCat/" + deadlineFile
+    static let deadlineInitLine = "init(_ store: any TopicStore, seconds: Double = KeychainReadDeadline.seconds) {"
+    static let deadlineNameSites: [String: [String: Int]] = [
+        deadlinePath: [deadlineDeclaration: 1, deadlineInitLine: 1],
+        appWiringPath: [wiringLine: 1],
+    ]
+    /// The deadline's code, whole (comment-stripped, flattened).
+    static let deadlineCode: String = MenuPanelStructureTests.flat("""
+        import Foundation
+        import os
+        final class KeychainReadDeadline: TopicStore, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable, @unchecked Sendable {
+            static let seconds: Double = 2
+            static let unansweredStatus: Int32 = ETIMEDOUT
+            private static let logger = Logger(subsystem: "com.muratalkan.napcat", category: "keychain")
+            private let store: any TopicStore
+            private let seconds: Double
+            private let reader = DispatchQueue(label: "com.muratalkan.napcat.keychain.read", qos: .userInitiated)
+            private let lock = NSLock()
+            private var readOut = false
+            private var overdue = false
+            init(_ store: any TopicStore, seconds: Double = KeychainReadDeadline.seconds) {
+                self.store = store
+                self.seconds = seconds
+            }
+            func read() -> TopicStoreRead {
+                let deadline = DispatchTime.now() + seconds
+                guard !locked({ overdue }) else { return .failed(status: Self.unansweredStatus) }
+                let call = ReadCall()
+                reader.async { self.serve(call) }
+                _ = call.answered.wait(timeout: deadline)
+                let (answer, becameOverdue) = locked { () -> (TopicStoreRead?, Bool) in
+                    if let answer = call.answer { return (answer, false) }
+                    call.givenUp = true
+                    guard readOut, !overdue else { return (nil, false) }
+                    overdue = true
+                    return (nil, true)
+                }
+                if becameOverdue { Self.logger.error("keychain: a read had no answer in time — it counts as unreadable until it returns") }
+                return answer ?? .failed(status: Self.unansweredStatus)
+            }
+            func write(_ text: String) -> Bool {
+                store.write(text)
+            }
+            func delete() -> Bool {
+                store.delete()
+            }
+            private func serve(_ call: ReadCall) {
+                let starts = locked { () -> Bool in
+                    guard !call.givenUp else { return false }
+                    readOut = true
+                    return true
+                }
+                guard starts else { return }
+                let answer = store.read()
+                let dropped = locked { () -> Bool in
+                    readOut = false
+                    overdue = false
+                    guard !call.givenUp else { return true }
+                    call.answer = answer
+                    return false
+                }
+                if dropped {
+                    Self.logger.notice("keychain: a late answer to a read was dropped")
+                } else {
+                    call.answered.signal()
+                }
+            }
+            private func locked<T>(_ body: () -> T) -> T {
+                lock.lock()
+                defer { lock.unlock() }
+                return body()
+            }
+            private final class ReadCall: @unchecked Sendable {
+                let answered = DispatchSemaphore(value: 0)
+                var givenUp = false
+                var answer: TopicStoreRead?
+            }
+            var description: String { "keychain read deadline (redacted)" }
+            var debugDescription: String { description }
+            var customMirror: Mirror { Mirror(self, children: [], displayStyle: .class) }
+        }
+        """)
+    /// What the deadline's file never names: a global or main queue, a
+    /// task, the wall clock, a sleep, or a wait with no deadline.
+    static let deadlineBans: [String] = [#"\bDispatchQueue\s*\.\s*global\b"#, #"\.\s*global\s*\("#, #"\bDispatchQueue\s*\.\s*main\b"#,
+                                         #"\bTask\b"#, #"\bdistantFuture\b"#, #"\bDispatchWallTime\b"#, #"\bDate\s*\("#, #"sleep"#,
+                                         #"\.\s*wait\s*\(\s*\)"#]
+
+    /// `sources`: the four targets, comment-stripped, by path.
+    static func deadlineFailures(_ sources: Sources) -> [String] {
+        let deadline = text(deadlinePath, in: sources)
+        guard !deadline.isEmpty, !text(appWiringPath, in: sources).isEmpty else {
+            return ["the deadline's file or the wiring is missing — the deadline lock would be vacuous"]
+        }
+        var failures = appSiteFailures(#"\bKeychainReadDeadline\b"#, in: sources, allowed: deadlineNameSites,
+                                       rule: "the deadline is declared once and built by the app's wiring alone, over the real item, "
+                                           + "with its one constant")
+        if MenuPanelStructureTests.flat(deadline) != deadlineCode {
+            failures.append("the deadline's code — its read, the reader's turn, its constants, its queue, its members — exactly as pinned")
+        }
+        for token in deadlineBans {
+            failures += appSiteFailures(token, in: sources.filter { $0.name == deadlinePath }, allowed: [:],
+                                        rule: "the deadline names no global or main queue, task, wall clock, sleep or endless wait")
+        }
+        return ApprovalRecordPathStructureTests.unique(failures)
+    }
+
+    @Test func theSlotsItemIsReadUnderTheDeadline() throws {
+        let sources = try Self.filesByPath(ApprovalChannelStructureTests.directories, strip: LidGuardStructureTests.codeOnly)
+        #expect(Self.deadlineFailures(sources).isEmpty, "\(Self.deadlineFailures(sources))")
+        let byName = try ApprovalChannelStructureTests.sources()
+        #expect(Self.compareFailures(byName).isEmpty, "\(Self.compareFailures(byName))")
+        let model = "Sources/NapCat/MenuStateModel.swift"
+        let appended: (String, String) -> Sources = { path, line in
+            sources.map { $0.name == path ? ($0.name, $0.text + "\n" + line) : $0 }
+        }
+        let edited: (String, String, String) -> Sources = { path, old, new in
+            sources.map { $0.name == path ? ($0.name, $0.text.replacingOccurrences(of: old, with: new)) : $0 }
+        }
+        // The wiring (lock 1's line too): the bare item handed to the slot,
+        // a deadline of the wiring's own, and the deadline over another store.
+        let realItemArgument = "KeychainReadDeadline(KeychainTopicStore." + Self.realItem + ")"
+        let wiring: [(String, String)] = [
+            ("the bare item handed to the slot", "KeychainTopicStore." + Self.realItem),
+            ("a seconds: argument at the wiring", "KeychainReadDeadline(KeychainTopicStore." + Self.realItem + ", seconds: 600)"),
+            ("the deadline built over another store", "KeychainReadDeadline(KeychainTopicStore." + Self.topicItem + ")"),
+        ]
+        #expect(ApprovalChannelStructureTests.count(realItemArgument, in: Self.text(Self.appWiringPath, in: sources)) == 1,
+                "vacuity: the wiring builds the deadline over the real item")
+        for (name, replacement) in wiring {
+            let mutant: Sources = edited(Self.appWiringPath, realItemArgument, replacement)
+            let mutantByName: Sources = Self.mutate(byName, "NapCatApp.swift") { $0.replacingOccurrences(of: realItemArgument, with: replacement) }
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.deadlineFailures(mutant).isEmpty, "the lock must fail on '\(name)'")
+            #expect(!Self.compareFailures(mutantByName).isEmpty, "lock 1 must fail on '\(name)'")
+        }
+        // The deadline's code: each part of it bent, in place.
+        let deadline = Self.deadlinePath
+        let code: [(String, String, String)] = [
+            ("the wait made endless", "_ = call.answered.wait(timeout: deadline)", "call.answered.wait()"),
+            ("the overdue check dropped", "guard !locked({ overdue }) else { return .failed(status: Self.unansweredStatus) }\n", ""),
+            ("an answer kept in a member", "    private var overdue = false\n",
+             "    private var overdue = false\n    private var kept: TopicStoreRead?\n"),
+            ("the wrapped read made on the caller", "reader.async { self.serve(call) }", "self.serve(call)"),
+            ("the queue made concurrent", "qos: .userInitiated)", "qos: .userInitiated, attributes: .concurrent)"),
+            ("the constant made a var", "static let seconds: Double = 2", "static var seconds: Double = 2"),
+            ("a given-up call read at its turn", "            guard !call.givenUp else { return false }\n", ""),
+            ("a late answer handed on", "            guard !call.givenUp else { return true }\n", ""),
+            ("overdue never ended", "            overdue = false\n", ""),
+            ("the lock held across the wrapped read", "        guard starts else { return }\n        let answer = store.read()\n",
+             "        guard starts else { return }\n        let answer = locked { store.read() }\n"),
+        ]
+        for (name, old, new) in code {
+            #expect(ApprovalChannelStructureTests.count(old, in: Self.text(deadline, in: sources)) == 1, "vacuity: '\(name)' applies once")
+            let mutant: Sources = edited(deadline, old, new)
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.deadlineFailures(mutant).isEmpty, "the lock must fail on '\(name)'")
+        }
+        // The type named elsewhere: built a second time, aliased, extended.
+        let elsewhere: [(String, Sources)] = [
+            ("a second deadline in the model", appended(model, "let zz = KeychainReadDeadline(FakeItems())")),
+            ("a second deadline, init-spelled", appended(model, "let zz = KeychainReadDeadline.init(FakeItems(), seconds: 9)")),
+            ("the type aliased", appended(model, "typealias ZZ = KeychainReadDeadline")),
+            ("the type extended", appended(model, "extension KeychainReadDeadline { var zz: Int { 0 } }")),
+            ("a backticked second deadline", appended(model, "let zz = `KeychainReadDeadline`(FakeItems())")),
+        ]
+        for (name, mutant) in elsewhere {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.deadlineFailures(mutant).isEmpty, "the lock must fail on '\(name)'")
+        }
+        // Each ban bites through the lock's own engine, alone.
+        let probes: [String] = ["DispatchQueue.global(qos: .utility)", "let q: DispatchQueue = .global()", "DispatchQueue.main.async {}",
+                                "Task { }", "s.wait(timeout: .distantFuture)", "DispatchWallTime.now()", "Date()", "usleep(5)", "s.wait()"]
+        #expect(probes.count == Self.deadlineBans.count)
+        for (ban, probe) in zip(Self.deadlineBans, probes) {
+            #expect(ApprovalRecordPathStructureTests.hits(ban, in: probe), "'\(ban)' does not match '\(probe)'")
+        }
+        // Over-match controls: words that only contain the pinned name, and
+        // a whole-line comment naming the shapes, elsewhere and in the file.
+        let near: Sources = appended(model, "let zzKeychainReadDeadlines = 1, isKeychainReadDeadline = 2, deadlineSeconds = 3"
+                                        + LidGuardStructureTests.codeOnly("\n/// never KeychainReadDeadline(store, seconds: 9) here"))
+        #expect(near.map { $0.text } != sources.map { $0.text } && Self.deadlineFailures(near).isEmpty,
+                "over-match: \(Self.deadlineFailures(near))")
+        let commented: Sources = appended(deadline, LidGuardStructureTests.codeOnly("/// never DispatchQueue.global(), never Task { }, never wait()"))
+        #expect(Self.deadlineFailures(commented).isEmpty, "over-match: \(Self.deadlineFailures(commented))")
     }
 }

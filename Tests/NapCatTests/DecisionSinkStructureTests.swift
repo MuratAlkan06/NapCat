@@ -53,10 +53,10 @@ import Testing
 ///    one open with its armed flag and default window, and the entry a
 ///    verdict goes back through), its stored members and its initializer are
 ///    pinned whole (#211: each closure it is handed, the armed flag among
-///    them, stored as a `let`, exactly as passed in; what the host passes in
-///    is read by no pin: the host's initializer can rebind the armed closure,
-///    the record sink or the clock above the line that hands them on, and the
-///    sources behind its defaults are not pinned), and the frame writer
+///    them, stored as a `let`, exactly as passed in), and so are the host's
+///    initializer and its intake member (#316: the closures the host is
+///    handed, with its defaults as they are and no default on `armed`,
+///    reach its one intake exactly as handed), and the frame writer
 ///    (`sendFrame`) is named at today's sites; and the host's connection writes
 ///    are pinned at today's site, the connection type is named at today's sites
 ///    alone in the four targets, the host names its connections and its peer
@@ -667,7 +667,8 @@ struct DecisionSinkStructureTests {
     /// if a held prompt is forwarded (`thePollIsScheduledAtOneSiteAndStops`
     /// pins the rest). AMENDED (#312): then, one more statement, the
     /// deletion timer is scheduled if the host listens and a deletion is
-    /// owed (`theWithdrawalTimerIsScheduledAtOneSiteAndStops`).
+    /// owed (`theWithdrawalTimerIsScheduledAtTwoSitesAndStops`, which pins
+    /// its other site, in `start()`).
     static let doorLaterWhole: String = [
         "} func withIntakeLater(_ body: @escaping @Sendable (ApprovalIntake) -> Void) {", "queue.async { [weak self] in",
         "guard let self else { return }", "guard let intake else { return }", "body(intake)", "schedulePollIfForwarded()",
@@ -1668,6 +1669,115 @@ struct DecisionSinkStructureTests {
             #expect(control.map { $0.text } != sources.map { $0.text }, "control '\(name)' did not apply")
             #expect(Self.wholeFailures(control, pin).isEmpty && Self.wholeFailures(control, Self.allWholePins) == tree,
                     "control '\(name)': \(Self.wholeFailures(control, Self.allWholePins))")
+        }
+    }
+
+    // MARK: - f, continued. The host's initializer, whole (#316)
+
+    /// The host's initializer, whole, with the intake member it writes (from
+    /// the member before it, so no attribute or modifier joins them): its
+    /// signature with every default as it is, the listener, the stored
+    /// closures, and the one intake it builds, handed the armed closure,
+    /// the secrets, the clock, the record sink and the lifetime exactly as
+    /// the host was handed them. The host's `armed` has no default value.
+    static let hostInitWhole: String = [
+        "private var nextKey = 0 private var intake: ApprovalIntake?",
+        "init(socketPath: String, armed: @escaping () -> Bool, secrets: @escaping () -> [String]?,",
+        "records: ApprovalRecordSink, audit: @escaping (ApprovalAuditEvent) -> Void = ApprovalAuditLog.record,",
+        "newPromptID: @escaping () -> PromptID? = ApprovalSources.randomPromptID,",
+        "now: @escaping () -> Int = ApprovalSources.monotonicSeconds,",
+        "promptLifetime: @escaping () -> Int = { ApprovalWire.promptTimeToLiveSeconds },",
+        "pollDecisions: @escaping () -> Void = {},", "withdrawalsOwed: @escaping () -> Bool = { false },",
+        "withdrawDue: @escaping () -> Void = {},",
+        "peerReader: @escaping (Int32) -> SeamPeer? = SeamSocket.peer(of:), limits: Limits = .standard) {",
+        "listener = SeamListener(socketPath: socketPath, queue: queue, peerReader: peerReader,", "stallTimeout: limits.stallSeconds)",
+        "self.audit = audit", "self.limits = limits", "self.pollDecisions = pollDecisions", "self.withdrawalsOwed = withdrawalsOwed",
+        "self.withdrawDue = withdrawDue",
+        "intake = ApprovalIntake(armed: armed, secrets: secrets, newPromptID: newPromptID, now: now, records: records,",
+        "sendFrame: { [weak self] key, line in self?.connections[key]?.send(line) },",
+        "closeConnection: { [weak self] key in self?.connections[key]?.close() },",
+        "audit: audit, promptLifetime: promptLifetime)", "}",
+    ].joined(separator: " ")
+    static let hostInitPin: WholePin = (ApprovalChannelStructureTests.hostFile, #"\binit\b"#, hostInitWhole)
+
+    /// The host's initializer and its intake member are pinned whole, so the
+    /// armed closure the host is handed reaches its one intake exactly as
+    /// handed, with no default value on the way. A default on the host's
+    /// `armed`, the intake handed another armed closure, a second intake
+    /// built in the initializer, an initializer line moved, the intake
+    /// member made readable, an attribute on the initializer and a second
+    /// initializer are each caught; whitespace, comments (one naming the
+    /// shapes among them) and a change outside the pin are not, and every
+    /// other whole pin reads each canary and control as the tree.
+    @Test func theHostsInitializerIsPinnedWhole() throws {
+        let sources: Sources = try Self.uncutSources()
+        let pin: [WholePin] = [Self.hostInitPin]
+        #expect(Self.wholeFailures(sources, pin).isEmpty, "\(Self.wholeFailures(sources, pin))")
+        let host: String = ApprovalChannelStructureTests.hostFile
+        let head: String = "    init(socketPath: String, armed: @escaping () -> Bool, secrets: @escaping () -> [String]?,\n"
+        let member: String = "    private var intake: ApprovalIntake?\n"
+        let handed: String = "        intake = ApprovalIntake(armed: armed, secrets: secrets, newPromptID: newPromptID, now: now, records: records,\n"
+        let stores: String = "        self.audit = audit\n        self.limits = limits\n"
+        let last: String = "                                audit: audit, promptLifetime: promptLifetime)\n    }\n"
+        let constant: String = "        var maxConnections = 64\n"
+        let hostText: String = Self.text(host, in: sources)
+        for anchor in [head, member, handed, stores, last, constant] {
+            #expect(ApprovalChannelStructureTests.count(anchor, in: hostText) == 1, "vacuity: '\(anchor.prefix(50))' is in the host once")
+        }
+        let decoy: String = constant + "        static let zz = \"" + Self.hostInitWhole + "\"\n"
+        let second: String = "\n    convenience init(zz: String) {\n        self.init(socketPath: zz, armed: { true }, secrets: { [] }, records: ZZSink())\n    }\n"
+        let mutants: [(String, Sources)] = [
+            ("a default true on the host's armed", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: head, with: head.replacingOccurrences(of: "armed: @escaping () -> Bool,",
+                                                                                  with: "armed: @escaping () -> Bool = { true },")) }),
+            ("the intake handed armed true", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: handed, with: handed.replacingOccurrences(of: "(armed: armed,", with: "(armed: { true },")) }),
+            ("the intake handed the armed closure ORed with a switch", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: handed, with: handed.replacingOccurrences(of: "(armed: armed,", with: "(armed: { armed() || ZZSwitch.isOn },")) }),
+            ("a second intake in the initializer", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: stores, with: stores + "        intake = ApprovalIntake(armed: { true }, secrets: secrets, newPromptID: newPromptID, "
+                                            + "now: now, records: records, sendFrame: { _, _ in }, closeConnection: { _ in }, audit: audit)\n") }),
+            ("an initializer line moved", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: stores, with: "        self.limits = limits\n        self.audit = audit\n") }),
+            ("the secrets handed on otherwise", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: handed, with: handed.replacingOccurrences(of: "secrets: secrets,", with: "secrets: { [] },")) }),
+            ("the intake member made readable", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: member, with: "    var intake: ApprovalIntake?\n") }),
+            ("an attribute on the initializer", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: head, with: "    @inline(never)\n" + head) }),
+            ("a second initializer", Self.mutate(sources, host) { $0.replacingOccurrences(of: last, with: last + second) }),
+            ("a statement after the intake", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: last, with: "                                audit: audit, promptLifetime: promptLifetime)\n"
+                                            + "        zzReady()\n    }\n") }),
+            ("the pinned text kept in a literal, the real one changed", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: handed, with: handed.replacingOccurrences(of: "(armed: armed,", with: "(armed: { true },"))
+                    .replacingOccurrences(of: constant, with: decoy) }),
+        ]
+        let tree: [String] = Self.wholeFailures(sources, Self.allWholePins)
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.wholeFailures(mutant, pin).isEmpty, "canary '\(name)' passed the pin")
+            #expect(Self.wholeFailures(mutant, Self.allWholePins) == tree, "canary '\(name)' is the host initializer's pin's to catch")
+        }
+        // Over-match controls: whitespace and comments inside (a parameter on
+        // its own line, a comment naming the shapes it keeps out), and a
+        // change outside it (a constant above it typed): free for this pin,
+        // and every other whole pin reads each as the tree.
+        let reflowed: Sources = Self.mutate(sources, host) {
+            $0.replacingOccurrences(of: head, with: "    init(socketPath: String,\n\t\tarmed: @escaping () -> Bool,  secrets: @escaping () -> [String]?,\n")
+                .replacingOccurrences(of: stores, with: "        self.audit  =  audit\n\n        self.limits = limits\n")
+        }
+        let commented: Sources = Self.mutate(sources, host) {
+            $0.replacingOccurrences(of: handed, with: "        // never armed: { true }, never armed: @escaping () -> Bool = { true }\n" + handed)
+                .replacingOccurrences(of: stores, with: "        self.audit = audit // the audit\n        self.limits = limits\n")
+        }
+        let outside: Sources = Self.mutate(sources, host) {
+            $0.replacingOccurrences(of: constant, with: "        var maxConnections: Int = 64\n")
+        }
+        for (name, control) in [("whitespace only", reflowed), ("comments only", commented), ("changes outside the pin", outside)] {
+            #expect(control.map { $0.text } != sources.map { $0.text }, "control '\(name)' did not apply")
+            #expect(Self.wholeFailures(control, pin).isEmpty && Self.wholeFailures(control, Self.allWholePins) == tree,
+                    "control '\(name)': \(Self.wholeFailures(control, pin)) \(Self.wholeFailures(control, Self.allWholePins))")
         }
     }
 
@@ -3806,6 +3916,10 @@ struct DecisionSinkStructureTests {
             "let wrote = bytes.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress! + written, $0.count - written) }": 1],
         RecordPath.recordPathFile: [
             "func write(_ prompt: some GateApprovedPrompt, completion: @escaping @Sendable (ApprovalRecordOutcome) -> Void) {": 1],
+        // #316: the paired key's read deadline — its store's write, the name
+        // the store protocol requires; its body hands the text to the
+        // wrapped store, a method called on a value.
+        "KeychainReadDeadline.swift": ["func write(_ text: String) -> Bool {": 1],
     ]
 
     /// The channel server's one line naming `write`, its standard-output
@@ -4876,14 +4990,20 @@ struct DecisionSinkStructureTests {
     /// #312: the deletion timer, in the host, in the poll's shape: its two
     /// closures are named at their parameter, their holder and their one
     /// call each, and handed in by the wiring's one line, never to the
-    /// intake; the timer is scheduled at one site, run from the later
-    /// door's second epilogue statement, only while none is scheduled, the
-    /// host listens and a deletion is owed, holding the host weakly; each
-    /// fire sends what is due, then stops the timer when nothing is owed;
-    /// the timer is cancelled by the fire, `stop()` and `deinit` alone (the
-    /// last two pinned whole by `RemoteApprovalsStructureTests.lifetimeFailures`);
+    /// intake; the timer is scheduled at two sites, run from the later
+    /// door's second epilogue statement and from `start()` once its listener
+    /// has started (pinned whole: a start that does not listen returns
+    /// before it), only while none is scheduled, the host listens and a
+    /// deletion is owed, holding the host weakly; each fire sends what is
+    /// due, then stops the timer when nothing is owed; the timer is
+    /// cancelled by the fire, `stop()` and `deinit` alone (the last two
+    /// pinned whole by `RemoteApprovalsStructureTests.lifetimeFailures`);
     /// and its accessor is named at its declaration alone.
     static let withdrawalTimerWholes: [String] = [
+        "func start() -> Bool { dispatchPrecondition(condition: .notOnQueue(queue)) return queue.sync {"
+            + " guard listener.start(onConnection: { [weak self] in self?.accept($0) },"
+            + " onRefused: { [weak self] in self?.audit(.peerRefused) }) else { return false }"
+            + " scheduleWithdrawalsIfOwed() return true } }",
         "private func scheduleWithdrawalsIfOwed() { guard withdrawalTimer == nil, listener.isListening, withdrawalsOwed() else { return }"
             + " let timer = DispatchSource.makeTimerSource(queue: queue)"
             + " timer.setEventHandler { [weak self] in self?.withdrawalTimerFired() }"
@@ -4908,8 +5028,8 @@ struct DecisionSinkStructureTests {
             RecordPath.recordPathFile: ["func withdrawDue() {": 1]],
          "the due step is handed in by the wiring alone and run by the fire alone"),
         (#"\bscheduleWithdrawalsIfOwed\b"#, [
-            ApprovalChannelStructureTests.hostFile: ["scheduleWithdrawalsIfOwed()": 1, "private func scheduleWithdrawalsIfOwed() {": 1]],
-         "the deletion timer is scheduled at one site, from the later door's epilogue"),
+            ApprovalChannelStructureTests.hostFile: ["scheduleWithdrawalsIfOwed()": 2, "private func scheduleWithdrawalsIfOwed() {": 1]],
+         "the deletion timer is scheduled at two sites, from the later door's epilogue and a start that listens"),
         (#"\bwithdrawalTimerFired\b"#, [
             ApprovalChannelStructureTests.hostFile: ["timer.setEventHandler { [weak self] in self?.withdrawalTimerFired() }": 1,
                                                      "private func withdrawalTimerFired() {": 1]],
@@ -4940,11 +5060,31 @@ struct DecisionSinkStructureTests {
         return unique(failures)
     }
 
-    @Test func theWithdrawalTimerIsScheduledAtOneSiteAndStops() throws {
+    /// The start as it is, the anchor its canaries replace: the listener
+    /// started (a start that does not listen returns there), then the
+    /// deletion timer's second site.
+    static let startListen: String = "            guard listener.start(onConnection: { [weak self] in self?.accept($0) },\n"
+        + "                                 onRefused: { [weak self] in self?.audit(.peerRefused) }) else { return false }\n"
+    static let startBinding: String = startListen + "            scheduleWithdrawalsIfOwed()\n            return true\n"
+
+    @Test func theWithdrawalTimerIsScheduledAtTwoSitesAndStops() throws {
         let sources = try Self.uncutSources()
         #expect(Self.withdrawalTimerFailures(sources).isEmpty, "\(Self.withdrawalTimerFailures(sources))")
         let host: String = ApprovalChannelStructureTests.hostFile
+        #expect(Self.text(host, in: sources).contains(Self.startBinding), "vacuity: the start is where its canaries plant")
+        let unguarded: String = "            let started = listener.start(onConnection: { [weak self] in self?.accept($0) },\n"
+            + "                                         onRefused: { [weak self] in self?.audit(.peerRefused) })\n"
+            + "            scheduleWithdrawalsIfOwed()\n            return started\n"
         let mutants: [(String, Sources)] = [
+            // A start that listens schedules the timer, after the listener
+            // has started, and a start that does not returns first.
+            ("the start's scheduling dropped", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: Self.startBinding, with: Self.startListen + "            return true\n") }),
+            ("the start scheduling before it listens", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: Self.startBinding, with: "            scheduleWithdrawalsIfOwed()\n" + Self.startListen
+                                            + "            return true\n") }),
+            ("the start scheduling when it does not listen", Self.mutate(sources, host) {
+                $0.replacingOccurrences(of: Self.startBinding, with: unguarded) }),
             ("the timer scheduled from the host's frame road", Self.mutate(sources, host) {
                 $0.replacingOccurrences(of: "self?.intake?.receive($0, from: key)\n",
                                         with: "self?.intake?.receive($0, from: key)\n                             self?.scheduleWithdrawalsIfOwed()\n") }),
@@ -4983,5 +5123,14 @@ struct DecisionSinkStructureTests {
             $0 + "\nlet withdrawalTimers = 0, withdrawDueCount = 1, zzWithdrawalsOwedNow = 2"
                 + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never withdrawalTimer?.cancel(), never withdrawDue() here")
         }).isEmpty)
+        // The start reflowed and commented reads as the same start (a site
+        // line is read as written, so its comment sits on a line of its own).
+        let reflowed: Sources = Self.mutate(sources, host) {
+            $0.replacingOccurrences(of: Self.startBinding, with: "            guard listener.start(onConnection: { [weak self] in self?.accept($0) }, // each peer\n"
+                + "                onRefused: { [weak self] in self?.audit(.peerRefused) })\n            else { return false }\n\n"
+                + "            // listening now\n            scheduleWithdrawalsIfOwed()\n            return true\n")
+        }
+        #expect(reflowed.map { $0.text } != sources.map { $0.text }, "the reflow applied")
+        #expect(Self.withdrawalTimerFailures(reflowed).isEmpty, "over-match: \(Self.withdrawalTimerFailures(reflowed))")
     }
 }

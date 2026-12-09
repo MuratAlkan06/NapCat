@@ -1481,7 +1481,9 @@ struct ApprovalChannelStructureTests {
     ///   passes the one armed literal; its sink is the record store, built
     ///   there once and nowhere else; and in the toggle the CloudKit words
     ///   sit on the wiring's two pinned lines alone (the host, the intake and
-    ///   the policy name none);
+    ///   the policy name none). AMENDED (#316, deliberate): that one call
+    ///   passes the arming check in place of the literal (pinned whole in
+    ///   `ApprovalRecordPathStructureTests` lock 2);
     /// - the stored factory is invoked in exactly one place, `listen()`, and
     ///   only after its switched-on guard, and the production factory is the
     ///   fail-dark one;
@@ -1552,7 +1554,7 @@ struct ApprovalChannelStructureTests {
         // through; each save's outcome through the host's later door); and
         // the record store is built nowhere else.
         if !flat.contains(failDarkBody) {
-            failures.append("the one host must be built never armed: failDarkHost calls the wiring with armed: { false }, and nothing else")
+            failures.append("the one host must be armed by the arming check alone: failDarkHost calls the wiring with it, and nothing else")
         }
         if PhoneTransportStructureTests.body(after: wiringHead, in: toggle).map(MenuPanelStructureTests.flat) != wiringBody {
             failures.append("the wiring builds the store, the host and the outcome's road to the lifecycle exactly as pinned")
@@ -1608,7 +1610,11 @@ struct ApprovalChannelStructureTests {
     /// AMENDED (#303): it hands the wiring the lifetime it was handed.
     /// AMENDED (#308): and the slot and the gate it was handed.
     /// AMENDED (#312): and the remembered list it was handed.
-    static let failDarkBody: String = "-> ApprovalSeamHost { approvalsHost(socketPath: socketPath, armed: { false }, secrets: secrets, "
+    /// AMENDED (#316, deliberate): the one armed literal became the arming
+    /// check over the latch's read, the record path and the slot it was
+    /// handed; every other argument as it was.
+    static let failDarkBody: String = "-> ApprovalSeamHost { approvalsHost(socketPath: socketPath, "
+        + "armed: armingCheck(toggleOn: toggleOn, recordPath: recordPath, keys: keys), secrets: secrets, "
         + "database: database, audit: audit, keys: keys, toggleOn: toggleOn, remembered: remembered, "
         + "promptLifetime: promptLifetime, peerReader: peerReader) }"
     /// The wiring, whole: its signature after the head's line, then the
@@ -1666,20 +1672,25 @@ struct ApprovalChannelStructureTests {
         "} }", "return host",
     ].joined(separator: " ")
     /// The wiring's name in the four targets: its declaration and
-    /// `failDarkHost`'s one call.
+    /// `failDarkHost`'s one call (AMENDED, #316: that call's line, which
+    /// hands it the arming check).
     static let wiringNameSites: [String: [String: Int]] = [toggleFile: [
-        wiringHead: 1, "approvalsHost(socketPath: socketPath, armed: { false }, secrets: secrets, database: database, audit: audit,": 1,
+        wiringHead: 1, "approvalsHost(socketPath: socketPath, armed: armingCheck(toggleOn: toggleOn, recordPath: recordPath, keys: keys),": 1,
     ]]
     /// What could send a prompt anywhere, by name.
     static let sendTokens: [String] = ["CloudKit", "CKContainer", "CKDatabase", "CKRecord", "URLSession", "MessageSender"]
     /// #299: the toggle's lines naming them — the wiring's store, and the
     /// production factory's closure for the live database — each match.
     /// AMENDED (#312): and the launch pass's closure, whose deletions reach
-    /// the live database through the same factory.
+    /// the live database through the same factory. AMENDED (#316,
+    /// deliberate): and the record path's one fact, the entitlement probe's
+    /// read (the process's own entitlements; it sends nothing), which the
+    /// arming check and the toggle are handed.
     static let toggleSendTokenSites: [String: Int] = [
         "let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),": 1,
         "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },": 2,
         "withdrawRemembered: { remembered.withdrawAll(database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },": 2,
+        "let recordPath: @Sendable () -> Bool = { CloudKitEntitlementProbe.isEntitled }": 1,
     ]
 
     /// A construction token however it is spelled: `T.init(` and `T (`
@@ -1699,9 +1710,10 @@ struct ApprovalChannelStructureTests {
             ("the app builds the host", Self.mutate(sources, "NapCatApp.swift") {
                 $0 + "\nlet h = ApprovalSeamHost(socketPath: p, armed: { true }, secrets: { [] }, records: r)" }),
             ("the model probes", Self.mutate(sources, "MenuStateModel.swift") { $0 + "\nlet f = ChannelPolicyProbe.probe()" }),
-            // S2's.
+            // The toggle's own (AMENDED, #316: re-anchored on the arming check).
             ("armed", Self.mutate(sources, Self.toggleFile) {
-                $0.replacingOccurrences(of: "armed: { false }", with: "armed: { true }") }),
+                $0.replacingOccurrences(of: "armed: armingCheck(toggleOn: toggleOn, recordPath: recordPath, keys: keys)",
+                                        with: "armed: { true }") }),
             // #299: the wiring, its one caller and the record store.
             ("the host handed another sink", Self.mutate(sources, Self.toggleFile) {
                 $0.replacingOccurrences(of: "records: records, audit: audit,", with: "records: SpareRecords(), audit: audit,") }),

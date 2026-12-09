@@ -18,15 +18,18 @@ import os
 // At launch, whatever the toggle says, the record path deletes the records of
 // the prompts a past run remembered (`withdrawRememberedPrompts`; #312).
 //
-// UNARMED: the host is built never armed, so a prompt heard here is
-// classified, audited and kept on this Mac, and its record store (#299: the
-// record path's, over the live database) is asked to save nothing, so no
-// prompt is forwarded, no decision record is asked for (#308) and nothing of
-// iCloud is built for approvals. Forwarding becomes possible only when the
-// Mac arms it (the Mac's decision alone, not the iPhone's), which waits on
-// the seam's check of which program listens (still owed; #221 holds every
-// answer until then), among the items owed before arming (a later slice
-// amends this file and its lint deliberately).
+// ARMED AT ONE CHECK (#316, lint-locked): the host's one armed closure is
+// the arming check (`armingCheck`), read on the seam's queue as each prompt
+// opens, in this order: the switch's latch, the record path (this build can
+// reach iCloud: the process's own entitlement), the app's one paired-key
+// slot (`.paired` alone), and the latch again. Only while every one reads
+// true is a prompt the category gate forwards (a listed command alone)
+// saved, through the record store (#299), for the paired iPhone to show;
+// any false term, and any fact that cannot be read, keeps the prompt on
+// this Mac. Nothing is cached: each prompt reads each fact. Arming is the
+// Mac's decision alone, not the iPhone's. The channel server still passes
+// no answer back to Claude Code (#221), so every dialog is answered in the
+// terminal.
 
 extension WaitingPromptCounts {
     /// Counts per kind. Exhaustive on purpose: a new gate tool does not
@@ -52,7 +55,9 @@ extension WaitingPromptCounts {
 /// stops. Built once, by `makeIfEnabled`, and held by the toggle alone; it
 /// is read at its declaration and (#308) by the one gate closure of
 /// `makeIfEnabled`, which the wiring reads on the seam's queue before each
-/// decision reading is handed to the verifier (lint-locked).
+/// decision reading is handed to the verifier, and (#316) which the arming
+/// check reads as each prompt opens, before and after the slot's read
+/// (lint-locked).
 final class RemoteApprovalsLatch: Sendable {
     private let latched = OSAllocatedUnfairLock(initialState: false)
 
@@ -84,6 +89,9 @@ final class RemoteApprovalsController {
     private let writePromptLifetime: (Int) -> Void
     /// #312: the launch pass over the remembered prompts.
     private let withdrawRemembered: () -> Void
+    /// #316: the record path's fact, the one the arming check reads, kept
+    /// for the menu's caption to mirror. It decides nothing here.
+    private let recordPathFact: @Sendable () -> Bool
     private let makeHost: HostFactory
     private let probe: () -> ChannelPolicyFinding
     private let audit: (ApprovalAuditEvent) -> Void
@@ -104,19 +112,23 @@ final class RemoteApprovalsController {
     private var relayMark: PromptRelayMark?
 
     /// `readStored` / `writeStored` are the stored toggle
-    /// (`DefaultsKey.remoteApprovalsEnabled` in the app): the read is the
-    /// toggle as `RemoteApprovalsPolicy.enabled` reads it (`storedToggle`).
-    /// `latch` is written by this toggle alone.
+    /// (`DefaultsKey.remoteApprovalsSendingEnabled` in the app, #316; the
+    /// key it used before is retired, `RetiredDefaultsKey`, and never
+    /// read): the read is the toggle as `RemoteApprovalsPolicy.enabled`
+    /// reads it (`storedToggle`). `latch` is written by this toggle alone.
     /// `promptLifetime` is the lifetime in force, the cell the host factory
     /// reads; `readPromptLifetime` / `writePromptLifetime` are its store
     /// (`DefaultsKey.remoteApprovalsPromptLifetimeSeconds` in the app, read
     /// through `storedPromptLifetime`). `withdrawRemembered` (#312) is the
-    /// launch pass, run by `withdrawRememberedPrompts` alone.
+    /// launch pass, run by `withdrawRememberedPrompts` alone. `recordPath`
+    /// (#316) is the record path's fact, as the production factory hands it
+    /// to the arming check too.
     init(socketPath: String, latch: RemoteApprovalsLatch, readStored: @escaping () -> Bool,
          writeStored: @escaping (Bool) -> Void,
          promptLifetime: PromptLifetimeInForce, readPromptLifetime: @escaping () -> Int,
          writePromptLifetime: @escaping (Int) -> Void,
          withdrawRemembered: @escaping () -> Void,
+         recordPath: @escaping @Sendable () -> Bool,
          makeHost: @escaping HostFactory, probe: @escaping () -> ChannelPolicyFinding,
          audit: @escaping (ApprovalAuditEvent) -> Void = ApprovalAuditLog.record) {
         self.socketPath = socketPath
@@ -127,6 +139,7 @@ final class RemoteApprovalsController {
         self.readPromptLifetime = readPromptLifetime
         self.writePromptLifetime = writePromptLifetime
         self.withdrawRemembered = withdrawRemembered
+        self.recordPathFact = recordPath
         self.makeHost = makeHost
         self.probe = probe
         self.audit = audit
@@ -143,16 +156,22 @@ final class RemoteApprovalsController {
     /// channel server's, so both land on the same socket. The toggle is
     /// read from the app's own domain (`storedToggle`). The record store's
     /// database is the live one, asked for only on a first save or
-    /// retraction (#299), which the unarmed host never makes. The toggle's
-    /// one latch is built here and handed to the toggle alone (#213); #308:
-    /// its read, as a closure, is the host's gate on the decision path. The
-    /// prompt lifetime (#303) is one cell, at the default until the first
-    /// `reconcile()` reads the app's own domain (`storedPromptLifetime`);
-    /// the host reads the cell, never the store. #308: `keys` is the app's
-    /// one paired-key slot, the one the pairing controller writes, handed to
-    /// the verifier at each verification and kept in no member. #312: the
+    /// retraction (#299), which the host makes only for a prompt the arming
+    /// check let through. The toggle's one latch is built here and handed to
+    /// the toggle alone (#213); #308: its read, as a closure, is the host's
+    /// gate on the decision path, and (#316) the arming check's first and
+    /// last term. The prompt lifetime (#303) is one cell, at the default
+    /// until the first `reconcile()` reads the app's own domain
+    /// (`storedPromptLifetime`); the host reads the cell, never the store.
+    /// #308: `keys` is the app's one paired-key slot, the one the pairing
+    /// controller writes, handed to the verifier at each verification and
+    /// (#316) to the arming check, and kept in no member. #312: the
     /// remembered list is built here once, handed to the host's record
     /// store and to the launch pass, and written through one keyed write.
+    /// #316: the record path's fact is this process's own iCloud
+    /// entitlement (`CloudKitEntitlementProbe`: an ad-hoc build and the test
+    /// runner read false), read through one closure handed to the arming
+    /// check and to the toggle, whose caption mirrors it.
     static func makeIfEnabled(debugBattery: Bool, lidGuard: LidGuardController?,
                               keys: PairedKeyStore,
                               defaults: UserDefaults = .standard) -> RemoteApprovalsController? {
@@ -160,21 +179,24 @@ final class RemoteApprovalsController {
         guard let lidGuard, let home = SeamPaths.homeDirectory() else { return nil }
         let lifetime = PromptLifetimeInForce(RemoteApprovalsPolicy.defaultPromptLifetimeSeconds)
         let latch = RemoteApprovalsLatch()
+        let recordPath: @Sendable () -> Bool = { CloudKitEntitlementProbe.isEntitled }
         let remembered = RememberedPromptList(Self.storedRememberedPrompts(defaults, domain: Bundle.main.bundleIdentifier ?? ""),
                                               write: { @Sendable in UserDefaults.standard.set($0, forKey: DefaultsKey.remoteApprovalsRememberedPrompts) })
         return RemoteApprovalsController(
             socketPath: SeamPaths.socketPath(home: home),
             latch: latch,
             readStored: { Self.storedToggle(defaults, domain: Bundle.main.bundleIdentifier ?? "") },
-            writeStored: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsEnabled) },
+            writeStored: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsSendingEnabled) },
             promptLifetime: lifetime,
             readPromptLifetime: { Self.storedPromptLifetime(defaults, domain: Bundle.main.bundleIdentifier ?? "") },
             writePromptLifetime: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsPromptLifetimeSeconds) },
             withdrawRemembered: { remembered.withdrawAll(database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },
+            recordPath: recordPath,
             makeHost: { Self.failDarkHost(socketPath: $0, secrets: { @Sendable in lidGuard.approvalSecrets },
                                           promptLifetime: { @Sendable in lifetime.currentSeconds },
                                           keys: keys,
                                           toggleOn: { @Sendable in latch.isLatchedOn },
+                                          recordPath: recordPath,
                                           remembered: remembered,
                                           database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },
             probe: { ChannelPolicyProbe.probe() })
@@ -188,9 +210,11 @@ final class RemoteApprovalsController {
     /// on, since only the app's own domain is read for that; one that
     /// outranks the app's domain (a launch argument, a managed setting, a
     /// per-host value written with `defaults -currentHost`) can turn it off.
+    /// #316: only the switch's own key is read; the key it used before
+    /// (`RetiredDefaultsKey`) never is.
     nonisolated static func storedToggle(_ defaults: UserDefaults, domain: String) -> Bool {
-        RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsEnabled],
-                                      searched: defaults.object(forKey: DefaultsKey.remoteApprovalsEnabled))
+        RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsSendingEnabled],
+                                      searched: defaults.object(forKey: DefaultsKey.remoteApprovalsSendingEnabled))
     }
 
     /// The prompt lifetime as NapCat reads it (#303): what the app's OWN
@@ -212,24 +236,45 @@ final class RemoteApprovalsController {
         defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsRememberedPrompts]
     }
 
+    /// #316: the arming check, read on the seam's queue as each prompt
+    /// opens, in this order: the switch's latch (off: nothing more is read),
+    /// the record path, the app's one paired-key slot (`.paired` alone), and
+    /// the latch again, after the slot's read returned. Any false term keeps
+    /// the prompt on this Mac; a slot that cannot be read, or one an
+    /// outstanding Unpair holds, reads as no pairing. Nothing is cached:
+    /// every prompt reads every fact (lint-locked, pinned whole).
+    nonisolated static func armingCheck(toggleOn: @escaping @Sendable () -> Bool,
+                                        recordPath: @escaping @Sendable () -> Bool,
+                                        keys: PairedKeyStore) -> @Sendable () -> Bool {
+        {
+            guard toggleOn(), recordPath() else { return false }
+            guard case .paired = keys.read() else { return false }
+            return toggleOn()
+        }
+    }
+
     /// The app's one host: the ONE call of the wiring (`approvalsHost`),
-    /// never armed (fail-dark until the Mac arms forwarding, which waits on,
-    /// among other items, the seam's check of which program listens), so
-    /// its record store is asked to save nothing, no decision is asked for
-    /// and `database` is never asked for. Its closures run on the seam's
-    /// queue, hence `@Sendable`; `promptLifetime` is read there once as each
-    /// prompt opens (#303); `keys` and `toggleOn` are passed through (#308),
-    /// and so is `remembered` (#312), to which the unarmed host adds nothing.
+    /// armed by the arming check alone (#316: `armingCheck` over `toggleOn`,
+    /// `recordPath` and `keys`), so a prompt the category gate forwards is
+    /// saved for the paired iPhone only while every term reads true as it
+    /// opens, and stays on this Mac otherwise (fail-dark on any false term:
+    /// then its record store is asked to save nothing, and `database` is
+    /// not asked for). Its closures run on the seam's queue, hence
+    /// `@Sendable`; `promptLifetime` is read there once as each prompt opens
+    /// (#303); `keys` and `toggleOn` are passed through (#308), and so is
+    /// `remembered` (#312).
     nonisolated static func failDarkHost(socketPath: String, secrets: @escaping @Sendable () -> [String]?,
                                          promptLifetime: @escaping @Sendable () -> Int,
                                          keys: PairedKeyStore,
                                          toggleOn: @escaping @Sendable () -> Bool,
+                                         recordPath: @escaping @Sendable () -> Bool,
                                          remembered: RememberedPromptList,
                                          database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,
                                          audit: @escaping @Sendable (ApprovalAuditEvent) -> Void = ApprovalAuditLog.record,
                                          peerReader: @escaping @Sendable (Int32) -> SeamPeer? = SeamSocket.peer(of:))
         -> ApprovalSeamHost {
-        approvalsHost(socketPath: socketPath, armed: { false }, secrets: secrets, database: database, audit: audit,
+        approvalsHost(socketPath: socketPath, armed: armingCheck(toggleOn: toggleOn, recordPath: recordPath, keys: keys),
+                      secrets: secrets, database: database, audit: audit,
                       keys: keys, toggleOn: toggleOn,
                       remembered: remembered,
                       promptLifetime: promptLifetime, peerReader: peerReader)
@@ -326,6 +371,9 @@ final class RemoteApprovalsController {
     /// #303: the prompt lifetime in force, in seconds — what the next
     /// prompt opens with.
     var promptLifetimeSeconds: Int { promptLifetime.currentSeconds }
+    /// #316: whether this build can reach iCloud for approvals, as the
+    /// arming check reads it — for the caption alone.
+    var recordPath: Bool { recordPathFact() }
 
     /// What a waiting buzz may say about the permission prompts wired
     /// sessions just relayed, and what the alert lane needs to tell whether

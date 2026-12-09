@@ -112,7 +112,7 @@ is active. It reopens on the pane you used last:
 |---|---|
 | **General** | Launch at Login · the charge limit (its switch, the 50–100% slider and its status) · whether Lock Screen is available on this macOS, and **Lock when the lid closes** · Updates: **Check for Updates…** and **Check for updates automatically** |
 | **Alerts** | the ntfy server and topic (the topic itself is never shown), **ntfy settings…** and **Send test message** · how long a Claude run must last before a session alert · History: the last lid alert, session alert and phone alert · Phone alerts (beta) |
-| **Claude** | the Claude status, when the busy hook last ran and whether its installed copy is current, whether Claude is holding the Mac awake · **Pause detection** · the command that installs the busy hook · Remote approvals: the **Mac-only preview** switch and the iPhone pairing (**Pair iPhone…** while no iPhone is paired, then the paired phone's code, **Pair a New iPhone…** and **Unpair…**, and **Try Again** after an Unpair the keychain refused, which holds until the key is gone, across relaunches (still owed before arming, #268: a refused Unpair holds across relaunches in every case); a warning, with **Unpair…**, when the stored key cannot be read; nothing is armed by pairing, and the iPhone app cannot answer prompts yet; the Mac looks for the iPhone's reply in your iCloud, sent from the iPhone app's Settings › Pairing › **Pair with Mac**; the first live pairing waits on the pairing record type's deploy to NapCat's CloudKit schema in Production), then **Advanced**, collapsed: a switch for each riskier kind of prompt (admin commands; Claude settings and startup files; secrets) and whether the iPhone may turn them on, with what each one means and what is never sent in info-circle tooltips — shown only: every control there is disabled in this version and changes nothing |
+| **Claude** | the Claude status, when the busy hook last ran and whether its installed copy is current, whether Claude is holding the Mac awake · **Pause detection** · the command that installs the busy hook · Remote approvals: the **Preview: listed prompts to iPhone** switch and the iPhone pairing (**Pair iPhone…** while no iPhone is paired, then the paired phone's code, **Pair a New iPhone…** and **Unpair…**, and **Try Again** after an Unpair the keychain refused, which holds until the key is gone, across relaunches while NapCat's record of that Unpair names the key; a warning, with **Unpair…**, when the stored key cannot be read; pairing alone sends nothing, and the iPhone app shows the prompts it is sent but cannot answer them yet; the Mac looks for the iPhone's reply in your iCloud, sent from the iPhone app's Settings › Pairing › **Pair with Mac**; the first live pairing waits on the pairing record type's deploy to NapCat's CloudKit schema in Production), then **Advanced**, collapsed: a switch for each riskier kind of prompt (admin commands; Claude settings and startup files; secrets) and whether the iPhone may turn them on, with what each one means and what is never sent in info-circle tooltips — shown only: every control there is disabled in this version and changes nothing |
 
 The Alerts and Claude panes are absent in the
 [debug battery simulator](#debug-battery-simulator) mode, like the Alerts card
@@ -324,11 +324,16 @@ CloudKit):
   the Mac looks up the iPhone's one pairing record by its name every few
   seconds while the pairing is under way, and asks iCloud to delete it when
   the pairing ends. A deletion that did not go through is tried again at
-  each later launch, until it does or you start a new pairing. And at
-  launch, whatever **Remote approvals** is set to: if NapCat still
-  remembers a remote-approval prompt whose records it may have saved
-  (this version saves none), it asks iCloud to delete that prompt's two
-  records, by their names.
+  each later launch, until it does or you start a new pairing. While
+  **Remote approvals** is on and an iPhone is paired: one record for each
+  permission prompt NapCat sends to that iPhone (only Bash prompts for a
+  short list of commands; see
+  [Remote approvals](#remote-approvals-register-the-channel-server-preview)),
+  a look every few seconds for that prompt's answer record while it is
+  open, and a deletion of both when it ends. And at launch, whatever
+  **Remote approvals** is set to: if NapCat still remembers a
+  remote-approval prompt whose records it may have saved, it asks iCloud
+  to delete that prompt's two records, by their names.
 - **The update check** — one unauthenticated HTTPS `GET` to `api.github.com`
   for this repository's latest release.
 
@@ -522,10 +527,9 @@ paired an iPhone in Settings › Claude): not a secret, but what the Mac would
 trust a signed answer by. **Unpair…** in Settings › Claude asks the keychain
 to delete it too; if the keychain refuses, the item stays, and
 Settings › Claude says so and offers **Try Again** until a deletion or a new
-pairing goes through, across relaunches (NapCat keeps a small record of
-the refused Unpair in `~/Library/Application Support/NapCat/approvals/`).
-Still owed before arming (#268): a refused Unpair holds across relaunches
-in every case.
+pairing goes through. While NapCat's record of the refused Unpair (a small
+file in `~/Library/Application Support/NapCat/approvals/`) names the item,
+that holds across relaunches too.
 
 ## Debug battery simulator
 
@@ -940,13 +944,28 @@ It is a **beta** and it is **off by default**:
 
 ### Remote approvals: register the channel server (preview)
 
-Remote approvals are a preview, and **nothing is armed**: NapCat sends no
-prompt off this Mac, and this build's channel server passes no answer back
-to Claude Code, so you answer every dialog in the terminal. Registering the
+Remote approvals are a preview, off by default. While the switch is on, an
+iPhone is paired and this build can reach iCloud (a build signed for
+iCloud; a plain `make` build cannot), NapCat sends a permission prompt to
+that iPhone only when it is a Bash prompt whose whole command is one of a
+short list of build, test and status commands (`git status`, `git diff`,
+`make test`, `swift build`, `swift test`, `npm test`). It goes as one
+record in your private iCloud database, with the tool's name, the command
+and the project label encrypted (its two times and its format version are
+not), and the iPhone shows it. NapCat reads those three facts as each
+prompt opens; every other prompt stays on this Mac, and so does every
+prompt while any of them is missing or cannot be read. A read of the
+paired iPhone's key that the keychain has not answered within two seconds
+counts as one that cannot be read; once the keychain has answered it, the
+next read asks the keychain again. A switch-on stored
+before the switch could send is not carried over: after that update the
+switch stays off until you switch it on. This build's channel server
+passes no answer back to Claude Code, so you answer every dialog in the
+terminal. Registering the
 channel server connects the Claude Code sessions you start with the flag
 below to whatever is listening at NapCat's socket: normally NapCat itself,
-while the **Mac-only preview** in **Settings › Claude** is on, so that it
-can see their prompts. The server checks that the listener runs as you, not
+while **Preview: listed prompts to iPhone** in **Settings › Claude** is on,
+so that it can see their prompts. The server checks that the listener runs as you, not
 yet that it is NapCat, so a program already running as you could listen
 there instead, whether the preview is on or off, and read those sessions'
 permission prompts: the tool's name and its arguments (for a shell command
