@@ -2,19 +2,19 @@ import NapCatWire
 import SwiftUI
 
 /// One forwarded permission prompt, answered on the phone (F4, slice S3):
-/// the tool and project, the input exactly as the Mac's gate read it, the
-/// request's state in words and, only while it is answerable, Allow and Deny,
-/// each after a biometric match (CL-3, and the owner's uniform-signing
-/// ruling: every answer is signed); after iCloud left an answer unconfirmed,
-/// that answer alone, sent again (#154). An expired or withdrawn request
-/// says why and offers no answer; so does a read-only inbox, whose answers
-/// would go nowhere (#194: the live inbox, until the answer path is armed),
-/// and its line already says where to answer, so it drops the footnote.
-/// Everything visual comes from the environment's `Theme`; nothing on it
-/// moves.
+/// the tool and project, the command decoded from the gate's copy in a
+/// field of its own (#334), the request's state in words and, only while it
+/// is answerable, Allow and Deny, each after a biometric match (CL-3, and
+/// the owner's uniform-signing ruling: every answer is signed); after
+/// iCloud left an answer unconfirmed, that answer alone, sent again (#154).
+/// An expired or withdrawn request says why and offers no answer; so does a
+/// read-only inbox, whose answers would go nowhere (#194: the live inbox,
+/// until the answer path is armed), and its line already says where to
+/// answer, so it drops the footnote. Everything visual comes from the
+/// environment's `Theme`; nothing on it moves.
 struct PendingRequestScreen: View {
     nonisolated static let title = "Permission prompt"
-    nonisolated static let inputHeader = "Input"
+    nonisolated static let inputHeader = "Command"
     nonisolated static let closeTitle = "Close"
     nonisolated static let footnote = "The dialog on your Mac stays open, and you can answer it there instead."
     /// The footnote once iCloud left an answer unconfirmed (#154): that
@@ -211,12 +211,30 @@ struct PendingRequestScreen: View {
         status.afterUnconfirmed ? unconfirmedFootnote : footnote
     }
 
-    /// What VoiceOver reads for the prompt card.
-    nonisolated static func spoken(_ request: PendingRequest) -> String {
-        "\(request.toolName) permission prompt, project \(request.projectLabel). \(inputHeader): \(request.inputPreview)"
+    /// What the screen says under the command, in fixed words built from
+    /// the decoded values alone: the timeout when the copy states one, then
+    /// that it runs in the background when the copy says so. Nothing for an
+    /// absent or `false` flag.
+    nonisolated static func optionLines(_ decoded: ApprovalDecodedCommand) -> [String] {
+        var lines: [String] = []
+        if let timeout = decoded.timeoutMilliseconds { lines.append("Timeout — \(timeout) ms") }
+        if decoded.runsInBackground { lines.append(backgroundLine) }
+        return lines
+    }
+
+    /// Under the command when the copy says it runs in the background.
+    nonisolated static let backgroundLine = "Background — runs in the background"
+
+    /// What VoiceOver reads for the prompt card: the tool, the project, the
+    /// decoded command and the lines under it, never the copy.
+    nonisolated static func spoken(_ request: PendingRequest, _ decoded: ApprovalDecodedCommand) -> String {
+        (["\(request.toolName) permission prompt, project \(request.projectLabel). \(inputHeader): \(decoded.command)"]
+            + optionLines(decoded)).joined(separator: ". ")
     }
 
     let request: PendingRequest
+    /// The command drawn, decoded from `request`'s copy by the inbox.
+    let decoded: ApprovalDecodedCommand
     let status: RequestStatus
     let now: Date
     let biometry: BiometricAvailability
@@ -263,11 +281,13 @@ struct PendingRequestScreen: View {
         }
     }
 
-    /// The tool, the project and the input, shown verbatim: the phone never
-    /// reformats what it asks the owner to allow. Once no answer can go out
-    /// the card lies flat in the secondary ink. The tool's glyph sits on the
-    /// tool name's baseline, over the layout: a tall glyph never moves the
-    /// name, so every tool's name sits at the same height.
+    /// The tool, the project and the command, the whole command drawn with
+    /// its whitespace marked, never shortened; under it, in fixed words, the
+    /// timeout and a run in the background when the copy states them. Once
+    /// no answer can go out the card lies flat in the secondary ink. The
+    /// tool's glyph sits on the tool name's baseline, over the layout: a tall
+    /// glyph never moves the name, so every tool's name sits at the same
+    /// height.
     private var promptCard: some View {
         let muted = Self.mutesCard(status)
         return VStack(alignment: .leading, spacing: theme.innerGap * 2) {
@@ -293,19 +313,27 @@ struct PendingRequestScreen: View {
                 .textCase(.uppercase)
                 .foregroundStyle(theme.inkSecondary)
             inputBox(muted: muted)
+            let options = Self.optionLines(decoded)
+            if !options.isEmpty {
+                VStack(alignment: .leading, spacing: theme.innerGap) {
+                    ForEach(options, id: \.self) { Text(verbatim: $0) }
+                }
+                .font(theme.detailFont)
+                .foregroundStyle(theme.inkSecondary)
+            }
         }
         .themedCard(castsShadow: !muted)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Self.spoken(request))
+        .accessibilityLabel(Self.spoken(request, decoded))
     }
 
-    /// The input with its whitespace marked (`VisibleWhitespace`), chunk
-    /// under chunk, in a box as tall as the input up to `inputShare` of the
-    /// screen; a longer input scrolls inside the box, all of it, and says so
-    /// under it.
+    /// The command with its whitespace marked (`VisibleWhitespace`), chunk
+    /// under chunk, in a box as tall as the command up to `inputShare` of
+    /// the screen; a taller command scrolls inside the box, all of it, and
+    /// says so under it.
     @ViewBuilder private func inputBox(muted: Bool) -> some View {
         ScrollView {
-            InputDrawing(input: request.inputPreview, muted: muted)
+            InputDrawing(input: decoded.command, muted: muted)
                 .equatable()
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { inputHeight = $0 }
         }
@@ -401,6 +429,7 @@ struct InputDrawing: View, Equatable {
 #Preview("Pending") {
     let now = Date.now
     PendingRequestScreen(request: FixtureRequests.request(createdAt: now.addingTimeInterval(-60)),
+                         decoded: FixtureRequests.decoded,
                          status: .pending(until: now.addingTimeInterval(540), note: nil), now: now,
                          biometry: .available(.faceID), key: .paired, readOnly: false, allow: {}, deny: {})
 }
@@ -408,6 +437,7 @@ struct InputDrawing: View, Equatable {
 #Preview("Expired") {
     let now = Date.now
     PendingRequestScreen(request: FixtureRequests.request(createdAt: now.addingTimeInterval(-660)),
+                         decoded: FixtureRequests.decoded,
                          status: .expired, now: now, biometry: .available(.faceID), key: .paired, readOnly: false,
                          allow: {}, deny: {})
 }
@@ -415,6 +445,7 @@ struct InputDrawing: View, Equatable {
 #Preview("Withdrawn") {
     let now = Date.now
     PendingRequestScreen(request: FixtureRequests.request(createdAt: now.addingTimeInterval(-120)),
+                         decoded: FixtureRequests.decoded,
                          status: .withdrawn, now: now, biometry: .available(.faceID), key: .paired, readOnly: false,
                          allow: {}, deny: {})
 }
@@ -422,6 +453,7 @@ struct InputDrawing: View, Equatable {
 #Preview("Unconfirmed") {
     let now: Date = Date.now
     PendingRequestScreen(request: FixtureRequests.request(createdAt: now.addingTimeInterval(-60)),
+                         decoded: FixtureRequests.decoded,
                          status: .pending(until: now.addingTimeInterval(540), note: .unconfirmed(.allow)), now: now,
                          biometry: .available(.faceID), key: .paired, readOnly: false, allow: {}, deny: {})
 }
@@ -429,6 +461,7 @@ struct InputDrawing: View, Equatable {
 #Preview("Unpaired") {
     let now = Date.now
     PendingRequestScreen(request: FixtureRequests.request(createdAt: now.addingTimeInterval(-60)),
+                         decoded: FixtureRequests.decoded,
                          status: .pending(until: now.addingTimeInterval(540), note: nil), now: now,
                          biometry: .available(.faceID), key: .unpaired(.enrollmentChanged), readOnly: false, allow: {},
                          deny: {})
@@ -439,6 +472,7 @@ struct InputDrawing: View, Equatable {
 #Preview("Read only") {
     let now = Date.now
     PendingRequestScreen(request: FixtureRequests.request(createdAt: now.addingTimeInterval(-60)),
+                         decoded: FixtureRequests.decoded,
                          status: .pending(until: now.addingTimeInterval(540), note: nil), now: now,
                          biometry: .available(.faceID), key: .paired, readOnly: true, allow: {}, deny: {})
 }
