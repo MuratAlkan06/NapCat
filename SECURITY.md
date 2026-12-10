@@ -148,7 +148,8 @@ It is not a secret, but it is what the Mac would trust a signed answer by,
 so its integrity matters: NapCat writes it only when you confirm, on the
 Mac, that both devices show the same code, and a new pairing replaces it in
 one write. **Unpair…** in Settings › Claude turns Remote approvals off
-first, then records the Unpair and asks the keychain to delete the item. If
+first, then removes the pairing's live marker, records the Unpair and asks
+the keychain to delete the item. If
 the keychain refuses, the item stays and NapCat logs
 `pairing.unpairFailed`; Settings › Claude says the key could not be removed
 and offers **Try Again**, and the menu shows a warning too, until a deletion
@@ -171,6 +172,15 @@ you and without printing it. The keychain's access prompt guards reading
 this item, not replacing it: software already running as you can replace
 it without a prompt, so the key is as trustworthy as your user account, no
 more.
+
+NapCat counts the stored key as a pairing only while a live marker names
+it: a small file in `~/Library/Application Support/NapCat/approvals/` that
+holds a digest of the stored item and no secret, written when you confirm
+the codes, after the key is stored and read back. With no marker, a marker
+NapCat cannot read, or one that names another item, NapCat counts no
+pairing, sends no prompt and verifies no answer: it fails closed. A key
+stored by an earlier version has no marker, so it counts as no pairing
+until you pair again; Settings › Claude says so.
 
 While a pairing is under way, the iPhone's reply travels as one record in
 your iCloud private database, every field but the format version
