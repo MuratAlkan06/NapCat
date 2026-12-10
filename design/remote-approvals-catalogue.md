@@ -475,8 +475,8 @@ What is refused before the gate ever sees a prompt, or after:
   Claude Code build (`ApprovalChannel.confirmedClients`, name and version byte
   for byte) or did not name itself at `initialize` (the handshake is still
   answered; a later handshake can only keep prompts local); a request ID seen
-  before; a prompt too large for one frame; more than 32 waiting at once.
-  None is relayed.
+  before; a prompt too large for one frame; a prompt after 1,024 relayed over
+  one link. None is relayed.
 - **Seam frames:** not exactly the members of its kind, another frame
   version (including `1`, the version before #150, and `"2"`, `2.0` and
   `20e-1`), a prompt frame's server version other than an integer or its
