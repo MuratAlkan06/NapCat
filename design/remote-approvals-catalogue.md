@@ -494,15 +494,15 @@ What is refused before the gate ever sees a prompt, or after:
   refused by NapCat's intake before the gate, logged
   `seam.serverVersionRefused` or `seam.clientRefused`, and closes the
   connection; no prompt ID is drawn and nothing is saved.
-- **Verdicts:** since #221 the server drops every verdict frame its strict
-  reader accepts, for an open request too (`relay: verdictWithheld`): it
-  passes no answer back to Claude Code until the seam checks which program
-  listens. Once it does, a verdict for a request the server never relayed,
-  already answered, or open on a link that has since closed is dropped,
-  and so is one for an open request whose prompt the server's own reading
-  of the gate did not mark as a listed command (`relay: verdictNotListed`,
-  #314). Every request that arrives first drops its ID's mark; only a
-  request that is relayed and read as a listed command is marked (#318).
+- **Verdicts:** from #221 through version 3 the server dropped every
+  verdict frame its strict reader accepted. Since version 4 (#326) a
+  verdict goes back only for a request the server relayed, still holds
+  open and marked as a listed command by its own reading of the gate
+  (#314); a verdict for a request it never relayed, already answered,
+  open on a link that has since closed, or not marked is dropped
+  (`relay: verdictIgnored`, `relay: verdictNotListed`). Every request
+  that arrives first drops its ID's mark; only a request that is relayed
+  and read as a listed command is marked (#318).
   On NapCat's side only a valid, signed decision inside the TTL for
   a forwarded prompt becomes a verdict frame; an unsigned, wrong-version,
   early, late, duplicate or retracted one is ignored and logged with its

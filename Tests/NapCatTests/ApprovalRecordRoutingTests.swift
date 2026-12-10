@@ -16,6 +16,9 @@ final class RoutedIntake {
     static let wallClock = Date(timeIntervalSince1970: 1_800_000_000)
 
     var armed = true
+    /// #326: the toggle's latch as the decision entry reads it after the
+    /// verifier (the wiring's own gate, read before, is played as on).
+    var toggleOn = true
     var secrets: [String]? = []
     var now = 1_000
     var nextIDs: [PromptID?] = (1...8).map { PromptID(high: 0xB0, low: UInt64($0)) }
@@ -96,7 +99,7 @@ final class RoutedIntake {
     /// verifier judges it against the slot as it is now.
     func arrive(_ record: CKRecord) {
         guard let read = store.read(record, audit: { self.readings.append($0.code) }) else { return }
-        intake.receiveDecision(read.evidence, copy: read.copy, keys: keys) { self.refusals.append($0.code) }
+        intake.receiveDecision(read.evidence, copy: read.copy, keys: keys, toggleOn: { self.toggleOn }) { self.refusals.append($0.code) }
     }
 
     /// The prompt record the store wrote for `id`.
@@ -151,7 +154,9 @@ final class RoutedIntake {
     func deliver() {
         while let round = rounds.next(within: 0) {
             for reading in store.arrive(round, audit: { self.readings.append($0.code) }) {
-                intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys) { self.refusals.append($0.code) }
+                intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys, toggleOn: { self.toggleOn }) {
+                    self.refusals.append($0.code)
+                }
             }
         }
     }
@@ -456,6 +461,60 @@ struct ApprovalRecordRoutingTests {
         routed.arrive(try Self.phoneDecision(for: secondPrompt, .deny, by: newPhone))
         #expect(routed.frames.map(\.1).last == ApprovalChannel.verdictFrame(ChannelRequestID("bcdef")!, .deny))
         #expect(routed.codes.last == "prompt=\(second.hex) decided.remote.deny")
+    }
+
+    /// #326: the toggle's latch is read once more after the verifier
+    /// returned. An off that lands while the verifier reads the slot (here,
+    /// inside the slot's read) drops the verified decision: no
+    /// `decided.remote.*` line, no verdict frame, one closed line
+    /// (`seam.decisionAfterOff`), and the prompt stays as it was, so its
+    /// dialog is still answered in the terminal. The slot was read, so the
+    /// verification itself ran.
+    @Test(arguments: ApprovalWire.Verdict.allCases)
+    func anOffDuringTheVerificationDropsTheDecision(_ verdict: ApprovalWire.Verdict) throws {
+        let routed = RoutedIntake()
+        try routed.pair(Self.phone)
+        let (id, prompt) = try Self.forwarded(routed)
+        var slotReads = 0
+        routed.items.setObserver { call in
+            guard call == "read" else { return }
+            slotReads += 1
+            routed.toggleOn = false
+        }
+        let before: [String] = routed.codes
+        routed.arrive(try Self.phoneDecision(for: prompt, verdict))
+        routed.items.setObserver(nil)
+        #expect(slotReads == 1, "vacuity: the verifier read the slot, and the off landed there")
+        #expect(routed.frames.isEmpty, "no verdict frame")
+        #expect(!routed.codes.contains { $0.contains("decided.remote.") }, "\(routed.codes)")
+        #expect(routed.codes == before + ["seam.decisionAfterOff"])
+        #expect(routed.refusals.isEmpty, "the verifier refused nothing: the decision was verified, then dropped")
+        #expect(routed.intake.prompts[id]?.lifecycle.phase == .forwarded, "the prompt is left as it was")
+    }
+
+    /// #326: the second read takes only what the verifier verified; a
+    /// refusal is still logged by its own code first. With the latch on
+    /// throughout, the same decision answers once, as before.
+    @Test func theSecondLatchReadDropsOnlyAfterTheVerifier() throws {
+        let refused = RoutedIntake()
+        try refused.pair(Self.phone)
+        let (id, prompt) = try Self.forwarded(refused)
+        refused.toggleOn = false
+        refused.arrive(try Self.phoneDecision(for: prompt, by: P256.Signing.PrivateKey()))
+        #expect(refused.refusals == ["prompt=\(id.hex) decision.unverified.signatureInvalid"], "verified first, then read")
+        #expect(refused.codes.last == "seam.decisionAfterOff" && refused.frames.isEmpty)
+
+        let on = RoutedIntake()
+        try on.pair(Self.phone)
+        let (onID, onPrompt) = try Self.forwarded(on)
+        var reads = 0
+        on.items.setObserver { call in if call == "read" { reads += 1 } }
+        on.arrive(try Self.phoneDecision(for: onPrompt))
+        on.items.setObserver(nil)
+        #expect(reads == 1)
+        #expect(on.frames.map(\.1) == [ApprovalChannel.verdictFrame(ChannelRequestID("abcde")!, .allow)])
+        #expect(on.codes.last == "prompt=\(onID.hex) decided.remote.allow")
+        #expect(!on.codes.contains("seam.decisionAfterOff"))
     }
 
     /// Nothing arms: unarmed (the app's one host), a forwardable prompt is

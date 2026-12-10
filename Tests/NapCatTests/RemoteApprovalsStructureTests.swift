@@ -829,17 +829,18 @@ struct RemoteApprovalsStructureTests {
     /// its text) at its declaration, the toggle's one write and the stored
     /// toggle's two reads; and in the key list's file by its declaration
     /// alone. AMENDED (#316): the switch's own key, at the same sites.
+    /// AMENDED (#326): the switch's own key once more, at the same sites.
     static let toggleKeyPattern: String =
-        #"\bDefaultsKey\s*\.\s*remoteApprovalsSendingEnabled\b|"remoteApprovalsSendingEnabled""#
-    static let toggleKeyDeclaration: String = "static let remoteApprovalsSendingEnabled = \"remoteApprovalsSendingEnabled\""
+        #"\bDefaultsKey\s*\.\s*remoteApprovalsAnswersEnabled\b|"remoteApprovalsAnswersEnabled""#
+    static let toggleKeyDeclaration: String = "static let remoteApprovalsAnswersEnabled = \"remoteApprovalsAnswersEnabled\""
     static let toggleKeyWriteLine: String =
-        "writeStored: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsSendingEnabled) },"
+        "writeStored: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsAnswersEnabled) },"
     static let toggleKeySites: [String: [String: Int]] = [
         "DefaultsKeys.swift": [toggleKeyDeclaration: 1],
         ApprovalChannelStructureTests.toggleFile: [
             toggleKeyWriteLine: 1,
-            "RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsSendingEnabled],": 1,
-            "searched: defaults.object(forKey: DefaultsKey.remoteApprovalsSendingEnabled))": 1],
+            "RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsAnswersEnabled],": 1,
+            "searched: defaults.object(forKey: DefaultsKey.remoteApprovalsAnswersEnabled))": 1],
     ]
     /// The key lists are never extended, aliased or taken as a type, so the
     /// key cannot be renamed (none of these exist). AMENDED (#316): the
@@ -930,7 +931,7 @@ struct RemoteApprovalsStructureTests {
         failures += PairingStructureTests.appSiteFailures(toggleKeyPattern, in: sources, allowed: toggleKeySites,
                                                           rule: "the toggle's key is named at its declaration, its one write and its two reads")
         let keyList: Sources = sources.filter { $0.name == "DefaultsKeys.swift" }
-        failures += PairingStructureTests.appSiteFailures(#"\bremoteApprovalsSendingEnabled\b"#, in: keyList,
+        failures += PairingStructureTests.appSiteFailures(#"\bremoteApprovalsAnswersEnabled\b"#, in: keyList,
                                                           allowed: ["DefaultsKeys.swift": [toggleKeyDeclaration: 2]],
                                                           rule: "the key list names the toggle's key at its declaration alone")
         failures += PairingStructureTests.appSiteFailures(keyListReach, in: sources, allowed: [:],
@@ -964,20 +965,20 @@ struct RemoteApprovalsStructureTests {
         let model: String = "MenuStateModel.swift"
         let mutants: [(String, Sources)] = [
             ("a second write of the key, in another file", Self.mutate(sources, model) {
-                $0 + "\nfunc zz(_ d: Store) { d.set(true, forKey: DefaultsKey.remoteApprovalsSendingEnabled) }" }),
+                $0 + "\nfunc zz(_ d: Store) { d.set(true, forKey: DefaultsKey.remoteApprovalsAnswersEnabled) }" }),
             ("a second write of the key, in the toggle's file", Self.mutate(sources, toggle) {
-                $0 + "\nextension RemoteApprovalsController { static func zz(_ d: Store) { d.set(true, forKey: DefaultsKey.remoteApprovalsSendingEnabled) } }" }),
+                $0 + "\nextension RemoteApprovalsController { static func zz(_ d: Store) { d.set(true, forKey: DefaultsKey.remoteApprovalsAnswersEnabled) } }" }),
             ("a removal of the key", Self.mutate(sources, "NapCatApp.swift") {
-                $0 + "\nfunc zz(_ d: Store) { d.removeObject(forKey: DefaultsKey.remoteApprovalsSendingEnabled) }" }),
-            ("the key's text", Self.mutate(sources, "PairingController.swift") { $0 + "\nlet zz = \"remoteApprovalsSendingEnabled\"" }),
-            ("the key's raw text", Self.mutate(sources, "PairingController.swift") { $0 + "\nlet zz = #\"remoteApprovalsSendingEnabled\"#" }),
-            ("an alias of the key", Self.mutate(sources, model) { $0 + "\nlet zzKey = DefaultsKey.remoteApprovalsSendingEnabled" }),
-            ("an alias of the key, spaced", Self.mutate(sources, model) { $0 + "\nlet zzKey = DefaultsKey\n    .remoteApprovalsSendingEnabled" }),
+                $0 + "\nfunc zz(_ d: Store) { d.removeObject(forKey: DefaultsKey.remoteApprovalsAnswersEnabled) }" }),
+            ("the key's text", Self.mutate(sources, "PairingController.swift") { $0 + "\nlet zz = \"remoteApprovalsAnswersEnabled\"" }),
+            ("the key's raw text", Self.mutate(sources, "PairingController.swift") { $0 + "\nlet zz = #\"remoteApprovalsAnswersEnabled\"#" }),
+            ("an alias of the key", Self.mutate(sources, model) { $0 + "\nlet zzKey = DefaultsKey.remoteApprovalsAnswersEnabled" }),
+            ("an alias of the key, spaced", Self.mutate(sources, model) { $0 + "\nlet zzKey = DefaultsKey\n    .remoteApprovalsAnswersEnabled" }),
             ("an alias in the key list", Self.mutate(sources, "DefaultsKeys.swift") {
                 $0.replacingOccurrences(of: Self.toggleKeyDeclaration,
-                                        with: Self.toggleKeyDeclaration + "\n    static let zz = remoteApprovalsSendingEnabled") }),
+                                        with: Self.toggleKeyDeclaration + "\n    static let zz = remoteApprovalsAnswersEnabled") }),
             ("the key list extended", Self.mutate(sources, model) {
-                $0 + "\nextension DefaultsKey { static let zz = remoteApprovalsSendingEnabled }" }),
+                $0 + "\nextension DefaultsKey { static let zz = remoteApprovalsAnswersEnabled }" }),
             ("the key list aliased", Self.mutate(sources, model) { $0 + "\ntypealias ZZKeys = DefaultsKey" }),
             ("the key list as a type", Self.mutate(sources, model) { $0 + "\nlet zz = DefaultsKey.self" }),
             ("a persistent domain written", Self.mutate(sources, model) { $0 + "\nfunc zz(_ d: Store) { d.setPersistentDomain([:], forName: n) }" }),
@@ -992,7 +993,7 @@ struct RemoteApprovalsStructureTests {
             ("another suite, init-spelled", Self.mutate(sources, model) { $0 + "\nlet zz = UserDefaults.init(suiteName: \"x\")" }),
             ("a keyless write", Self.mutate(sources, model) { $0 + "\nfunc zz(_ d: Store) { d.setValuesForKeys([:]) }" }),
             ("a write with a computed key", Self.mutate(sources, "LidGuardController.swift") {
-                $0 + "\nfunc zz(_ d: Store) { d.set(true, forKey: \"remote\" + \"ApprovalsSendingEnabled\") }" }),
+                $0 + "\nfunc zz(_ d: Store) { d.set(true, forKey: \"remote\" + \"ApprovalsAnswersEnabled\") }" }),
             ("a write with a key held in a local", Self.mutate(sources, model) {
                 $0 + "\nfunc zz(_ d: Store, k: String) { d.set(true, forKey: k) }" }),
             ("a write with a key held in a local, over two lines", Self.mutate(sources, model) {
@@ -1141,15 +1142,16 @@ struct RemoteApprovalsStructureTests {
         // Over-match controls: the model's own `remoteApprovalsEnabled`
         // property and its uses; a dictionary's `removeValue(forKey:)`; a
         // write of another listed key; a header's `setValue`; and comments
-        // naming the key, and (#316) the retired key's member.
+        // naming the key, and (#316, #326) the retired keys' members.
         let controls: Sources = Self.mutate(sources, model) {
             $0 + "\nvar zzEnabled: Bool { remoteApprovalsEnabled }\nfunc zz(_ m: MenuStateModel) -> Bool { m.remoteApprovalsEnabled }"
                 + "\nfunc zz(_ t: inout [String: Int]) { _ = t.removeValue(forKey: \"x\") }"
                 + "\nfunc zz(_ d: Store) { d.set(true, forKey: DefaultsKey.lidGuardEnabled) }"
                 + "\nfunc zz(_ r: inout Request) { r.setValue(\"x\", forHTTPHeaderField: \"y\") }"
-                + LidGuardStructureTests.codeOnly("\n// DefaultsKey.remoteApprovalsSendingEnabled, \"remoteApprovalsSendingEnabled\", "
+                + LidGuardStructureTests.codeOnly("\n// DefaultsKey.remoteApprovalsAnswersEnabled, \"remoteApprovalsAnswersEnabled\", "
                                                   + "d.set(true, forKey: k)")
                 + LidGuardStructureTests.codeOnly("\n// RetiredDefaultsKey.remoteApprovalsEnabled")
+                + LidGuardStructureTests.codeOnly("\n// RetiredDefaultsKey.remoteApprovalsSendingEnabled")
         }
         #expect(controls.map { $0.text } != sources.map { $0.text } && Self.toggleKeyFailures(controls).isEmpty,
                 "over-match: \(Self.toggleKeyFailures(controls))")
@@ -1201,6 +1203,9 @@ struct RemoteApprovalsStructureTests {
             ("the closure over the retired key", Self.mutate(sources, toggle) {
                 $0.replacingOccurrences(of: Self.toggleKeyWriteLine,
                                         with: "writeStored: { defaults.set($0, forKey: RetiredDefaultsKey.remoteApprovalsEnabled) },") }),
+            ("the closure over the key retired last", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: Self.toggleKeyWriteLine,
+                                        with: "writeStored: { defaults.set($0, forKey: RetiredDefaultsKey.remoteApprovalsSendingEnabled) },") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
@@ -1220,7 +1225,7 @@ struct RemoteApprovalsStructureTests {
                 "over-match: \(Self.writeStoredFailures(words))")
     }
 
-    // MARK: - The retired switch key (#316)
+    // MARK: - The retired switch keys (#316)
 
     /// The key the switch used before it could send is retired: named in
     /// code (as a key list's member, or as its text) at its retired
@@ -1228,22 +1233,27 @@ struct RemoteApprovalsStructureTests {
     /// file at that declaration and on the retired list (`all`) alone; and
     /// the retired list is iterated by the launch's sweep alone, which
     /// deletes each key by name. The key lists are never extended, aliased
-    /// or taken as a type (`keyListReach`).
+    /// or taken as a type (`keyListReach`). AMENDED (#326): so is the
+    /// key it used while it could send but no answer could reach a dialog,
+    /// at its own retired declaration and on the same retired list.
     static let retiredSwitchKeyPattern: String =
-        #"\b(?:Retired)?DefaultsKey\s*\.\s*remoteApprovalsEnabled\b|"remoteApprovalsEnabled""#
+        #"\b(?:Retired)?DefaultsKey\s*\.\s*remoteApprovals(?:Sending)?Enabled\b|"remoteApprovals(?:Sending)?Enabled""#
     static let retiredSwitchKeyDeclaration: String = "static let remoteApprovalsEnabled = \"remoteApprovalsEnabled\""
-    static let retiredListLine: String = "static let all = [lidGuardRecipient, menuPanelStyle, remoteApprovalsEnabled]"
+    static let retiredSendingKeyDeclaration: String = "static let remoteApprovalsSendingEnabled = \"remoteApprovalsSendingEnabled\""
+    static let retiredListLine: String =
+        "static let all = [lidGuardRecipient, menuPanelStyle, remoteApprovalsEnabled, remoteApprovalsSendingEnabled]"
     static let retiredListSweep: String = "for key in RetiredDefaultsKey.all where defaults.object(forKey: key) != nil {"
 
     static func retiredSwitchKeyFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
         failures += PairingStructureTests.appSiteFailures(retiredSwitchKeyPattern, in: sources,
-                                                          allowed: [keysFile: [retiredSwitchKeyDeclaration: 1]],
-                                                          rule: "the retired switch key is named at its retired declaration alone")
+                                                          allowed: [keysFile: [retiredSwitchKeyDeclaration: 1, retiredSendingKeyDeclaration: 1]],
+                                                          rule: "each retired switch key is named at its retired declaration alone")
         let keyList: Sources = sources.filter { $0.name == keysFile }
-        failures += PairingStructureTests.appSiteFailures(#"\bremoteApprovalsEnabled\b"#, in: keyList,
-                                                          allowed: [keysFile: [retiredSwitchKeyDeclaration: 2, retiredListLine: 1]],
-                                                          rule: "the key list names the retired switch key at its declaration and on the retired list alone")
+        failures += PairingStructureTests.appSiteFailures(#"\bremoteApprovals(?:Sending)?Enabled\b"#, in: keyList,
+                                                          allowed: [keysFile: [retiredSwitchKeyDeclaration: 2, retiredSendingKeyDeclaration: 2,
+                                                                               retiredListLine: 2]],
+                                                          rule: "the key list names each retired switch key at its declaration and on the retired list alone")
         failures += PairingStructureTests.appSiteFailures(#"\bRetiredDefaultsKey\s*\.\s*all\b"#, in: sources,
                                                           allowed: [keysFile: [retiredListSweep: 1]],
                                                           rule: "the retired list is iterated by the launch's sweep alone")
@@ -1252,14 +1262,16 @@ struct RemoteApprovalsStructureTests {
         let text: String = keyList.first?.text ?? ""
         let retired: Range<String.Index>? = text.range(of: "enum RetiredDefaultsKey {")
         let sweep: Range<String.Index>? = text.range(of: "enum DefaultsMigration {")
-        let declared: Range<String.Index>? = text.range(of: retiredSwitchKeyDeclaration)
-        if keyList.count != 1 || ApprovalChannelStructureTests.count(retiredSwitchKeyDeclaration, in: text) != 1 {
-            failures.append("the key list's file or the retired switch key moved — the pin would be vacuous")
-        } else if let retired, let sweep, let declared,
-                  retired.upperBound <= declared.lowerBound && declared.upperBound <= sweep.lowerBound {
-            // Declared on the retired list.
-        } else {
-            failures.append("the retired switch key must be declared in RetiredDefaultsKey")
+        for declaration in [retiredSwitchKeyDeclaration, retiredSendingKeyDeclaration] {
+            let declared: Range<String.Index>? = text.range(of: declaration)
+            if keyList.count != 1 || ApprovalChannelStructureTests.count(declaration, in: text) != 1 {
+                failures.append("the key list's file or a retired switch key moved — the pin would be vacuous")
+            } else if let retired, let sweep, let declared,
+                      retired.upperBound <= declared.lowerBound && declared.upperBound <= sweep.lowerBound {
+                // Declared on the retired list.
+            } else {
+                failures.append("each retired switch key must be declared in RetiredDefaultsKey")
+            }
         }
         return ApprovalRecordPathStructureTests.unique(failures)
     }
@@ -1271,46 +1283,57 @@ struct RemoteApprovalsStructureTests {
         let model: String = "MenuStateModel.swift"
         let app: String = "NapCatApp.swift"
         let keysFile: String = Self.keysFile
-        let mutants: [(String, Sources)] = [
-            ("the own domain's read names it", Self.mutate(sources, toggle) {
-                $0.replacingOccurrences(of: "persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsSendingEnabled]",
-                                        with: "persistentDomain(forName: domain)?[RetiredDefaultsKey.remoteApprovalsEnabled]") }),
-            ("the search list's read names it", Self.mutate(sources, toggle) {
-                $0.replacingOccurrences(of: "searched: defaults.object(forKey: DefaultsKey.remoteApprovalsSendingEnabled))",
-                                        with: "searched: defaults.object(forKey: RetiredDefaultsKey.remoteApprovalsEnabled))") }),
-            ("its text in the toggle's file", Self.mutate(sources, toggle) { $0 + "\nlet zz = \"remoteApprovalsEnabled\"" }),
-            ("its raw text in the toggle's file", Self.mutate(sources, toggle) { $0 + "\nlet zz = #\"remoteApprovalsEnabled\"#" }),
-            ("a read in the app delegate", Self.mutate(sources, app) {
-                $0 + "\nfunc zz(_ d: UserDefaults) -> Any? { d.object(forKey: RetiredDefaultsKey.remoteApprovalsEnabled) }" }),
-            ("a read in the app delegate, spaced", Self.mutate(sources, app) {
-                $0 + "\nfunc zz(_ d: UserDefaults) -> Any? { d.object(forKey: RetiredDefaultsKey\n    .remoteApprovalsEnabled) }" }),
-            ("a write of it in the model", Self.mutate(sources, model) {
-                $0 + "\nfunc zz(_ d: Store) { d.set(true, forKey: RetiredDefaultsKey.remoteApprovalsEnabled) }" }),
-            ("an alias in the retired list", Self.mutate(sources, keysFile) {
-                $0.replacingOccurrences(of: Self.retiredSwitchKeyDeclaration,
-                                        with: Self.retiredSwitchKeyDeclaration + "\n    static let zz = remoteApprovalsEnabled") }),
+        var mutants: [(String, Sources)] = [
             ("the retired list extended elsewhere", Self.mutate(sources, model) {
                 $0 + "\nextension RetiredDefaultsKey { static let zz = remoteApprovalsEnabled }" }),
             ("the retired list aliased", Self.mutate(sources, model) { $0 + "\ntypealias ZZKeys = RetiredDefaultsKey" }),
             ("the retired list as a type", Self.mutate(sources, model) { $0 + "\nlet zz = RetiredDefaultsKey.self" }),
-            ("the key dropped from the retired list", Self.mutate(sources, keysFile) {
-                $0.replacingOccurrences(of: Self.retiredListLine, with: "static let all = [lidGuardRecipient, menuPanelStyle]") }),
             ("the retired list read elsewhere", Self.mutate(sources, app) {
                 $0 + "\nfunc zz(_ d: UserDefaults) -> Any? { d.object(forKey: RetiredDefaultsKey.all[2]) }" }),
-            ("the declaration moved to the live list", Self.mutate(sources, keysFile) {
-                $0.replacingOccurrences(of: "    " + Self.retiredSwitchKeyDeclaration + "\n", with: "")
-                    .replacingOccurrences(of: Self.toggleKeyDeclaration,
-                                          with: Self.toggleKeyDeclaration + "\n    " + Self.retiredSwitchKeyDeclaration) }),
+            ("the first key dropped from the retired list", Self.mutate(sources, keysFile) {
+                $0.replacingOccurrences(of: Self.retiredListLine,
+                                        with: "static let all = [lidGuardRecipient, menuPanelStyle, remoteApprovalsSendingEnabled]") }),
+            ("the second key dropped from the retired list", Self.mutate(sources, keysFile) {
+                $0.replacingOccurrences(of: Self.retiredListLine,
+                                        with: "static let all = [lidGuardRecipient, menuPanelStyle, remoteApprovalsEnabled]") }),
         ]
+        // Each retired key, the same plants (AMENDED, #326: for both).
+        for (key, declaration) in [("remoteApprovalsEnabled", Self.retiredSwitchKeyDeclaration),
+                                   ("remoteApprovalsSendingEnabled", Self.retiredSendingKeyDeclaration)] {
+            mutants += [
+                ("the own domain's read names \(key)", Self.mutate(sources, toggle) {
+                    $0.replacingOccurrences(of: "persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsAnswersEnabled]",
+                                            with: "persistentDomain(forName: domain)?[RetiredDefaultsKey.\(key)]") }),
+                ("the search list's read names \(key)", Self.mutate(sources, toggle) {
+                    $0.replacingOccurrences(of: "searched: defaults.object(forKey: DefaultsKey.remoteApprovalsAnswersEnabled))",
+                                            with: "searched: defaults.object(forKey: RetiredDefaultsKey.\(key)))") }),
+                ("\(key)'s text in the toggle's file", Self.mutate(sources, toggle) { $0 + "\nlet zz = \"\(key)\"" }),
+                ("\(key)'s raw text in the toggle's file", Self.mutate(sources, toggle) { $0 + "\nlet zz = #\"\(key)\"#" }),
+                ("a read of \(key) in the app delegate", Self.mutate(sources, app) {
+                    $0 + "\nfunc zz(_ d: UserDefaults) -> Any? { d.object(forKey: RetiredDefaultsKey.\(key)) }" }),
+                ("a read of \(key) in the app delegate, spaced", Self.mutate(sources, app) {
+                    $0 + "\nfunc zz(_ d: UserDefaults) -> Any? { d.object(forKey: RetiredDefaultsKey\n    .\(key)) }" }),
+                ("a read of \(key) as a live key", Self.mutate(sources, app) {
+                    $0 + "\nfunc zz(_ d: UserDefaults) -> Any? { d.object(forKey: DefaultsKey.\(key)) }" }),
+                ("a write of \(key) in the model", Self.mutate(sources, model) {
+                    $0 + "\nfunc zz(_ d: Store) { d.set(true, forKey: RetiredDefaultsKey.\(key)) }" }),
+                ("an alias of \(key) in the retired list", Self.mutate(sources, keysFile) {
+                    $0.replacingOccurrences(of: declaration, with: declaration + "\n    static let zz = \(key)") }),
+                ("\(key) declared on the live list", Self.mutate(sources, keysFile) {
+                    $0.replacingOccurrences(of: "    " + declaration + "\n", with: "")
+                        .replacingOccurrences(of: Self.toggleKeyDeclaration, with: Self.toggleKeyDeclaration + "\n    " + declaration) }),
+            ]
+        }
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.retiredSwitchKeyFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
         }
         // Over-match controls: the model's own `remoteApprovalsEnabled`
-        // property and its uses, and a comment naming the retired key.
+        // property and its uses, and a comment naming the retired keys.
         let controls: Sources = Self.mutate(sources, model) {
             $0 + "\nvar zzEnabled: Bool { remoteApprovalsEnabled }\nfunc zz(_ m: MenuStateModel) -> Bool { m.remoteApprovalsEnabled }"
                 + LidGuardStructureTests.codeOnly("\n// RetiredDefaultsKey.remoteApprovalsEnabled, \"remoteApprovalsEnabled\", "
+                                                  + "RetiredDefaultsKey.remoteApprovalsSendingEnabled, \"remoteApprovalsSendingEnabled\", "
                                                   + "RetiredDefaultsKey.all")
         }
         #expect(controls.map { $0.text } != sources.map { $0.text } && Self.retiredSwitchKeyFailures(controls).isEmpty,

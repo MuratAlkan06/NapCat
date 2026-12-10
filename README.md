@@ -962,10 +962,12 @@ prompt while any of them is missing or cannot be read. A read of the
 paired iPhone's key that the keychain has not answered within two seconds
 counts as one that cannot be read; once the keychain has answered it, the
 next read asks the keychain again. A switch-on stored
-before the switch could send is not carried over: after that update the
-switch stays off until you switch it on. This build's channel server
-passes no answer back to Claude Code, so you answer every dialog in the
-terminal. Registering the
+before an answer could reach a dialog is not carried over: after that
+update the switch stays off until you switch it on. This build's channel
+server passes an answer back to Claude Code only for a Bash prompt whose
+whole command is one of the short list of build, test and status commands,
+as the server itself reads the prompt Claude Code sent it, and only once
+for each prompt; you answer every other dialog in the terminal. Registering the
 channel server connects the Claude Code sessions you start with the flag
 below to whatever is listening at NapCat's socket: normally NapCat itself,
 while **Preview: listed prompts to iPhone** in **Settings › Claude** is on,
@@ -973,7 +975,9 @@ so that it can see their prompts. The server checks that the listener runs as yo
 yet that it is NapCat, so a program already running as you could listen
 there instead, whether the preview is on or off, and read those sessions'
 permission prompts: the tool's name and its arguments (for a shell command
-the command, for a file write the path and the content).
+the command, for a file write the path and the content). Such a program
+could also answer those sessions' prompts for the listed build, test and
+status commands, allow or deny; the server passes no other answer back.
 
 The server is built into the app, at
 `NapCat.app/Contents/MacOS/napcat-channel`, and signed with it. Register it
@@ -1042,9 +1046,11 @@ you started with the flag, and start it again. A session keeps the server it
 started with, so what this section says about this build's server holds for a
 session only once that session has started it. NapCat refuses the prompts of
 a server whose version is not its own, which keeps them out of NapCat but does
-not change that server: a channel server from a build before version 3 (the
-receipt's `version=` line) still passes an answer back to Claude Code from
-whatever is listening at the socket.
+not change that server. A channel server of version 3 (the receipt's
+`version=` line) passes no answer back; one of version 4 passes one back
+only for the listed build, test and status commands; one from a build before
+version 3 passes one back for any prompt, from whatever is listening at the
+socket.
 
 To undo the registration:
 

@@ -11,8 +11,9 @@ import NapCatWire
 // wired session's prompts; a prompt leaves this Mac only through the
 // toggle's arming check (#316, in RemoteApprovalsController: the switch, a
 // live record path and a paired iPhone, read as each prompt opens), and
-// every other prompt is kept local. The channel server passes no answer
-// back to Claude Code (#221).
+// every other prompt is kept local. The channel server passes an answer
+// back to Claude Code only while its own answer switch is on, and then only
+// for a listed command it marked itself (#326).
 
 /// Where the Mac side of remote approvals stands.
 enum RemoteApprovalsPhase: Equatable, Sendable {
@@ -173,8 +174,8 @@ enum RemoteApprovalsPolicy {
         return nil
     }
 
-    /// The switch's key (`DefaultsKey.remoteApprovalsSendingEnabled`, #316)
-    /// as stored, read twice (#205): `stored` is
+    /// The switch's key (`DefaultsKey.remoteApprovalsAnswersEnabled`,
+    /// #326) as stored, read twice (#205): `stored` is
     /// what the app's OWN persistent domain holds, `searched` what the
     /// defaults search list reads — where a launch argument, a managed
     /// setting or a per-host value (`defaults -currentHost`) outranks the

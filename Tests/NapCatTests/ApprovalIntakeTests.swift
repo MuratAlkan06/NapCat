@@ -562,7 +562,7 @@ struct ApprovalIntakeTests {
             + ApprovalWire.Verdict.allCases.map { .decided(.remote($0)) } + [.decided(.local), .expired]
             + ApprovalIgnoreReason.allCases.map { .ignored($0) } + ApprovalRetraction.allCases.map { .retracted($0) }
         let seam: [ApprovalAuditEvent] = [.frameRefused, .serverVersionRefused, .clientRefused, .duplicateRequest, .capacityReached,
-                                          .connectionPromptLimit, .promptIDUnavailable, .unknownPrompt, .peerRefused]
+                                          .connectionPromptLimit, .promptIDUnavailable, .unknownPrompt, .peerRefused, .decisionAfterOff]
         return Set(audits.map(ApprovalAuditEvent.code) + seam.map(\.code))
     }
 
@@ -591,7 +591,7 @@ struct ApprovalIntakeTests {
             }
             #expect(Self.vocabulary.contains(String(words)), "'\(code)' is outside the audit vocabulary")
         }
-        #expect(Self.vocabulary.count == 9 + 19 + 3 + 4 + 7 + 2 + 9, "vacuity: the whole vocabulary (the floor's nine codes first, #253)")
+        #expect(Self.vocabulary.count == 9 + 19 + 3 + 4 + 7 + 2 + 10, "vacuity: the whole vocabulary (the floor's nine codes first, #253)")
     }
 
     // MARK: - What a waiting alert reads (#216)

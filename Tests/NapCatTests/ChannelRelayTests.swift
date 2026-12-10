@@ -13,6 +13,9 @@ final class FakeChannelLink: ChannelLink {
     private(set) var closed = false
     var onFrame: (([UInt8]) -> Void)?
     var onClose: (() -> Void)?
+    /// Runs inside `send`, after the frame is recorded: NapCat's answer
+    /// arriving before the send returns.
+    var duringSend: ((FakeChannelLink, String) -> Void)?
 
     func send(_ line: String) -> Bool {
         guard !closed, !failSends else {
@@ -20,6 +23,7 @@ final class FakeChannelLink: ChannelLink {
             return false
         }
         sent.append(line)
+        duringSend?(self, line)
         return true
     }
 
@@ -85,10 +89,10 @@ final class RelayHarness {
 
 /// F4 slice S1: the channel server's behaviour (`ChannelRelay`), driven line
 /// by line with no process, no socket and no Claude Code. The safety rules:
-/// the handshake declares exactly the two channel capabilities; no verdict
-/// goes back to Claude Code while the seam does not check which program
-/// listens (#221), and nothing else ever produces one; every failure keeps
-/// the prompt local.
+/// the handshake declares exactly the two channel capabilities; a verdict
+/// goes back to Claude Code only for a request the server relayed, still
+/// holds open and marked as a listed command, once (#326), and nothing
+/// else ever produces one; every failure keeps the prompt local.
 struct ChannelRelayTests {
     // MARK: - The handshake
 
@@ -376,39 +380,61 @@ struct ChannelRelayTests {
         #expect(harness.notes == [.relayed, .heldRepeatedID])
     }
 
-    // MARK: - No verdict goes back (#221)
+    // MARK: - Relaying a verdict (#326)
 
-    /// The seam's peer check reads the listener's user, not which program it
-    /// is, so the server passes no answer back until a later slice checks
-    /// the listener's code identity; each withheld verdict is logged by its
-    /// closed code alone.
-    @Test func theAnswerSwitchStaysOffUntilTheListenerIsIdentified() {
-        #expect(ApprovalChannel.passesAnswersBack == false, "flips only with the seam's code identity check")
-        #expect(ChannelNote.verdictWithheld.rawValue == "verdictWithheld", "the server's log reads relay: verdictWithheld")
+    /// The answer switch is on: the relay passes a verdict back for a
+    /// request it marked as a listed command alone. Each outcome of a
+    /// verdict is logged by its closed code alone.
+    @Test func theAnswerSwitchIsOnForMarkedRequestsOnly() {
+        #expect(ApprovalChannel.passesAnswersBack == true, "on, for marked requests only")
+        #expect(ChannelNote.verdictRelayed.rawValue == "verdictRelayed", "the server's log reads relay: verdictRelayed")
+        #expect(ChannelNote.verdictIgnored.rawValue == "verdictIgnored", "the server's log reads relay: verdictIgnored")
+        #expect(ChannelNote.verdictNotListed.rawValue == "verdictNotListed", "the server's log reads relay: verdictNotListed")
+        #expect(ChannelNote.verdictWithheld.rawValue == "verdictWithheld", "the server's log would read relay: verdictWithheld")
     }
 
-    /// An `allow` and a `deny` for an open request each write nothing to
-    /// Claude Code and leave one withheld code; the link stays, the request
-    /// stays open (its dialog is answered in the terminal), and the server
-    /// still relays the next prompt and answers a ping.
+    /// A verdict for an open, marked request gives one notification, once: a
+    /// second verdict for the same request, of either kind, does nothing.
+    /// The link stays, and the server still relays the next prompt and
+    /// answers a ping.
     @Test(arguments: ApprovalWire.Verdict.allCases)
-    func aVerdictForAnOpenRequestIsWithheld(_ verdict: ApprovalWire.Verdict) throws {
+    func aVerdictForAnOpenRequestIsRelayedExactlyOnce(_ verdict: ApprovalWire.Verdict) throws {
         let harness = RelayHarness.initialized()
         harness.stdin(RelayHarness.permissionRequest("qwert"))
+        #expect(harness.relay.listed == [ChannelRequestID("qwert")!], "vacuity: the request is marked")
         let link = try #require(harness.link)
         link.deliver(RelayHarness.verdict("qwert", verdict))
-        #expect(harness.emitted.isEmpty, "no answer is written to Claude Code")
-        #expect(harness.notes == [.relayed, .verdictWithheld])
-        #expect(!link.closed, "a well-formed verdict is withheld, not punished")
+        #expect(harness.emitted == [RelayHarness.verdictLine("qwert", verdict)])
         link.deliver(RelayHarness.verdict("qwert", verdict == .allow ? .deny : .allow))
-        #expect(harness.emitted.isEmpty, "the other verdict for the same request is withheld too")
-        #expect(harness.notes == [.relayed, .verdictWithheld, .verdictWithheld])
+        link.deliver(RelayHarness.verdict("qwert", verdict))
+        #expect(harness.emitted.count == 1, "one-shot: a later verdict for the same request does nothing")
+        #expect(harness.notes == [.relayed, .verdictRelayed, .verdictIgnored, .verdictIgnored])
+        #expect(!link.closed, "a well-formed verdict for nothing open is ignored, not punished")
+        #expect(harness.relay.listed.isEmpty, "the answered request's mark is gone")
         harness.stdin(RelayHarness.permissionRequest("asdfg", preview: #"{"command":"git log"}"#))
         #expect(link.sent.count == 2, "the next prompt still reaches the seam")
         harness.stdin(#"{"jsonrpc":"2.0","id":"p-1","method":"ping"}"#)
-        #expect(harness.emitted == [#"{"jsonrpc":"2.0","id":"p-1","result":{}}"#], "a ping is still answered, and only it")
-        #expect(harness.notes == [.relayed, .verdictWithheld, .verdictWithheld, .relayed])
+        #expect(Array(harness.emitted.dropFirst()) == [#"{"jsonrpc":"2.0","id":"p-1","result":{}}"#], "a ping is answered, and only it")
         #expect(!link.closed)
+    }
+
+    /// The link closes (the session's NapCat went away, or let it go): the
+    /// requests it held stay local, and a verdict for one of them, however
+    /// it arrives, answers nothing.
+    @Test func aVerdictAfterTheLinkClosedAnswersNothing() throws {
+        let harness = RelayHarness.initialized()
+        harness.stdin(RelayHarness.permissionRequest("abcde"))
+        let link = try #require(harness.link)
+        link.close()
+        #expect(harness.notes == [.relayed, .seamClosed])
+        link.deliver(RelayHarness.verdict("abcde", .allow))
+        #expect(harness.emitted.isEmpty, "a verdict that comes after the close answers nothing")
+        harness.stdin(RelayHarness.permissionRequest("bcdef"))
+        let next = try #require(harness.link)
+        #expect(next !== link)
+        next.deliver(RelayHarness.verdict("abcde", .allow))
+        #expect(harness.emitted.isEmpty, "nor on the next link")
+        #expect(harness.notes == [.relayed, .seamClosed, .verdictIgnored, .relayed, .verdictIgnored])
     }
 
     @Test func theVerdictLineIsTheDocumentedNotification() {
@@ -418,8 +444,8 @@ struct ChannelRelayTests {
             == #"{"jsonrpc":"2.0","method":"notifications/claude/channel/permission","params":{"request_id":"zyxwv","behavior":"deny"}}"#)
     }
 
-    /// As before #221: nothing is written and the link stays. The guard
-    /// stands before the open check, so it is withheld like any verdict.
+    /// Nothing is written and the link stays; the open request still takes
+    /// its own verdict.
     @Test func aVerdictForARequestNeverRelayedIsIgnored() throws {
         let harness = RelayHarness.initialized()
         harness.stdin(RelayHarness.permissionRequest("abcde"))
@@ -427,9 +453,25 @@ struct ChannelRelayTests {
         link.deliver(RelayHarness.verdict("zzzzz", .allow))
         #expect(harness.emitted.isEmpty)
         #expect(!link.closed, "a well-formed verdict for nothing open is ignored, not punished")
-        #expect(harness.notes == [.relayed, .verdictWithheld])
+        #expect(harness.notes == [.relayed, .verdictIgnored])
         link.deliver(RelayHarness.verdict("abcde", .deny))
-        #expect(harness.emitted.isEmpty, "nor is the open request's (#221)")
+        #expect(harness.emitted == [RelayHarness.verdictLine("abcde", .deny)])
+    }
+
+    /// A repeated request ID is never relayed, and its arrival drops the
+    /// ID's mark (#318), so no verdict answers either request: the first
+    /// verdict ends as not listed, the next as ignored, and nothing is
+    /// written.
+    @Test func aVerdictForARepeatedRequestIDAnswersNothing() throws {
+        let harness = RelayHarness.initialized()
+        harness.stdin(RelayHarness.permissionRequest("abcde"))
+        harness.stdin(RelayHarness.permissionRequest("abcde", preview: #"{"command":"pwd"}"#))
+        let link = try #require(harness.link)
+        link.deliver(RelayHarness.verdict("abcde", .allow))
+        link.deliver(RelayHarness.verdict("abcde", .allow))
+        #expect(harness.emitted.isEmpty)
+        #expect(harness.notes == [.relayed, .heldRepeatedID, .verdictNotListed, .verdictIgnored])
+        #expect(link.sent.count == 1 && !link.closed)
     }
 
     static let refusedFrames: [String] = [
@@ -452,7 +494,8 @@ struct ChannelRelayTests {
 
     /// Anything the strict reader refuses (or a prompt frame from NapCat)
     /// closes the link; the open request stays local and can no longer be
-    /// answered remotely, even after a reconnect.
+    /// answered remotely, even after a reconnect. The new link's marked
+    /// request takes its own verdict.
     @Test(arguments: refusedFrames)
     func aRefusedFrameClosesTheLinkAndOpenRequestsStayLocal(_ frame: String) throws {
         let harness = RelayHarness.initialized()
@@ -468,8 +511,8 @@ struct ChannelRelayTests {
         second.deliver(RelayHarness.verdict("abcde", .allow))
         #expect(harness.emitted.isEmpty, "a request open on a closed link stays local")
         second.deliver(RelayHarness.verdict("bcdef", .allow))
-        #expect(harness.emitted.isEmpty, "and the new link's verdict is withheld (#221)")
-        #expect(harness.notes == [.relayed, .frameRefused, .seamClosed, .relayed, .verdictWithheld, .verdictWithheld])
+        #expect(harness.emitted == [RelayHarness.verdictLine("bcdef", .allow)], "the new link's marked request takes its verdict")
+        #expect(harness.notes == [.relayed, .frameRefused, .seamClosed, .relayed, .verdictIgnored, .verdictRelayed])
         #expect(!second.closed)
     }
 
@@ -500,20 +543,22 @@ struct ChannelRelayTests {
         #expect(harness.emitted.isEmpty)
     }
 
-    /// A withheld verdict frees no slot: its request stays open (#221). The
-    /// link's close frees them all, as it always has.
-    @Test func atMostMaxOpenRequestsWaitForAVerdict() throws {
+    /// A verdict frees its request's slot, marked or not; the link's close
+    /// frees them all.
+    @Test(arguments: [true, false])
+    func atMostMaxOpenRequestsWaitForAVerdict(_ marked: Bool) throws {
         let harness = RelayHarness.initialized()
+        let preview: String = marked ? #"{"command":"git status"}"# : Self.unlisted
         let ids = Self.requestIDs(ApprovalChannel.maxOpenRequests + 1)
-        for id in ids { harness.stdin(RelayHarness.permissionRequest(id)) }
+        for id in ids { harness.stdin(RelayHarness.permissionRequest(id, preview: preview)) }
         let link = try #require(harness.link)
         #expect(link.sent.count == ApprovalChannel.maxOpenRequests)
         #expect(harness.notes.last == .heldTooManyOpen)
         link.deliver(RelayHarness.verdict(ids[0], .deny))
         harness.stdin(RelayHarness.permissionRequest("zzzzz"))
-        #expect(link.sent.count == ApprovalChannel.maxOpenRequests, "a withheld verdict frees no slot")
-        #expect(Array(harness.notes.suffix(2)) == [.verdictWithheld, .heldTooManyOpen])
-        #expect(harness.emitted.isEmpty)
+        #expect(link.sent.count == ApprovalChannel.maxOpenRequests + 1, "a verdict frees a slot")
+        #expect(Array(harness.notes.suffix(2)) == [marked ? .verdictRelayed : .verdictNotListed, .relayed])
+        #expect(harness.emitted == (marked ? [RelayHarness.verdictLine(ids[0], .deny)] : []))
         link.close()
         harness.stdin(RelayHarness.permissionRequest("yyyyy"))
         let next = try #require(harness.link)
@@ -529,20 +574,29 @@ struct ChannelRelayTests {
     }
 
     /// The property: across every line Claude Code could send and every frame
-    /// NapCat could send — valid verdict frames for requests the server
-    /// relayed and still holds open among them — no verdict is emitted
-    /// (#221).
-    @Test func noLineOrFrameEverProducesAVerdict() throws {
+    /// NapCat could send, the only verdict emitted is the one NapCat's valid
+    /// frame asked for, for a request the server relayed, still held open
+    /// and marked as a listed command, once; the verdicts for an unmarked
+    /// open request beside it produce none.
+    @Test func nothingButAValidVerdictFrameEverProducesAVerdict() throws {
         let harness = RelayHarness.initialized()
         for line in Self.silentLines + Self.malformedRequests { harness.stdin(line) }
         harness.stdin(RelayHarness.permissionRequest("abcde"))
         for frame in Self.refusedFrames.prefix(3) { harness.link?.deliver(frame) }
         harness.stdin(RelayHarness.permissionRequest("bcdef"))
+        harness.stdin(RelayHarness.permissionRequest("cdefg", preview: Self.unlisted))
+        #expect(harness.relay.listed == [ChannelRequestID("bcdef")!], "vacuity: one marked and one unmarked request open")
         harness.link?.deliver(RelayHarness.verdict("zzzzz", .allow))
+        harness.link?.deliver(RelayHarness.verdict("abcde", .allow))
         #expect(harness.emitted.filter { $0.contains(ApprovalChannel.verdictMethod) }.isEmpty)
-        for verdict in ApprovalWire.Verdict.allCases { harness.link?.deliver(RelayHarness.verdict("bcdef", verdict)) }
-        #expect(harness.emitted.filter { $0.contains(ApprovalChannel.verdictMethod) }.isEmpty)
-        #expect(harness.notes.filter { $0 == .verdictRelayed }.isEmpty && harness.notes.filter { $0 == .verdictWithheld }.count == 3)
+        for verdict in ApprovalWire.Verdict.allCases {
+            harness.link?.deliver(RelayHarness.verdict("cdefg", verdict))
+            harness.link?.deliver(RelayHarness.verdict("bcdef", verdict))
+        }
+        let verdicts: [String] = harness.emitted.filter { $0.contains(ApprovalChannel.verdictMethod) }
+        #expect(verdicts == [RelayHarness.verdictLine("bcdef", .allow)])
+        #expect(harness.notes.filter { $0 == .verdictRelayed }.count == 1 && harness.notes.filter { $0 == .verdictWithheld }.isEmpty)
+        #expect(harness.notes.filter { $0 == .verdictNotListed }.count == 1, "the unmarked request's first verdict, alone")
     }
 
     // MARK: - The server's own reading of each prompt it relays (#314)
@@ -700,7 +754,7 @@ struct ChannelRelayTests {
         #expect(forwarded == Self.listedCommands.count + Self.listedWithMembers.count, "vacuity: \(forwarded) forwarded")
     }
 
-    // MARK: - The mark, on a relay whose switch is off (#314)
+    // MARK: - The mark (#314)
 
     static let listedID: ChannelRequestID = ChannelRequestID("abcde")!
     static let unlisted: String = #"{"command":"ls"}"#
@@ -772,7 +826,8 @@ struct ChannelRelayTests {
     /// A request whose ID repeats is held (#318): nothing is relayed for
     /// it, and the ID's mark is dropped, whatever either prompt holds; a
     /// repeat of an unmarked request marks nothing. The first request stays
-    /// open, and with the switch off every verdict for it is withheld.
+    /// open, unmarked: its first verdict ends as not listed, the next as
+    /// ignored, and nothing is written (#326).
     @Test(arguments: [#"{"command":"git status"}"#, #"{"command":"ls"}"#, #"{"command":"make test"}"#])
     func aRepeatedIDDropsTheMark(_ repeated: String) throws {
         let listedFirst = RelayHarness.initialized()
@@ -785,7 +840,7 @@ struct ChannelRelayTests {
         #expect(listedFirst.relay.listed.isEmpty, "the repeat drops the mark")
         for verdict in ApprovalWire.Verdict.allCases { link.deliver(RelayHarness.verdict("abcde", verdict)) }
         #expect(listedFirst.emitted.isEmpty, "no answer is written to Claude Code")
-        #expect(listedFirst.notes == [.relayed, .heldRepeatedID, .verdictWithheld, .verdictWithheld])
+        #expect(listedFirst.notes == [.relayed, .heldRepeatedID, .verdictNotListed, .verdictIgnored])
         #expect(!link.closed && listedFirst.relay.listed.isEmpty)
         let unlistedFirst = RelayHarness.initialized()
         unlistedFirst.stdin(RelayHarness.permissionRequest("abcde", preview: Self.unlisted))
@@ -833,8 +888,9 @@ struct ChannelRelayTests {
     /// A marked request, a later handshake naming an unconfirmed client,
     /// then the same ID again (#318): its ID has arrived before, so it is
     /// held as a repeat and its mark is gone; another marked request keeps
-    /// its own, and nothing is relayed or written. A fresh ID after that
-    /// handshake is held for the client, as always.
+    /// its own, and nothing is relayed or written: the ID's verdicts end as
+    /// not listed, then ignored (#326). A fresh ID after that handshake
+    /// is held for the client, as always.
     @Test(arguments: [#"{"command":"git status"}"#, #"{"command":"ls"}"#])
     func aMarkedIDAfterAnUnconfirmedHandshakeIsHeldAsARepeat(_ repeated: String) throws {
         let other: ChannelRequestID = ChannelRequestID("bcdef")!
@@ -853,7 +909,7 @@ struct ChannelRelayTests {
         #expect(link.sent.count == 2 && !link.closed, "nothing is relayed for either")
         for verdict in ApprovalWire.Verdict.allCases { link.deliver(RelayHarness.verdict("abcde", verdict)) }
         #expect(harness.emitted.isEmpty, "no answer is written to Claude Code")
-        #expect(harness.notes == [.relayed, .relayed, .heldRepeatedID, .heldUnconfirmedClient, .verdictWithheld, .verdictWithheld])
+        #expect(harness.notes == [.relayed, .relayed, .heldRepeatedID, .heldUnconfirmedClient, .verdictNotListed, .verdictIgnored])
         #expect(harness.relay.listed == [other])
     }
 
@@ -861,7 +917,8 @@ struct ChannelRelayTests {
     /// names the confirmed client, the same ID has arrived before, so it is
     /// held as a repeat, whatever its prompt holds. Nothing is relayed or
     /// marked for it and the seam is not reached; a fresh listed request
-    /// after it is relayed and marked as always.
+    /// after it is relayed and marked as always. The ID was never relayed,
+    /// so its verdicts are ignored (#326).
     @Test(arguments: [#"{"command":"git status"}"#, #"{"command":"ls"}"#, #"{"command":"make test"}"#])
     func anIDFirstHeldBeforeTheHandshakeIsHeldAsARepeatAfterIt(_ repeated: String) throws {
         let harness = RelayHarness()
@@ -882,7 +939,7 @@ struct ChannelRelayTests {
         #expect(harness.relay.listed == [ChannelRequestID("bcdef")!], "and marked")
         for verdict in ApprovalWire.Verdict.allCases { link.deliver(RelayHarness.verdict("abcde", verdict)) }
         #expect(harness.emitted.isEmpty, "no answer is written to Claude Code")
-        #expect(harness.notes == [.heldBeforeInitialize, .heldRepeatedID, .heldRepeatedID, .relayed, .verdictWithheld, .verdictWithheld])
+        #expect(harness.notes == [.heldBeforeInitialize, .heldRepeatedID, .heldRepeatedID, .relayed, .verdictIgnored, .verdictIgnored])
     }
 
     /// Each other branch that holds a request (#318): before the handshake,
@@ -976,40 +1033,44 @@ struct ChannelRelayTests {
         #expect(second.closed && harness.relay.listed.isEmpty, "a refused frame's close clears the marks too")
     }
 
-    /// With the switch off every verdict is withheld, for a marked request
-    /// and an unmarked one alike; the mark stays, the link stays, and the
-    /// server still relays and answers a ping.
+    /// A marked and an unmarked request open together (#326): `allow`
+    /// and `deny` for each. The marked one is answered once; the unmarked
+    /// one is never answered, its first verdict ends as not listed and is
+    /// no longer open. The link stays, and the server still relays and
+    /// answers a ping.
     @Test(arguments: ApprovalWire.Verdict.allCases)
-    func withTheSwitchOffEveryVerdictIsWithheldMarkedOrNot(_ verdict: ApprovalWire.Verdict) throws {
+    func aMarkedAndAnUnmarkedRequestOpenTogether(_ verdict: ApprovalWire.Verdict) throws {
         let harness = RelayHarness.initialized()
         harness.stdin(RelayHarness.permissionRequest("abcde"))
         harness.stdin(RelayHarness.permissionRequest("bcdef", preview: Self.unlisted))
         let link = try #require(harness.link)
         #expect(harness.relay.listed == [Self.listedID], "vacuity: one marked, one not")
-        for id in ["abcde", "bcdef"] {
+        let other: ApprovalWire.Verdict = verdict == .allow ? .deny : .allow
+        for id in ["bcdef", "abcde"] {
             link.deliver(RelayHarness.verdict(id, verdict))
-            link.deliver(RelayHarness.verdict(id, verdict == .allow ? .deny : .allow))
+            link.deliver(RelayHarness.verdict(id, other))
         }
-        #expect(harness.emitted.isEmpty, "no answer is written to Claude Code")
-        let withheld: [ChannelNote] = Array(repeating: .verdictWithheld, count: 4)
-        #expect(harness.notes == [.relayed, .relayed] + withheld)
-        #expect(harness.relay.listed == [Self.listedID], "nothing past the switch's guard ran")
+        #expect(harness.emitted == [RelayHarness.verdictLine("abcde", verdict)], "the marked request alone is answered, once")
+        #expect(harness.notes == [.relayed, .relayed, .verdictNotListed, .verdictIgnored, .verdictRelayed, .verdictIgnored])
+        #expect(harness.relay.listed.isEmpty)
         #expect(!link.closed)
         harness.stdin(RelayHarness.permissionRequest("cdefg"))
         #expect(link.sent.count == 3, "the next prompt still reaches the seam")
         harness.stdin(#"{"jsonrpc":"2.0","id":"p-1","method":"ping"}"#)
-        #expect(harness.emitted == [#"{"jsonrpc":"2.0","id":"p-1","result":{}}"#], "a ping is still answered, and only it")
+        #expect(Array(harness.emitted.dropFirst()) == [#"{"jsonrpc":"2.0","id":"p-1","result":{}}"#], "a ping is answered, and only it")
     }
 
     /// The property, with a marked and an unmarked request open each round:
-    /// across every line Claude Code could send and every frame NapCat
-    /// could send, verdicts for both among them, no verdict is emitted and
-    /// nothing past the switch's guard runs.
-    @Test func noLineOrFrameEverProducesAVerdictForAMarkedRequest() throws {
+    /// across every line Claude Code could send and every frame NapCat could
+    /// send, verdicts for both among them, each round's marked request is
+    /// answered once, with its round's first verdict, and its unmarked one
+    /// never; no verdict marks a request.
+    @Test func everyRoundAnswersItsMarkedRequestOnceAndItsUnmarkedOneNever() throws {
         let harness = RelayHarness.initialized()
         for line in Self.silentLines + Self.malformedRequests { harness.stdin(line) }
         let frames: [String?] = Self.refusedFrames.map { $0 } + [nil]
         let ids: [String] = Self.requestIDs(2 * frames.count)
+        var expected: [String] = []
         for (round, frame) in frames.enumerated() {
             let marked: String = ids[2 * round]
             let unmarked: String = ids[2 * round + 1]
@@ -1017,15 +1078,356 @@ struct ChannelRelayTests {
             harness.stdin(RelayHarness.permissionRequest(unmarked, preview: Self.unlisted))
             #expect(harness.relay.listed == [ChannelRequestID(marked)!], "vacuity: round \(round) marks one of its two")
             for verdict in ApprovalWire.Verdict.allCases {
-                for id in [marked, unmarked] { harness.link?.deliver(RelayHarness.verdict(id, verdict)) }
+                for id in [unmarked, marked] { harness.link?.deliver(RelayHarness.verdict(id, verdict)) }
             }
-            #expect(harness.relay.listed == [ChannelRequestID(marked)!], "round \(round): no verdict marks or unmarks a request")
+            expected.append(RelayHarness.verdictLine(marked, ApprovalWire.Verdict.allCases[0]))
+            #expect(harness.relay.listed.isEmpty, "round \(round): no verdict marks a request")
             if let frame { harness.link?.deliver(frame) }
         }
-        #expect(harness.emitted.filter { $0.contains(ApprovalChannel.verdictMethod) }.isEmpty)
-        let past: [ChannelNote] = harness.notes.filter { $0 == .verdictRelayed || $0 == .verdictNotListed || $0 == .verdictIgnored }
-        #expect(past.isEmpty, "\(past)")
-        #expect(harness.notes.filter { $0 == .verdictWithheld }.count == 4 * frames.count)
+        #expect(harness.emitted.filter { $0.contains(ApprovalChannel.verdictMethod) } == expected)
+        #expect(harness.notes.filter { $0 == .verdictRelayed }.count == frames.count)
+        #expect(harness.notes.filter { $0 == .verdictNotListed }.count == frames.count)
+        #expect(harness.notes.filter { $0 == .verdictWithheld }.isEmpty)
+    }
+
+    // MARK: - An unmarked request is never answered (#326)
+
+    /// One request the server's reading does not mark, by kind.
+    struct UnmarkedRow: Sendable, CustomTestStringConvertible {
+        let note: String
+        let tool: String
+        let preview: String
+        var testDescription: String { note }
+    }
+
+    /// Other tools; the shell kind; listed commands the gate keeps for what
+    /// they hold; and previews the gate cannot read or finds too large.
+    static var unmarkedRows: [UnmarkedRow] {
+        let empty: String = described("")
+        return [
+            UnmarkedRow(note: "a Write", tool: "Write", preview: #"{"file_path":"/Users/someone/notes.txt","content":"hi"}"#),
+            UnmarkedRow(note: "a Read", tool: "Read", preview: #"{"file_path":"/Users/someone/notes.txt"}"#),
+            UnmarkedRow(note: "an MCP tool", tool: "mcp__zz__run", preview: #"{"command":"git status"}"#),
+            UnmarkedRow(note: "an unknown tool", tool: "WebFetch", preview: #"{"command":"git status"}"#),
+            UnmarkedRow(note: "ls", tool: "Bash", preview: bash("ls")),
+            UnmarkedRow(note: "git status --short", tool: "Bash", preview: bash("git status --short")),
+            UnmarkedRow(note: "git status && git diff", tool: "Bash", preview: bash("git status && git diff")),
+            UnmarkedRow(note: "a background run", tool: "Bash", preview: backgroundRun),
+            UnmarkedRow(note: "a floor word in the description", tool: "Bash", preview: described("then codesign the app")),
+            UnmarkedRow(note: "the credential mask", tool: "Bash", preview: described("token [REDACTED]")),
+            UnmarkedRow(note: "an unsandboxed run", tool: "Bash", preview: #"{"command":"git status","dangerouslyDisableSandbox":true}"#),
+            UnmarkedRow(note: "a preview over the gate's size cap", tool: "Bash",
+                        preview: described(String(repeating: "x", count: ApprovalGate.maxPreviewBytes + 1 - empty.utf8.count))),
+            UnmarkedRow(note: "an unparseable preview", tool: "Bash", preview: #"{"command":"git status""#),
+        ]
+    }
+
+    /// Each unmarked request is relayed as always; a verdict for it gives
+    /// nothing, ends as not listed, and the request is no longer open (the
+    /// next verdict is ignored). The link stays, and a marked request open
+    /// beside it still takes its own verdict.
+    @Test(arguments: unmarkedRows, ApprovalWire.Verdict.allCases)
+    func aVerdictForAnUnmarkedOpenRequestAnswersNothing(_ row: UnmarkedRow, _ verdict: ApprovalWire.Verdict) throws {
+        #expect(!ChannelRelay.isListed(Self.prompt(row.tool, row.preview)), "vacuity: \(row.note) is not marked")
+        let harness = RelayHarness.initialized()
+        harness.stdin(RelayHarness.permissionRequest("abcde", tool: row.tool, preview: row.preview))
+        harness.stdin(RelayHarness.permissionRequest("bcdef"))
+        let link = try #require(harness.link)
+        #expect(link.sent.count == 2, "both are relayed: \(row.note)")
+        #expect(harness.relay.listed == [ChannelRequestID("bcdef")!], "the marked one alone: \(row.note)")
+        link.deliver(RelayHarness.verdict("abcde", verdict))
+        #expect(harness.emitted.isEmpty, "nothing is written to Claude Code: \(row.note)")
+        #expect(harness.notes == [.relayed, .relayed, .verdictNotListed], "\(row.note)")
+        link.deliver(RelayHarness.verdict("abcde", verdict == .allow ? .deny : .allow))
+        #expect(harness.notes.last == .verdictIgnored, "no longer open: \(row.note)")
+        #expect(harness.emitted.isEmpty && !link.closed)
+        link.deliver(RelayHarness.verdict("bcdef", verdict))
+        #expect(harness.emitted == [RelayHarness.verdictLine("bcdef", verdict)], "the marked request beside it takes its own: \(row.note)")
+    }
+
+    // MARK: - Repeated IDs, with the switch on (#318, #326)
+
+    /// An unmarked request, then its ID again with a listed command: the
+    /// repeat is held and marks nothing, so the verdict ends as not listed.
+    /// A marked request, then its ID again: the same. A repeat drops only
+    /// its own ID's mark, in either order: the other marked request is
+    /// answered once.
+    @Test func aRepeatedIDIsNeverAnsweredAndTheOtherMarkedRequestIs() throws {
+        let unmarkedFirst = RelayHarness.initialized()
+        unmarkedFirst.stdin(RelayHarness.permissionRequest("abcde", preview: Self.unlisted))
+        unmarkedFirst.stdin(RelayHarness.permissionRequest("abcde"))
+        let link = try #require(unmarkedFirst.link)
+        link.deliver(RelayHarness.verdict("abcde", .allow))
+        #expect(unmarkedFirst.emitted.isEmpty)
+        #expect(unmarkedFirst.notes == [.relayed, .heldRepeatedID, .verdictNotListed])
+        for order in [["abcde", "bcdef"], ["bcdef", "abcde"]] {
+            let harness = RelayHarness.initialized()
+            for id in order { harness.stdin(RelayHarness.permissionRequest(id)) }
+            harness.stdin(RelayHarness.permissionRequest("abcde", preview: Self.unlisted))
+            let shared = try #require(harness.link)
+            shared.deliver(RelayHarness.verdict("abcde", .allow))
+            shared.deliver(RelayHarness.verdict("bcdef", .deny))
+            #expect(harness.emitted == [RelayHarness.verdictLine("bcdef", .deny)], "order \(order)")
+            #expect(harness.notes == [.relayed, .relayed, .heldRepeatedID, .verdictNotListed, .verdictRelayed], "order \(order)")
+        }
+    }
+
+    /// A repeat, the link's close, then a fresh request on a new link and
+    /// the same ID once more: the fresh request is answered once, and the
+    /// repeated ID is held again and its verdict is ignored.
+    @Test func aRepeatThenACloseThenTheSameIDOnANewLink() throws {
+        let harness = RelayHarness.initialized()
+        harness.stdin(RelayHarness.permissionRequest("abcde"))
+        harness.stdin(RelayHarness.permissionRequest("abcde"))
+        let first = try #require(harness.link)
+        first.close()
+        harness.stdin(RelayHarness.permissionRequest("bcdef"))
+        let second = try #require(harness.link)
+        #expect(second !== first)
+        harness.stdin(RelayHarness.permissionRequest("abcde"))
+        second.deliver(RelayHarness.verdict("abcde", .allow))
+        second.deliver(RelayHarness.verdict("bcdef", .allow))
+        #expect(second.sent.count == 1)
+        #expect(harness.emitted == [RelayHarness.verdictLine("bcdef", .allow)])
+        #expect(harness.notes == [.relayed, .heldRepeatedID, .seamClosed, .relayed, .heldRepeatedID, .verdictIgnored, .verdictRelayed])
+    }
+
+    /// Each other branch that holds a request (#318): the held ID is never
+    /// answered (it is not open: its verdict is ignored), its ID once more is
+    /// held as a repeat, and a marked request answered beside it is answered
+    /// once.
+    @Test(arguments: [ChannelNote.heldBeforeInitialize, .heldUnconfirmedClient, .heldTooManyOpen, .heldTooLarge, .heldNoSeam, .heldSendFailed])
+    func aRequestHeldByAnotherBranchIsNeverAnswered(_ branch: ChannelNote) throws {
+        let held: String = "bcdef"
+        switch branch {
+        case .heldBeforeInitialize:
+            let harness = RelayHarness()
+            harness.stdin(RelayHarness.permissionRequest(held))
+            harness.stdin(RelayHarness.initializeLine)
+            harness.emitted.removeAll()
+            harness.stdin(RelayHarness.permissionRequest(held))
+            #expect(harness.links.isEmpty && harness.connectAttempts == 0)
+            harness.stdin(RelayHarness.permissionRequest("cdefg"))
+            let link = try #require(harness.link)
+            link.deliver(RelayHarness.verdict(held, .allow))
+            link.deliver(RelayHarness.verdict("cdefg", .deny))
+            #expect(harness.emitted == [RelayHarness.verdictLine("cdefg", .deny)])
+            #expect(harness.notes == [.heldBeforeInitialize, .heldRepeatedID, .relayed, .verdictIgnored, .verdictRelayed])
+            #expect(link.sent.count == 1)
+        case .heldUnconfirmedClient:
+            let harness = RelayHarness()
+            harness.stdin(Self.initializeLine(clientInfo: #"{"name":"claude-code","version":"2.1.327"}"#))
+            harness.stdin(RelayHarness.permissionRequest(held))
+            harness.stdin(RelayHarness.initializeLine)
+            harness.stdin(RelayHarness.permissionRequest(held))
+            harness.stdin(RelayHarness.permissionRequest("cdefg"))
+            #expect(harness.notes == [.heldUnconfirmedClient, .heldRepeatedID, .heldUnconfirmedClient])
+            #expect(harness.links.isEmpty && harness.connectAttempts == 0)
+            #expect(harness.emitted.filter { $0.contains(ApprovalChannel.verdictMethod) }.isEmpty)
+        case .heldTooManyOpen, .heldTooLarge:
+            let harness = RelayHarness.initialized()
+            harness.stdin(RelayHarness.permissionRequest("abcde"))
+            if branch == .heldTooManyOpen {
+                for id in Self.requestIDs(ApprovalChannel.maxOpenRequests - 1) {
+                    harness.stdin(RelayHarness.permissionRequest(id, preview: Self.unlisted))
+                }
+                harness.stdin(RelayHarness.permissionRequest(held))
+            } else {
+                let large: String = Self.described(String(repeating: "x", count: ApprovalChannel.maxFrameBytes))
+                harness.stdin(RelayHarness.permissionRequest(held, preview: large))
+            }
+            #expect(harness.notes.last == branch)
+            harness.stdin(RelayHarness.permissionRequest(held))
+            #expect(harness.notes.last == .heldRepeatedID, "\(branch)")
+            let link = try #require(harness.link)
+            link.deliver(RelayHarness.verdict(held, .allow))
+            #expect(harness.notes.last == .verdictIgnored, "\(branch)")
+            link.deliver(RelayHarness.verdict("abcde", .deny))
+            #expect(harness.notes.last == .verdictRelayed, "\(branch)")
+            #expect(harness.emitted == [RelayHarness.verdictLine("abcde", .deny)], "\(branch)")
+        case .heldNoSeam:
+            let harness = RelayHarness.initialized()
+            harness.reachable = false
+            harness.stdin(RelayHarness.permissionRequest(held))
+            harness.reachable = true
+            harness.stdin(RelayHarness.permissionRequest(held))
+            harness.stdin(RelayHarness.permissionRequest("cdefg"))
+            let link = try #require(harness.link)
+            link.deliver(RelayHarness.verdict(held, .allow))
+            link.deliver(RelayHarness.verdict("cdefg", .allow))
+            #expect(harness.notes == [.heldNoSeam, .heldRepeatedID, .relayed, .verdictIgnored, .verdictRelayed])
+            #expect(link.sent.count == 1)
+            #expect(harness.emitted == [RelayHarness.verdictLine("cdefg", .allow)])
+        default:
+            let harness = RelayHarness.initialized()
+            harness.stdin(RelayHarness.permissionRequest("abcde"))
+            let first = try #require(harness.link)
+            first.failSends = true
+            harness.stdin(RelayHarness.permissionRequest(held))
+            harness.stdin(RelayHarness.permissionRequest(held))
+            harness.stdin(RelayHarness.permissionRequest("cdefg"))
+            let second = try #require(harness.link)
+            #expect(second !== first)
+            #expect(second.sent.count == 1, "only the fresh request on the new link")
+            second.deliver(RelayHarness.verdict(held, .allow))
+            second.deliver(RelayHarness.verdict("abcde", .allow))
+            second.deliver(RelayHarness.verdict("cdefg", .deny))
+            #expect(harness.notes == [.relayed, .seamClosed, .heldSendFailed, .heldRepeatedID, .relayed, .verdictIgnored, .verdictIgnored,
+                                      .verdictRelayed])
+            #expect(harness.emitted == [RelayHarness.verdictLine("cdefg", .deny)])
+        }
+    }
+
+    /// A first, fresh, listed request is marked and answered, once.
+    @Test(arguments: ["git status", "make test", "swift build"])
+    func aFreshListedRequestIsAnsweredOnce(_ command: String) throws {
+        let harness = RelayHarness.initialized()
+        harness.stdin(RelayHarness.permissionRequest("abcde", preview: Self.bash(command)))
+        let link = try #require(harness.link)
+        link.deliver(RelayHarness.verdict("abcde", .allow))
+        link.deliver(RelayHarness.verdict("abcde", .deny))
+        #expect(harness.emitted == [RelayHarness.verdictLine("abcde", .allow)])
+        #expect(harness.notes == [.relayed, .verdictRelayed, .verdictIgnored])
+    }
+
+    /// An ID first held before the handshake, then sent after it with any
+    /// prompt: held as a repeat, no link, never relayed, and its verdict is
+    /// ignored; a fresh listed request after it is answered once.
+    @Test(arguments: ApprovalWire.Verdict.allCases)
+    func anIDFirstHeldBeforeTheHandshakeIsNeverAnswered(_ verdict: ApprovalWire.Verdict) throws {
+        for repeated in [#"{"command":"git status"}"#, Self.unlisted, #"{"command":"make test"}"#] {
+            let harness = RelayHarness()
+            harness.stdin(RelayHarness.permissionRequest("abcde"))
+            harness.stdin(RelayHarness.initializeLine)
+            harness.emitted.removeAll()
+            harness.stdin(RelayHarness.permissionRequest("abcde", preview: repeated))
+            #expect(harness.relay.listed.isEmpty && harness.links.isEmpty, "repeat \(repeated)")
+            harness.stdin(RelayHarness.permissionRequest("bcdef"))
+            let link = try #require(harness.link)
+            link.deliver(RelayHarness.verdict("abcde", verdict))
+            link.deliver(RelayHarness.verdict("bcdef", verdict))
+            link.deliver(RelayHarness.verdict("bcdef", verdict == .allow ? .deny : .allow))
+            #expect(harness.emitted == [RelayHarness.verdictLine("bcdef", verdict)], "repeat \(repeated)")
+            #expect(harness.notes == [.heldBeforeInitialize, .heldRepeatedID, .relayed, .verdictIgnored, .verdictRelayed, .verdictIgnored],
+                    "repeat \(repeated)")
+            #expect(link.sent.count == 1)
+        }
+    }
+
+    // MARK: - No moment open and unmarked, and a model (#326)
+
+    /// NapCat's verdict arriving inside the send of its own prompt finds the
+    /// request not yet open: it is ignored. The request is then open, and
+    /// marked or not as its prompt reads: a later verdict answers a listed
+    /// command once and an unlisted one never.
+    @Test(arguments: [true, false])
+    func aVerdictInsideTheSendFindsNothingOpen(_ listed: Bool) throws {
+        let harness = RelayHarness.initialized()
+        harness.stdin(RelayHarness.permissionRequest("zzzzz", preview: Self.unlisted))
+        let link = try #require(harness.link)
+        link.duringSend = { link, _ in
+            link.duringSend = nil
+            link.deliver(RelayHarness.verdict("abcde", .allow))
+        }
+        harness.stdin(RelayHarness.permissionRequest("abcde", preview: listed ? #"{"command":"git status"}"# : Self.unlisted))
+        #expect(harness.notes == [.relayed, .verdictIgnored, .relayed], "the verdict inside the send finds nothing open")
+        #expect(harness.emitted.isEmpty)
+        #expect(harness.relay.listed == (listed ? [Self.listedID] : []))
+        link.deliver(RelayHarness.verdict("abcde", .allow))
+        #expect(harness.emitted == (listed ? [RelayHarness.verdictLine("abcde", .allow)] : []))
+        #expect(harness.notes.last == (listed ? .verdictRelayed : .verdictNotListed))
+    }
+
+    /// A small deterministic generator for the model run.
+    struct ModelSteps {
+        var state: UInt64
+        mutating func below(_ bound: Int) -> Int {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Int((state >> 33) % UInt64(bound))
+        }
+    }
+
+    static let modelListed: [Row] = [
+        ("Bash", #"{"command":"git status"}"#), ("Bash", #"{"command":"make test"}"#), ("Bash", #"{"command":"npm test","timeout":5}"#),
+        ("Bash", #"{"command":"git diff","description":"Show changes"}"#),
+    ]
+    static let modelUnlisted: [Row] = [
+        ("Bash", #"{"command":"ls"}"#), ("Bash", #"{"command":"git status --short"}"#), ("Bash", backgroundRun),
+        ("Write", #"{"file_path":"/Users/someone/notes.txt","content":"hi"}"#), ("Read", #"{"file_path":"/Users/someone/notes.txt"}"#),
+        ("Bash", #"{"command":"git status","command":"git status"}"#), ("Bash", #"{"command":"git status""#),
+        ("Bash", described("then codesign the app")), ("Bash", #"{"command":"git status","dangerouslyDisableSandbox":true}"#),
+        ("mcp__zz__run", #"{"command":"git status"}"#), ("bash", #"{"command":"git status"}"#), ("Bash", bash("git status\ngit diff")),
+    ]
+
+    /// The relay against a model over random steps: requests (fresh and
+    /// repeated, listed and not), verdicts (for open, answered and unknown
+    /// IDs), the link's close and refused frames. In the model a request is
+    /// answerable only when its ID's first arrival was relayed with a listed
+    /// command and no later arrival of that ID came; every verdict the relay
+    /// writes is the model's, once, and every dropped verdict for an open,
+    /// unanswerable request is logged as not listed.
+    @Test func theRelayMatchesAModelOverRandomSteps() {
+        var steps = ModelSteps(state: 0x0315_A0A5)
+        let ids: [String] = Self.requestIDs(900)
+        var totalAnswered = 0
+        var totalNotListed = 0
+        for round in 0..<30 {
+            let harness = RelayHarness.initialized()
+            var fresh = 0
+            var seen: [String] = []
+            var open: [String: Bool] = [:]
+            var expected: [String] = []
+            var notListed = 0
+            var linkUp = false
+            for _ in 0..<500 {
+                let step: Int = steps.below(10)
+                if step <= 4 {
+                    let repeatIt: Bool = !seen.isEmpty && steps.below(5) == 0
+                    guard repeatIt || fresh < 780 else { continue }
+                    let id: String = repeatIt ? seen[steps.below(seen.count)] : ids[fresh]
+                    if !repeatIt { fresh += 1 }
+                    let fromListed: Bool = steps.below(2) == 0
+                    let pool: [Row] = fromListed ? Self.modelListed : Self.modelUnlisted
+                    let (tool, preview) = pool[steps.below(pool.count)]
+                    harness.stdin(RelayHarness.permissionRequest(id, tool: tool, preview: preview))
+                    if seen.contains(id) {
+                        if open[id] != nil { open[id] = false }
+                    } else {
+                        seen.append(id)
+                        if open.count < ApprovalChannel.maxOpenRequests {
+                            open[id] = fromListed
+                            linkUp = true
+                        }
+                    }
+                } else if step <= 7 {
+                    guard linkUp, let link = harness.link else { continue }
+                    let known: Bool = !seen.isEmpty && steps.below(10) < 8
+                    let id: String = known ? seen[steps.below(seen.count)] : ids[800 + steps.below(100)]
+                    let verdict: ApprovalWire.Verdict = steps.below(2) == 0 ? .allow : .deny
+                    link.deliver(RelayHarness.verdict(id, verdict))
+                    if let answerable = open.removeValue(forKey: id) {
+                        if answerable { expected.append(RelayHarness.verdictLine(id, verdict)) } else { notListed += 1 }
+                    }
+                } else if step == 8 {
+                    guard linkUp, let link = harness.link, steps.below(4) == 0 else { continue }
+                    link.close()
+                    open.removeAll()
+                    linkUp = false
+                } else {
+                    guard linkUp, let link = harness.link, steps.below(6) == 0 else { continue }
+                    link.deliver(#"{"frame":"verdict"}"#)
+                    open.removeAll()
+                    linkUp = false
+                }
+            }
+            let written: [String] = harness.emitted.filter { $0.contains(ApprovalChannel.verdictMethod) }
+            #expect(written == expected, "round \(round): the relay wrote \(written.count), the model \(expected.count)")
+            #expect(harness.notes.filter { $0 == .verdictNotListed }.count == notListed, "round \(round)")
+            #expect(harness.notes.filter { $0 == .verdictRelayed }.count == expected.count, "round \(round)")
+            totalAnswered += expected.count
+            totalNotListed += notListed
+        }
+        #expect(totalAnswered > 100 && totalNotListed > 100, "vacuity: \(totalAnswered) answered, \(totalNotListed) not listed")
     }
 
     @Test func theNotListedCodeIsClosed() {

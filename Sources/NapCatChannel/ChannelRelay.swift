@@ -61,13 +61,12 @@ enum ChannelNote: String, CaseIterable, Sendable {
 /// It answers the MCP handshake and relays each permission request to NapCat
 /// as a prompt frame (only when the session's client is a confirmed Claude
 /// Code build, which the frame names, so NapCat checks it again: #150). It
-/// passes no verdict back to Claude Code while the seam does not check which
-/// program listens (`ApprovalChannel.passesAnswersBack`, #221); once it
-/// does, it relays NapCat's verdict — but only for a request it relayed,
-/// still holds open and marked by its own reading of the gate
-/// (`isListed`, #314), once. Nothing it receives ever becomes a verdict on
-/// its own, and a missing or failed seam only keeps prompts local: the
-/// terminal dialog stays open and fully answerable whatever happens here.
+/// relays a verdict from the seam only for a request it relayed, still
+/// holds open and marked by its own reading of the gate (`isListed`, #314),
+/// once (`ApprovalChannel.passesAnswersBack`, on since #326). Nothing it
+/// receives ever becomes a verdict on its own, and a missing or failed seam
+/// only keeps prompts local: the terminal dialog stays open and fully
+/// answerable whatever happens here.
 ///
 /// Confined to the server's one serial queue (hence `@unchecked Sendable`).
 final class ChannelRelay: @unchecked Sendable {

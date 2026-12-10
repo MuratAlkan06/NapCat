@@ -35,9 +35,10 @@ import os
 // nowhere else, keeping nothing: a verification after an Unpair finds no
 // key and refuses — the key is gone, or (#247) the slot reads the Unpair as
 // outstanding until its removal goes through, across relaunches. The
-// app's one host is armed by the toggle's arming check alone (#316), and
-// the channel server passes no answer back to Claude Code (#221), so no
-// decision reaches a real session.
+// app's one host is armed by the toggle's arming check alone (#316), and a
+// decision reaches a real session only through the channel server, which
+// passes an answer back to Claude Code only while its own answer switch is
+// on, and then only for a listed command it marked itself (#326).
 // UNPRIVILEGED — no sudo, no PLAN §4 command, no subprocess.
 
 /// A decision record's fields exactly as decoded, before any check: what

@@ -244,6 +244,10 @@ final class CountedFact: @unchecked Sendable {
 /// touched. Every read of the slot's item is recorded.
 @MainActor
 final class GatedApprovals {
+    /// #326: every note the channel server logs for a verdict frame,
+    /// whatever its answer switch and its marks make of it.
+    nonisolated static let verdictNotes: Set<ChannelNote> = [.verdictWithheld, .verdictRelayed, .verdictNotListed, .verdictIgnored]
+
     /// One read of the slot's item, as it was made.
     struct SlotRead: Equatable, Sendable {
         /// On the seam's queue (`seamQueue` marks it).
@@ -391,7 +395,8 @@ final class GatedApprovals {
 /// kind of prompt, and every prompt while any term reads false, stays on
 /// this Mac and sends nothing; the owner's off, a session's end and a
 /// relaunch withdraw what was sent; and a signed answer from the paired
-/// iPhone is verified and withheld from Claude Code.
+/// iPhone is verified and, for the listed command the channel server
+/// marked, passed back to Claude Code once (#326).
 @MainActor
 struct ApprovalArmingFactoryTests {
     @Test func aListedCommandIsSentWhenEveryTermHolds() throws {
@@ -532,17 +537,19 @@ struct ApprovalArmingFactoryTests {
 
     /// The paired iPhone's signed answer is fetched by the poll, verified
     /// against the paired key on the seam's queue and decides the prompt;
-    /// the channel server withholds the verdict, so nothing reaches Claude
-    /// Code; the prompt's two records are deleted.
-    @Test func aSignedAnswerIsVerifiedAndWithheld() throws {
+    /// the channel server marked the listed command it relayed, so it
+    /// passes the verdict back to Claude Code, once (#326); the
+    /// prompt's two records are deleted.
+    @Test func aSignedAnswerIsVerifiedAndAnswersItsDialogOnce() throws {
         let gated = try GatedApprovals()
         try gated.pair()
         let (id, prompt) = try gated.forward()
         let fetch: CKFetchRecordsOperation = try #require(gated.database.fetchesHanded.next(), "the poll asks for its decision")
         ArmedApprovals.answer(fetch, [try ApprovalRecordRoutingTests.phoneDecision(for: prompt, .allow)])
         #expect(gated.heard(id, "decided.remote.allow"))
-        #expect(gated.world.waitForNote(.verdictWithheld), "the verdict frame reached the channel server")
-        #expect(gated.world.emitted.next(within: 0.3) == nil, "nothing reaches Claude Code")
+        #expect(gated.world.waitForNote(.verdictRelayed), "the verdict frame reached the channel server, which passed it back")
+        #expect(gated.world.emitted.next() == RelayHarness.verdictLine("abcde", .allow), "the dialog's answer reaches Claude Code")
+        #expect(gated.world.emitted.next(within: 0.3) == nil, "once, and nothing else")
         let deletion: CKModifyRecordsOperation = try #require(gated.database.handed.next(where: { !HeldApprovalDatabase.saves($0) }))
         #expect((deletion.recordIDsToDelete ?? []).map(\.recordName) == ArmedApprovals.retraction(id))
         let read = GatedApprovals.SlotRead(onSeamQueue: true, latched: true)
@@ -779,7 +786,7 @@ struct ApprovalArmingDeadlineTests {
         #expect(held.waitForStarted(before + 1, within: Rows.ceiling), "the verifier reads the item")
         gated.settled()
         #expect(!gated.world.audits.all.contains { $0.hasPrefix("prompt=\(id.hex) decided.remote") }, "no decision")
-        #expect(gated.world.notes.next(within: 0.3, where: { $0 == .verdictWithheld }) == nil, "no verdict frame")
+        #expect(gated.world.notes.next(within: 0.3, where: { GatedApprovals.verdictNotes.contains($0) }) == nil, "no verdict frame")
         #expect(gated.world.lifecycle(id)?.phase == .forwarded)
         #expect(held.started == before + 1)
         let start: UInt64 = Rows.now()

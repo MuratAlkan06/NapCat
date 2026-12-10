@@ -27,9 +27,10 @@ import os
 // saved, through the record store (#299), for the paired iPhone to show;
 // any false term, and any fact that cannot be read, keeps the prompt on
 // this Mac. Nothing is cached: each prompt reads each fact. Arming is the
-// Mac's decision alone, not the iPhone's. The channel server still passes
-// no answer back to Claude Code (#221), so every dialog is answered in the
-// terminal.
+// Mac's decision alone, not the iPhone's. The channel server passes an
+// answer back to Claude Code only while its own answer switch is on, and
+// then only for a listed command it marked itself (#326); every other
+// dialog is answered in the terminal.
 
 extension WaitingPromptCounts {
     /// Counts per kind. Exhaustive on purpose: a new gate tool does not
@@ -55,9 +56,9 @@ extension WaitingPromptCounts {
 /// stops. Built once, by `makeIfEnabled`, and held by the toggle alone; it
 /// is read at its declaration and (#308) by the one gate closure of
 /// `makeIfEnabled`, which the wiring reads on the seam's queue before each
-/// decision reading is handed to the verifier, and (#316) which the arming
-/// check reads as each prompt opens, before and after the slot's read
-/// (lint-locked).
+/// decision reading is handed to the verifier and (#326) once more
+/// after the verifier returned, and (#316) which the arming check reads as
+/// each prompt opens, before and after the slot's read (lint-locked).
 final class RemoteApprovalsLatch: Sendable {
     private let latched = OSAllocatedUnfairLock(initialState: false)
 
@@ -112,8 +113,8 @@ final class RemoteApprovalsController {
     private var relayMark: PromptRelayMark?
 
     /// `readStored` / `writeStored` are the stored toggle
-    /// (`DefaultsKey.remoteApprovalsSendingEnabled` in the app, #316; the
-    /// key it used before is retired, `RetiredDefaultsKey`, and never
+    /// (`DefaultsKey.remoteApprovalsAnswersEnabled` in the app, #326;
+    /// the keys it used before are retired, `RetiredDefaultsKey`, and never
     /// read): the read is the toggle as `RemoteApprovalsPolicy.enabled`
     /// reads it (`storedToggle`). `latch` is written by this toggle alone.
     /// `promptLifetime` is the lifetime in force, the cell the host factory
@@ -186,7 +187,7 @@ final class RemoteApprovalsController {
             socketPath: SeamPaths.socketPath(home: home),
             latch: latch,
             readStored: { Self.storedToggle(defaults, domain: Bundle.main.bundleIdentifier ?? "") },
-            writeStored: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsSendingEnabled) },
+            writeStored: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsAnswersEnabled) },
             promptLifetime: lifetime,
             readPromptLifetime: { Self.storedPromptLifetime(defaults, domain: Bundle.main.bundleIdentifier ?? "") },
             writePromptLifetime: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsPromptLifetimeSeconds) },
@@ -210,11 +211,11 @@ final class RemoteApprovalsController {
     /// on, since only the app's own domain is read for that; one that
     /// outranks the app's domain (a launch argument, a managed setting, a
     /// per-host value written with `defaults -currentHost`) can turn it off.
-    /// #316: only the switch's own key is read; the key it used before
-    /// (`RetiredDefaultsKey`) never is.
+    /// #316, #326: only the switch's own key is read; the keys it used
+    /// before (`RetiredDefaultsKey`) never are.
     nonisolated static func storedToggle(_ defaults: UserDefaults, domain: String) -> Bool {
-        RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsSendingEnabled],
-                                      searched: defaults.object(forKey: DefaultsKey.remoteApprovalsSendingEnabled))
+        RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsAnswersEnabled],
+                                      searched: defaults.object(forKey: DefaultsKey.remoteApprovalsAnswersEnabled))
     }
 
     /// The prompt lifetime as NapCat reads it (#303): what the app's OWN
@@ -303,9 +304,11 @@ final class RemoteApprovalsController {
     /// through the host's later door to the seam's queue, where the store
     /// reads each decision record once and, for each reading, `toggleOn`
     /// (the toggle's latch) is read first: only while it reads on is the
-    /// reading handed to the verifier, with `keys`, the app's one slot. A
-    /// released host drops a late round; the stopped host the toggle keeps
-    /// still takes it, and the gate then reads off.
+    /// reading handed to the verifier, with `keys`, the app's one slot.
+    /// #326: the intake reads `toggleOn` once more after the verifier
+    /// returned, and drops the result if it reads off. A released host
+    /// drops a late round; the stopped host the toggle keeps still takes
+    /// it, and the gate then reads off.
     ///
     /// #312: the store remembers each prompt in `remembered` before its save
     /// is submitted. Each deletion's outcome is handed, from whatever queue
@@ -351,7 +354,7 @@ final class RemoteApprovalsController {
             guard let records else { return }
             host?.withIntakeLater { intake in
                 for reading in records.arrive(round) where toggleOn() {
-                    intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)
+                    intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys, toggleOn: toggleOn)
                 }
             }
         } }
