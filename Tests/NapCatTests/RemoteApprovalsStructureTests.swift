@@ -138,8 +138,11 @@ struct RemoteApprovalsStructureTests {
                                   + "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) }") {
             failures.append("the production host must look for the lid guard's fail-closed secrets")
         }
+        // #344: the gate's one call also hands back its copy (one argument
+        // more, the secrets and the fold unchanged).
         let fold = "let known = secrets() let classification = ApprovalGate.classify(toolName: request.toolName, "
-            + "inputPreview: request.inputPreview, topic: Self.floorTopic(known), policy: .listedOnly).failingClosed(secretsKnown: known != nil)"
+            + "inputPreview: request.inputPreview, copy: &copy, topic: Self.floorTopic(known), policy: .listedOnly)"
+            + ".failingClosed(secretsKnown: known != nil)"
         if !flat(intake).contains(fold) {
             failures.append("the intake must fold unknown secrets right on the gate's own answer")
         }

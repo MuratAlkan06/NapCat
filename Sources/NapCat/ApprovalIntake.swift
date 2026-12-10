@@ -23,7 +23,8 @@ import NapCatWire
 protocol ApprovalRecordSink: AnyObject {
     /// Write the prompt record: the tool the gate forwarded and the gate's
     /// own copy of the preview (`ApprovalGate.forwardedPreview`: no
-    /// description, never the relayed text), nothing else from the session.
+    /// description, never the relayed text), the very copy the gate checked
+    /// and handed back with its forward, nothing else from the session.
     func save(_ id: PromptID, tool: ApprovalTool, inputPreview: String, expiresAt: Int)
     /// Delete the prompt record (and its decision, if any).
     func retract(_ id: PromptID)
@@ -302,13 +303,15 @@ final class ApprovalIntake {
         guard prompts.count < Self.maxPrompts else { return audit(.capacityReached) }
         guard let id = newPromptID(), prompts[id] == nil else { return audit(.promptIDUnavailable) }
         // What may leave is the gate's copy of the preview, never the relayed
-        // text (which carries the model's own description).
-        let copy = ApprovalGate.forwardedPreview(toolName: request.toolName, inputPreview: request.inputPreview)
+        // text (which carries the model's own description): the copy the
+        // gate built and checked, handed back with its forward (nil when it
+        // keeps the prompt). The intake builds none of its own.
+        var copy: String?
         // A secret that exists but could not be read is one the gate cannot
         // look for: the gate then keeps the prompt with its own code, and the
         // fold keeps it too, whatever the gate answered.
         let known = secrets()
-        let classification = ApprovalGate.classify(toolName: request.toolName, inputPreview: request.inputPreview,
+        let classification = ApprovalGate.classify(toolName: request.toolName, inputPreview: request.inputPreview, copy: &copy,
                                                    topic: Self.floorTopic(known), policy: .listedOnly).failingClosed(secretsKnown: known != nil)
                                                    .requiringCopy(copy)
         let opened = ApprovalLifecycle.open(id: id, classification: classification, armed: armed(), now: now(), timeToLive: promptLifetime())

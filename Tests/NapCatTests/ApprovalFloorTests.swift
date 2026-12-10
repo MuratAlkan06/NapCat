@@ -1287,7 +1287,9 @@ struct ApprovalFloorTests {
     /// names the floor, line by line: the gate's file, which holds the
     /// floor's codes, calls the floor four times in `classify` (the raw
     /// text, the decoded strings, the strings its row reads as names, and
-    /// the gate's own copy right before its forward, #266), reads its
+    /// the gate's own copy right before its forward, #266; AMENDED, #344:
+    /// two entries name the topic, `classify` and the one that also hands
+    /// back that copy, which `classify` calls), reads its
     /// outcome and its topic, reads the readings of its name scan on one
     /// line (`nameScanReadings`) for two dots in a row and the every-kind
     /// names in a command of the shell kind, and hands the risky-name
@@ -1299,6 +1301,7 @@ struct ApprovalFloorTests {
             "case floor(ApprovalFloorGroup)": 1,
             "case floorUnreadable(ApprovalFloorUnreadable)": 1,
             "public static func classify(toolName: String, inputPreview: String, topic: ApprovalFloorTopic,": 1,
+            "public static func classify(toolName: String, inputPreview: String, copy checkedCopy: inout String?, topic: ApprovalFloorTopic,": 1,
             "if let floor = floorRefusal(ApprovalFloor.outcome(of: [.naming(toolName), .freeText(inputPreview)], topic: topic)) {": 1,
             "if let floor = floorRefusal(ApprovalFloor.outcome(of: strings.map { .freeText($0) }, topic: topic)) {": 1,
             "let names: [ApprovalFloorString] = ([toolName] + namingStrings(members, row)).map { .naming($0) }": 1,
@@ -1411,9 +1414,13 @@ struct ApprovalFloorTests {
                 }
                 cursor = found.upperBound
             }
-            let last = MenuPanelStructureTests.flat(ApprovalClassificationTests.floorPass(passStrings[floorPasses - 1]) + " return .forward(row.tool)")
+            // AMENDED (#344): the copy the pass read is handed back between
+            // the pass and the forward.
+            let last = MenuPanelStructureTests.flat(ApprovalClassificationTests.floorPass(passStrings[floorPasses - 1])
+                                                    + " checkedCopy = copy return .forward(row.tool)")
             if ApprovalChannelStructureTests.count(last, in: flat) != 1 {
-                failures.append("the floor pass over the copy must come directly before the one forward, in \(path)")
+                failures.append("the floor pass over the copy must come directly before that copy is handed back and the one forward, "
+                                + "in \(path)")
             }
         }
         return ApprovalRecordPathStructureTests.unique(failures)
@@ -1428,7 +1435,7 @@ struct ApprovalFloorTests {
             ApprovalChannelStructureTests.mutate(sources, path, transform)
         }
         let copyPass = "        " + ApprovalClassificationTests.floorPass("sent") + "\n"
-        let forward = "        return .forward(row.tool)\n"
+        let forward = "        checkedCopy = copy\n        return .forward(row.tool)\n"
         let extra = "let zz = ApprovalFloor.outcome(of: [], topic: .absent)\n"
         // The lock can fail: a fifth pass (the copy's twice, one appended,
         // over lines, behind a block comment, backticked, through an alias),
