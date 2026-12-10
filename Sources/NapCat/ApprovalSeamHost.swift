@@ -11,8 +11,9 @@ import os
 // RemoteApprovalsController, lint-locked) and stopped by its kill switch;
 // with the toggle off NapCat has no socket, so a channel server finds
 // nothing of NapCat's to connect to (another program of this user could
-// listen at the path; this build's channel server, version 3, passes no
-// verdict back to Claude Code, #221). The app's host is armed by the toggle's
+// listen at the path; this build's channel server, version 4, passes an
+// answer back to Claude Code only for a listed command it marked itself,
+// #326). The app's host is armed by the toggle's
 // arming check alone (#316), read as each prompt opens; any false term
 // keeps the prompt on this Mac (fail-dark). Its queue is the intake's: every
 // frame, close and event runs there, CloudKit's answer for a save included
