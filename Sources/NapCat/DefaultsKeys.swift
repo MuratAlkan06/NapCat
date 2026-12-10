@@ -150,6 +150,18 @@ enum DefaultsKey {
     /// the search list; anything else there, or a value of any other shape,
     /// names nothing (`RememberedPromptList.reading`).
     static let remoteApprovalsRememberedPrompts = "remoteApprovalsRememberedPrompts"
+
+    // MARK: F4 — the outstanding-Unpair record's second copy (#268; the only
+    // key it adds)
+
+    /// The outstanding-Unpair record's second copy (String): the record's
+    /// own two lines, as its file holds them — a digest of the stored item
+    /// or `unknown`, no secret. Written with the file before the keychain is
+    /// asked to delete the key, and removed with it. Read from the app's own
+    /// persistent domain alone, never through the search list; a value of
+    /// any other shape there is a copy that names no item, and it holds
+    /// whatever key is stored. Either copy alone holds the key.
+    static let remoteApprovalsUnpairOutstanding = "remoteApprovalsUnpairOutstanding"
 }
 
 /// Keys NapCat used to write and no longer does. They are listed here — rather

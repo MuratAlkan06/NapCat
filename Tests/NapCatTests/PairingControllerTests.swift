@@ -88,8 +88,9 @@ final class OrderLog: @unchecked Sendable {
 
 /// F4 slice S-PAIR-C1 (#168): the shell around the ceremony, over fakes — a
 /// scripted pairing record, an in-memory slot, an in-memory outstanding-Unpair
-/// record (#247), an in-memory remembered name, a hand-set clock and a
-/// hand-fired tick. No CloudKit, keychain, defaults, file or timer is touched.
+/// record (#247) and its second copy (#268), an in-memory remembered name, a
+/// hand-set clock and a hand-fired tick. No CloudKit, keychain, defaults,
+/// file or timer is touched.
 @MainActor
 final class PairingWorld {
     let records: ScriptedPairingRecords
@@ -98,6 +99,9 @@ final class PairingWorld {
     /// the app), and the record over it (fresh for every world: a relaunch
     /// is a new world over the same two fakes).
     let unpairMedium: FakeTopicStore
+    /// #268: the record's second copy (what reaches the preferences in the
+    /// app), over the same rule.
+    let unpairCopy: FakeTopicStore
     let unpairs: UnpairRecord
     var remembered: String?
     var clock = Date(timeIntervalSince1970: 1_800_000_000)
@@ -116,11 +120,12 @@ final class PairingWorld {
     var keys: PairedKeyStore { PairedKeyStore(items: items, unpairs: unpairs) }
 
     init(records: ScriptedPairingRecords = ScriptedPairingRecords(), items: FakeTopicStore = FakeTopicStore(),
-         unpairMedium: FakeTopicStore = FakeTopicStore()) {
+         unpairMedium: FakeTopicStore = FakeTopicStore(), unpairCopy: FakeTopicStore = FakeTopicStore()) {
         self.records = records
         self.items = items
         self.unpairMedium = unpairMedium
-        unpairs = UnpairRecord(medium: unpairMedium)
+        self.unpairCopy = unpairCopy
+        unpairs = UnpairRecord(medium: unpairMedium, preference: unpairCopy)
         let order = self.order
         controller = PairingController(
             source: records, keys: PairedKeyStore(items: items, unpairs: unpairs),
@@ -146,8 +151,9 @@ final class PairingWorld {
     }
 
     /// #247: the keychain's and the record's calls join `order`, after the
-    /// kill switch's, as `keychain.<call>` and `record.<call>`; `onDelete`
-    /// runs inside the keychain's deletion, before it does anything.
+    /// kill switch's, as `keychain.<call>` and `record.<call>` (#268: and the
+    /// second copy's, as `copy.<call>`); `onDelete` runs inside the
+    /// keychain's deletion, before it does anything.
     func watchOrder(onDelete: @escaping @Sendable () -> Void = {}) {
         let order = self.order
         items.setObserver { call in
@@ -155,6 +161,7 @@ final class PairingWorld {
             if call == "delete" { onDelete() }
         }
         unpairMedium.setObserver { order.append("record." + $0) }
+        unpairCopy.setObserver { order.append("copy." + $0) }
     }
 }
 
@@ -510,9 +517,10 @@ struct PairingControllerTests {
             world.watchOrder()
             world.controller.unpair()
             let order = world.order.all
-            #expect(Array(order.prefix(4)) == ["killSwitch", "keychain.read", "record.write", "keychain.delete"],
+            #expect(Array(order.prefix(5)) == ["killSwitch", "keychain.read", "record.write", "copy.write", "keychain.delete"],
                     "refused \(refused): \(order)")
             #expect(order.contains("record.delete") == !refused, "refused \(refused): the record goes after a deletion only")
+            #expect(order.contains("copy.delete") == !refused, "refused \(refused): and so does its copy")
             guard refused else { continue }
 
             world.items.setFailDeletes(false)
@@ -546,19 +554,19 @@ struct PairingControllerTests {
             }
             if retry { world.controller.retryUnpair() } else { world.controller.unpair() }
             let expected: [String] = retry
-                ? ["killSwitch", "keychain.read", "record.read", "keychain.delete", "record stored"]
-                : ["killSwitch", "keychain.read", "record.write", "keychain.delete", "record stored"]
+                ? ["killSwitch", "keychain.read", "record.read", "copy.read", "keychain.delete", "record stored"]
+                : ["killSwitch", "keychain.read", "record.write", "copy.write", "keychain.delete", "record stored"]
             #expect(atDeletion.all == expected, "retry \(retry): as the deletion was asked, \(atDeletion.all)")
             #expect(world.items.deleteCount == (retry ? 2 : 1) && world.controller.paneState == .unpairFailed,
                     "vacuity: the deletion was asked, and refused")
         }
     }
 
-    /// Try Again acts on the key the owner asked to remove, never on one
-    /// paired since. Here the record's own removal is refused, so it still
-    /// names the old key after a new pairing: the new pairing shows as
-    /// paired, with no Try Again, and a Try Again from a pane that still
-    /// showed the refusal deletes nothing.
+    /// Try Again deletes only while the record holds what the slot reads.
+    /// Here the record's own removal is refused, so it still names the old
+    /// key after a new pairing: the new pairing shows as paired, with no Try
+    /// Again, and a Try Again from a pane that still showed the refusal
+    /// deletes nothing.
     @Test func tryAgainIsBoundToThePairingUnpairWasAskedToRemove() async throws {
         let world = PairingWorld()
         _ = try Self.paired(world)
@@ -597,6 +605,136 @@ struct PairingControllerTests {
         #expect(stale.items.storedValue == PairedKeyStore.text(of: other) && stale.items.deleteCount == 1,
                 "the pairing written since is never deleted")
         #expect(stale.controller.paneState == .paired(other.fingerprint, since: other.pairedAt))
+    }
+
+    // MARK: - #268: the record's two stored copies
+
+    /// A world with a refused Unpair whose record neither stored copy took
+    /// (the file's write and the preferences copy's both refused).
+    static func unrecorded(_ world: PairingWorld, changes: @escaping @MainActor () -> Void = {}) throws {
+        _ = try Self.paired(world, changes: changes)
+        world.items.setFailDeletes(true)
+        world.unpairMedium.setFailWrites(true)
+        world.unpairCopy.setFailWrites(true)
+        world.watchOrder()
+        world.controller.unpair()
+    }
+
+    /// The keychain refused the deletion and the Mac refused both writes of
+    /// the record: the kill switch ran first, the pane has its own line
+    /// (the running NapCat still refuses the key) and the log says the
+    /// Unpair is not saved yet.
+    @Test func aRefusedUnpairNeitherCopyKeptHasItsOwnLine() throws {
+        let world = PairingWorld()
+        try Self.unrecorded(world)
+        #expect(world.controller.paneState == .unpairUnrecorded && world.controller.paired == .unpairOutstanding)
+        #expect(world.audits == [.unpairFailed, .unpairUnrecorded], "\(world.audits)")
+        let order = world.order.all
+        #expect(Array(order.prefix(5)) == ["killSwitch", "keychain.read", "record.write", "copy.write", "keychain.delete"], "\(order)")
+        #expect(world.unpairMedium.storedValue == nil && world.unpairCopy.storedValue == nil, "vacuity: neither copy kept")
+    }
+
+    /// Then the Mac takes the file: the next menu or Settings opening
+    /// writes it, the pane says Unpair failed as before (its own line gone,
+    /// and it hears of that), the log says `pairing.unpairRecorded`, and a
+    /// relaunch still reads the refusal.
+    @Test func theNextRefreshWritesTheFileOnceTheMacTakesIt() throws {
+        let world = PairingWorld()
+        var changes = 0
+        try Self.unrecorded(world) { changes += 1 }
+        let heard = changes
+        world.unpairMedium.setFailWrites(false)
+        world.controller.refreshPaired()
+        let digest = UnpairRecord.digest(of: world.items.read())
+        #expect(world.unpairMedium.storedValue == UnpairRecord.text(of: UnpairRecord.Named(item: digest)), "the file holds the record")
+        #expect(world.controller.paneState == .unpairFailed)
+        #expect(world.audits == [.unpairFailed, .unpairUnrecorded, .unpairRecorded], "\(world.audits)")
+        #expect(changes == heard + 1, "the pane hears that its line changed")
+        world.controller.refreshPaired()
+        #expect(world.audits.count == 3 && world.unpairMedium.writeCount == 3, "the file kept: not written again, and no further line")
+
+        let relaunch = PairingWorld(items: world.items, unpairMedium: world.unpairMedium, unpairCopy: world.unpairCopy)
+        relaunch.controller.refreshPaired()
+        #expect(relaunch.controller.paneState == .unpairFailed && relaunch.audits.isEmpty)
+    }
+
+    /// The quit's call writes what is owed and reads no keychain: the copy
+    /// taken, it is written and the log says so; still refused, the log
+    /// says the Unpair is not saved yet and the pane is as it was.
+    @Test func theQuitTriesTheOwedWritesAgainAndReadsNoKeychain() throws {
+        for copyTaken in [true, false] {
+            let world = PairingWorld()
+            try Self.unrecorded(world)
+            let reads = world.items.readCount
+            let audits = world.audits.count
+            world.unpairCopy.setFailWrites(!copyTaken)
+            world.controller.keepUnpairRecord()
+            #expect(world.items.readCount == reads, "copy taken \(copyTaken): no keychain read")
+            #expect(world.unpairMedium.storedValue == nil, "copy taken \(copyTaken): the file still refused")
+            #expect((world.unpairCopy.storedValue != nil) == copyTaken, "copy taken \(copyTaken)")
+            let lines: [PairingAudit] = Array(world.audits.dropFirst(audits))
+            #expect(lines == [copyTaken ? .unpairRecorded : .unpairUnrecorded], "copy taken \(copyTaken): \(lines)")
+            #expect(world.controller.paneState == (copyTaken ? .unpairFailed : .unpairUnrecorded), "copy taken \(copyTaken)")
+        }
+    }
+
+    /// Try Again while the Mac has accepted neither write: the deletion goes
+    /// through, the refusal ends with no `pairing.unpairRecorded` line, and
+    /// later refreshes write nothing, even once the Mac would take a write.
+    @Test func tryAgainWhileUnrecordedEndsItWithNoSavedLine() throws {
+        let world = PairingWorld()
+        try Self.unrecorded(world)
+        world.items.setFailDeletes(false)
+        world.controller.retryUnpair()
+        #expect(world.controller.paneState == .notPaired && world.items.storedValue == nil)
+        #expect(world.audits == [.unpairFailed, .unpairUnrecorded, .unpaired], "\(world.audits)")
+        let writes = (world.unpairMedium.writeCount, world.unpairCopy.writeCount)
+        world.unpairMedium.setFailWrites(false)
+        world.unpairCopy.setFailWrites(false)
+        world.controller.refreshPaired()
+        world.controller.keepUnpairRecord()
+        #expect(world.unpairMedium.writeCount == writes.0 && world.unpairCopy.writeCount == writes.1, "nothing owed after it")
+        #expect(world.unpairMedium.storedValue == nil && world.unpairCopy.storedValue == nil)
+    }
+
+    /// One write refused: the refused Unpair's own line and log, as
+    /// before; the try again that writes the other copy logs nothing.
+    @Test func oneWriteRefusedIsTheRefusedUnpairsLineAndItsRetryIsSilent() throws {
+        let world = PairingWorld()
+        _ = try Self.paired(world)
+        world.items.setFailDeletes(true)
+        world.unpairMedium.setFailWrites(true)
+        world.controller.unpair()
+        #expect(world.controller.paneState == .unpairFailed && world.audits == [.unpairFailed])
+        #expect(world.unpairMedium.storedValue == nil && world.unpairCopy.storedValue != nil, "vacuity: the copy alone")
+        world.unpairMedium.setFailWrites(false)
+        world.controller.refreshPaired()
+        #expect(world.unpairMedium.storedValue == world.unpairCopy.storedValue, "the file written")
+        #expect(world.audits == [.unpairFailed], "no line for it")
+    }
+
+    /// A pairing committed while the Mac has accepted neither write replaces
+    /// the key and ends the record; a later refused Unpair whose writes are
+    /// taken logs no `pairing.unpairRecorded` line.
+    @Test func aPairingCommittedWhileUnrecordedEndsIt() async throws {
+        let world = PairingWorld()
+        try Self.unrecorded(world)
+        let response = try PhoneHalf.response()
+        world.records.answer(.found(.response(response)))
+        world.controller.begin()
+        await world.advance(to: 2.5)
+        world.controller.codesMatch()
+        let phone = try #require(PairedPhone(publicKey: response.publicKey, pairedAt: world.clock))
+        #expect(world.controller.paneState == .paired(phone.fingerprint, since: phone.pairedAt))
+        world.controller.cancel()
+        await world.controller.settle()
+        #expect(world.controller.paneState == .paired(phone.fingerprint, since: phone.pairedAt))
+
+        world.unpairMedium.setFailWrites(false)
+        world.unpairCopy.setFailWrites(false)
+        world.controller.unpair()
+        #expect(world.controller.paneState == .unpairFailed && world.audits.last == .unpairFailed)
+        #expect(!world.audits.contains(.unpairRecorded), "\(world.audits)")
     }
 
     /// A stored item NapCat cannot read — a text not this build's, or a

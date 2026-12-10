@@ -276,6 +276,147 @@ struct PairedKeyStoreTests {
         }
     }
 
+    // MARK: - #268: the record's two stored copies
+
+    /// The slot over a fake item, file and preferences copy, each call
+    /// logged in `order` as `keychain.`, `record.` and `copy.<call>`.
+    static func watched(_ order: OrderLog, items: FakeTopicStore, file: FakeTopicStore, copy: FakeTopicStore) -> PairedKeyStore {
+        items.setObserver { order.append("keychain." + $0) }
+        file.setObserver { order.append("record." + $0) }
+        copy.setObserver { order.append("copy." + $0) }
+        return PairedKeyStore(items: items, unpairs: UnpairRecord(medium: file, preference: copy))
+    }
+
+    /// The slot reads the file, then the preferences copy, then the item,
+    /// and that one reading decides: a new key committed in full right
+    /// after the copy's read (written, both copies removed) reads as
+    /// itself, and the key the outstanding Unpair named never reads as
+    /// paired — after a relaunch with the file alone, and with the copy
+    /// alone.
+    @Test func theSlotReadsBothCopiesBeforeTheItem() throws {
+        let order = OrderLog()
+        _ = Self.watched(order, items: FakeTopicStore(), file: FakeTopicStore(), copy: FakeTopicStore()).read()
+        #expect(order.all == ["record.read", "copy.read", "keychain.read"], "\(order.all)")
+
+        for fileOnly in [true, false] {
+            let stored = FakeTopicStore()
+            let disk = FakeTopicStore()
+            let kept = FakeTopicStore()
+            let old = try Self.phone()
+            let first = PairedKeyStore(items: stored, unpairs: UnpairRecord(medium: disk, preference: kept))
+            #expect(first.commit(old))
+            stored.setFailDeletes(true)
+            (fileOnly ? kept : disk).setFailWrites(true)
+            #expect(!first.unpair())
+            #expect((fileOnly ? disk : kept).storedValue != nil && (fileOnly ? kept : disk).storedValue == nil,
+                    "file only \(fileOnly): vacuity: one stored copy")
+
+            let step = InterleavingTopicStore.Step()
+            let slot = PairedKeyStore(items: InterleavingTopicStore(stored, step: step),
+                                      unpairs: UnpairRecord(medium: disk, preference: InterleavingTopicStore(kept, step: step)))
+            #expect(slot.read() == .unpairOutstanding, "file only \(fileOnly): vacuity: the relaunch holds it")
+            let new = try Self.phone(Self.otherKey)
+            var committed = false
+            step.arm { committed = slot.commit(new) }
+            let reading = slot.read()
+            #expect(step.ran && committed && stored.storedValue == PairedKeyStore.text(of: new), "file only \(fileOnly): vacuity")
+            #expect(disk.storedValue == nil && kept.storedValue == nil, "file only \(fileOnly): vacuity: both copies removed")
+            #expect(reading != .paired(old), "file only \(fileOnly): the key Unpair was asked to remove read as paired")
+            #expect(slot.read() == .paired(new), "file only \(fileOnly)")
+        }
+    }
+
+    /// Unpair writes the file, then the preferences copy, both before the
+    /// keychain is asked to delete the key; a deletion that went through
+    /// removes the file, then the copy.
+    @Test func unpairWritesBothCopiesBeforeTheDeletionAndRemovesBothAfterIt() throws {
+        let order = OrderLog()
+        let items = FakeTopicStore()
+        let file = FakeTopicStore()
+        let copy = FakeTopicStore()
+        let store = Self.watched(order, items: items, file: file, copy: copy)
+        #expect(store.commit(try Self.phone()))
+        items.setFailDeletes(true)
+        let start = order.all.count
+        #expect(!store.unpair())
+        let refused: [String] = Array(order.all.dropFirst(start))
+        #expect(refused == ["keychain.read", "record.write", "copy.write", "keychain.delete"], "\(refused)")
+        #expect(file.storedValue != nil && file.storedValue == copy.storedValue, "the same record in both")
+        #expect(store.read() == .unpairOutstanding)
+
+        items.setFailDeletes(false)
+        let again = order.all.count
+        #expect(store.unpair())
+        let removals: [String] = order.all.dropFirst(again).filter { $0.hasSuffix(".delete") }
+        #expect(removals == ["keychain.delete", "record.delete", "copy.delete"], "\(removals)")
+        #expect(file.storedValue == nil && copy.storedValue == nil && store.read() == .notPaired)
+    }
+
+    /// A refused Unpair whose file write, or whose preferences write, the
+    /// Mac refused is still held after a relaunch, by the other copy; Try
+    /// Again there removes the item and both copies.
+    @Test func eitherCopyAloneHoldsARefusedUnpairAcrossARelaunch() throws {
+        for fileRefused in [true, false] {
+            let items = FakeTopicStore()
+            let file = FakeTopicStore()
+            let copy = FakeTopicStore()
+            let first = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: file, preference: copy))
+            #expect(first.commit(try Self.phone()))
+            items.setFailDeletes(true)
+            (fileRefused ? file : copy).setFailWrites(true)
+            #expect(!first.unpair())
+            #expect((fileRefused ? file : copy).storedValue == nil, "file refused \(fileRefused): vacuity: one copy refused")
+
+            let relaunch = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: file, preference: copy))
+            #expect(relaunch.read() == .unpairOutstanding, "file refused \(fileRefused)")
+            items.setFailDeletes(false)
+            #expect(relaunch.retryUnpair())
+            #expect(items.storedValue == nil && file.storedValue == nil && copy.storedValue == nil, "file refused \(fileRefused)")
+            #expect(relaunch.read() == .notPaired, "file refused \(fileRefused)")
+        }
+    }
+
+    /// A key written after a refused Unpair removes the file, then the
+    /// copy, and reads as the pairing; a refused key write ends nothing:
+    /// both copies stand.
+    @Test func aNewKeyWrittenRemovesBothCopies() throws {
+        let order = OrderLog()
+        let items = FakeTopicStore()
+        let file = FakeTopicStore()
+        let copy = FakeTopicStore()
+        let store = Self.watched(order, items: items, file: file, copy: copy)
+        #expect(store.commit(try Self.phone()))
+        items.setFailDeletes(true)
+        #expect(!store.unpair())
+        items.setFailWrites(true)
+        let second = try Self.phone(Self.otherKey)
+        #expect(!store.commit(second))
+        #expect(file.storedValue != nil && copy.storedValue != nil && store.read() == .unpairOutstanding, "both copies stand")
+
+        items.setFailWrites(false)
+        let start = order.all.count
+        #expect(store.commit(second))
+        let committed: [String] = Array(order.all.dropFirst(start))
+        #expect(committed == ["keychain.write", "record.delete", "copy.delete"], "\(committed)")
+        #expect(file.storedValue == nil && copy.storedValue == nil && store.read() == .paired(second))
+    }
+
+    /// After a relaunch, the preferences copy alone names one key and the
+    /// slot holds another: that other reads as the pairing, and Try Again
+    /// deletes nothing and removes the copy, which holds nothing stored.
+    @Test func tryAgainAfterARelaunchIsBoundToTheItemTheCopyNames() throws {
+        let named = try Self.phone()
+        let stored = try Self.phone(Self.otherKey)
+        let items = FakeTopicStore(PairedKeyStore.text(of: stored))
+        let copy = FakeTopicStore(UnpairRecord.text(of: UnpairRecord.Named(item: UnpairRecord.digest(of: .found(PairedKeyStore.text(of: named))))))
+        let relaunch = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: FakeTopicStore(), preference: copy))
+        #expect(relaunch.read() == .paired(stored), "the copy names another key")
+        #expect(relaunch.retryUnpair())
+        #expect(items.deleteCount == 0 && items.storedValue == PairedKeyStore.text(of: stored), "Try Again deletes nothing")
+        #expect(copy.storedValue == nil && copy.deleteCount == 1, "the copy goes")
+        #expect(relaunch.read() == .paired(stored))
+    }
+
     // MARK: - The real store's item (recording fake keychain)
 
     /// One generic-password item addressed by its own account, labelled for

@@ -27,6 +27,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// F4 slice S2: the remote-approvals toggle and kill switch; nil in
     /// debugBattery mode. Off (the default), nothing of it runs.
     private var remoteApprovals: RemoteApprovalsController?
+    /// F4 pairing (#268: kept for the quit, which tries again any write of
+    /// the outstanding-Unpair record this run still owes); nil in
+    /// debugBattery mode, like the toggle.
+    private var pairing: PairingController?
     /// #309: locks the Mac when the lid closes while Stay Awake is on; nil
     /// in debugBattery mode. Watches the lid only while it could lock.
     private var lidLock: LidLockController?
@@ -146,6 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             keys: keys,
             defaults: defaults
         )
+        self.pairing = pairing
         pairing?.deleteRememberedRecord()
         approvals?.withdrawRememberedPrompts()
 
@@ -279,8 +284,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         finishAlert?.disarmForShutdown()
         // F4: quitting is a hard stop — the kill switch, final: every open
         // prompt withdrawn, every channel server disconnected, the socket
-        // removed.
+        // removed. Then (#268) any write of the outstanding-Unpair record
+        // this run still owes is tried again; no keychain read.
         remoteApprovals?.shutdown()
+        pairing?.keepUnpairRecord()
         watchdogController.stop()
     }
 
