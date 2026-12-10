@@ -449,11 +449,11 @@ struct DecisionVerifierTests {
         #expect(DecisionVerifier.verify(evidence, copy: Self.copy, keys: repaired) { _ in } == .unverified(.signatureInvalid))
     }
 
-    /// #268: the refused Unpair's file write refused too (and, #339, the
-    /// live marker's removal), so only the record's second copy (in
-    /// NapCat's preferences) stands: after a relaunch, a decision the held
-    /// key signed, exactly right, does not verify. With that copy gone, it
-    /// would.
+    /// #268: the refused Unpair's file write refused too, so of the
+    /// record's two copies only the second (in NapCat's preferences) holds
+    /// it: after a relaunch the slot reads the outstanding Unpair from that
+    /// copy, and a decision the held key signed, exactly right, does not
+    /// verify.
     @Test func theRecordsSecondCopyAloneVerifiesNothingAfterARelaunch() throws {
         let items = FakeTopicStore()
         let file = FakeTopicStore()
@@ -464,18 +464,14 @@ struct DecisionVerifierTests {
         #expect(Self.decision(DecisionVerifier.verify(evidence, copy: Self.copy, keys: keys) { _ in }) != nil, "vacuity: it verifies")
         items.setFailDeletes(true)
         file.setFailWrites(true)
-        markerMedium.setFailDeletes(true)
         #expect(!keys.unpair())
         #expect(items.storedValue != nil && file.storedValue == nil && copy.storedValue != nil, "vacuity: the copy alone")
-        #expect(markerMedium.storedValue != nil, "vacuity: and the marker still names the key")
 
         let relaunched = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: file, preference: copy),
                                         liveMarker: PairingLiveMarker(medium: markerMedium))
+        #expect(relaunched.read() == .unpairOutstanding, "the copy holds the outstanding Unpair")
         #expect(DecisionVerifier.verify(evidence, copy: Self.copy, keys: relaunched) { _ in } == .unverified(.noPairedKey),
-                "the copy alone keeps the refusal")
-        copy.replaceValue(nil)
-        #expect(Self.decision(DecisionVerifier.verify(evidence, copy: Self.copy, keys: relaunched) { _ in }) != nil,
-                "vacuity: the copy was what held it")
+                "and the decision does not verify")
     }
 
     /// Fail-closed: a record that cannot be read — the read refused, a

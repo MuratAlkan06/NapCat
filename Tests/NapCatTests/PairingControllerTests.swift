@@ -443,10 +443,10 @@ struct PairingControllerTests {
     }
 
     /// From a refused Unpair, a new pairing is a first one (the sheet never
-    /// says the old pairing keeps working). A save that fails leaves the
-    /// refusal standing; one that goes through replaces the key and clears
-    /// it, so a late Try Again, with the keychain willing by then, deletes
-    /// nothing and runs no kill switch.
+    /// says the old pairing keeps working). A save whose key write is refused
+    /// leaves the refusal standing; one that goes through replaces the key
+    /// and clears it, so a late Try Again, with the keychain willing by then,
+    /// deletes nothing and runs no kill switch.
     @Test func pairingANewIPhoneAfterARefusedUnpairClearsIt() async throws {
         let world = PairingWorld()
         let old = try Self.paired(world)
@@ -837,7 +837,8 @@ struct PairingControllerTests {
     /// Over a live pairing, Codes Match whose marker write the Mac refuses,
     /// or takes without the marker reading back: the ceremony ends
     /// save-failed, the marker is removed, and the new key, stored, counts as
-    /// no pairing.
+    /// no pairing. The sheet says only that the pairing could not be saved,
+    /// with no note that the current pairing keeps working.
     @Test func aMarkerWriteThatDoesNotCountEndsSaveFailedAndNotLive() async throws {
         for refused in [true, false] {
             let world = PairingWorld()
@@ -851,6 +852,11 @@ struct PairingControllerTests {
             world.controller.codesMatch()
             let phone = try #require(PairedPhone(publicKey: response.publicKey, pairedAt: world.clock))
             #expect(world.controller.state.phase == .ended(.saveFailed), "refused \(refused)")
+            let sheet: PairingSheetContent = world.controller.sheetContent
+            #expect(world.controller.state.rotating && sheet.title == "Pair a New iPhone", "refused \(refused): a rotation")
+            #expect(sheet.subtitle == nil, "refused \(refused): no note says the current pairing keeps working")
+            let failed = PanelLine(text: "Failed — the pairing could not be saved. Start over to try again.", severity: .error)
+            #expect(sheet.status == failed, "refused \(refused)")
             #expect(world.items.storedValue == PairedKeyStore.text(of: phone), "refused \(refused): the new key is stored")
             #expect(world.markerMedium.storedValue == nil, "refused \(refused): no marker is left")
             #expect(world.controller.paired == .notLive, "refused \(refused): and it counts as no pairing")

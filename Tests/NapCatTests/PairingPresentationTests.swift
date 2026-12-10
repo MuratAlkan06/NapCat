@@ -109,8 +109,7 @@ struct PairingPresentationTests {
                        [.close, .startOver]),
             .stoppedMismatch: ("Stopped — the codes don't match, so nothing was saved. Cancel on your iPhone too, and pair again "
                                + "later, in private.", .warning, [.close]),
-            .saveFailed: ("Failed — the key could not be saved; nothing changed. Start over to try again.", .error,
-                          [.close, .startOver]),
+            .saveFailed: ("Failed — the pairing could not be saved. Start over to try again.", .error, [.close, .startOver]),
         ]
         #expect(Set(expected.keys) == Set(PairingEnd.allCases))
         for end in PairingEnd.allCases {
@@ -147,14 +146,14 @@ struct PairingPresentationTests {
     }
 
     /// Rotation honesty at the end (AC7): a rotation that expires, is
-    /// refused, is stopped or fails to save wrote nothing, so the paired
-    /// phone's key still works — the sheet never says "Not Paired" then. Its
-    /// title stays the rotation's own and the subtitle says the current
-    /// pairing keeps working; the cause's line and buttons are the same as
-    /// for a first pairing. A rotation that commits says "iPhone Paired"
-    /// with no note (the new key replaced the old).
-    @Test func aRotationThatEndsSaysTheCurrentPairingKeepsWorking() throws {
-        for end in PairingEnd.allCases {
+    /// refused or is stopped wrote nothing, so the paired phone's key still
+    /// works — the sheet never says "Not Paired" then. Its title stays the
+    /// rotation's own and the subtitle says the current pairing keeps
+    /// working; the cause's line and buttons are the same as for a first
+    /// pairing. A rotation that commits says "iPhone Paired" with no note
+    /// (the new key replaced the old).
+    @Test func aRotationThatSavedNothingSaysTheCurrentPairingKeepsWorking() throws {
+        for end in PairingEnd.allCases where end != .saveFailed {
             var state = Self.ended(end, rotating: true)
             #expect(state.rotating && state.phase == .ended(end), "\(end)")
             let sheet = Self.content(state)
@@ -172,6 +171,23 @@ struct PairingPresentationTests {
         _ = rotated.apply(.committed(true))
         let paired = Self.content(rotated)
         #expect(paired.screen == .paired && paired.title == "iPhone Paired" && paired.subtitle == nil)
+    }
+
+    /// A rotation whose save failed keeps the rotation's title and shows no
+    /// note: its line says only that the pairing could not be saved, as for
+    /// a first pairing, and Settings › Claude shows whether a pairing is
+    /// live.
+    @Test func aRotationWhoseSaveFailedSaysOnlyThatThePairingWasNotSaved() throws {
+        var state = Self.ended(.saveFailed, rotating: true)
+        #expect(state.rotating && state.phase == .ended(.saveFailed))
+        let sheet = Self.content(state)
+        #expect(sheet.screen == .ended(.saveFailed) && sheet.title == "Pair a New iPhone")
+        #expect(sheet.subtitle == nil, "no note says a pairing keeps working")
+        #expect(sheet.status == PanelLine(text: "Failed — the pairing could not be saved. Start over to try again.", severity: .error))
+        let first = Self.content(Self.ended(.saveFailed))
+        #expect(sheet.status == first.status && sheet.actions == first.actions && sheet.notes == first.notes)
+        _ = state.apply(.cancel)
+        #expect(state.phase == .idle, "Close ends it")
     }
 
     /// Rotation honesty: the subtitle says the old key keeps working, on

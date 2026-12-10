@@ -196,8 +196,8 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
 
     /// Re-reads the slot (Settings opening, and after every change to it),
     /// after trying again any write of the outstanding-Unpair record this
-    /// run still owes (#268). #339: a reading that becomes `.notLive` logs
-    /// `pairing.notLive`, once each time it becomes so.
+    /// run still owes (#268). #339: `pairing.notLive` is logged when this
+    /// refresh finds the reading changed to `.notLive`.
     func refreshPaired() {
         keepUnpairRecord()
         let read = keys.read()
