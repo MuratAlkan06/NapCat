@@ -41,13 +41,14 @@ protocol LidStateSource: AnyObject {
 
 /// READER FILE (structural-isolation boundary): the only place the app
 /// registers for the root domain's general-interest messages, reads the
-/// clamshell property, reads the online display list, or registers for
-/// display reconfigurations (`LidLockStructureTests` enforces this).
+/// clamshell property, reads the online display list and each display's
+/// built-in flag, vendor number and model number, or registers for display
+/// reconfigurations (`LidLockStructureTests` enforces this).
 ///
 /// All of it is unprivileged: a general-interest notification, a registry
-/// property read, the CoreGraphics display list and its reconfiguration
-/// callback need no root, no entitlement and no permission prompt. Lid
-/// messages arrive on the main run loop in its common modes (the
+/// property read, the CoreGraphics display list, each display's numbers and
+/// the reconfiguration callback need no root, no entitlement and no permission
+/// prompt. Lid messages arrive on the main run loop in its common modes (the
 /// `IOKitPowerSource` pattern), so readings keep arriving while the menu is
 /// open; a display change is handed to the main actor from whichever thread
 /// the system calls back on. Nothing here needs an acknowledgement.
@@ -256,20 +257,21 @@ final class IOKitLidStateSource: LidStateSource {
 
     // MARK: - Another display
 
-    /// Whether a display other than the built-in panel is online (active,
-    /// mirrored or sleeping): read at the close, never cached. nil when the
-    /// list cannot be read.
+    /// Whether another display is online (active, mirrored or sleeping), as
+    /// `LidLockPolicy.anotherDisplayOnline` answers it: read at the close,
+    /// never cached. Each online display is read for whether it is the
+    /// built-in panel and for its monitor's vendor and model numbers. nil
+    /// when the list cannot be read.
     nonisolated static func otherDisplayOnline() -> Bool? {
         var count: UInt32 = 0
         guard CGGetOnlineDisplayList(0, nil, &count) == .success else { return nil }
         guard count > 0 else { return false }
         var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
         guard CGGetOnlineDisplayList(count, &displays, &count) == .success else { return nil }
-        return containsOtherDisplay(builtinFlags: displays.prefix(Int(count)).map { CGDisplayIsBuiltin($0) != 0 })
-    }
-
-    /// Pure core: one flag per online display, true for the built-in panel.
-    nonisolated static func containsOtherDisplay(builtinFlags: [Bool]) -> Bool {
-        builtinFlags.contains(false)
+        let readings = displays.prefix(Int(count)).map { display in
+            LidLockDisplayReading(isBuiltin: CGDisplayIsBuiltin(display) != 0, vendor: CGDisplayVendorNumber(display),
+                                  model: CGDisplayModelNumber(display))
+        }
+        return LidLockPolicy.anotherDisplayOnline(readings)
     }
 }
