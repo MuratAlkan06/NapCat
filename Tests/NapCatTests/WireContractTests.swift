@@ -147,9 +147,11 @@ struct WireContractTests {
     /// project label rule (`ApprovalProjectLabel.swift`) joined for the live
     /// approval path: the caller reads the path, the rule only reads bytes.
     /// The risky-name matcher (`ApprovalRiskyNames.swift`, #267) reads the
-    /// strings it is handed against the gate's tables.
+    /// strings it is handed against the gate's tables. The iPhone's reader
+    /// of a forwarded command (`ApprovalDecodedCommand.swift`, #334) reads
+    /// the record's copy with the gate's strict reader.
     static let pureFiles = ["ApprovalChannel.swift", "ApprovalChannelPolicy.swift", "ApprovalClassification.swift",
-                            "ApprovalFloor.swift",
+                            "ApprovalDecodedCommand.swift", "ApprovalFloor.swift",
                             "ApprovalForwardingPolicy.swift",
                             "ApprovalPreview.swift", "ApprovalProjectLabel.swift", "ApprovalRiskyNames.swift", "ApprovalSigning.swift",
                             "ApprovalStateMachine.swift", "PairingFingerprint.swift"]
@@ -220,7 +222,7 @@ struct WireContractTests {
                 #expect(Self.printerSites(copy).isEmpty, "\(file) names a printer: \(Self.printerSites(copy))")
             }
         }
-        #expect(files == 13, "vacuity: every wire file is read (\(files))")
+        #expect(files == 14, "vacuity: every wire file is read (\(files))")
         let fingerprint = try Self.wireCode("PairingFingerprint.swift")
         #expect(fingerprint.contains("PairingFingerprint("), "vacuity: a substring `print(` the whole-word rule passes")
         // The lock can fail: each printer, however it is spelled, is seen.
