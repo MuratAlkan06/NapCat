@@ -573,30 +573,102 @@ final class ScriptedPromptSource: PromptSource, @unchecked Sendable {
         }
     }
 
-    /// #194 design review: so the live inbox is read only, and its prompt
-    /// screen offers no answer, only the line that says to answer on the
-    /// Mac: no answer that ends unsent, and no "try again" after it.
-    /// AMENDED (#300): its writer as this build picks it: the answer switch
-    /// is off, so even over a database the live writer is the unsent one.
-    @Test func aLivePromptOffersNoAnswer() async throws {
+    /// #194 design review: while the live writer is the unsent one, the
+    /// live inbox is read only, and its prompt screen offers no answer,
+    /// only the line that says to answer on the Mac: no answer that ends
+    /// unsent, and no "try again" after it.
+    /// AMENDED (#300): its writer as this build picks it.
+    /// AMENDED (#327, the phone sends its answers): the answer switch is
+    /// on in this build, so over a database the live writer is the CloudKit
+    /// one: the inbox is not read only, the prompt screen offers Allow and
+    /// Deny, and an answer asks for its own match and is saved once. A
+    /// launch that reached no database still gets the unsent writer: read
+    /// only, no answer on offer, nothing asked for.
+    @Test func aLivePromptOffersItsAnswersOverADatabase() async throws {
         let clock = TestClock()
         let request = F.request(1, createdAt: clock.now)
         let database = ScriptedApprovalDatabase(ModifyOperationScript([.saved(0), .batchSucceeded]))
-        #expect(AnswerSwitch.sendsAnswers == false, "off in this build")
+        #expect(AnswerSwitch.sendsAnswers == true, "on in this build")
         let writer: any DecisionWriter = RequestInbox.liveWriter(database: database, answersOn: AnswerSwitch.sendsAnswers)
-        let inbox = Self.inbox(clock, ScriptedPromptSource(snapshots: [[request]]), writer: writer)
+        #expect(writer is CloudKitDecisionWriter)
+        let keys: PhoneKeyringTests.World = DecisionSignerTests.paired().keys
+        let gate: ScriptedBiometricGate = ScriptedBiometricGate()
+        let inbox = RequestInbox(writer: writer, biometrics: gate, keyring: keys.keyring,
+                                 prompts: ScriptedPromptSource(snapshots: [[request]]), clock: { clock.now })
         await inbox.syncPrompts(switchedOn: true)
-        #expect(inbox.isReadOnly)
+        #expect(!inbox.isReadOnly)
         let status: RequestStatus = try #require(inbox.status(of: request.id))
         #expect(status.isAnswerable)
-        #expect(PendingRequestScreen.offer(for: status, biometry: inbox.biometry, key: inbox.keyHealth, readOnly: inbox.isReadOnly)
-                == PendingRequestScreen.Offer(answers: nil, caption: PendingRequestScreen.readOnlyLine))
-        #expect(PendingRequestScreen.readOnlyLine.text.hasPrefix("Preview — "))
+        let offer: PendingRequestScreen.Offer = PendingRequestScreen.offer(for: status, biometry: inbox.biometry, key: inbox.keyHealth,
+                                                                           readOnly: inbox.isReadOnly)
+        #expect(offer.offers(.allow))
+        #expect(offer.offers(.deny))
+        #expect(offer.caption == nil)
         await inbox.allow(request.id)
-        await inbox.deny(request.id)
-        #expect(database.submitted.isEmpty, "nothing submitted")
+        #expect(gate.requests == [RequestInbox.allowReason], "one match, asked for this answer")
+        #expect(keys.enclave.signed.count == 1)
+        #expect(database.submitted.count == 1)
         #expect(database.otherSubmissions == 0)
-        #expect(!Self.inbox(clock, ScriptedPromptSource()).isReadOnly, "a writer that writes leaves the answers on offer")
+        #expect(inbox.status(of: request.id) == .sent(.allow))
+        // No database: the unsent writer, read only, whatever the switch.
+        let unreached: any DecisionWriter = RequestInbox.liveWriter(database: nil, answersOn: AnswerSwitch.sendsAnswers)
+        #expect(unreached is UnsentDecisionWriter)
+        let readOnlyGate: ScriptedBiometricGate = ScriptedBiometricGate()
+        let readOnly = RequestInbox(writer: unreached, biometrics: readOnlyGate, keyring: keys.keyring, clock: { clock.now })
+        readOnly.receive([request])
+        #expect(readOnly.isReadOnly)
+        let held: RequestStatus = try #require(readOnly.status(of: request.id))
+        #expect(PendingRequestScreen.offer(for: held, biometry: readOnly.biometry, key: readOnly.keyHealth, readOnly: readOnly.isReadOnly)
+                == PendingRequestScreen.Offer(answers: nil, caption: PendingRequestScreen.readOnlyLine))
+        await readOnly.allow(request.id)
+        await readOnly.deny(request.id)
+        #expect(readOnlyGate.requests.isEmpty, "no match asked for")
+        #expect(readOnly.status(of: request.id) == .pending(until: request.expiresAt, note: nil))
+    }
+
+    /// The ways an answer is refused, each over the live writer this
+    /// build's switch picks.
+    enum LiveRefusal: String, CaseIterable, Sendable {
+        case windowClosed
+        case withdrawn
+        case noMatch
+    }
+
+    /// #327: over the writer this build's switch picks, an answer still
+    /// needs a prompt in its window, still offered, and a match of its own:
+    /// a closed window, a withdrawn prompt and a refused match each sign and
+    /// save nothing. Not vacuous: a fresh prompt answered through the same
+    /// writer, with a match, is saved.
+    @Test(arguments: LiveRefusal.allCases)
+    func theLiveWriterStillNeedsTheWindowThePromptAndAMatch(_ refusal: LiveRefusal) async {
+        let clock = TestClock()
+        let refused = F.request(1, createdAt: clock.now)
+        let database = ScriptedApprovalDatabase(ModifyOperationScript([.saved(0), .batchSucceeded]))
+        let keys: PhoneKeyringTests.World = DecisionSignerTests.paired().keys
+        let gate: ScriptedBiometricGate = ScriptedBiometricGate()
+        let inbox = RequestInbox(writer: RequestInbox.liveWriter(database: database, answersOn: AnswerSwitch.sendsAnswers),
+                                 biometrics: gate, keyring: keys.keyring, clock: { clock.now })
+        inbox.receive([refused])
+        switch refusal {
+        case .windowClosed: clock.advance(F.ttl)
+        case .withdrawn: inbox.withdraw(refused.id)
+        case .noMatch: gate.confirms = false
+        }
+        await inbox.allow(refused.id)
+        await inbox.deny(refused.id)
+        #expect(keys.enclave.signed.isEmpty, "nothing signed")
+        #expect(database.submitted.isEmpty, "nothing submitted")
+        if refusal == .noMatch {
+            #expect(gate.requests == [RequestInbox.allowReason, RequestInbox.denyReason], "each answer asked for its own")
+        } else {
+            #expect(gate.requests.isEmpty, "no match asked for")
+        }
+        gate.confirms = true
+        let fresh = F.request(2, createdAt: clock.now)
+        inbox.receive([fresh])
+        await inbox.allow(fresh.id)
+        #expect(database.submitted.count == 1, "the same writer saves an answer that has all three")
+        #expect(inbox.status(of: fresh.id) == .sent(.allow))
     }
 
     /// A tapped push opens its prompt once the inbox holds it: at once when

@@ -667,7 +667,8 @@ this section points at them.
   arming check"), and the phone cannot check who wrote one (see "The
   phone's prompt path"). Since #300 the live inbox's factory builds the
   CloudKit decision
-  writer at one site, behind the answer switch, which is off.
+  writer at one site, behind the answer switch, which is on in this
+  build (#327), so a live launch lets you answer the prompts it lists.
 - **The records.** Both types live in the approvals zone, with the readable
   fields encrypted as `ApprovalWire` lists them. The readers refuse a record
   whose type, zone, encryption or version differs, and the Mac's refuses a
@@ -684,7 +685,7 @@ this section points at them.
   device builds the S0 decision type or names its signature flag; neither
   record path can reach iCloud on its own (since #300 the live inbox's
   factory builds the phone's decision writer at one site, behind the
-  answer switch, which is off); the records are written only
+  answer switch, which is on in this build); the records are written only
   through the wire's keys and encryption table; Allow's order (check,
   match, send) and its one write site; the S3 tests touch nothing live.
   After security review 2: an operation run with no database set targets
@@ -1216,7 +1217,7 @@ arms anything.
   files' one armed literal was still `armed: { false }`, and the phone's
   decision writer is still built by no app source (since #300 the live
   inbox's factory builds it at one site, behind the answer switch, which
-  is off).
+  is on in this build).
   - *The phone's live database* (`LiveCloudKitApprovalDatabase`, in the
     receiver's CloudKit file). The record path's seam gets its one app
     conformer, lint-locked to its declaration's line and pinned whole: the
@@ -1613,14 +1614,19 @@ is started with the development flag load the channel.
 
 ## The phone's prompt path (#194)
 
-#194 lets the phone list, read only, the prompt records it reads in the
-approvals zone whose window was still open when the list was last drawn,
-while its switch is in effect. Since #316 a Mac writes one for a listed
-prompt only through its arming check ("The arming check"), and the
-phone cannot check who wrote one. Nothing arms on the phone, and in a
-live launch every answer goes to a writer that writes nothing
-(`UnsentDecisionWriter`), so the prompt screen is a preview with no answer
-buttons, and the inbox refuses an answer before it asks for a match.
+#194 lets the phone list the prompt records it reads in the approvals
+zone whose window was still open when the list was last drawn, while its
+switch is in effect. Since #316 a Mac writes one for a listed prompt only
+through its arming check ("The arming check"), and the phone cannot check
+who wrote one. Since #327 this build's phone sends your answers: a
+live launch that reached the live approvals database writes them through the
+CloudKit decision writer. Each answer needs a biometric match of its own,
+the prompt still in its window and not withdrawn, and the paired key,
+which signs it; it is saved create-only as its prompt's one decision
+record. Every dialog stays answerable in the terminal. A launch that
+reached no database answers to a writer that writes nothing
+(`UnsentDecisionWriter`): its prompt screen is a preview with no answer
+buttons, and its inbox refuses an answer before it asks for a match.
 
 - **The phone's switch** (Settings › Remote approvals, "Prompts on This
   iPhone", off by default; `ApprovalsSwitch`). It takes effect only on a
@@ -1638,15 +1644,16 @@ buttons, and the inbox refuses an answer before it asks for a match.
   each operation it is handed and runs exactly these: the pairing
   response's create-only save; a decision's create-only save (since #300
   the live inbox's factory builds the decision writer, behind the answer
-  switch, which is off; see below); one snapshot of the approvals zone
-  asking for the prompt's six fields; and the prompt subscription's
-  lookup, save and removal by its one ID. Before a record save it looks
-  the zone up and creates it only when missing, as in C1.6. Anything else
-  is never added: its own result block is told `invalidArguments`.
+  switch, which is on in this build; see below); one snapshot of the
+  approvals zone asking for the prompt's six fields; and the prompt
+  subscription's lookup, save and removal by its one ID. Before a record
+  save it looks the zone up and creates it only when missing, as in C1.6.
+  Anything else is never added: its own result block is told
+  `invalidArguments`.
 - **The answer switch (#300).** A live launch builds the
   CloudKit decision writer, over the live approvals database, only
   when the app's answer switch is on. The switch is a constant,
-  off in this build, declared once and read once, by the live
+  on in this build, declared once and read once, by the live
   inbox's factory (lint-locked). Off, every answer goes to the
   writer that writes nothing: the prompt screen offers no answer,
   and the inbox refuses one before it asks for a match. On, an

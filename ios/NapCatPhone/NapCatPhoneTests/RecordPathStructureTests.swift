@@ -95,6 +95,14 @@ import Testing
 /// constant, false, named at its declaration and that one read alone. The
 /// switch is off, so the live inbox still writes through the unsent writer.
 ///
+/// AMENDED (#327, the phone sends its answers): the switch is on, and
+/// lock 2 pins it so: declared once, a constant, true, named at its
+/// declaration and that one read alone. Its shape canaries stay, each
+/// still around the pinned line; the canary that flipped it to true is
+/// retired, since that is the pinned line now. A flip back to false fails
+/// closed: the live inbox writes through the unsent writer again, read
+/// only.
+///
 /// Each lock is a pure function over comment-stripped sources, and each
 /// catches planted canaries, so none can pass vacuously. Lock 6 strips
 /// whole-line comments only (trailing comments stay in, so it can only
@@ -215,12 +223,12 @@ import Testing
     /// is handed only with the switch on and a database, else the unsent
     /// writer. The function is called once, by the live inbox's factory,
     /// with the switch; the switch is pinned as the Mac pins its own answer
-    /// switch: declared once, a constant, false, named at its declaration
-    /// and that one read alone (a word, so a shadow, a second read or a
-    /// value behind an expression is a site too).
+    /// switch: declared once, a constant, named at its declaration and that
+    /// one read alone (a word, so a shadow, a second read or a value behind
+    /// an expression is a site too). AMENDED (#327): its value is true.
     static let phoneDecisionFile = "\(appDir)/Model/PhoneDecision.swift"
     static let switchType = "enum AnswerSwitch {"
-    static let switchDeclaration = "static let sendsAnswers = false"
+    static let switchDeclaration = "static let sendsAnswers = true"
     static let switchRead = "return RequestInbox(writer: liveWriter(database: database, answersOn: AnswerSwitch.sendsAnswers),"
     static let liveWriterHead = "nonisolated static func liveWriter(database: (any CloudKitApprovalDatabase)?, answersOn: Bool) "
         + "-> any DecisionWriter {"
@@ -345,14 +353,18 @@ import Testing
             ("the writer built without the switch", inboxMutant(Self.switchRead,
                                                                 "return RequestInbox(writer: CloudKitDecisionWriter(database: database!),")),
             // #300: the answer switch, as the Mac's answer switch is
-            // canaried: flipped, made a variable, made computed, its value
-            // behind an expression, declared twice behind #if, shadowed,
-            // and read somewhere else.
-            ("the switch flipped to true", switchMutant("static let sendsAnswers = true")),
-            ("the switch made a variable", switchMutant("static var sendsAnswers = false")),
+            // canaried: made a variable, made computed, its value behind an
+            // expression, declared twice behind #if, shadowed, and read
+            // somewhere else. AMENDED (#327): the switch is on, so the
+            // canary that flipped it to true is retired (that is the pinned
+            // line now; a flip back to false fails closed), and each shape
+            // canary is written around the pinned line: a variable holding
+            // the same value, the pinned line with an expression after it,
+            // and a twin behind #if holding the other value.
+            ("the switch made a variable", switchMutant("static var sendsAnswers = true")),
             ("the switch made computed", switchMutant("static var sendsAnswers: Bool { true }")),
-            ("the switch's value hidden behind an expression", switchMutant("static let sendsAnswers = false || true")),
-            ("the switch declared twice behind #if", switchMutant("#if DEBUG\n    static let sendsAnswers = true\n    #else\n    "
+            ("the switch's value hidden behind an expression", switchMutant("static let sendsAnswers = true && false")),
+            ("the switch declared twice behind #if", switchMutant("#if DEBUG\n    static let sendsAnswers = false\n    #else\n    "
                 + Self.switchDeclaration + "\n    #endif")),
             ("the switch shadowed beside its read", Self.mutate(app, inbox) {
                 $0 + "\nextension RequestInbox {\n    enum AnswerSwitch {\n        static let sendsAnswers = true\n    }\n}" }),

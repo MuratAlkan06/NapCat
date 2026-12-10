@@ -127,10 +127,10 @@ final class RequestInbox {
     private(set) var keyHealth: PhoneKeyring.Health
     @ObservationIgnored private let writer: any DecisionWriter
     /// Whether answers from here go nowhere: the writer is the unsent one
-    /// (the live inbox's while the answer switch is off). One fact, the
-    /// writer's own type, so it cannot drift from what an answer would do:
-    /// the prompt screen offers no answer while it holds, and Allow and Deny
-    /// refuse (#194).
+    /// (the live inbox's while the answer switch is off, or with no live
+    /// approvals database). One fact, the writer's own type, so it cannot
+    /// drift from what an answer would do: the prompt screen offers no
+    /// answer while it holds, and Allow and Deny refuse (#194).
     var isReadOnly: Bool { writer is UnsentDecisionWriter }
     @ObservationIgnored private let biometrics: any BiometricGate
     @ObservationIgnored private let keyring: PhoneKeyring
@@ -182,8 +182,9 @@ final class RequestInbox {
     /// build that can hold the iCloud entitlement, and shared by the live
     /// pairing, the live prompt source (#194) and the live writer (#300).
     /// The answer switch is read here and nowhere else: `liveWriter` builds
-    /// the CloudKit decision writer only while it is on, so with it off, as
-    /// in this build, every answer goes to the unsent writer.
+    /// the CloudKit decision writer only while it is on. It is on in this
+    /// build, so a launch that reached the live approvals database writes
+    /// its answers through it, and one that did not, to the unsent writer.
     static func make(options: LaunchOptions, now: Date) -> RequestInbox {
         let biometrics = LocalAuthenticationGate()
         guard let state = options.request else {

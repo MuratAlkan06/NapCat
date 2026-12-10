@@ -4,8 +4,9 @@ The iPhone half of F3: it shows the alerts NapCat on the Mac sends. A
 **device build** reads them from the owner's private iCloud database (the
 one the Mac writes) and gets a push for each new one. For remote
 approvals it also pairs with the Mac and, while its own switch is on,
-lists the permission prompts it finds in that database, read only: it
-cannot answer them yet. **Simulator builds, previews and tests use fixture
+lists the permission prompts it finds in that database and lets you
+answer them, each answer after Face ID or Touch ID; every dialog stays
+answerable in the terminal on the Mac. **Simulator builds, previews and tests use fixture
 data only.** They never build a CloudKit container, so they still build and
 run without code signing. See [Live alerts](#live-alerts-device-builds) and
 [Live prompts](#live-prompts-device-builds).
@@ -255,9 +256,8 @@ once the device run measures it.
 
 ## Live prompts (device builds)
 
-Remote approvals are not armed: the Mac forwards no prompt yet, and
-this iPhone cannot answer one. A device build does this only while
-**Prompts on This iPhone** is on and the iPhone is paired:
+A device build does this only while **Prompts on This iPhone** is on and
+the iPhone is paired:
 
 1. Makes sure the prompt push subscription exists: looked up by its fixed
    ID (`ApprovalWire.promptSubscriptionID`) before the launch's first read,
@@ -271,8 +271,13 @@ this iPhone cannot answer one. A device build does this only while
    read strictly, and any other record is dropped after its type is
    checked. A failed read changes nothing.
 3. Lists the prompts under **Waiting** (tool, project and age). A row, or a
-   tapped prompt push, opens the prompt as a preview: the tool, the project
-   and the input, with no answer on offer.
+   tapped prompt push, opens the prompt: the tool, the project and the
+   input, with Allow and Deny.
+4. Sends an answer only after Face ID or Touch ID asked for that one
+   answer, only while the prompt is in its window and not withdrawn, and
+   signed by the paired key. It is saved once, create-only, as the
+   prompt's one decision record. The dialog on the Mac stays open, and you
+   can answer it in the terminal instead.
 
 The prompt push says "A permission prompt is waiting." under
 the title "NapCat", with the default sound: nothing of the prompt but its

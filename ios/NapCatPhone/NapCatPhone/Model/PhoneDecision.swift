@@ -52,14 +52,16 @@ enum DecisionWriteOutcome: String, Equatable, Sendable {
 /// CloudKit one, `CloudKitDecisionWriter`, is built at one app site, by the
 /// live inbox's factory, only while the answer switch is on (`AnswerSwitch`,
 /// #300; lint-locked): a fixture launch writes to `FixtureDecisionWriter`,
-/// and a live launch, with the switch off as in this build, to
+/// and a live launch, with the switch on as in this build, to the CloudKit
+/// one when it reached the live approvals database, else to
 /// `UnsentDecisionWriter`.
 protocol DecisionWriter: Sendable {
     func write(_ decision: PhoneDecision) async -> DecisionWriteOutcome
 }
 
-/// The live inbox's writer while the answer switch is off: nothing is
-/// written, and every answer would read as unsent. A live launch does
+/// The live inbox's writer while the answer switch is off, or when the
+/// launch reached no live approvals database: nothing is written, and
+/// every answer would read as unsent. A live launch does
 /// receive prompts (#194), so while this is its writer the inbox is read
 /// only (`RequestInbox.isReadOnly`, the writer's type and nothing else): the
 /// prompt screen offers no answer, saying to answer on the Mac, and the
@@ -69,12 +71,14 @@ struct UnsentDecisionWriter: DecisionWriter {
 }
 
 /// The answer switch (#300): whether a live launch saves its answers to
-/// iCloud. A constant, off in this build, declared once and read once, by
-/// the live inbox's factory (`RequestInbox.make`), which hands it to the
-/// one function that picks the live writer (`RequestInbox.liveWriter`;
-/// lint-locked). Off, every live answer goes to `UnsentDecisionWriter`, so
-/// the inbox is read only. On, a launch that reached the live approvals
-/// database writes through `CloudKitDecisionWriter`.
+/// iCloud. A constant, on in this build (#327), declared once and read
+/// once, by the live inbox's factory (`RequestInbox.make`), which hands it
+/// to the one function that picks the live writer
+/// (`RequestInbox.liveWriter`; lint-locked). Off, every live answer goes
+/// to `UnsentDecisionWriter`, so the inbox is read only. On, a launch that
+/// reached the live approvals database writes through
+/// `CloudKitDecisionWriter`, each answer after its own biometric match and
+/// only while its prompt is pending.
 enum AnswerSwitch {
-    static let sendsAnswers = false
+    static let sendsAnswers = true
 }
