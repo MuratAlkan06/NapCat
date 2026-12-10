@@ -22,7 +22,8 @@ enum ChannelNote: String, CaseIterable, Sendable {
     /// is relayed for it; like every request that arrives, it first drops
     /// its ID's mark (`ChannelRelay.listed`, #318).
     case heldRepeatedID
-    /// `ApprovalChannel.maxOpenRequests` already wait for a verdict.
+    /// `ApprovalChannel.maxOpenRequests` relayed requests are already open
+    /// over this link.
     case heldTooManyOpen
     /// The prompt frame would be longer than `ApprovalChannel.maxFrameBytes`.
     case heldTooLarge

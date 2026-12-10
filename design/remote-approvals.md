@@ -379,8 +379,8 @@ napcat-channel-version: 4
   the handshake named a confirmed Claude Code build; since #150 its frame
   names that build and the server's own version), once per request ID
   (Claude Code drops any verdict for a repeated ID), and at most 1,024 are
-  relayed over one link. From #221 through version 3 no verdict went back
-  to Claude Code.
+  open over one link at once. From #221 through version 3 no verdict went
+  back to Claude Code.
   Since version 4 (#326) the switch, `ApprovalChannel.passesAnswersBack`,
   is on (lint-locked): a verdict goes back only for a request the server
   relayed, still holds open and marked as a listed command by its own

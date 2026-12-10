@@ -26,10 +26,11 @@
 
 /// The channel server's constants.
 public enum ApprovalChannel {
-    /// The server's behaviour version. Bump it with every behaviour change;
-    /// the design doc carries the same value on its stamp line, and the app
-    /// bundle's Info.plist as `NapCatChannelVersion` (both parity-locked, like
-    /// the busy hook's version stamp). Claude Code sees it as the server's
+    /// The server's behaviour version. Bump it with every change to what the
+    /// server sends, answers or passes back. The design doc carries the same
+    /// value on its stamp line, and the app bundle's Info.plist as
+    /// `NapCatChannelVersion` (both parity-locked, like the busy hook's
+    /// version stamp). Claude Code sees it as the server's
     /// `serverInfo.version`; every prompt frame names it too (frame version
     /// 2), and NapCat refuses a frame from a server of another version
     /// (#150). Version 3 (#221): the server passes no answer back
@@ -96,8 +97,9 @@ public enum ApprovalChannel {
     public static let frameVersion = 2
     /// The longest seam frame either side sends or reads.
     public static let maxFrameBytes = 262_144
-    /// At most this many relayed requests are open over one link; a prompt
-    /// beyond them stays local. A request stays open until its link closes.
+    /// At most this many relayed requests are open over one link at once; a
+    /// prompt beyond them stays local. A request stays open until a verdict
+    /// frame for it arrives or its link closes.
     public static let maxOpenRequests = 1_024
     /// A prompt frame's members, exactly.
     static let promptFrameKeys = ["frame", "v", "request", "tool", "preview", "server", "client", "clientVersion"]
