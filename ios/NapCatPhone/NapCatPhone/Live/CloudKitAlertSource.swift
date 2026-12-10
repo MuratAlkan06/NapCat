@@ -251,7 +251,7 @@ actor CloudKitAlertSource: AlertSource {
         return PromptID(hex: recordID.recordName)
     }
 
-    // MARK: - F4 decisions (slice S3; built and tested here, run by nothing yet)
+    // MARK: - F4 decisions (run by the decision writer, live since #327)
 
     /// A decision's record: named after its prompt, by the wire's one
     /// spelling (`ApprovalWire.decisionRecordName`, since #194), so there is one
@@ -708,7 +708,7 @@ actor CloudKitAlertSource: AlertSource {
     /// `.ifServerRecordUnchanged`, so a decision saved already is refused,
     /// never overwritten. The decision writer that hands it one is built
     /// only while the app's answer switch is on (`AnswerSwitch`, #300), and
-    /// the switch is off in this build.
+    /// the switch is on in this build.
     static func isDecisionCreation(_ operation: CKModifyRecordsOperation) -> Bool {
         guard operation.savePolicy == .ifServerRecordUnchanged, operation.recordIDsToDelete?.isEmpty ?? true,
               let records = operation.recordsToSave, records.count == 1, let record = records.first,
@@ -898,7 +898,7 @@ private struct LiveCloudKitApprovalDatabase: CloudKitApprovalDatabase {
 /// (`CloudKitAlertSource.makeDecisionRecord`), saved through the seam. Built
 /// once in the app, by the live inbox's writer function
 /// (`RequestInbox.liveWriter`, #300), over the live approvals database and
-/// only while the answer switch is on; the switch is off in this build
+/// only while the answer switch is on; the switch is on in this build
 /// (lint-locked).
 struct CloudKitDecisionWriter: DecisionWriter {
     let database: any CloudKitApprovalDatabase

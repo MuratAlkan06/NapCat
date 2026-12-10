@@ -33,6 +33,44 @@ final class ScriptedBiometricGate: BiometricGate {
     }
 }
 
+/// The biometric seam with each request for a match held open until the
+/// test gives the oldest one its match (`confirmFirst`), so two answers can
+/// wait for their matches at once. Every match it hands out is kept. Never
+/// the real prompt.
+@MainActor
+final class HeldBiometricGate: BiometricGate {
+    private var held: [CheckedContinuation<BiometricResult, Never>] = []
+    private(set) var matches: [TestMatch] = []
+
+    /// How many requests for a match are waiting now.
+    var waiting: Int { held.count }
+
+    /// Yields until `count` requests for a match wait; false if they never
+    /// do (an answer refused before it asks leaves the count short).
+    func reach(_ count: Int) async -> Bool {
+        var turns = 0
+        while held.count < count && turns < 10_000 {
+            await Task.yield()
+            turns += 1
+        }
+        return held.count == count
+    }
+
+    func availability() -> BiometricAvailability { .available(.faceID) }
+
+    func confirm(reason: String) async -> BiometricResult {
+        await withCheckedContinuation { held.append($0) }
+    }
+
+    /// The oldest waiting request gets its match (none waiting: nothing).
+    func confirmFirst() {
+        guard !held.isEmpty else { return }
+        let match = TestMatch()
+        matches.append(match)
+        held.removeFirst().resume(returning: .confirmed(match))
+    }
+}
+
 /// The decision seam, played by a test: keeps every decision and answers
 /// with the scripted outcome. Nothing is written anywhere.
 actor RecordingDecisionWriter: DecisionWriter {
@@ -354,6 +392,112 @@ final class WatchingDecisionWriter: DecisionWriter {
         await world.inbox.allow(world.request.id)
         #expect(world.inbox.status(of: other.id) == .pending(until: other.expiresAt, note: nil))
         #expect(await world.writer.written.map(\.promptID) == [world.request.id])
+    }
+
+    // MARK: Only the request on screen is signed (#327)
+
+    /// Another prompt record under the same ID, with other fields.
+    nonisolated static func copy(of request: PendingRequest) -> PendingRequest {
+        PendingRequest(id: request.id, toolName: request.toolName, inputPreview: #"{"command":"git status --porcelain"}"#,
+                       projectLabel: request.projectLabel, createdAt: request.createdAt, expiresAt: request.expiresAt)!
+    }
+
+    /// What the Mac's reads may do while the biometric prompt is up: offer
+    /// as many other prompts as the inbox holds, so the request on screen is
+    /// withdrawn and dropped to make room, then offer `copy` under its ID.
+    static func replace(in inbox: RequestInbox, with copy: PendingRequest, at now: Date) {
+        let others: [PendingRequest] = (0..<UInt64(RequestInbox.capacity)).map { F.request($0 + 100, createdAt: now) }
+        inbox.receive(others)
+        inbox.receive(others + [copy])
+    }
+
+    /// The request under the ID was replaced by another copy while the
+    /// biometric prompt was up: the match is spent unused, nothing is
+    /// signed and nothing is written, and the copy waits with no answer.
+    /// Its own answer asks for a match of its own and is signed over it.
+    @Test(arguments: ApprovalWire.Verdict.allCases)
+    func aRequestReplacedDuringTheMatchSendsNothing(_ verdict: ApprovalWire.Verdict) async throws {
+        let world = World()
+        let copy: PendingRequest = Self.copy(of: world.request)
+        #expect(copy.id == world.request.id && copy != world.request)
+        world.gate.during = { Self.replace(in: world.inbox, with: copy, at: world.clock.now) }
+        await world.answer(verdict)
+        #expect(world.inbox.entries[copy.id]?.request == copy, "the copy holds the ID")
+        #expect(world.gate.matches.count == 1 && world.gate.matches.allSatisfy { !$0.isValid })
+        #expect(world.keys.enclave.signed.isEmpty)
+        #expect(await world.writer.written.isEmpty)
+        #expect(world.inbox.status(of: copy.id) == .pending(until: copy.expiresAt, note: nil))
+        world.gate.during = nil
+        await world.answer(verdict)
+        #expect(world.gate.requests.count == 2)
+        let written: [PhoneDecision] = await world.writer.written
+        try #require(written.count == 1)
+        #expect(MacCheck.verifies(written[0], copy: copy, publicKey: world.publicKey))
+        #expect(!MacCheck.verifies(written[0], copy: world.request, publicKey: world.publicKey))
+    }
+
+    /// The same request offered again under its ID while the biometric
+    /// prompt was up (withdrawn, dropped to make room, offered again): its
+    /// entry is no longer waiting for this match, so nothing is signed and
+    /// nothing is written.
+    @Test(arguments: ApprovalWire.Verdict.allCases)
+    func aRequestOfferedAgainDuringTheMatchSendsNothing(_ verdict: ApprovalWire.Verdict) async {
+        let world = World()
+        world.gate.during = { Self.replace(in: world.inbox, with: world.request, at: world.clock.now) }
+        await world.answer(verdict)
+        #expect(world.inbox.entries.count == RequestInbox.capacity + 1, "the request was dropped and offered again")
+        #expect(world.gate.matches.count == 1 && world.gate.matches.allSatisfy { !$0.isValid })
+        #expect(world.keys.enclave.signed.isEmpty)
+        #expect(await world.writer.written.isEmpty)
+        #expect(world.inbox.status(of: world.request.id) == .pending(until: world.request.expiresAt, note: nil))
+    }
+
+    /// A tap on the replaced request never signs the copy, even while an
+    /// answer to the copy waits for its own match: the first match signs
+    /// nothing. Its refusal clears the copy's wait too, so that match signs
+    /// nothing either; a new answer to the copy is signed over the copy.
+    @Test(arguments: ApprovalWire.Verdict.allCases)
+    func aTapOnTheReplacedRequestNeverSignsTheCopy(_ verdict: ApprovalWire.Verdict) async throws {
+        let clock = TestClock()
+        let gate = HeldBiometricGate()
+        let writer = RecordingDecisionWriter()
+        let keys = PhoneKeyringTests.World()
+        let publicKey: [UInt8] = try keys.pair()
+        let inbox = RequestInbox(writer: writer, biometrics: gate, keyring: keys.keyring, clock: { clock.now })
+        let shown: PendingRequest = F.request(1, createdAt: clock.now)
+        let copy: PendingRequest = Self.copy(of: shown)
+        inbox.receive([shown])
+        let answer: @MainActor () async -> Void = {
+            switch verdict {
+            case .allow: await inbox.allow(shown.id)
+            case .deny: await inbox.deny(shown.id)
+            }
+        }
+        let first = Task { await answer() }
+        try #require(await gate.reach(1))
+        Self.replace(in: inbox, with: copy, at: clock.now)
+        let second = Task { await answer() }
+        try #require(await gate.reach(2), "an answer to the copy asks for its own match")
+        #expect(inbox.entries[copy.id]?.request == copy)
+        #expect(inbox.status(of: copy.id) == .confirming(verdict), "an answer to the copy waits too")
+        gate.confirmFirst()
+        await first.value
+        #expect(keys.enclave.signed.isEmpty)
+        #expect(await writer.written.isEmpty)
+        gate.confirmFirst()
+        await second.value
+        #expect(keys.enclave.signed.isEmpty)
+        #expect(await writer.written.isEmpty)
+        #expect(gate.matches.count == 2 && gate.matches.allSatisfy { !$0.isValid })
+        #expect(inbox.status(of: copy.id) == .pending(until: copy.expiresAt, note: nil))
+        let third = Task { await answer() }
+        try #require(await gate.reach(1), "a new answer to the copy asks for its match")
+        gate.confirmFirst()
+        await third.value
+        let written: [PhoneDecision] = await writer.written
+        try #require(written.count == 1)
+        #expect(written[0].verdict == verdict)
+        #expect(MacCheck.verifies(written[0], copy: copy, publicKey: publicKey))
     }
 
     // MARK: What the write came to

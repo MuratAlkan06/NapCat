@@ -117,7 +117,13 @@ name, NapCat's own copy of the command and the project label (empty in
 this version), each encrypted; and, not encrypted, when it was sent, when
 its window ends and the record format's version number. Switching off,
 the session's end, the window's end and the next launch each ask iCloud
-to delete it. The channel server passes an answer back to Claude Code only
+to delete it. An answer from the iPhone is one record in the same zone,
+named after its prompt. It holds the prompt's ID, the answer and the
+paired key's signature, each encrypted; and, not encrypted, when it was
+answered and the record format's version number. NapCat counts it only
+when the paired key's signature verifies over NapCat's own copy of the
+prompt, inside the prompt's window. The channel server passes an answer
+back to Claude Code only
 for a listed command it marked itself (see "The channel server's answers"
 below); every other dialog is answered in the terminal.
 

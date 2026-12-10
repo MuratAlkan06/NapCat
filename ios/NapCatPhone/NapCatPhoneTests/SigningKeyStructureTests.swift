@@ -510,7 +510,7 @@ import Testing
     /// AMENDED (#300, the answer switch): whole, as rewritten. The live
     /// inbox's writer is the one `liveWriter` picks from that same database
     /// and the answer switch, read here (`RecordPathStructureTests` lock 2
-    /// pins the function whole, the switch, off, and its one read).
+    /// pins the function whole, the switch, on, and its one read).
     static let liveHandOff = NSRegularExpression.escapedPattern(
         for: "let keyring = \(liveKeyring) let database = CloudKitAlertSource.makeLiveApprovalDatabase() "
             + "return RequestInbox(writer: liveWriter(database: database, answersOn: AnswerSwitch.sendsAnswers), "

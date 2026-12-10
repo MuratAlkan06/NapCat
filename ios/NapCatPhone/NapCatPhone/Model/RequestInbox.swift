@@ -127,10 +127,10 @@ final class RequestInbox {
     private(set) var keyHealth: PhoneKeyring.Health
     @ObservationIgnored private let writer: any DecisionWriter
     /// Whether answers from here go nowhere: the writer is the unsent one
-    /// (the live inbox's while the answer switch is off). One fact, the
-    /// writer's own type, so it cannot drift from what an answer would do:
-    /// the prompt screen offers no answer while it holds, and Allow and Deny
-    /// refuse (#194).
+    /// (the live inbox's while the answer switch is off, or with no live
+    /// approvals database). One fact, the writer's own type, so it cannot
+    /// drift from what an answer would do: the prompt screen offers no
+    /// answer while it holds, and Allow and Deny refuse (#194).
     var isReadOnly: Bool { writer is UnsentDecisionWriter }
     @ObservationIgnored private let biometrics: any BiometricGate
     @ObservationIgnored private let keyring: PhoneKeyring
@@ -182,8 +182,9 @@ final class RequestInbox {
     /// build that can hold the iCloud entitlement, and shared by the live
     /// pairing, the live prompt source (#194) and the live writer (#300).
     /// The answer switch is read here and nowhere else: `liveWriter` builds
-    /// the CloudKit decision writer only while it is on, so with it off, as
-    /// in this build, every answer goes to the unsent writer.
+    /// the CloudKit decision writer only while it is on. It is on in this
+    /// build, so a launch that reached the live approvals database writes
+    /// its answers through it, and one that did not, to the unsent writer.
     static func make(options: LaunchOptions, now: Date) -> RequestInbox {
         let biometrics = LocalAuthenticationGate()
         guard let state = options.request else {
@@ -392,14 +393,17 @@ final class RequestInbox {
 
     /// Asks for the match for this one answer, and sends only with it. The
     /// window is checked again after the match, since the prompt may have
-    /// expired or been withdrawn meanwhile.
+    /// expired or been withdrawn meanwhile. The request on screen is read
+    /// before the match is asked for (`asked`): the answer is signed for
+    /// that request only.
     private func confirmAndSend(_ verdict: ApprovalWire.Verdict, for id: PromptID) async {
+        let asked = entries[id]?.request
         entries[id]?.answer = .confirming(verdict)
         guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason(for: verdict)) else {
             entries[id]?.answer = .notConfirmed
             return
         }
-        await send(verdict, for: id, match: match)
+        await send(verdict, for: id, asked: asked, match: match)
     }
 
     /// Pending, no answer under way or done, `verdict` on offer (once iCloud
@@ -420,16 +424,19 @@ final class RequestInbox {
     }
 
     /// Signs and writes the decision, if the request is still pending right
-    /// now. The match ends here, whatever happens: the signature spends it,
-    /// and it is never kept for another answer.
-    private func send(_ verdict: ApprovalWire.Verdict, for id: PromptID, match: any BiometricMatch) async {
+    /// now, is still the request that was on screen when the match was
+    /// asked for (`asked`), and is still waiting for this answer's match.
+    /// The match ends here, whatever happens: the signature spends it, and
+    /// it is never kept for another answer.
+    private func send(_ verdict: ApprovalWire.Verdict, for id: PromptID, asked: PendingRequest?, match: any BiometricMatch) async {
         defer { match.invalidate() }
         tick()
-        guard phase(of: id)?.isPending == true, let request = entries[id]?.request else {
+        guard phase(of: id)?.isPending == true, let entry = entries[id], entry.request == asked,
+              entry.answer == .confirming(verdict) else {
             entries[id]?.answer = .none
             return
         }
-        let signing = DecisionSigner.sign(verdict, for: request, at: clock(), with: keyring, match: match)
+        let signing = DecisionSigner.sign(verdict, for: entry.request, at: clock(), with: keyring, match: match)
         guard case .signed(let decision) = signing else {
             entries[id]?.answer = signing == .notSigned ? .unsigned : .none
             refreshKeyHealth()

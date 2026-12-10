@@ -95,6 +95,14 @@ import Testing
 /// constant, false, named at its declaration and that one read alone. The
 /// switch is off, so the live inbox still writes through the unsent writer.
 ///
+/// AMENDED (#327, the phone sends its answers): the switch is on, and
+/// lock 2 pins it so: declared once, a constant, true, named at its
+/// declaration and that one read alone. Its shape canaries stay, each
+/// still around the pinned line; the canary that flipped it to true is
+/// retired, since that is the pinned line now. A flip back to false fails
+/// closed: the live inbox writes through the unsent writer again, read
+/// only.
+///
 /// Each lock is a pure function over comment-stripped sources, and each
 /// catches planted canaries, so none can pass vacuously. Lock 6 strips
 /// whole-line comments only (trailing comments stay in, so it can only
@@ -215,12 +223,12 @@ import Testing
     /// is handed only with the switch on and a database, else the unsent
     /// writer. The function is called once, by the live inbox's factory,
     /// with the switch; the switch is pinned as the Mac pins its own answer
-    /// switch: declared once, a constant, false, named at its declaration
-    /// and that one read alone (a word, so a shadow, a second read or a
-    /// value behind an expression is a site too).
+    /// switch: declared once, a constant, named at its declaration and that
+    /// one read alone (a word, so a shadow, a second read or a value behind
+    /// an expression is a site too). AMENDED (#327): its value is true.
     static let phoneDecisionFile = "\(appDir)/Model/PhoneDecision.swift"
     static let switchType = "enum AnswerSwitch {"
-    static let switchDeclaration = "static let sendsAnswers = false"
+    static let switchDeclaration = "static let sendsAnswers = true"
     static let switchRead = "return RequestInbox(writer: liveWriter(database: database, answersOn: AnswerSwitch.sendsAnswers),"
     static let liveWriterHead = "nonisolated static func liveWriter(database: (any CloudKitApprovalDatabase)?, answersOn: Bool) "
         + "-> any DecisionWriter {"
@@ -345,14 +353,18 @@ import Testing
             ("the writer built without the switch", inboxMutant(Self.switchRead,
                                                                 "return RequestInbox(writer: CloudKitDecisionWriter(database: database!),")),
             // #300: the answer switch, as the Mac's answer switch is
-            // canaried: flipped, made a variable, made computed, its value
-            // behind an expression, declared twice behind #if, shadowed,
-            // and read somewhere else.
-            ("the switch flipped to true", switchMutant("static let sendsAnswers = true")),
-            ("the switch made a variable", switchMutant("static var sendsAnswers = false")),
+            // canaried: made a variable, made computed, its value behind an
+            // expression, declared twice behind #if, shadowed, and read
+            // somewhere else. AMENDED (#327): the switch is on, so the
+            // canary that flipped it to true is retired (that is the pinned
+            // line now; a flip back to false fails closed), and each shape
+            // canary is written around the pinned line: a variable holding
+            // the same value, the pinned line with an expression after it,
+            // and a twin behind #if holding the other value.
+            ("the switch made a variable", switchMutant("static var sendsAnswers = true")),
             ("the switch made computed", switchMutant("static var sendsAnswers: Bool { true }")),
-            ("the switch's value hidden behind an expression", switchMutant("static let sendsAnswers = false || true")),
-            ("the switch declared twice behind #if", switchMutant("#if DEBUG\n    static let sendsAnswers = true\n    #else\n    "
+            ("the switch's value hidden behind an expression", switchMutant("static let sendsAnswers = true && false")),
+            ("the switch declared twice behind #if", switchMutant("#if DEBUG\n    static let sendsAnswers = false\n    #else\n    "
                 + Self.switchDeclaration + "\n    #endif")),
             ("the switch shadowed beside its read", Self.mutate(app, inbox) {
                 $0 + "\nextension RequestInbox {\n    enum AnswerSwitch {\n        static let sendsAnswers = true\n    }\n}" }),
@@ -526,6 +538,11 @@ import Testing
     /// outcome that holds it (`signing`): bound, unwrapped, and read for
     /// the unsigned note, nothing else, so neither can be kept across the
     /// unconfirmed state without a new site.
+    /// AMENDED (#327): `confirmAndSend` reads the request on screen
+    /// (`asked`) before it asks for the match and hands it to `send`, whose
+    /// re-check also needs the entry under the ID to hold that same request
+    /// and to be waiting for this answer's match; the signature is over
+    /// that entry's request. Both bodies are pinned with the new reads.
     static func allowPathFailures(_ inbox: String) -> [String] {
         let code = CloudKitStructureTests.codeOnly(inbox)
         var failures: [String] = []
@@ -534,9 +551,7 @@ import Testing
               let answerable = CloudKitStructureTests.body(after: answerableHead, in: code),
               let confirm = CloudKitStructureTests.body(
                 after: "private func confirmAndSend(_ verdict: ApprovalWire.Verdict, for id: PromptID) async {", in: code),
-              let send = CloudKitStructureTests.body(
-                after: "private func send(_ verdict: ApprovalWire.Verdict, for id: PromptID, match: any BiometricMatch) async {",
-                in: code) else {
+              let send = CloudKitStructureTests.body(after: sendHead, in: code) else {
             return ["allow, deny, isAnswerable, confirmAndSend or send moved (the lock would be vacuous)"]
         }
         for (name, body, verdict) in [("Allow", allow, "allow"), ("Deny", deny, "deny")]
@@ -547,16 +562,17 @@ import Testing
         if SettingsReachabilityTests.flat(answerable) != answerableBody {
             failures.append("isAnswerable must ask the status, with the unconfirmed answer folded in, whether that answer is on offer")
         }
-        let confirmBody = "entries[id]?.answer = .confirming(verdict) "
+        let confirmBody = "let asked = entries[id]?.request entries[id]?.answer = .confirming(verdict) "
             + "guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason(for: verdict)) else { "
-            + "entries[id]?.answer = .notConfirmed return } await send(verdict, for: id, match: match)"
+            + "entries[id]?.answer = .notConfirmed return } await send(verdict, for: id, asked: asked, match: match)"
         if SettingsReachabilityTests.flat(confirm) != confirmBody {
-            failures.append("confirmAndSend must ask for the match, return without one, and only then send with it")
+            failures.append("confirmAndSend must read the request on screen, ask for the match, return without one, "
+                            + "and only then send with both")
         }
         let sendFlat = SettingsReachabilityTests.flat(send)
-        if !sendFlat.hasPrefix("defer { match.invalidate() } tick() "
-                               + "guard phase(of: id)?.isPending == true, let request = entries[id]?.request else {") {
-            failures.append("send must end the match on every path and re-check that the request is still pending first")
+        if !sendFlat.hasPrefix("defer { match.invalidate() } tick() " + sendRecheck) {
+            failures.append("send must end the match on every path and re-check first that the request is still pending, "
+                            + "is the one asked about and still waits for this answer's match")
         }
         for (token, count) in [("confirmAndSend(.allow", 1), ("confirmAndSend(.deny", 1), ("match.invalidate()", 1)]
         where CloudKitStructureTests.occurrences(of: token, in: code) != count {
@@ -581,6 +597,14 @@ import Testing
         code.replacingOccurrences(of: ##"#"(?:[^"\n]|"(?!#))*"#|"(?:[^"\\\n]|\\.)*""##, with: "\"\"", options: .regularExpression)
     }
 
+    /// `send`'s head and its re-check (#327: the request asked about and the
+    /// answer waiting for this match, beside the window), flat.
+    static let sendHead: String = "private func send(_ verdict: ApprovalWire.Verdict, for id: PromptID, asked: PendingRequest?, "
+        + "match: any BiometricMatch) async {"
+    static let sendRecheck: String = "guard phase(of: id)?.isPending == true, let entry = entries[id], entry.request == asked, "
+        + "entry.answer == .confirming(verdict) else {"
+    static let signingLine: String = "let signing = DecisionSigner.sign(verdict, for: entry.request, at: clock(), with: keyring, match: match)"
+
     /// The answerable check (#154), whole.
     /// AMENDED (#194 polish, security I1): it opens on the read-only fact,
     /// so a read-only inbox asks for no match and signs nothing.
@@ -600,8 +624,7 @@ import Testing
     /// outcome holding that decision (bound once, unwrapped once, read once
     /// for the unsigned note): kept anywhere, it names no `decision`.
     static let inboxNameSites: [(String, [String: Int])] = [
-        ("send", ["await send(verdict, for: id, match: match)": 1,
-                  "private func send(_ verdict: ApprovalWire.Verdict, for id: PromptID, match: any BiometricMatch) async {": 1]),
+        ("send", ["await send(verdict, for: id, asked: asked, match: match)": 1, sendHead: 1]),
         ("write", ["let outcome = await writer.write(decision)": 1]),
         ("confirm", ["guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason(for: verdict)) else {": 1]),
         ("mayHaveLanded", ["var mayHaveLanded: ApprovalWire.Verdict?": 1,
@@ -609,7 +632,7 @@ import Testing
                            "mayHaveLanded: entry.mayHaveLanded)": 2,
                            "if outcome == .unconfirmed { entries[id]?.mayHaveLanded = verdict }": 1]),
         ("decision", ["guard case .signed(let decision) = signing else {": 1, "let outcome = await writer.write(decision)": 1]),
-        ("signing", ["let signing = DecisionSigner.sign(verdict, for: request, at: clock(), with: keyring, match: match)": 1,
+        ("signing", [signingLine: 1,
                      "guard case .signed(let decision) = signing else {": 1,
                      "entries[id]?.answer = signing == .notSigned ? .unsigned : .none": 1]),
     ]
@@ -710,8 +733,21 @@ import Testing
                 of: "    func deny(_ id: PromptID) async {\n        guard isAnswerable(id, with: .deny) else { return }\n",
                 with: "    func deny(_ id: PromptID) async {\n")),
             ("send skips the re-check", inbox.replacingOccurrences(
-                of: "        tick()\n        guard phase(of: id)?.isPending == true, let request = entries[id]?.request else {\n",
-                with: "        guard let request = entries[id]?.request else {\n")),
+                of: "        tick()\n        guard phase(of: id)?.isPending == true, let entry = entries[id], entry.request == asked,\n"
+                    + "              entry.answer == .confirming(verdict) else {\n",
+                with: "        guard let entry = entries[id] else {\n")),
+            // #327: the request asked about, read before the match, and the
+            // answer waiting for this match, both re-checked in send.
+            ("send takes whatever request holds the ID", inbox.replacingOccurrences(
+                of: "let entry = entries[id], entry.request == asked,", with: "let entry = entries[id],")),
+            ("send forgets which answer waits for the match", inbox.replacingOccurrences(
+                of: "entry.request == asked,\n              entry.answer == .confirming(verdict) else {",
+                with: "entry.request == asked else {")),
+            ("the request on screen read after the match", inbox.replacingOccurrences(
+                of: "        let asked = entries[id]?.request\n        entries[id]?.answer = .confirming(verdict)\n",
+                with: "        entries[id]?.answer = .confirming(verdict)\n").replacingOccurrences(
+                of: "        await send(verdict, for: id, asked: asked, match: match)\n",
+                with: "        let asked = entries[id]?.request\n        await send(verdict, for: id, asked: asked, match: match)\n")),
             ("the match outlives its answer", inbox.replacingOccurrences(of: "        defer { match.invalidate() }\n", with: "")),
             ("a second write site", inbox + "\nextension RequestInbox { func f() async { _ = await writer.write(d) } }"),
             // #154: the answerable check names its answer and asks the status

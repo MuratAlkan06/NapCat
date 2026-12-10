@@ -103,12 +103,15 @@ import UIKit
     /// phone, what it does today and what it does not do yet, and on an
     /// unpaired one, to pair first (#194 design review). Lock-safe words:
     /// none of the words the answer path's locks count.
+    /// AMENDED (#327, the phone sends its answers): on a paired phone it
+    /// says a listed prompt can be answered here, with the biometric, and
+    /// that its dialog stays answerable in the terminal.
     @Test func theApprovalsRowSaysExactlyThis() {
         #expect(SettingsScreen.approvalsHeader == "Remote approvals")
         #expect(SettingsScreen.approvalsLabel == "Prompts on This iPhone")
         let paired: String = "Shows permission prompts that reach this iPhone through your iCloud, and notifies you "
             + "when one is waiting. This iPhone can't check which Mac sent a prompt. "
-            + "You can't answer from iPhone yet — answer on your Mac."
+            + "You can answer a listed prompt here with Face ID or Touch ID; its dialog stays answerable in the terminal on your Mac."
         let unpaired: String = "Pair this iPhone with your Mac above to see its permission prompts here."
         #expect(SettingsScreen.approvalsPairedFooter == paired)
         #expect(SettingsScreen.approvalsUnpairedFooter == unpaired)

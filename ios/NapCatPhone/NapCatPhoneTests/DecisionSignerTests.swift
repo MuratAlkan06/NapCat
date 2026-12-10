@@ -192,6 +192,9 @@ enum MacCheck {
     static let appDir = CloudKitStructureTests.appDir
     static let signerFile = "\(appDir)/Model/DecisionSigner.swift"
     static let inboxFile = "\(appDir)/Model/RequestInbox.swift"
+    /// The inbox's one call to the signer. AMENDED (#327): over the request
+    /// of the entry `send` re-checked (the one asked about).
+    static let inboxSigning = "let signing = DecisionSigner.sign(verdict, for: entry.request, at: clock(), with: keyring, match: match)"
     static let digestInput = "Array(SHA256.hash(data: ApprovalSigning.shownDigestInput(toolName: request.toolName, "
         + "inputPreview: request.inputPreview, projectLabel: request.projectLabel)))"
     /// Anything that changes text or draws it: never between the record's
@@ -216,7 +219,7 @@ enum MacCheck {
         "Model/SigningKey.swift": ["func sign(_ message: [UInt8], with keyData: Data, match: any BiometricMatch) -> SigningOutcome": 1],
         "Live/SecureEnclaveSigner.swift": ["func sign(_ message: [UInt8], with keyData: Data, match: any BiometricMatch) -> SigningOutcome {": 1],
         "Fixtures/SoftwareEnclave.swift": ["func sign(_ message: [UInt8], with keyData: Data, match: any BiometricMatch) -> SigningOutcome {": 1],
-        "Model/RequestInbox.swift": ["let signing = DecisionSigner.sign(verdict, for: request, at: clock(), with: keyring, match: match)": 1],
+        "Model/RequestInbox.swift": [inboxSigning: 1],
         "Model/RequestStatus.swift": ["return PhoneLine(text: \"Unsigned — this iPhone couldn't sign your answer, so nothing was sent; try again\",": 1],
         "Screen/PairingScreen.swift": ["case .notSigned: \"Unsigned — this iPhone couldn't sign with its new key, so nothing was saved\"": 1],
     ])
@@ -256,9 +259,9 @@ enum MacCheck {
             failures.append("'\(token)' in the signer — the digest is over the fields as received, never a drawn form")
         }
         let inbox = SettingsReachabilityTests.flat(app.first { $0.path == inboxFile }?.text ?? "")
-        let order = ["guard phase(of: id)?.isPending == true, let request = entries[id]?.request else {",
-                     "let signing = DecisionSigner.sign(verdict, for: request, at: clock(), with: keyring, match: match)",
-                     "guard case .signed(let decision) = signing else {", "let outcome = await writer.write(decision)"]
+        let order = ["guard phase(of: id)?.isPending == true, let entry = entries[id], entry.request == asked, "
+                        + "entry.answer == .confirming(verdict) else {",
+                     inboxSigning, "guard case .signed(let decision) = signing else {", "let outcome = await writer.write(decision)"]
         var cursor = inbox.startIndex
         for step in order {
             guard let found = inbox.range(of: step, range: cursor..<inbox.endIndex) else {

@@ -8,10 +8,11 @@ import SwiftUI
 /// the owner's uniform-signing ruling: every answer is signed); after
 /// iCloud left an answer unconfirmed, that answer alone, sent again (#154).
 /// An expired or withdrawn request says why and offers no answer; so does a
-/// read-only inbox, whose answers would go nowhere (#194: the live inbox,
-/// until the answer path is armed), and its line already says where to
-/// answer, so it drops the footnote. Everything visual comes from the
-/// environment's `Theme`; nothing on it moves.
+/// read-only inbox, whose answers would go nowhere (#194: a live inbox
+/// with no live approvals database, or with the answer switch off), and
+/// its line already says where to answer, so it drops the footnote.
+/// Everything visual comes from the environment's `Theme`; nothing on it
+/// moves.
 struct PendingRequestScreen: View {
     nonisolated static let title = "Permission prompt"
     nonisolated static let inputHeader = "Command"
@@ -467,8 +468,8 @@ struct InputDrawing: View, Equatable {
                          deny: {})
 }
 
-/// The live inbox until the answer path is armed (#194): no answer offered,
-/// no footnote.
+/// A read-only inbox (#194; a live launch with no live approvals database):
+/// no answer offered, no footnote.
 #Preview("Read only") {
     let now = Date.now
     PendingRequestScreen(request: FixtureRequests.request(createdAt: now.addingTimeInterval(-60)),
