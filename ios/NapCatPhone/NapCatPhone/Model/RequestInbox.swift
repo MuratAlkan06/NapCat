@@ -55,6 +55,10 @@ enum RequestAnswer: Equatable, Sendable {
 /// (`ApprovalsSwitch`); off, nothing is read and the inbox is empty. A
 /// failed read changes nothing.
 ///
+/// A prompt is held only when its copy reads as a Bash command
+/// (`ApprovalDecodedCommand`, #334): a record that does not is not listed,
+/// opens no screen and takes no answer.
+///
 /// Allow and Deny alike ask for a biometric match first, every time (CL-3,
 /// and the owner's uniform-signing ruling: every answer is signed, and the
 /// key signs only after a match). Both re-check the window right before
@@ -73,6 +77,9 @@ enum RequestAnswer: Equatable, Sendable {
 final class RequestInbox {
     struct Entry: Equatable, Sendable {
         let request: PendingRequest
+        /// The command the screen draws, decoded from the request's copy as
+        /// it was first held (`receive`).
+        let decoded: ApprovalDecodedCommand
         /// When this phone first saw the request.
         let firstSeen: Date
         /// The Mac took it back (terminal).
@@ -243,7 +250,9 @@ final class RequestInbox {
         let now = clock()
         let offeredIDs = Set(offered.map(\.id))
         for request in offered where entries[request.id] == nil {
-            entries[request.id] = Entry(request: request, firstSeen: now)
+            guard let decoded = ApprovalDecodedCommand.decode(toolName: request.toolName, inputPreview: request.inputPreview,
+                                                              projectLabel: request.projectLabel) else { continue }
+            entries[request.id] = Entry(request: request, decoded: decoded, firstSeen: now)
         }
         for (id, entry) in entries where !offeredIDs.contains(id) && !entry.expired && !entry.withdrawn {
             entries[id]?.withdrawn = true

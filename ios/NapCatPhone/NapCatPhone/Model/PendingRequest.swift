@@ -10,8 +10,9 @@ struct PendingRequest: Identifiable, Hashable, Sendable {
     let id: PromptID
     /// The Claude Code tool name, e.g. `Bash`.
     let toolName: String
-    /// The tool's arguments exactly as the Mac's gate classified them. Shown
-    /// verbatim: the phone never reformats what it asks the owner to allow.
+    /// The gate's own copy of the tool's arguments, kept as received: the
+    /// signer's digest is taken over these bytes, and the request screen
+    /// draws the command decoded from them (`ApprovalDecodedCommand`).
     let inputPreview: String
     /// The originating project's label.
     let projectLabel: String

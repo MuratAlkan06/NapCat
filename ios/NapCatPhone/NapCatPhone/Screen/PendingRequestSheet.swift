@@ -92,8 +92,9 @@ struct PendingRequestSheet: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                if let request = inbox.entries[id]?.request, let status = inbox.status(of: id, at: now) {
-                    PendingRequestScreen(request: request, status: status, now: now, biometry: inbox.biometry,
+                if let entry = inbox.entries[id], let status = inbox.status(of: id, at: now) {
+                    PendingRequestScreen(request: entry.request, decoded: entry.decoded, status: status, now: now,
+                                         biometry: inbox.biometry,
                                          key: inbox.keyHealth, readOnly: inbox.isReadOnly,
                                          allow: { Task { await inbox.allow(id) } },
                                          deny: { Task { await inbox.deny(id) } })

@@ -643,7 +643,9 @@ this section points at them.
   window after the phone first saw it (since #194; before it, the TTL). A
   record stating a window longer than the wire's one hour is not shown.
   Expired and withdrawn are terminal. The request screen
-  shows the tool, the project and the input verbatim, every whitespace
+  shows the tool, the project and the input verbatim (until #334; since then
+  the command decoded from it, in a field of its own: see "The phone draws the
+  command"), every whitespace
   character drawn as a mark so a wrapped line never hides a space or passes
   for a line break (`VisibleWhitespace`), in a box that scrolls past a third
   of the screen so the answers stay in reach. Allow asks for a
@@ -2216,3 +2218,43 @@ discarded; the next read asks the keychain again.
   names no global or main queue, task, wall clock, sleep or wait
   without a deadline; it prints and reflects as a fixed word; its
   `write` is listed at its site.
+
+## The phone draws the command (#334)
+
+#334 changes what the iPhone's request screen draws for a prompt: the command,
+decoded from the record's copy, in a field of its own, in place of the copy as
+text. The record and its six fields, the signed decision and the Mac's
+verifier are as before, and this change arms nothing.
+
+- **One reader.** The phone decodes the copy with the strict reader the Mac's
+  gate reads a preview with (`ApprovalDecodedCommand`, in `NapCatWire`), and
+  with no other parser.
+- **What the phone holds.** A prompt whose tool is exactly `Bash`; whose copy
+  is within the gate's size limits and reads, with that reader, as one object
+  holding only members the Bash row sends: a `command` that is a string of 1
+  to 2,048 bytes, each a printable ASCII character or a line feed, and not
+  blank; a `timeout`, if any, that is a whole number of milliseconds from 1 to
+  600,000; a `run_in_background`, if any, that is `true` or `false`; a
+  `dangerouslyDisableSandbox`, if any, that is `false`; and whose project
+  label is empty or one the label rule admits
+  (`ApprovalProjectLabel.admitsOnTheWire`).
+- **Fail closed.** A prompt record that does not read this way is not held: it
+  is not listed, opens no screen and takes no answer, and nothing of it is
+  drawn or spoken. Its dialog stays answerable on the Mac.
+- **What is drawn.** The whole command, each space and line break drawn as a
+  mark (`VisibleWhitespace`), never shortened; a tall one scrolls inside its
+  box. Under the box, in fixed words: the timeout when the copy states one,
+  and that the command runs in the background when the copy says so. Every
+  character on the screen that comes from the record is printable ASCII or a
+  line feed; every other glyph is the phone's own. VoiceOver reads the same
+  command and the same words.
+- **What is signed.** As before: the digest of the record's three fields as
+  received (see "What the phone displayed"). The drawing is a function of
+  those bytes alone, so an answer is signed over the prompt the screen drew.
+- **On the Mac, as before.** Which prompts may leave it (the never-sent floor
+  and the listed commands), the description, and whether an answer counts. The
+  phone classifies nothing.
+- **Tests and locks.** Every copy the gate forwards, under each set the tests
+  build, decodes to the command it was read from. The inbox builds an entry at
+  one site, after the one decode; no screen names the copy as received; the
+  signer names nothing of the decoded form; no Mac target names the decoder.

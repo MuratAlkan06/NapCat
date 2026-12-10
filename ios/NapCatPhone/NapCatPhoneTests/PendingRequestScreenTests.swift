@@ -585,10 +585,11 @@ import UIKit
     }
 
     /// VoiceOver hears the tool, the project and the input, verbatim.
+    /// AMENDED (#334): the command decoded from the copy, never the copy.
     @Test func theCardIsSpokenInFull() {
         let request = FixtureRequests.request(createdAt: Self.now)
-        #expect(PendingRequestScreen.spoken(request)
-                == #"Bash permission prompt, project napcat. Input: {"command":"git status --short"}"#)
+        #expect(PendingRequestScreen.spoken(request, FixtureRequests.decoded)
+                == "Bash permission prompt, project napcat. Command: git status --short")
     }
 
     // MARK: The redraw schedule
@@ -1053,10 +1054,14 @@ import UIKit
     ///   the dialog on the Mac stays open;
     /// - AMENDED (#194 polish): the footnote is told whether the inbox is
     ///   read only, and is not said while it is.
+    /// - AMENDED (#334): the box draws the command the inbox decoded from
+    ///   the copy, never the copy; the card's label hands VoiceOver that
+    ///   command; the lines that say its timeout and a run in the background
+    ///   stand under the box, in the card, and never inside the box.
     static let compositionShapes = [
         "VStack(alignment: .leading, spacing: theme.rowGap) { promptCard if let note = status.note { CaptionLine(line: note) } "
             + "stateLine answers if Self.showsFootnote(status, readOnly: readOnly) {",
-        "ScrollView { InputDrawing(input: request.inputPreview, muted: muted) .equatable() "
+        "ScrollView { InputDrawing(input: decoded.command, muted: muted) .equatable() "
             + ".onGeometryChange(for: CGFloat.self) { $0.size.height } action: { inputHeight = $0 } } "
             + ".frame(height: Self.inputBoxHeight(input: inputHeight, screen: screenHeight)) .scrollBounceBehavior(.basedOnSize) "
             + "if Self.inputScrolls(input: inputHeight, screen: screenHeight) { CaptionLine(line: Self.longInput) }",
@@ -1070,7 +1075,8 @@ import UIKit
             + ".fixedSize(horizontal: false, vertical: true) .frame(maxWidth: .infinity, alignment: .leading) } } "
             + ".font(theme.bodyFont.monospaced()) .foregroundStyle(muted ? theme.inkSecondary : theme.ink)",
         ".onGeometryChange(for: CGFloat.self) { $0.size.height } action: { screenHeight = $0 }",
-        ".themedCard(castsShadow: !muted) .accessibilityElement(children: .ignore) .accessibilityLabel(Self.spoken(request))",
+        ".themedCard(castsShadow: !muted) .accessibilityElement(children: .ignore) .accessibilityLabel(Self.spoken(request, decoded))",
+        "inputBox(muted: muted) let options = Self.optionLines(decoded) if !options.isEmpty {",
         "let muted = Self.mutesCard(status)",
         ".padding(.leading, glyphColumn + theme.innerGap * 2) "
             + ".overlay(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) { "
@@ -1096,7 +1102,7 @@ import UIKit
         }
         if let box = CloudKitStructureTests.body(after: "@ViewBuilder private func inputBox(muted: Bool) -> some View {",
                                                  in: CloudKitStructureTests.codeOnly(screen)) {
-            for token in ["Button(", "answers", "stateLine", "status.line", "footnote"] where box.contains(token) {
+            for token in ["Button(", "answers", "stateLine", "status.line", "footnote", "optionLines"] where box.contains(token) {
                 failures.append("'\(token)' inside the input's box — it scrolls away with the input")
             }
         } else {
@@ -1127,8 +1133,19 @@ import UIKit
             ("the tone not compared", screen.replacingOccurrences(
                 of: "lhs.input == rhs.input && lhs.muted == rhs.muted", with: "lhs.input == rhs.input"), style),
             ("redrawn on every pass", screen.replacingOccurrences(
-                of: "InputDrawing(input: request.inputPreview, muted: muted)\n                .equatable()\n",
-                with: "InputDrawing(input: request.inputPreview, muted: muted)\n"), style),
+                of: "InputDrawing(input: decoded.command, muted: muted)\n                .equatable()\n",
+                with: "InputDrawing(input: decoded.command, muted: muted)\n"), style),
+            // #334: the box draws the decoded command, and the lines under
+            // it stand outside the box.
+            ("the copy drawn in the box", screen.replacingOccurrences(
+                of: "InputDrawing(input: decoded.command, muted: muted)", with: "InputDrawing(input: request.inputPreview, muted: muted)"),
+             style),
+            ("the option lines in the box", screen.replacingOccurrences(
+                of: "        .scrollBounceBehavior(.basedOnSize)\n",
+                with: "        .scrollBounceBehavior(.basedOnSize)\n        ForEach(Self.optionLines(decoded), id: \\.self) { Text(verbatim: $0) }\n"),
+             style),
+            ("the option lines dropped", screen.replacingOccurrences(
+                of: "            let options = Self.optionLines(decoded)\n", with: "            let options: [String] = []\n"), style),
             ("the box uncapped", screen.replacingOccurrences(
                 of: ".frame(height: Self.inputBoxHeight(input: inputHeight, screen: screenHeight))", with: ""), style),
             ("the answers in the box", screen.replacingOccurrences(

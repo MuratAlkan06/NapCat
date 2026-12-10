@@ -27,6 +27,10 @@ enum FixtureRequests {
     static let inputPreview = #"{"command":"git status --short"}"#
     static let projectLabel = "napcat"
 
+    /// The fixture's command, decoded from its three shown fields by the
+    /// phone's one reader, as the inbox decodes a held request's.
+    static let decoded = ApprovalDecodedCommand.decode(toolName: toolName, inputPreview: inputPreview, projectLabel: projectLabel)!
+
     static func request(createdAt: Date) -> PendingRequest {
         PendingRequest(id: id, toolName: toolName, inputPreview: inputPreview, projectLabel: projectLabel,
                        createdAt: createdAt, expiresAt: createdAt.addingTimeInterval(PendingRequest.timeToLive))!

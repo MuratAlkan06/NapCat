@@ -287,6 +287,14 @@ What the live database runs for this path is listed in
 [design/remote-approvals.md](../../design/remote-approvals.md), "The
 phone's prompt path".
 
+The prompt screen draws a Bash prompt's command in a field of its own,
+decoded from the record's copy with the reader the Mac's gate uses: the
+whole command, each space and line break drawn as a mark, never shortened.
+A timeout, or a run in the background, is said under it in fixed words. A
+record the app cannot read this way (another tool, a member the gate does
+not send, a command holding anything but printable ASCII and line feeds) is
+not listed and takes no answer; its dialog stays answerable on the Mac.
+
 ## How the project is put together
 
 - `project.yml` is the [XcodeGen](https://github.com/yonaskolb/XcodeGen)
