@@ -251,7 +251,7 @@ actor CloudKitAlertSource: AlertSource {
         return PromptID(hex: recordID.recordName)
     }
 
-    // MARK: - F4 decisions (slice S3; built and tested here, run by nothing yet)
+    // MARK: - F4 decisions (run by the decision writer, live since #327)
 
     /// A decision's record: named after its prompt, by the wire's one
     /// spelling (`ApprovalWire.decisionRecordName`, since #194), so there is one
