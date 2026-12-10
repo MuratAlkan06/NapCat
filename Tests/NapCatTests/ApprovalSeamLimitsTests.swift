@@ -114,7 +114,7 @@ struct ApprovalSeamLimitsTests {
         #expect(standard.maxConnections == 64)
         #expect(standard.idleSeconds == 60)
         #expect(standard.stallSeconds == SeamSocket.stallTimeoutSeconds && SeamSocket.stallTimeoutSeconds == 5)
-        #expect(ApprovalIntake.maxPromptsPerConnection == 2 * ApprovalChannel.maxOpenRequests)
+        #expect(ApprovalIntake.maxPromptsPerConnection == 64)
         #expect(ApprovalIntake.maxPromptsPerConnection < ApprovalIntake.maxPrompts, "one server never takes every slot")
     }
 

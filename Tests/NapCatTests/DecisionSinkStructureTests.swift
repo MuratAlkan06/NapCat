@@ -1511,13 +1511,15 @@ struct DecisionSinkStructureTests {
         // Over-match controls: whitespace and comments inside the body (the
         // gate's chain reflowed), and body-only changes outside it (a
         // statement at the end of the initializer, whose closing brace stands
-        // before `receive`, and the prune's first line): free for this pin,
-        // and every other whole pin reads each as the tree (since #211 but
-        // the initializer's own, which reads the statement at its end).
+        // before `receive`, and the tick's call of the prune): free for this
+        // pin, and every other whole pin reads each as the tree (since #211
+        // but the initializer's own, which reads the statement at its end).
         // AMENDED (#303): the initializer now ends with the lifetime's store.
+        // AMENDED (#333): the prune is pinned whole, so the body change
+        // outside every pin is the tick's call of it.
         let initialized: String = "        self.promptLifetime = promptLifetime\n    }\n"
-        let pruned: String = "    private func prune() {\n        let moment = now()\n"
-        for anchor in [initialized, pruned] {
+        let ticked: String = "        prune()\n    }\n"
+        for anchor in [initialized, ticked] {
             #expect(ApprovalChannelStructureTests.count(anchor, in: Self.text(intake, in: sources)) == 1,
                     "vacuity: '\(anchor.prefix(50))' is in the intake once")
         }
@@ -1530,7 +1532,7 @@ struct DecisionSinkStructureTests {
         }
         let outside: Sources = Self.mutate(sources, intake) {
             $0.replacingOccurrences(of: initialized, with: "        self.promptLifetime = promptLifetime\n        zzReady()\n    }\n")
-                .replacingOccurrences(of: pruned, with: "    private func prune() {\n        let moment: Int = now()\n")
+                .replacingOccurrences(of: ticked, with: "        self.prune()\n    }\n")
         }
         // Since #211 the initializer is pinned whole too: the statement at its
         // end is that pin's to read (asserted below), so that control is read
@@ -1555,8 +1557,10 @@ struct DecisionSinkStructureTests {
     /// the frame writer, the closer, the audit and (#303) the prompt
     /// lifetime, the wire's default unless one is handed — stored as a
     /// `let`, exactly as it is passed in, and the held prompts beside them.
+    /// AMENDED (#333): the constant above the first member is now the
+    /// per-server limit, its own value, so its last token is `64`.
     static let initWhole: String = [
-        "ApprovalChannel.maxOpenRequests private let armed: () -> Bool", "private let secrets: () -> [String]?",
+        "64 private let armed: () -> Bool", "private let secrets: () -> [String]?",
         "private let newPromptID: () -> PromptID?", "private let now: () -> Int", "private let records: ApprovalRecordSink",
         "private let sendFrame: (ConnectionKey, String) -> Void", "private let closeConnection: (ConnectionKey) -> Void",
         "private let audit: (ApprovalAuditEvent) -> Void", "private let promptLifetime: () -> Int",
@@ -1604,11 +1608,14 @@ struct DecisionSinkStructureTests {
         // lifetime's store ends the initializer.
         let auditStored: String = "        self.audit = audit\n"
         let lifetimeStored: String = "        self.promptLifetime = promptLifetime\n    }\n"
-        let constant: String = "    static let maxPromptsPerConnection = 2 * ApprovalChannel.maxOpenRequests\n"
+        // AMENDED (#333): the constant above the first member is the
+        // per-server limit's own value; the prune is pinned whole, so the
+        // body change outside every pin is the tick's call of it.
+        let constant: String = "    static let maxPromptsPerConnection = 64\n"
         let parameters: String = "         now: @escaping () -> Int, records: ApprovalRecordSink, sendFrame:"
-        let pruned: String = "    private func prune() {\n        let moment = now()\n"
+        let ticked: String = "        prune()\n    }\n"
         let anchors: [String] = [Self.armedStored, declared, secretsStored, nowStored, recordsStored, auditStored, lifetimeStored, constant,
-                                 parameters, pruned]
+                                 parameters, ticked]
         let intakeText: String = Self.text(intake, in: sources)
         for anchor in anchors {
             let found: Int = ApprovalChannelStructureTests.count(anchor, in: intakeText)
@@ -1651,8 +1658,8 @@ struct DecisionSinkStructureTests {
         // Over-match controls: whitespace and comments inside (a parameter on
         // its own line, a blank line and comments between the stored
         // members), and changes outside it (the constant above it typed, its
-        // last token kept; the prune's first line): free for this pin, and
-        // every other whole pin reads each as the tree.
+        // last token kept; the tick's call of the prune): free for this pin,
+        // and every other whole pin reads each as the tree.
         let reflowed: Sources = Self.mutate(sources, intake) {
             $0.replacingOccurrences(of: parameters, with: "         now: @escaping () -> Int,\n\t\trecords: ApprovalRecordSink, sendFrame:")
                 .replacingOccurrences(of: declared, with: declared + "\n")
@@ -1661,8 +1668,98 @@ struct DecisionSinkStructureTests {
             $0.replacingOccurrences(of: declared, with: "    // the host's flag\n    private let armed: () -> Bool // never set here\n")
         }
         let outside: Sources = Self.mutate(sources, intake) {
-            $0.replacingOccurrences(of: constant, with: "    static let maxPromptsPerConnection: Int = 2 * ApprovalChannel.maxOpenRequests\n")
-                .replacingOccurrences(of: pruned, with: "    private func prune() {\n        let moment: Int = now()\n")
+            $0.replacingOccurrences(of: constant, with: "    static let maxPromptsPerConnection: Int = 64\n")
+                .replacingOccurrences(of: ticked, with: "        self.prune()\n    }\n")
+        }
+        let tree: [String] = Self.wholeFailures(sources, Self.allWholePins)
+        for (name, control) in [("whitespace only", reflowed), ("comments only", commented), ("changes outside the pin", outside)] {
+            #expect(control.map { $0.text } != sources.map { $0.text }, "control '\(name)' did not apply")
+            #expect(Self.wholeFailures(control, pin).isEmpty && Self.wholeFailures(control, Self.allWholePins) == tree,
+                    "control '\(name)': \(Self.wholeFailures(control, Self.allWholePins))")
+        }
+    }
+
+    // MARK: - f, continued. The intake's prune, whole (#333)
+
+    /// The intake's `prune`, whole (from the brace before it, as `receive`
+    /// and `apply` are): an open prompt stays; a finished one NapCat kept is
+    /// forgotten `keptPromptHoldSeconds` after it opened, and any other at
+    /// the end of its window.
+    static let pruneWhole: String = [
+        "} private func prune() {", "let moment = now()", "prompts = prompts.filter { _, item in",
+        "guard item.lifecycle.phase.isTerminal else { return true }",
+        "guard case .suppressed = item.lifecycle.phase else { return moment < item.lifecycle.expiresAt }",
+        "return moment < item.lifecycle.createdAt + Self.keptPromptHoldSeconds", "}", "}",
+    ].joined(separator: " ")
+    static let prunePin: WholePin = (ApprovalChannelStructureTests.intakeFile, #"\bfunc\s+prune\b"#, pruneWhole)
+
+    /// The prune is pinned whole, so which finished prompts are forgotten,
+    /// and when, changes nowhere unseen. The kept prompts' hold widened to
+    /// every finished prompt, as inert text, is caught by this pin, and
+    /// every other pin of this suite reads it as the tree.
+    @Test func theIntakesPruneIsPinnedWhole() throws {
+        let sources: Sources = try Self.uncutSources()
+        let pin: [WholePin] = [Self.prunePin]
+        #expect(Self.wholeFailures(sources, pin).isEmpty, "\(Self.wholeFailures(sources, pin))")
+        let intake: String = ApprovalChannelStructureTests.intakeFile
+        let pruneHead: String = "    private func prune() {\n"
+        let keptCheck: String = "            guard case .suppressed = item.lifecycle.phase else { return moment < item.lifecycle.expiresAt }\n"
+        let keptRule: String = "            return moment < item.lifecycle.createdAt + Self.keptPromptHoldSeconds\n"
+        let filterEnd: String = keptRule + "        }\n"
+        let opened: String = pruneHead + "        let moment = now()\n"
+        let ticked: String = "        prune()\n    }\n"
+        let hold: String = "    static let keptPromptHoldSeconds = 60\n"
+        let anchors: [String] = [pruneHead, keptCheck, keptRule, filterEnd, opened, ticked, hold]
+        let intakeText: String = Self.text(intake, in: sources)
+        for anchor in anchors {
+            let found: Int = ApprovalChannelStructureTests.count(anchor, in: intakeText)
+            #expect(found == 1, "vacuity: '\(anchor.prefix(50))' is in the intake once")
+        }
+        let widened: Sources = Self.mutate(sources, intake) { $0.replacingOccurrences(of: keptCheck, with: "") }
+        #expect(widened.map { $0.text } != sources.map { $0.text }, "the widened hold did not apply")
+        #expect(!Self.wholeFailures(widened, pin).isEmpty, "the prune's pin must catch the hold widened to every finished prompt")
+        let others: [String] = Self.othersCatching(widened, besides: "whole bodies", baseline: Self.pinBaseline(sources))
+        #expect(others.isEmpty, "the widened hold is the prune's pin's to catch, but \(others) caught it too")
+        // More canaries: the hold dropped from the kept rule, the kept rule's
+        // end kept one second longer, a statement after the filter, the
+        // prune made dynamic, a second prune declared, and the pinned body
+        // kept in a literal beside a changed one.
+        let decoy: String = hold + "    static let zz = \"" + Self.pruneWhole + "\"\n"
+        let mutants: [(String, Sources)] = [
+            ("the hold dropped from the kept rule", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: keptRule, with: "            return moment < item.lifecycle.createdAt + 0\n") }),
+            ("the kept rule's end kept one second longer", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: keptRule, with: "            return moment <= item.lifecycle.createdAt + Self.keptPromptHoldSeconds\n") }),
+            ("a statement after the filter", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: filterEnd, with: filterEnd + "        zzTap()\n") }),
+            ("the prune made dynamic", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: pruneHead, with: "    private dynamic func prune() {\n") }),
+            ("a second prune declared", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: pruneHead, with: "    private func prune(_ zz: Int) {}\n\n" + pruneHead) }),
+            ("the pinned body kept in a literal, the real one changed", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: keptCheck, with: "").replacingOccurrences(of: hold, with: decoy) }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.wholeFailures(mutant, pin).isEmpty, "the prune's pin must catch canary '\(name)'")
+        }
+        // Over-match controls: whitespace and comments inside (a check over
+        // three lines, a blank line, comments in the body and after a
+        // statement), and changes outside it (the tick's call of the prune,
+        // the hold's constant typed): free for this pin, and every other
+        // whole pin reads each as the tree.
+        let reflowed: Sources = Self.mutate(sources, intake) {
+            $0.replacingOccurrences(of: keptCheck, with: "            guard case .suppressed = item.lifecycle.phase else {\n"
+                                    + "\t\t\t\treturn moment < item.lifecycle.expiresAt\n            }\n")
+                .replacingOccurrences(of: opened, with: opened + "\n")
+        }
+        let commented: Sources = Self.mutate(sources, intake) {
+            $0.replacingOccurrences(of: opened, with: pruneHead + "        // the intake's own clock\n        let moment = now() // once\n")
+                .replacingOccurrences(of: keptRule, with: "            // kept on the Mac\n" + keptRule)
+        }
+        let outside: Sources = Self.mutate(sources, intake) {
+            $0.replacingOccurrences(of: ticked, with: "        self.prune()\n    }\n")
+                .replacingOccurrences(of: hold, with: "    static let keptPromptHoldSeconds: Int = 60\n")
         }
         let tree: [String] = Self.wholeFailures(sources, Self.allWholePins)
         for (name, control) in [("whitespace only", reflowed), ("comments only", commented), ("changes outside the pin", outside)] {
@@ -3325,6 +3422,7 @@ struct DecisionSinkStructureTests {
         pins.append(receivePin)
         pins.append(contentsOf: channelPins)
         pins.append(initPin)
+        pins.append(prunePin)
         pins.append(stdinPin)
         pins.append(ApprovalChannelStructureTests.serverMainPin)
         return pins
