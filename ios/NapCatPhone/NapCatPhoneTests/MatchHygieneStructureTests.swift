@@ -313,7 +313,11 @@ import Testing
     static let enclaveSeamSign = "func sign(_ message: [UInt8], with keyData: Data, match: any BiometricMatch) -> SigningOutcome"
     static let keyringSign = "func sign(_ message: [UInt8], match: any BiometricMatch) -> Signing {"
     static let keyringSignProvisional = "func signProvisional(_ message: [UInt8], match: any BiometricMatch) -> SigningOutcome {"
-    static let inboxSend = "private func send(_ verdict: ApprovalWire.Verdict, for id: PromptID, match: any BiometricMatch) async {"
+    /// AMENDED (#327): `send` also takes the request asked about.
+    static let inboxSend = "private func send(_ verdict: ApprovalWire.Verdict, for id: PromptID, asked: PendingRequest?, "
+        + "match: any BiometricMatch) async {"
+    /// AMENDED (#327): the signature is over the re-checked entry's request.
+    static let inboxSigning = "let signing = DecisionSigner.sign(verdict, for: entry.request, at: clock(), with: keyring, match: match)"
     static let ceremonyResponse = "static func response(nonce: [UInt8], publicKey: [UInt8], keyring: PhoneKeyring, match: any BiometricMatch) "
         + "-> PairingResponse? {"
 
@@ -332,8 +336,8 @@ import Testing
         "Model/DecisionSigner.swift": ["match: any BiometricMatch) -> Outcome {": 1, "match.invalidate()": 1,
                                        "switch keyring.sign(message, match: match) {": 2],
         "Model/RequestInbox.swift": ["guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason(for: verdict)) else {": 1,
-                                     "await send(verdict, for: id, match: match)": 2, inboxSend: 1, "defer { match.invalidate() }": 1,
-                                     "let signing = DecisionSigner.sign(verdict, for: request, at: clock(), with: keyring, match: match)": 2],
+                                     "await send(verdict, for: id, asked: asked, match: match)": 2, inboxSend: 1,
+                                     "defer { match.invalidate() }": 1, inboxSigning: 2],
         "Model/PairingCeremony.swift": ["guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason) else {": 1,
                                         "match.invalidate()": 2, ceremonyResponse: 1,
                                         "guard let response = Self.response(nonce: nonce, publicKey: publicKey, keyring: keyring, match: match) else {": 2,
@@ -468,7 +472,7 @@ import Testing
         for probe in ["func spare(_ match: any BiometricMatch) { let m = match; _ = m }",
                       "guard case .confirmed(let match) = await biometrics.confirm(reason: r) else {", "let context = LAContext()",
                       "let x = a < b, y = c.count", "let r = f(a: 1, context: LAContext())", "let (a, b) = (1, 2)",
-                      "let signing = DecisionSigner.sign(verdict, for: request, at: clock(), with: keyring, match: match)"] {
+                      Self.inboxSigning] {
             #expect(!CloudKitStructureTests.hits(Self.kept, in: probe), "'kept' over-matches '\(probe)'")
         }
         // A doc comment may name the shapes, and words that only contain

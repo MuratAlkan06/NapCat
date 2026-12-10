@@ -272,7 +272,7 @@ the iPhone is paired:
    checked. A failed read changes nothing.
 3. Lists the prompts under **Waiting** (tool, project and age). A row, or a
    tapped prompt push, opens the prompt: the tool, the project and the
-   input, with Allow and Deny.
+   command, with Allow and Deny.
 4. Sends an answer only after Face ID or Touch ID asked for that one
    answer, only while the prompt is in its window and not withdrawn, and
    signed by the paired key. It is saved once, create-only, as the
