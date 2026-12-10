@@ -208,15 +208,18 @@ final class ApprovalIntake {
     /// previous read: the ones its waiting write may stand for. A starting
     /// value, a third of the counts' window.
     static let newPromptSeconds = 10
+    /// How long a prompt NapCat keeps on the Mac (the gate keeps it, or
+    /// forwarding is not armed) holds its place after it opens: longer than
+    /// a waiting alert's read looks back, shorter than any window.
+    static let keptPromptHoldSeconds = 60
 
-    /// Prompts held at once, finished ones included until their TTL ends;
-    /// a prompt beyond them stays local.
+    /// Prompts held at once: one NapCat keeps for `keptPromptHoldSeconds`
+    /// after it opens, one it sends until its window ends; a prompt beyond
+    /// them stays local.
     static let maxPrompts = 256
-    /// Of those, the most one server may hold, so one session cannot take
-    /// every slot: twice the requests a server keeps open at once, leaving
-    /// room for prompts answered at the terminal inside one TTL (NapCat does
-    /// not see those answers).
-    static let maxPromptsPerConnection = 2 * ApprovalChannel.maxOpenRequests
+    /// Of those, the most one server may hold at once, so one session cannot
+    /// take every place; a prompt beyond them stays local.
+    static let maxPromptsPerConnection = 64
 
     private let armed: () -> Bool
     private let secrets: () -> [String]?
@@ -228,9 +231,10 @@ final class ApprovalIntake {
     private let audit: (ApprovalAuditEvent) -> Void
     private let promptLifetime: () -> Int
 
-    /// Every held prompt. A finished one stays until its TTL ends, so a
-    /// late or duplicate decision is ignored by its own lifecycle (and
-    /// logged with the reason) instead of as unknown.
+    /// Every held prompt. One NapCat sends stays until its window ends,
+    /// finished or not, so a late or duplicate decision is ignored by its own
+    /// lifecycle (and logged with the reason) instead of as unknown; one it
+    /// keeps stays `keptPromptHoldSeconds`.
     private(set) var prompts: [PromptID: Entry] = [:]
 
     /// `armed`: whether forwarding is armed, which the Mac alone decides (its
@@ -403,7 +407,8 @@ final class ApprovalIntake {
         prompts.values.contains { $0.connection == connection && !$0.lifecycle.phase.isTerminal }
     }
 
-    /// Lets the TTL run out, then forgets finished prompts past it.
+    /// Lets the TTL run out, then forgets each prompt whose place has ended
+    /// (`prune`).
     func tick() {
         for (id, item) in prompts where !item.lifecycle.phase.isTerminal {
             apply(.tick, to: id)
@@ -411,9 +416,16 @@ final class ApprovalIntake {
         prune()
     }
 
+    /// Forgets each finished prompt whose place has ended: one NapCat kept,
+    /// `keptPromptHoldSeconds` after it opened; any other, at the end of its
+    /// window.
     private func prune() {
         let moment = now()
-        prompts = prompts.filter { !$0.value.lifecycle.phase.isTerminal || moment < $0.value.lifecycle.expiresAt }
+        prompts = prompts.filter { _, item in
+            guard item.lifecycle.phase.isTerminal else { return true }
+            guard case .suppressed = item.lifecycle.phase else { return moment < item.lifecycle.expiresAt }
+            return moment < item.lifecycle.createdAt + Self.keptPromptHoldSeconds
+        }
     }
 
     /// Logs the transition, then performs its effects. `classified` is the

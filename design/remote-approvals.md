@@ -376,10 +376,10 @@ napcat-channel-version: 3
   prompt is relayed only after the handshake (since slice S-GATE, only when
   the handshake named a confirmed Claude Code build; since #150 its frame
   names that build and the server's own version), once per request ID
-  (Claude Code drops any verdict for a repeated ID), and at most 32 wait at
-  once. Since #221 no verdict goes back to Claude Code: the seam checks the
-  listener's user, not which program it is, so the server drops every
-  verdict frame right after its strict read (`relay: verdictWithheld`) and
+  (Claude Code drops any verdict for a repeated ID), and at most 1,024 are
+  relayed over one link. Since #221 no verdict goes back to Claude Code: the
+  seam checks the listener's user, not which program it is, so the server drops
+  every verdict frame right after its strict read (`relay: verdictWithheld`) and
   each dialog is answered in the terminal; the request stays open until the
   link closes. The switch is `ApprovalChannel.passesAnswersBack`, false
   until the seam checks the listener's code identity (lint-locked). Once it
@@ -592,8 +592,9 @@ It builds controls only: nothing can be forwarded yet.
   not finish moving the topic into the keychain reads as unreadable; and
   then every prompt stays local, logged with the gate's own code (see "The
   gate's order (#253)"). The host holds at most 64 servers and, per
-  server, 64 of its 256 prompts; part of a frame left unfinished for 5
-  seconds closes the link, and a server quiet for a minute with nothing
+  server, 64 of its 256 prompts: a prompt NapCat keeps holds its place for a
+  minute, a sent one until its window ends. Part of a frame left unfinished for
+  5 seconds closes the link, and a server quiet for a minute with nothing
   waiting on the phone is let go (it reconnects with its next prompt; the
   same round lets the TTL withdraw an expired prompt). The probe opens a
   document non-blocking and checks it is a regular file within the size cap
@@ -1963,9 +1964,10 @@ check").
   choice lies inside them. The iPhone honours the window a record
   states, up to that same hour, and never past the record's own
   end.
-- **Held prompts.** The Mac holds each prompt until its window ends,
-  so a longer lifetime holds more prompts at once; a prompt past
-  the intake's limits stays on the Mac, as before.
+- **Held prompts.** The Mac holds each prompt it sends until its
+  window ends, so a longer lifetime holds more prompts at once; one
+  it keeps holds its place for a minute, and a prompt past the
+  intake's limits stays on the Mac, as before.
 - **Locks.** The intake's one open takes the lifetime it is handed;
   the lifetime in force is written at one site, and one closure of
   the production factory hands it to the host; the stored value has

@@ -95,9 +95,9 @@ public enum ApprovalChannel {
     public static let frameVersion = 2
     /// The longest seam frame either side sends or reads.
     public static let maxFrameBytes = 262_144
-    /// At most this many relayed requests wait for a verdict per server; a
-    /// prompt beyond them stays local.
-    public static let maxOpenRequests = 32
+    /// At most this many relayed requests are open over one link; a prompt
+    /// beyond them stays local. A request stays open until its link closes.
+    public static let maxOpenRequests = 1_024
     /// A prompt frame's members, exactly.
     static let promptFrameKeys = ["frame", "v", "request", "tool", "preview", "server", "client", "clientVersion"]
     /// A verdict frame's members, exactly.

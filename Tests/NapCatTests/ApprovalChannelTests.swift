@@ -78,7 +78,7 @@ struct ApprovalChannelTests {
         #expect(ApprovalChannel.maxFrameBytes > 6 * ApprovalGate.maxPreviewBytes,
                 "a preview the gate could forward always fits a frame, even fully escaped")
         #expect(ApprovalChannel.maxLineBytes > ApprovalChannel.maxFrameBytes)
-        #expect(ApprovalChannel.maxOpenRequests == 32)
+        #expect(ApprovalChannel.maxOpenRequests == 1_024)
     }
 
     // MARK: - Request IDs
