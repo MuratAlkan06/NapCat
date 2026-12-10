@@ -29,6 +29,16 @@ struct ApprovalDecodedCommandTests {
     /// A copy holding `command` alone.
     static func bash(_ command: String) -> String { copy([("command", written(command))]) }
 
+    /// `text` as JSON escapes, one per UTF-16 code unit (two for a scalar
+    /// past U+FFFF): a backslash, `u` and four hex digits each. Built from
+    /// the code units, so this file itself is ASCII.
+    static func escaped(_ text: String) -> String {
+        text.utf16.map { (unit: UInt16) -> String in
+            let hex = String(unit, radix: 16)
+            return String(UnicodeScalar(UInt8(0x5C))) + "u" + String(repeating: "0", count: 4 - hex.count) + hex
+        }.joined()
+    }
+
     static func decode(_ preview: String, tool: String = "Bash", label: String = "") -> ApprovalDecodedCommand? {
         ApprovalDecodedCommand.decode(toolName: tool, inputPreview: preview, projectLabel: label)
     }
@@ -75,8 +85,10 @@ struct ApprovalDecodedCommandTests {
                              command: "git status"))
         rows.append(Accepted(note: "spaces between the tokens", preview: #"{ "command" : "git status" , "timeout" : 5000 }"#,
                              command: "git status", timeout: 5_000))
-        rows.append(Accepted(note: "a letter of the command escaped", preview: #"{"command":"git status"}"#, command: "git status"))
-        rows.append(Accepted(note: "a letter of a key escaped", preview: #"{"command":"git status"}"#, command: "git status"))
+        rows.append(Accepted(note: "a letter of the command escaped", preview: "{\"command\":\"" + escaped("g") + "it status\"}",
+                             command: "git status"))
+        rows.append(Accepted(note: "a letter of a key escaped", preview: "{\"" + escaped("c") + "ommand\":\"git status\"}",
+                             command: "git status"))
         return rows
     }
 
@@ -104,7 +116,8 @@ struct ApprovalDecodedCommandTests {
     @Test func otherSpellingsGiveThePlainSpellingsValue() throws {
         let plain = try #require(Self.decode(#"{"command":"git status"}"#))
         for preview in [#"{"dangerouslyDisableSandbox":false,"run_in_background":false,"command":"git status"}"#,
-                        #"{ "command" : "git status" }"#, #"{"command":"git status"}"#, #"{"command":"git status"}"#,
+                        #"{ "command" : "git status" }"#, "{\"command\":\"" + Self.escaped("g") + "it status\"}",
+                        "{\"" + Self.escaped("c") + "ommand\":\"git status\"}",
                         #"{"command":"git status","run_in_background":false}"#] {
             #expect(Self.decode(preview) == plain, "\(preview)")
         }
@@ -175,15 +188,18 @@ struct ApprovalDecodedCommandTests {
         ("CR LF", nil, [#"\r\n"#, #"\u000d\u000a"#]),
         ("ESC", nil, [#"\u001b"#]),
         ("DEL", "\u{7F}", [#"\u007f"#]),
-        ("a no-break space", "\u{A0}", [#" "#]),
-        ("a zero-width space", "\u{200B}", [#"​"#]),
-        ("a right-to-left override", "\u{202E}", [#"‮"#]),
-        ("a line separator", "\u{2028}", [#" "#]),
-        ("a fullwidth letter", "\u{FF41}", [#"ａ"#]),
-        ("a combining mark", "e\u{301}", [#"é"#]),
-        ("e acute, composed", "\u{E9}", [#"é"#]),
-        ("e acute, decomposed", "e\u{301}", [#"é"#, #"é"#]),
-        ("an emoji", "\u{1F600}", [#"😀"#]),
+        ("a no-break space", "\u{A0}", [escaped("\u{A0}")]),
+        ("a zero-width space", "\u{200B}", [escaped("\u{200B}")]),
+        ("a right-to-left override", "\u{202E}", [escaped("\u{202E}")]),
+        ("a line separator", "\u{2028}", [escaped("\u{2028}")]),
+        ("a fullwidth letter", "\u{FF41}", [escaped("\u{FF41}")]),
+        ("a combining mark", "e\u{301}", ["e" + escaped("\u{301}")]),
+        ("e acute, composed", "\u{E9}", [escaped("\u{E9}")]),
+        ("e acute, decomposed", "e\u{301}", [escaped("e\u{301}")]),
+        ("an emoji", "\u{1F600}", [escaped("\u{1F600}")]),
+        ("a unit separator", nil, [escaped("\u{1F}")]),
+        ("a backspace", nil, [escaped("\u{8}")]),
+        ("a form feed", nil, [escaped("\u{C}")]),
     ]
 
     static var refusedCommands: [Refused] {
@@ -237,7 +253,17 @@ struct ApprovalDecodedCommandTests {
         #expect(Self.decode(#"{"command":"git status","run_in_background":false}"#) != nil, "run_in_background as a bool")
         let characters: Int = Self.refusedCharacters.count
         let commands: Int = Self.refusedCommands.count
-        #expect(characters == 14 && commands == 33, "vacuity: every character, raw where JSON allows it and escaped")
+        #expect(characters == 17 && commands == 35, "vacuity: every character, raw where JSON allows it and escaped")
+        for character in Self.refusedCharacters {
+            for escape in character.escapes {
+                #expect(escape.utf8.allSatisfy { $0 >= 0x20 && $0 <= 0x7E } && escape.utf8.contains(0x5C),
+                        "vacuity: \(character.name) is written as an escape")
+            }
+        }
+        #expect(Array(Self.escaped("g").utf8) == [0x5C, 0x75, 0x30, 0x30, 0x36, 0x37], "vacuity: an escape is six ASCII bytes")
+        #expect(Self.escaped("\u{1F600}").utf8.count == 12, "vacuity: a scalar past U+FFFF is two escapes")
+        let spelled: [Accepted] = Self.accepted.filter { $0.note.hasSuffix("escaped") }
+        #expect(spelled.count == 2 && spelled.allSatisfy { $0.preview.utf8.contains(0x5C) }, "vacuity: the escaped spellings hold an escape")
         let large: String = try #require(Self.refusedSizes.last?.preview)
         #expect(large.utf8.count > ApprovalGate.maxPreviewBytes)
     }
@@ -424,5 +450,14 @@ struct ApprovalDecodedCommandTests {
             #expect(mutantCode != code || mutantRaw != raw, "canary '\(name)' did not apply")
             #expect(!Self.readerFailures(code: mutantCode, raw: mutantRaw).isEmpty, "canary '\(name)' must fail the lock")
         }
+    }
+
+    /// This file is ASCII: a character the reader refuses is written here
+    /// as a Swift scalar escape, or built by `escaped`.
+    @Test func thisFileIsASCII() throws {
+        let path = "Tests/NapCatTests/ApprovalDecodedCommandTests.swift"
+        let raw = try String(contentsOf: LidGuardStructureTests.repoRoot().appendingPathComponent(path), encoding: .utf8)
+        #expect(raw.utf8.allSatisfy { $0 < 0x80 })
+        #expect(raw.utf8.count > 10_000, "vacuity: the file is read")
     }
 }
