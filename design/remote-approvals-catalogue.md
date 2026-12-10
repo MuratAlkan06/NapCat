@@ -375,8 +375,9 @@ a forbidden path holding either one is still logged as its family
 
 Why the double quote:
 
-- The phone shows the gate's copy of a forwarded prompt verbatim, as JSON,
-  in a monospaced face; a Read's copy was `{"file_path":"…","offset":…}`.
+- When this rule was made, the phone showed the gate's copy of a forwarded
+  prompt verbatim, as JSON, in a monospaced face; a Read's copy was
+  `{"file_path":"…","offset":…}`.
 - Every boundary between its members holds a double quote.
 - The copy writes a quote inside a path as `\"`. So the path
   `/tmp/a","limit":1` would be drawn `{"file_path":"/tmp/a\",\"limit\":1"}`,
@@ -401,6 +402,10 @@ displays, not what can run.
 Since issue #231 no tool with a path forwards (the file-edit tools have not
 since slice S-GATE, and Read no longer does), so today these rules only
 decide which code such a prompt is kept with.
+
+Since #334 the phone draws a Bash prompt's command decoded, in a field of its
+own, and holds no prompt for another tool (see "The phone draws the command"
+in [remote-approvals.md](remote-approvals.md)). The path rules are unchanged.
 
 ## Every other tool and shape (fail closed)
 
