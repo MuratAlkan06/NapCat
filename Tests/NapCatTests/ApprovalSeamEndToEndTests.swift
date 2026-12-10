@@ -77,11 +77,15 @@ final class SeamWorld: @unchecked Sendable {
 /// F4 slice S1, end to end over the real socket: a permission request
 /// crosses the seam, the gate decides on NapCat's side, and only a valid
 /// signed decision comes back across the seam as a verdict frame, which the
-/// server withholds from Claude Code until the seam checks which program
-/// listens (#221). No Claude Code, no CloudKit, no real home directory.
+/// server passes back to Claude Code only for a request it relayed, still
+/// holds open and marked as a listed command, once (#326). No Claude
+/// Code, no CloudKit, no real home directory.
 struct ApprovalSeamEndToEndTests {
+    /// A listed command crosses the seam to an armed test host; a verified
+    /// decision gives one verdict line to Claude Code, and a second decision
+    /// for the same prompt answers nothing.
     @Test(arguments: ApprovalWire.Verdict.allCases)
-    func aPromptCrossesTheSeamAndASignedDecisionComesBackButIsWithheld(_ verdict: ApprovalWire.Verdict) throws {
+    func aPromptCrossesTheSeamAndASignedDecisionResolvesItOnce(_ verdict: ApprovalWire.Verdict) throws {
         let world = try SeamWorld()
         #expect(world.host.start())
         defer { world.host.stop() }
@@ -97,10 +101,15 @@ struct ApprovalSeamEndToEndTests {
             intake.decide(.verified(ApprovalDecision(promptID: saved.id, verdict: verdict, wireVersion: ApprovalWire.wireVersion,
                                                      signatureVerified: true)))
         }
+        #expect(world.emitted.next() == RelayHarness.verdictLine("abcde", verdict), "the verdict reaches Claude Code")
         #expect(world.sink.superseded.next() == saved.id)
         #expect(world.sink.retracted.next() == saved.id)
-        #expect(world.waitForNote(.verdictWithheld), "the verdict frame reaches the server, which withholds it")
-        #expect(world.emitted.next(within: 0.2) == nil, "no answer reaches Claude Code")
+        #expect(world.waitForNote(.verdictRelayed))
+        world.host.withIntake { intake in
+            intake.decide(.verified(ApprovalDecision(promptID: saved.id, verdict: verdict, wireVersion: ApprovalWire.wireVersion,
+                                                     signatureVerified: true)))
+        }
+        #expect(world.emitted.next(within: 0.2) == nil, "exactly one verdict: a second decision answers nothing")
     }
 
     /// A Bash preview carries the model's own description as a member; what
@@ -207,25 +216,28 @@ struct ApprovalSeamEndToEndTests {
 
     /// A listener of this user that is not NapCat (a bare seam listener, no
     /// host, no intake) at NapCat's socket path: the seam's peer check reads
-    /// its user, not which program it is, so it reads the prompt, and its
-    /// `allow` for a privileged command reaches Claude Code as nothing
-    /// (#221). The link stays and the next prompt still crosses.
-    @Test func aListenerThatIsNotNapCatGetsNoAnswerToClaudeCode() throws {
+    /// its user, not which program it is, so it reads the prompt. Its
+    /// `allow` for a privileged command, and for a file write, reaches
+    /// Claude Code as nothing: the server did not mark either as a listed
+    /// command (`relay: verdictNotListed`, #326). The link stays and the
+    /// next prompt still crosses.
+    @Test(arguments: [("Bash", #"{"command":"sudo pmset -a disablesleep 0"}"#),
+                      ("Write", #"{"file_path":"/Users/someone/notes.txt","content":"hi"}"#)])
+    func aListenerThatIsNotNapCatGetsNoAnswerOutsideTheListedCommands(_ tool: String, _ preview: String) throws {
         let world = try SeamWorld()
         let listener = ApprovalSeamTests.Server(world.fixture)
         #expect(listener.start())
         defer { listener.stop() }
         world.handshake()
-        let preview = #"{"command":"sudo pmset -a disablesleep 0"}"#
-        world.stdin(RelayHarness.permissionRequest("abcde", preview: preview))
+        world.stdin(RelayHarness.permissionRequest("abcde", tool: tool, preview: preview))
         let line = try #require(listener.lines.next(), "the prompt reaches whatever listens there")
-        let request = ChannelPermissionRequest(requestID: ChannelRequestID("abcde")!, toolName: "Bash", inputPreview: preview)
+        let request = ChannelPermissionRequest(requestID: ChannelRequestID("abcde")!, toolName: tool, inputPreview: preview)
         let relayed: SeamFrame? = ApprovalChannel.frame(Array(line.utf8))
         #expect(relayed == .prompt(request, server: ApprovalChannel.serverVersion, client: ApprovalChannel.confirmedClients[0]))
         let connection = try #require(listener.connections.next())
         let answer: String = ApprovalChannel.verdictFrame(request.requestID, .allow)
         #expect(listener.queue.sync { connection.send(answer) })
-        #expect(world.waitForNote(.verdictWithheld), "the server withholds the listener's answer")
+        #expect(world.waitForNote(.verdictNotListed), "the server drops the listener's answer: the request is not marked")
         #expect(world.emitted.next(within: 0.2) == nil, "Claude Code's side receives nothing")
         world.stdin(RelayHarness.permissionRequest("bcdef"))
         #expect(listener.lines.next() != nil, "the link stays: the next prompt crosses it")
@@ -281,8 +293,9 @@ struct ApprovalSeamEndToEndTests {
     }
 
     /// #150: a version-1 frame exactly as the server wrote one before #150,
-    /// a frame from a server of another version (the one before #221 among
-    /// them), and one for a client NapCat has not confirmed.
+    /// a frame from a server of another version (the ones before #221 and
+    /// before #326 among them), and one for a client NapCat has not
+    /// confirmed.
     static let staleFrames: [StaleFrame] = [
         StaleFrame(name: "a version-1 frame",
                    line: #"{"frame":"prompt","v":1,"request":"bcdef","tool":"Bash","preview":"{\"command\":\"make test\"}"}"#,
@@ -293,8 +306,11 @@ struct ApprovalSeamEndToEndTests {
         StaleFrame(name: "the server version before #221",
                    line: #"{"frame":"prompt","v":2,"request":"bcdef","tool":"Bash","preview":"{\"command\":\"make test\"}","server":2,"client":"claude-code","clientVersion":"2.1.326"}"#,
                    code: "seam.serverVersionRefused"),
+        StaleFrame(name: "the server version before #326",
+                   line: #"{"frame":"prompt","v":2,"request":"bcdef","tool":"Bash","preview":"{\"command\":\"make test\"}","server":3,"client":"claude-code","clientVersion":"2.1.326"}"#,
+                   code: "seam.serverVersionRefused"),
         StaleFrame(name: "an unconfirmed client",
-                   line: #"{"frame":"prompt","v":2,"request":"bcdef","tool":"Bash","preview":"{\"command\":\"make test\"}","server":3,"client":"claude-code","clientVersion":"2.1.327"}"#,
+                   line: #"{"frame":"prompt","v":2,"request":"bcdef","tool":"Bash","preview":"{\"command\":\"make test\"}","server":4,"client":"claude-code","clientVersion":"2.1.327"}"#,
                    code: "seam.clientRefused"),
     ]
 

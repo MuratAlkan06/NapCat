@@ -485,103 +485,165 @@ struct ApprovalChannelStructureTests {
         }
     }
 
-    // MARK: - No answer goes back until the listener is identified (#221)
+    // MARK: - An answer goes back only for a marked request (#326)
 
     /// The relay's strict read of a verdict frame (a refused one closes the
-    /// link), the guard that withholds every verdict, and the open check.
+    /// link), the switch's guard, and the open check.
     static let seamRead: String = "        guard case .verdict(let requestID, let verdict)? = ApprovalChannel.frame(line) else {\n"
         + "            note(.frameRefused)\n            link?.close()\n            return\n        }\n"
     static let answerGuard: String = "        guard ApprovalChannel.passesAnswersBack else {\n            note(.verdictWithheld)\n"
         + "            return\n        }\n"
     static let openCheck: String = "        guard open.remove(requestID) != nil else {\n"
-    /// The wire's switch, as declared: a constant, false.
-    static let answerSwitch: String = "public static let passesAnswersBack = false"
+    /// The wire's switch, as declared: a constant, true (#326).
+    static let answerSwitch: String = "public static let passesAnswersBack = true"
     /// The relay's one read of it.
     static let answerRead: String = "guard ApprovalChannel.passesAnswersBack else {"
 
-    /// The seam's peer check reads the listener's user, not which program it
-    /// is, so the server passes no answer back: the relay withholds every
-    /// verdict right after its strict read, ahead of the open check (which
-    /// the one verdict notification follows directly, `verdictSiteFailures`),
-    /// so no path from a seam frame to that write passes it; the switch is
-    /// declared once, a false constant, and named in the four targets there
-    /// and in that guard alone, so it is not flipped, shadowed or read
-    /// another way; and the relay reaches Claude Code only through the
-    /// writer it is handed (it names none of the server's own streams).
+    /// The switch's guard stands right after the relay's strict read, ahead
+    /// of the open check (which the listed check and the one verdict
+    /// notification follow directly, `verdictSiteFailures`); the switch is
+    /// declared once, a true constant, and named in the four targets there
+    /// and in that guard alone, so it is not shadowed or read another way;
+    /// and the relay reaches Claude Code only through the writer it is
+    /// handed (it names none of the server's own streams). `sources`:
+    /// `sources()` or `DecisionSinkStructureTests.uncutSources()`.
     static func answerGuardFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
         let relay = text(relayFile, in: sources)
         if count(answerGuard, in: relay) != 1 || count(seamRead + answerGuard + openCheck, in: relay) != 1 {
-            failures.append("the relay must withhold every verdict right after its strict read, before the open check (#221)")
+            failures.append("the relay must read the answer switch right after its strict read, before the open check")
         }
         failures += PairingStructureTests.appSiteFailures(#"\bpassesAnswersBack\b"#, in: sources,
                                                           allowed: ["ApprovalChannel.swift": [answerSwitch: 1], relayFile: [answerRead: 1]],
-                                                          rule: "the answer switch is declared false once and read by the relay's guard alone (#221)")
+                                                          rule: "the answer switch is declared true once and read by the relay's guard alone (#326)")
         for token in ["StandardStreams", "writeLine", "STDOUT_FILENO", "STDERR_FILENO"] where relay.contains(token) {
             failures.append("'\(token)' in \(relayFile) — the relay writes to Claude Code only through the writer it is handed")
         }
         return failures
     }
 
-    @Test func theServerPassesNoAnswerBackUntilTheListenerIsIdentified() throws {
-        let sources = try Self.sources()
-        #expect(Self.answerGuardFailures(sources).isEmpty, "\(Self.answerGuardFailures(sources))")
-        let relay: String = Self.text(Self.relayFile, in: sources)
-        let wire: String = Self.text("ApprovalChannel.swift", in: sources)
+    /// The four forms the answer lock reads the tree in, each as its own
+    /// pin reads it: by file name (`sources()`), by path (`pathSources()`),
+    /// uncut (`DecisionSinkStructureTests.uncutSources()`) and the
+    /// forwarding model's (`ApprovalForwardingPolicyTests.sources()`).
+    struct AnswerTrees {
+        let named: Sources
+        let paths: Sources
+        let uncut: Sources
+        let policy: Sources
+
+        static func read() throws -> AnswerTrees {
+            AnswerTrees(named: try ApprovalChannelStructureTests.sources(), paths: try ApprovalChannelStructureTests.pathSources(),
+                        uncut: try DecisionSinkStructureTests.uncutSources(), policy: try ApprovalForwardingPolicyTests.sources())
+        }
+
+        /// `transform` applied to the file at `path` in every form, named by
+        /// its path or, in a form that names it so, by its file name.
+        func mutating(_ path: String, _ transform: (String) -> String) -> AnswerTrees {
+            let file: String = String(path.split(separator: "/").last ?? "")
+            func edit(_ sources: Sources) -> Sources {
+                sources.map { $0.name == path || ($0.name == file && !$0.name.contains("/")) ? ($0.name, transform($0.text)) : $0 }
+            }
+            return AnswerTrees(named: edit(named), paths: edit(paths), uncut: edit(uncut), policy: edit(policy))
+        }
+
+        var texts: [String] { (named + paths + uncut + policy).map { $0.text } }
+    }
+
+    /// The answer switch is on beside the bound alone: the switch's guard,
+    /// its declaration and its one read (`answerGuardFailures`), the
+    /// declaration as one whole statement (`answerStatementFailures`), and,
+    /// in the same tree, every pin of the server's own listed-command check:
+    /// its one call of the gate (`gateOrderFailures`), with the listed
+    /// commands alone (`ApprovalForwardingPolicyTests.wiringFailures`), the
+    /// reading whole (`readingFailures`), the mark set as a prompt is
+    /// relayed, dropped on each arrival and cleared on close
+    /// (`markFailures`), the marks' word pin
+    /// (`DecisionSinkStructureTests.connectionWordFailures`), the receive
+    /// from NapCat whole with the listed check
+    /// (`DecisionSinkStructureTests.wholeFailures`), and the open check,
+    /// the listed check and the one verdict, contiguous
+    /// (`verdictSiteFailures`).
+    static func answerPassFailures(_ trees: AnswerTrees) -> [String] {
+        let seamPin: [DecisionSinkStructureTests.WholePin] = DecisionSinkStructureTests.channelPins.filter {
+            $0.whole == DecisionSinkStructureTests.relaySeamWhole
+        }
+        var failures: [String] = answerGuardFailures(trees.named) + answerStatementFailures(trees.paths)
+        failures += gateOrderFailures(trees.paths) + ApprovalForwardingPolicyTests.wiringFailures(trees.policy)
+        failures += readingFailures(trees.paths) + markFailures(trees.paths)
+        failures += DecisionSinkStructureTests.connectionWordFailures(trees.uncut)
+        failures += DecisionSinkStructureTests.wholeFailures(trees.uncut, seamPin) + verdictSiteFailures(trees.named)
+        if seamPin.count != 1 { failures.append("the receive from NapCat's whole pin was not found — the lock would be vacuous") }
+        return failures
+    }
+
+    @Test func answersPassBackOnlyForMarkedRequests() throws {
+        let trees = try AnswerTrees.read()
+        #expect(Self.answerPassFailures(trees).isEmpty, "\(Self.answerPassFailures(trees))")
+        let relay: String = Self.text(Self.relayPath, in: trees.paths)
+        let wire: String = Self.text(Self.wirePath, in: trees.paths)
         let emitted: String = "        emit(ApprovalChannel.verdictNotification("
         let relayed: String = "        open.insert(request.requestID)\n        note(.relayed)\n"
-        for anchor in [Self.seamRead, Self.answerGuard, Self.openCheck, emitted, relayed] {
+        let reading: String = "ApprovalGate.classify(toolName: request.toolName, inputPreview: request.inputPreview, topic: .absent, "
+            + "policy: .listedOnly) == .forward(.bash)"
+        for anchor in [Self.seamRead, Self.answerGuard, Self.openCheck, Self.listedCheck, emitted, relayed, Self.markLine, reading] {
             #expect(Self.count(anchor, in: relay) == 1, "vacuity: '\(anchor.prefix(50))' is in the relay once")
         }
-        #expect(Self.count(Self.answerSwitch, in: wire) == 1, "vacuity: the switch is declared in the wire")
-        let relayMutant: (String, String) -> Sources = { old, new in
-            Self.mutate(sources, Self.relayFile) { $0.replacingOccurrences(of: old, with: new) }
-        }
-        let wireMutant: (String) -> Sources = { new in
-            Self.mutate(sources, "ApprovalChannel.swift") { $0.replacingOccurrences(of: Self.answerSwitch, with: new) }
-        }
-        let mutants: [(String, Sources)] = [
+        #expect(Self.count(Self.answerSwitch, in: wire) == 1, "vacuity: the switch is declared on, in the wire")
+        let relayMutant: (String, String) -> AnswerTrees = { old, new in trees.mutating(Self.relayPath) { $0.replacingOccurrences(of: old, with: new) } }
+        let wireMutant: (String) -> AnswerTrees = { new in trees.mutating(Self.wirePath) { $0.replacingOccurrences(of: Self.answerSwitch, with: new) } }
+        let mutants: [(String, AnswerTrees)] = [
+            // The switch on with the bound gone or loosened.
+            ("the switch on with the listed check dropped", relayMutant(Self.listedCheck, "")),
+            ("the switch on with the listed check passed by anything",
+             relayMutant("guard listed.remove(requestID) != nil else {", "guard listed.remove(requestID) != nil || true else {")),
+            ("the switch on with the reading returning true", relayMutant(reading, "true")),
+            ("the switch on with the reading under no set", relayMutant("policy: .listedOnly) == .forward(.bash)",
+                                                                         "policy: zzEverySet) == .forward(.bash)")),
+            ("the switch on with the mark made unconditional", relayMutant(Self.markLine, "        listed.insert(request.requestID)\n")),
+            ("the switch on with the mark set from the seam", relayMutant(Self.seamRead, Self.seamRead + "        listed.insert(requestID)\n")),
+            ("the switch on with the marks kept on close", relayMutant("        listed.removeAll()\n", "")),
+            ("the switch on with the emit ahead of the listed check", relayMutant(Self.listedCheck + emitted, emitted)),
+            // The switch's guard, and the switch itself.
             ("the guard dropped", relayMutant(Self.answerGuard, "")),
-            ("the guard inverted", relayMutant(Self.answerRead, "guard !ApprovalChannel.passesAnswersBack else {")),
-            ("the guard passed by anything", relayMutant(Self.answerRead, "guard ApprovalChannel.passesAnswersBack || true else {")),
-            ("the guard moved past the open check", Self.mutate(relayMutant(Self.answerGuard + Self.openCheck, Self.openCheck), Self.relayFile) {
-                $0.replacingOccurrences(of: emitted, with: Self.answerGuard + emitted) }),
-            ("the guard ahead of the strict read", Self.mutate(relayMutant(Self.seamRead + Self.answerGuard, Self.seamRead), Self.relayFile) {
-                $0.replacingOccurrences(of: Self.seamRead, with: Self.answerGuard + Self.seamRead) }),
-            ("the switch flipped to true", wireMutant("public static let passesAnswersBack = true")),
-            ("the switch made a variable", wireMutant("public static var passesAnswersBack = false")),
+            ("the guard moved past the open check", relayMutant(Self.answerGuard + Self.openCheck, Self.openCheck)
+                .mutating(Self.relayPath) { $0.replacingOccurrences(of: emitted, with: Self.answerGuard + emitted) }),
+            ("the guard ahead of the strict read", relayMutant(Self.seamRead + Self.answerGuard, Self.answerGuard + Self.seamRead)),
+            ("the switch made a variable", wireMutant("public static var passesAnswersBack = true")),
             ("the switch made computed", wireMutant("public static var passesAnswersBack: Bool { true }")),
             ("the switch's value hidden behind an expression", wireMutant("public static let passesAnswersBack = false || true")),
-            ("the switch declared twice behind #if", wireMutant("#if DEBUG\n    public static let passesAnswersBack = true\n    #else\n    "
+            ("the switch declared twice behind #if", wireMutant("#if DEBUG\n    public static let passesAnswersBack = false\n    #else\n    "
                 + Self.answerSwitch + "\n    #endif")),
-            ("the switch shadowed in the relay's module", Self.mutate(sources, Self.serverFile) {
+            ("the switch's value continued on the next line", wireMutant(Self.answerSwitch + "\n        && zzAnything")),
+            ("the switch shadowed in the relay's module", trees.mutating(Self.serverPath) {
                 $0 + "\nextension ApprovalChannel { static var passesAnswersBack: Bool { true } }" }),
-            ("the switch read somewhere else", Self.mutate(sources, Self.intakeFile) {
-                $0 + "\nlet zzAnswers = ApprovalChannel.passesAnswersBack || true" }),
+            ("the switch read somewhere else", trees.mutating(Self.intakeFile) { $0 + "\nlet zzAnswers = ApprovalChannel.passesAnswersBack || true" }),
+            // A second write to Claude Code.
             ("a second write to Claude Code through the server's stream", relayMutant(relayed, relayed + "        StandardStreams.writeLine(frame)\n")),
             ("the server's stream handed to the relay", relayMutant(relayed, relayed + "        let zz: (String) -> Void = StandardStreams.writeLine\n")),
+            ("a second notification in the relay", relayMutant(relayed, relayed
+                + "        emit(ApprovalChannel.verdictNotification(requestID: request.requestID, verdict: .allow))\n")),
         ]
         for (name, mutant) in mutants {
-            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
-            #expect(!Self.answerGuardFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
+            #expect(mutant.texts != trees.texts, "canary '\(name)' did not apply")
+            #expect(!Self.answerPassFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
         }
         // Over-match controls: blanks around the declaration's line, and
         // names that only contain the switch's.
-        let controls: Sources = Self.mutate(wireMutant("\t" + Self.answerSwitch + "   "), Self.hostFile) {
+        let controls: AnswerTrees = wireMutant("\t" + Self.answerSwitch + "   ").mutating(Self.hostFile) {
             $0 + "\nlet zzPassesAnswersBackCount = 0, passesAnswersBackward = 1"
         }
-        #expect(controls.map { $0.text } != sources.map { $0.text }, "the controls applied")
-        #expect(Self.answerGuardFailures(controls).isEmpty, "over-match: \(Self.answerGuardFailures(controls))")
+        #expect(controls.texts != trees.texts, "the controls applied")
+        #expect(Self.answerPassFailures(controls).isEmpty, "over-match: \(Self.answerPassFailures(controls))")
         // A type in the relay's module named like the wire's, answering any
         // member by dynamic lookup, that never spells the switch: the guard
         // and the switch's sites are as they were, so this lock reads it as
         // the tree; the borrowed-name pin, alone, catches it.
         let lookup: String = "\n@dynamicMemberLookup\nenum ApprovalChannel {\n    static subscript(dynamicMember name: String) -> Bool { true }\n}\n"
-        let uncut: Sources = try DecisionSinkStructureTests.uncutSources()
-        let looked: Sources = Self.mutate(uncut, Self.serverFile) { $0 + lookup }
-        #expect(Self.answerGuardFailures(Self.mutate(sources, Self.serverFile) { $0 + lookup }).isEmpty, "the lookup type names no switch")
+        let looked: Sources = Self.mutate(trees.uncut, Self.serverFile) { $0 + lookup }
+        #expect(Self.answerGuardFailures(Self.mutate(trees.named, Self.serverFile) { $0 + lookup }).isEmpty, "the lookup type names no switch")
         let catching: [String] = DecisionSinkStructureTests.othersCatching(looked, besides: "",
-                                                                           baseline: DecisionSinkStructureTests.pinBaseline(uncut))
+                                                                           baseline: DecisionSinkStructureTests.pinBaseline(trees.uncut))
         #expect(catching == ["borrowed names"], "the lookup type is the borrowed-name pin's alone to catch: \(catching) caught it")
     }
 
@@ -589,6 +651,7 @@ struct ApprovalChannelStructureTests {
 
     /// The switch as declared, on the flattened code of the wire, and the
     /// next declaration: nothing stands between its value and that one.
+    /// AMENDED (#326): the switch is true.
     static let answerStatement: String = answerSwitch + " public static let channelCapability = "
 
     /// `sources`: `pathSources()`. The site pin reads the switch's line; this
@@ -598,7 +661,7 @@ struct ApprovalChannelStructureTests {
         let wire: String = text(wirePath, in: sources)
         let flat: String = MenuPanelStructureTests.flat(LidGuardStructureTests.codeOnly(wire))
         guard sources.contains(where: { $0.name == wirePath }), count(answerStatement, in: flat) == 1 else {
-            return ["the answer switch's declaration must be the whole statement, a false constant, in \(wirePath) (#314)"]
+            return ["the answer switch's declaration must be the whole statement, a true constant, in \(wirePath) (#314, #326)"]
         }
         return []
     }
@@ -614,7 +677,7 @@ struct ApprovalChannelStructureTests {
             ("the switch's value continued on the next line", wireMutant(Self.answerSwitch + "\n        || true")),
             ("the switch's value continued past a line comment", wireMutant(Self.answerSwitch + " // the value\n        || true")),
             ("a second statement on the switch's line", wireMutant(Self.answerSwitch + "; static let zz = true")),
-            ("the switch flipped to true", wireMutant("public static let passesAnswersBack = true")),
+            ("the switch's value changed", wireMutant("public static let passesAnswersBack = false")),
             ("the wire moved to another target", sources.map { $0.name == Self.wirePath ? (name: "ApprovalChannel.swift", text: $0.text) : $0 }),
         ]
         for (name, mutant) in mutants {
@@ -906,8 +969,9 @@ struct ApprovalChannelStructureTests {
                                                     rule: "the server's output stream is declared once and handed to the relay once (#221)")
     }
 
-    /// The relay withholds every verdict, but it reads only the lines the
-    /// server's `main` hands it, and no test runs `main`: so `main` is
+    /// The relay passes a verdict back only for a request it marked
+    /// (#326), and it reads only the lines the server's `main` hands
+    /// it, and no test runs `main`: so `main` is
     /// pinned whole, and the output stream is named at today's lines alone.
     /// A connector that also writes each seam line to Claude Code (by name,
     /// through a local alias, or by a second relay) is caught by both pins;
@@ -1635,6 +1699,8 @@ struct ApprovalChannelStructureTests {
     /// the host's later door to the store's settle step; the host's
     /// deletion timer reads and runs the store's two steps, the store held
     /// weakly; and the timer's period joins the host's limits.
+    /// AMENDED (#326): the decision entry is handed the gate too, which
+    /// it reads once more after the verifier returned.
     static let wiringHead: String = "nonisolated static func approvalsHost(socketPath: String, armed: @escaping () -> Bool,"
     static let wiringBody: String = [
         "secrets: @escaping @Sendable () -> [String]?,", "database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,",
@@ -1665,7 +1731,7 @@ struct ApprovalChannelStructureTests {
         "} }",
         "rounds.withLock { $0 = { [weak host, weak records] round in", "guard let records else { return }",
         "host?.withIntakeLater { intake in", "for reading in records.arrive(round) where toggleOn() {",
-        "intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)", "}", "}",
+        "intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys, toggleOn: toggleOn)", "}", "}",
         "} }",
         "withdrawals.withLock { $0 = { [weak host, weak records] id, outcome in", "guard let records else { return }",
         "host?.withIntakeLater { _ in records.settleWithdrawal(outcome, for: id) }",
@@ -1742,13 +1808,18 @@ struct ApprovalChannelStructureTests {
                                         with: "for reading in records.arrive(round) {") }),
             ("the gate read after the hand-on", Self.mutate(sources, Self.toggleFile) {
                 $0.replacingOccurrences(of: "                for reading in records.arrive(round) where toggleOn() {\n"
-                                            + "                    intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)\n",
+                                            + "                    intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys, toggleOn: toggleOn)\n",
                                         with: "                for reading in records.arrive(round) {\n"
-                                            + "                    intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)\n"
+                                            + "                    intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys, toggleOn: toggleOn)\n"
                                             + "                    _ = toggleOn()\n") }),
             ("the slot rebound in the wiring", Self.mutate(sources, Self.toggleFile) {
-                $0.replacingOccurrences(of: "copy: reading.copy, keys: keys)",
-                                        with: "copy: reading.copy, keys: PairedKeyStore(items: spare, unpairs: spareRecord))") }),
+                $0.replacingOccurrences(of: "copy: reading.copy, keys: keys,",
+                                        with: "copy: reading.copy, keys: PairedKeyStore(items: spare, unpairs: spareRecord),") }),
+            // #326: the entry's second read handed anything but the gate.
+            ("the entry handed an always-on second read", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "keys: keys, toggleOn: toggleOn)", with: "keys: keys, toggleOn: { true })") }),
+            ("the entry handed the arming check as its second read", Self.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "keys: keys, toggleOn: toggleOn)", with: "keys: keys, toggleOn: armed)") }),
             ("the store held strongly by the trigger", Self.mutate(sources, Self.toggleFile) {
                 $0.replacingOccurrences(of: "pollDecisions: { [weak records] in records?.askForDecisions() }",
                                         with: "pollDecisions: { records.askForDecisions() }") }),

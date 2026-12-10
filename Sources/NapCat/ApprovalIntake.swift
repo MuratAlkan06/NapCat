@@ -64,6 +64,11 @@ enum ApprovalAuditEvent: Equatable, Sendable {
     case unknownPrompt
     /// A peer failed the seam's check and was closed unread.
     case peerRefused
+    /// A phone's decision whose verification ended with the Mac toggle off
+    /// (the toggle's latch, read once more after the verifier returned):
+    /// dropped before its prompt's lifecycle, so it answers nothing and the
+    /// dialog stays answerable in the terminal (#326).
+    case decisionAfterOff
     /// The Mac toggle went on and the seam is listening (slice S2).
     case listening
     /// The Mac toggle is on but the seam's socket could not be opened:
@@ -88,6 +93,7 @@ enum ApprovalAuditEvent: Equatable, Sendable {
         case .promptIDUnavailable: return "seam.promptIDUnavailable"
         case .unknownPrompt: return "seam.unknownPrompt"
         case .peerRefused: return "seam.peerRefused"
+        case .decisionAfterOff: return "seam.decisionAfterOff"
         case .listening: return "seam.listening"
         case .listenFailed: return "seam.listenFailed"
         case .stopped: return "seam.stopped"
@@ -325,10 +331,18 @@ final class ApprovalIntake {
     /// judges it against the paired key `keys` holds at this very moment
     /// (read there, never kept), and only its result reaches `decide`: the
     /// one road from a reading to a lifecycle (lint-locked). A refusal is
-    /// audited by its code (`refusals`) and counts for nothing.
+    /// audited by its code (`refusals`) and counts for nothing. #326:
+    /// `toggleOn`, the toggle's latch, is read once more after the verifier
+    /// returned and before `decide`, on this same queue: read off, the result
+    /// is dropped (`decisionAfterOff`), so an off that lands while a
+    /// verification runs answers nothing; the dialog stays answerable in the
+    /// terminal (lint-locked).
     func receiveDecision(_ evidence: DecisionEvidence, copy: ForwardedCopy?, keys: PairedKeyStore,
+                         toggleOn: () -> Bool,
                          refusals: (DecisionVerifierAudit) -> Void = DecisionVerifierLog.record) {
-        decide(DecisionVerifier.verify(evidence, copy: copy, keys: keys, audit: refusals))
+        let verification = DecisionVerifier.verify(evidence, copy: copy, keys: keys, audit: refusals)
+        guard toggleOn() else { return audit(.decisionAfterOff) }
+        decide(verification)
     }
 
     /// The verifier's result, and nothing else: only a verified decision

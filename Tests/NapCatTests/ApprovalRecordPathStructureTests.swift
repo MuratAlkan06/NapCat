@@ -614,8 +614,14 @@ struct ApprovalRecordPathStructureTests {
     ]
 
     /// The one wired call (S-PAIR-C2): the intake's `decide`, handed the
-    /// verifier's result for the slot as it is now.
-    static let wiredCall: String = "decide(DecisionVerifier.verify(evidence, copy: copy, keys: keys, audit: refusals))"
+    /// verifier's result for the slot as it is now. AMENDED (#326): the
+    /// result is taken into one local (`wiredCall`), the toggle's latch is
+    /// read once more (`secondLatchRead`), and only then is the result
+    /// handed to `decide` (`wiredDecide`); `DecisionSinkStructureTests`
+    /// pins the three statements whole, in that order.
+    static let wiredCall: String = "let verification = DecisionVerifier.verify(evidence, copy: copy, keys: keys, audit: refusals)"
+    static let secondLatchRead: String = "guard toggleOn() else { return audit(.decisionAfterOff) }"
+    static let wiredDecide: String = "decide(verification)"
 
     /// Inside the verifier: its own copy rebuilt in another normalization
     /// form (the diagnostic) is its one construction of an input.
@@ -873,7 +879,7 @@ struct ApprovalRecordPathStructureTests {
                                         with: "        return (DecisionEvidence(wireVersion: 1, promptID: claim.promptID.hex, verdict: \"allow\", "
                                             + "decidedAt: claim.decidedAt, signature: claim.signature), copies[claim.promptID])") }),
             ("the wired call moved", Self.mutate(sources, ApprovalChannelStructureTests.intakeFile) {
-                $0.replacingOccurrences(of: Self.wiredCall, with: "decide(DecisionVerifier.verify(evidence, copy: copy, keys: keys))") }),
+                $0.replacingOccurrences(of: Self.wiredCall, with: "let verification = DecisionVerifier.verify(evidence, copy: copy, keys: keys)") }),
             ("the verifier builds an evidence", Self.mutate(sources, verifier) {
                 $0.replacingOccurrences(of: "    static let latestDecidedAt: TimeInterval = 9_007_199_254_740_992\n",
                                         with: "    static let latestDecidedAt: TimeInterval = 9_007_199_254_740_992\n    static let zz = "

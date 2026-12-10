@@ -654,10 +654,12 @@ struct PairingStructureTests {
     /// #308: every `keys` in the toggle: its three parameters, the two
     /// hand-ons and the one decision call. AMENDED (#316): and the arming
     /// check's parameter, its one read and the one call that hands it on.
+    /// AMENDED (#326): the decision call's line also hands the entry
+    /// the gate, for its read after the verifier.
     static let toggleKeySites: [String: [String: Int]] = [
         ApprovalChannelStructureTests.toggleFile: [
             "keys: PairedKeyStore,": 3, "keys: keys,": 2, "keys: keys, toggleOn: toggleOn,": 2,
-            "intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)": 2,
+            "intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys, toggleOn: toggleOn)": 2,
             armingCheckSlotParameter: 1, armingCheckSlotRead: 1, armingCheckSlotCall: 2],
     ]
 
@@ -915,9 +917,10 @@ struct PairingStructureTests {
     /// calls, on the app's own domain name — so a launch argument, the global
     /// domain or a registered default can never turn it on.
     /// AMENDED (#316): the line names the switch's own key; the key it used
-    /// before is retired and never read.
+    /// before is retired and never read. AMENDED (#326): the switch's
+    /// own key once more, its earlier keys retired.
     static let toggleReadLine: String =
-        "RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsSendingEnabled],"
+        "RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsAnswersEnabled],"
     static let toggleReaderHead: String = "nonisolated static func storedToggle(_ defaults: UserDefaults, domain: String) -> Bool {"
     static let toggleReaderCall: String = "readStored: { Self.storedToggle(defaults, domain: Bundle.main.bundleIdentifier ?? \"\") },"
     /// AMENDED (#303): the prompt lifetime is read from the app's own
@@ -1081,8 +1084,8 @@ struct PairingStructureTests {
             // global domain, or by a second caller; and a third reader of the
             // persistent domain beside the two, in the toggle or the model.
             ("the toggle read through the search list alone", Self.mutate(sources, toggle) {
-                $0.replacingOccurrences(of: "stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsSendingEnabled],",
-                                        with: "stored: defaults.object(forKey: DefaultsKey.remoteApprovalsSendingEnabled),") }),
+                $0.replacingOccurrences(of: "stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsAnswersEnabled],",
+                                        with: "stored: defaults.object(forKey: DefaultsKey.remoteApprovalsAnswersEnabled),") }),
             ("the toggle read from the global domain", Self.mutate(sources, toggle) {
                 $0.replacingOccurrences(of: "domain: Bundle.main.bundleIdentifier ?? \"\") },", with: "domain: UserDefaults.globalDomain) },") }),
             ("the toggle's reader called again", Self.mutate(sources, "MenuStateModel.swift") {

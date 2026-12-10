@@ -106,9 +106,9 @@ paired and the build can reach iCloud (a build signed for iCloud; a plain
 the switch first and again last; any of them missing, or one that cannot
 be read, keeps the prompt on the Mac. A read of the paired key that the
 keychain has not answered within two seconds counts as one that cannot be
-read. A switch-on stored before the switch
-could send is not carried over: after that update the switch stays off
-until you switch it on. Only a Bash prompt whose whole command is one of a
+read. A switch-on stored before an answer could reach a dialog is not
+carried over: after that update the switch stays off until you switch it
+on. Only a Bash prompt whose whole command is one of a
 short list of build, test and status commands is sent; NapCat's safety
 gate keeps every other prompt on the Mac, and so does a prompt it cannot
 read. A sent prompt is one record in your own private iCloud database, in
@@ -117,8 +117,9 @@ name, NapCat's own copy of the command and the project label (empty in
 this version), each encrypted; and, not encrypted, when it was sent, when
 its window ends and the record format's version number. Switching off,
 the session's end, the window's end and the next launch each ask iCloud
-to delete it. The channel server passes no answer back to Claude Code, so
-every dialog is answered in the terminal.
+to delete it. The channel server passes an answer back to Claude Code only
+for a listed command it marked itself (see "The channel server's answers"
+below); every other dialog is answered in the terminal.
 
 ## The paired iPhone key
 
@@ -175,3 +176,21 @@ can remove it). The pairing code on the Mac's screen never leaves it: the
 record is named after a hash of that code, which is how the Mac finds it,
 and it carries only a proof that the phone saw the code. Pair in private
 while the code is up.
+
+## The channel server's answers
+
+Remote approvals (a preview, off by default) use a small channel server
+that Claude Code starts for each session you wire to NapCat. In this build
+the server passes an answer back to a permission dialog only for a Bash
+prompt whose whole command is one of a short list of build, test and
+status commands, as the server itself reads the prompt Claude Code sent
+it, and only once for each prompt. It marks such a prompt as it relays
+it, from Claude Code's own text, never from anything it is sent back. A
+prompt it cannot read, and every other prompt, is answered in the
+terminal. A session keeps the server it started with until it ends:
+ending the sessions you started with the channel flag stops their
+servers, and removing the registration with
+`./scripts/uninstall-channel.sh` keeps a later session from starting
+one. The README's
+[Remote approvals](README.md#remote-approvals-register-the-channel-server-preview)
+section says who can reach the server and what it relays.

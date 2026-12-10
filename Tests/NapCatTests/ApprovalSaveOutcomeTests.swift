@@ -954,9 +954,10 @@ struct ApprovalRecordStoreSettleTests {
 /// by its ID while the prompt is forwarded and never otherwise; the record
 /// store reads each answer once; on the seam's queue the toggle's latch is
 /// read first, and only while it reads on does the reading reach the
-/// verifier, which reads the slot there. The channel server passes no
-/// answer back to Claude Code. CloudKit and the phone are played; the slot
-/// is in memory.
+/// verifier, which reads the slot there, and read once more after it
+/// (#326). The channel server passes the answer back to Claude Code
+/// for the listed command it marked, once. CloudKit and the phone are
+/// played; the slot is in memory.
 @MainActor
 struct ApprovalDecisionReadTests {
     /// A short poll period, so a test sees many fires.
@@ -984,11 +985,11 @@ struct ApprovalDecisionReadTests {
     /// One poll fire asks for exactly the forwarded prompt's decision record,
     /// by its ID; the paired phone's signed answer decides the prompt,
     /// verified on the seam's queue (the slot read there, once, the latch
-    /// on); the channel server withholds the verdict, so nothing reaches
-    /// Claude Code; the prompt's two records are deleted once, each on its
-    /// own result; and the poll stops.
+    /// on); the channel server passes the verdict back to Claude Code, once,
+    /// for the listed command it marked (#326); the prompt's two records
+    /// are deleted once, each on its own result; and the poll stops.
     @Test(arguments: ApprovalWire.Verdict.allCases)
-    func aForwardedPromptsDecisionIsReadVerifiedAndWithheld(_ verdict: ApprovalWire.Verdict) throws {
+    func aForwardedPromptsDecisionIsReadVerifiedAndAnswersItsDialogOnce(_ verdict: ApprovalWire.Verdict) throws {
         let armed = try ArmedApprovals(pollSeconds: Self.period)
         try armed.pair()
         let (id, prompt) = try armed.forward()
@@ -998,15 +999,19 @@ struct ApprovalDecisionReadTests {
         #expect(fetch.desiredKeys == nil && fetch.configuration.qualityOfService == .userInitiated && !fetch.configuration.isLongLived)
         ArmedApprovals.answer(fetch, [try Routing.phoneDecision(for: prompt, verdict)])
         #expect(armed.heard(id, "decided.remote.\(verdict.rawValue)"))
-        #expect(armed.world.waitForNote(.verdictWithheld), "the verdict frame reached the channel server")
-        #expect(armed.world.emitted.next(within: 0.3) == nil, "nothing reaches Claude Code")
+        #expect(armed.world.waitForNote(.verdictRelayed), "the verdict frame reached the channel server, which passed it back")
+        #expect(armed.world.emitted.next() == RelayHarness.verdictLine("abcde", verdict), "the dialog's answer reaches Claude Code")
+        #expect(armed.world.emitted.next(within: 0.3) == nil, "once, and nothing else")
         let deletion: CKModifyRecordsOperation = try #require(armed.database.handed.next(where: { !HeldApprovalDatabase.saves($0) }))
         #expect((deletion.recordIDsToDelete ?? []).map(\.recordName) == ArmedApprovals.retraction(id))
         #expect(!deletion.isAtomic)
         armed.settled()
         #expect(armed.database.deletions == [ArmedApprovals.retraction(id)], "deleted once")
         #expect(decidedLines(armed) == ["prompt=\(id.hex) decided.remote.\(verdict.rawValue)"])
-        #expect(armed.world.notes.all.filter { $0 == .verdictWithheld }.count == 1)
+        let relayedNotes: Int = armed.world.notes.all.filter { $0 == .verdictRelayed }.count
+        let otherVerdictNotes: [ChannelNote] = armed.world.notes.all.filter { GatedApprovals.verdictNotes.contains($0) && $0 != .verdictRelayed }
+        #expect(relayedNotes == 1)
+        #expect(otherVerdictNotes.isEmpty, "\(otherVerdictNotes)")
         #expect(armed.slotReads.all == [ArmedApprovals.SlotRead(onSeamQueue: true, onMain: false, latched: true)],
                 "the slot is read once, on the seam's queue, the latch on")
         #expect(pollReads(armed, false), "answered, nothing is forwarded: the poll stops")
@@ -1121,7 +1126,8 @@ struct ApprovalDecisionReadTests {
         let answers: [CKRecord?] = try both.map { $0 == second.hex + "-decision" ? try Routing.phoneDecision(for: secondPrompt, .deny) : nil }
         ArmedApprovals.answer(shared, answers)
         #expect(armed.heard(second, "decided.remote.deny"))
-        #expect(armed.world.waitForNote(.verdictWithheld), "one verdict frame")
+        #expect(armed.world.waitForNote(.verdictRelayed), "one verdict frame, passed back")
+        #expect(armed.world.emitted.next() == RelayHarness.verdictLine("bcdef", .deny), "the second prompt's dialog is answered")
         var next: CKFetchRecordsOperation? = armed.nextFetch()
         while let fetch = next, (fetch.recordIDs ?? []).map(\.recordName) != [first.hex + "-decision"] {
             ArmedApprovals.answer(fetch, Array(repeating: nil, count: fetch.recordIDs?.count ?? 0))
@@ -1130,7 +1136,8 @@ struct ApprovalDecisionReadTests {
         let alone: CKFetchRecordsOperation = try #require(next, "the other is asked for alone")
         ArmedApprovals.answer(alone, [try Routing.phoneDecision(for: firstPrompt)])
         #expect(armed.heard(first, "decided.remote.allow"))
-        #expect(armed.world.waitForNote(.verdictWithheld), "a second verdict frame")
+        #expect(armed.world.waitForNote(.verdictRelayed), "a second verdict frame, passed back")
+        #expect(armed.world.emitted.next() == RelayHarness.verdictLine("abcde", .allow), "the first prompt's dialog is answered")
         armed.settled()
         #expect(decidedLines(armed).count == 2, "each counts once")
         armed.world.controller.setEnabled(false)
@@ -1161,7 +1168,7 @@ struct ApprovalDecisionReadTests {
         #expect(armed.heard(id, "retracted.killSwitch"))
         armed.settled()
         #expect(decidedLines(armed).isEmpty)
-        #expect(armed.world.notes.next(within: 0.3, where: { $0 == .verdictWithheld }) == nil, "no verdict frame")
+        #expect(armed.world.notes.next(within: 0.3, where: { GatedApprovals.verdictNotes.contains($0) }) == nil, "no verdict frame")
         #expect(armed.slotReads.all.isEmpty, "the slot is not read once the latch is off")
         #expect(armed.database.deletions == [ArmedApprovals.retraction(id)])
     }
@@ -1205,6 +1212,44 @@ struct ApprovalDecisionReadTests {
         #expect(!lifecycleLines(armed, later).contains { $0.hasSuffix(" decided.remote.allow") }, "the later prompt is not decided")
     }
 
+    /// #326: the owner's off lands WHILE the verifier reads the slot for
+    /// a signed Allow the gate already handed on (the latch read on before
+    /// it). The intake reads the latch once more after the verifier
+    /// returned: the decision is dropped (`seam.decisionAfterOff`), no
+    /// `decided.remote.*` line, no verdict frame, nothing to Claude Code,
+    /// and the kill switch withdraws the prompt.
+    @Test func anOffDuringTheSlotReadDropsTheVerifiedDecision() throws {
+        let armed = try ArmedApprovals(pollSeconds: Self.period)
+        try armed.pair()
+        let (id, prompt) = try armed.forward()
+        let fetch: CKFetchRecordsOperation = try #require(armed.nextFetch())
+        let latch = armed.world.latch
+        let entered = ApprovalsInbox<Bool>()
+        let left = ApprovalsInbox<Bool>()
+        armed.items.setObserver { call in
+            guard call == "read" else { return }
+            entered.put(latch.isLatchedOn)
+            let deadline = Date().addingTimeInterval(5)
+            while latch.isLatchedOn && Date() < deadline { usleep(1_000) }
+            left.put(latch.isLatchedOn)
+        }
+        ArmedApprovals.answer(fetch, [try Routing.phoneDecision(for: prompt)])
+        #expect(entered.next() == true, "the slot read began with the latch on")
+        armed.world.controller.setEnabled(false)
+        #expect(left.next() == false, "the latch read off before the slot read returned")
+        #expect(armed.heard(id, "retracted.killSwitch"))
+        armed.settled()
+        #expect(decidedLines(armed).isEmpty, "the verified decision was dropped")
+        let lines: [String] = armed.world.audits.all
+        let dropped: Int = try #require(lines.firstIndex(of: "seam.decisionAfterOff"), "\(lines)")
+        let withdrawn: Int = try #require(lines.firstIndex(of: "prompt=\(id.hex) retracted.killSwitch"), "\(lines)")
+        #expect(dropped < withdrawn, "dropped, then withdrawn: \(lines)")
+        let verdictNotes: Set<ChannelNote> = [.verdictWithheld, .verdictRelayed, .verdictNotListed, .verdictIgnored]
+        #expect(armed.world.notes.next(within: 0.3, where: { verdictNotes.contains($0) }) == nil, "no verdict frame")
+        #expect(armed.world.emitted.all.allSatisfy { !$0.contains(ApprovalChannel.verdictMethod) }, "nothing answers Claude Code")
+        #expect(armed.database.deletions == [ArmedApprovals.retraction(id)])
+    }
+
     /// A round still out when the kill switch ran lands with a signed Allow:
     /// nothing happens.
     @Test func aRoundLandingAfterTheKillSwitchChangesNothing() throws {
@@ -1219,7 +1264,7 @@ struct ApprovalDecisionReadTests {
         ArmedApprovals.wait(periods: 10, of: Self.period)
         armed.settled()
         #expect(lifecycleLines(armed, id) == lines, "no lifecycle line")
-        #expect(armed.world.notes.next(within: 0.3, where: { $0 == .verdictWithheld }) == nil, "no verdict frame")
+        #expect(armed.world.notes.next(within: 0.3, where: { GatedApprovals.verdictNotes.contains($0) }) == nil, "no verdict frame")
         #expect(armed.slotReads.all.isEmpty, "no slot read")
         #expect(armed.database.deletions == [ArmedApprovals.retraction(id)])
     }
@@ -1238,7 +1283,7 @@ struct ApprovalDecisionReadTests {
         ArmedApprovals.wait(periods: 10, of: Self.period)
         armed.settled()
         #expect(decidedLines(armed).isEmpty && armed.phase(id) == .retracted(.killSwitch))
-        #expect(armed.world.notes.next(within: 0.3, where: { $0 == .verdictWithheld }) == nil, "no verdict frame")
+        #expect(armed.world.notes.next(within: 0.3, where: { GatedApprovals.verdictNotes.contains($0) }) == nil, "no verdict frame")
     }
 
     /// The slot reads no pairing — an outstanding Unpair holding the stored
@@ -1264,7 +1309,7 @@ struct ApprovalDecisionReadTests {
         armed.settled()
         #expect(armed.slotReads.all.count == before + 1, "read once, at its verification")
         #expect(decidedLines(armed).isEmpty && armed.phase(id) == .forwarded)
-        #expect(armed.world.notes.next(within: 0.3, where: { $0 == .verdictWithheld }) == nil)
+        #expect(armed.world.notes.next(within: 0.3, where: { GatedApprovals.verdictNotes.contains($0) }) == nil)
         #expect(armed.database.fetches.count == 1, "not asked for again")
         armed.world.controller.setEnabled(false)
     }
@@ -1297,7 +1342,7 @@ struct ApprovalDecisionReadTests {
         let lines: [String] = lifecycleLines(atEnd, late)
         #expect(lines == ["prompt=\(late.hex) forwarded", "prompt=\(late.hex) expired", "prompt=\(late.hex) ignored.expired"])
         #expect(decidedLines(atEnd).isEmpty)
-        #expect(atEnd.world.notes.next(within: 0.3, where: { $0 == .verdictWithheld }) == nil, "no verdict frame")
+        #expect(atEnd.world.notes.next(within: 0.3, where: { GatedApprovals.verdictNotes.contains($0) }) == nil, "no verdict frame")
         #expect(atEnd.database.deletions == [ArmedApprovals.retraction(late)])
         atEnd.world.controller.setEnabled(false)
     }
@@ -1364,7 +1409,7 @@ struct ApprovalDecisionReadTests {
         #expect(lines.prefix(2) == ["prompt=\(id.hex) forwarded", "prompt=\(id.hex) expired"]
                 && lines.dropFirst(2).allSatisfy { $0 == "prompt=\(id.hex) ignored.expired" }, "\(lines)")
         #expect([ApprovalPhase.expired, nil].contains(armed.phase(id)) && decidedLines(armed).isEmpty)
-        #expect(armed.world.notes.next(within: 0.3, where: { $0 == .verdictWithheld }) == nil, "no verdict frame")
+        #expect(armed.world.notes.next(within: 0.3, where: { GatedApprovals.verdictNotes.contains($0) }) == nil, "no verdict frame")
         #expect(armed.database.deletions == [ArmedApprovals.retraction(id)])
         armed.world.controller.setEnabled(false)
     }

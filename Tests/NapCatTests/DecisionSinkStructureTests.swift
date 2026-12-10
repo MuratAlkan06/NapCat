@@ -214,15 +214,23 @@ struct DecisionSinkStructureTests {
     static func hits(_ pattern: String, in text: String) -> Bool { RecordPath.hits(pattern, in: text) }
 
     static let decideHead: String = "func decide(_ verification: DecisionVerification) {"
+    /// #326: the latch's second read and the hand-on to `decide`, each
+    /// as its own indented line in the decision entry.
+    static let secondRead: String = "        " + RecordPath.secondLatchRead + "\n"
+    static let decideLine: String = "        " + RecordPath.wiredDecide + "\n"
     /// From the brace before it, as the whole pins are, so no modifier or
     /// attribute on the line above joins it.
     static let decideBody: String = "} " + decideHead + " guard case .verified(let decision) = verification else { return } "
         + "apply(.remoteDecision(decision), to: decision.promptID) }"
-    static let wiredBody: String = "refusals: (DecisionVerifierAudit) -> Void = DecisionVerifierLog.record) { " + wiredCall + " }"
+    /// AMENDED (#326): the entry's body is the verifier's one call into
+    /// one local, the toggle's latch read once more (off: the result is
+    /// dropped, `decisionAfterOff`), then `decide` — whole, in that order.
+    static let wiredBody: String = "refusals: (DecisionVerifierAudit) -> Void = DecisionVerifierLog.record) { " + wiredCall + " "
+        + RecordPath.secondLatchRead + " " + RecordPath.wiredDecide + " }"
     static let lifecycleReading: String = "case .remoteDecision(let decision): return decide(decision, now: now)"
     static let lifecycleDecide: String = "private mutating func decide(_ decision: ApprovalDecision, now: Int) -> ApprovalTransition {"
     static let decideSites: [String: [String: Int]] = [
-        ApprovalChannelStructureTests.intakeFile: [wiredCall: 1, decideHead: 1],
+        ApprovalChannelStructureTests.intakeFile: [RecordPath.wiredDecide: 1, decideHead: 1],
         declaringFile: [lifecycleReading: 1, lifecycleDecide: 1],
         "ChargeLimiter.swift": ["let command = HysteresisEngine.decide(": 1],
         "HysteresisEngine.swift": ["static func decide(": 1],
@@ -423,7 +431,8 @@ struct DecisionSinkStructureTests {
         let guarded: String = "guard case .verified(let decision) = verification else { return }"
         let declared: String = "public struct ApprovalDecision: Equatable, Sendable {"
         let built: String = "        self.signatureVerified = signatureVerified\n    }\n"
-        for (file, anchor) in [(intake, indented), (intake, guarded), (wire, declared), (wire, built)] {
+        for (file, anchor) in [(intake, indented), (intake, guarded), (wire, declared), (wire, built), (intake, Self.secondRead),
+                               (intake, Self.decideLine)] {
             #expect(Self.text(file, in: sources).contains(anchor), "vacuity: '\(anchor)' is the anchor in \(file)")
         }
         let forged: Sources = Self.adding(sources, "ZZByteForge.swift", Self.byteForge)
@@ -439,6 +448,27 @@ struct DecisionSinkStructureTests {
                 $0.replacingOccurrences(of: indented, with: "        var forged = DecisionVerifier.verify(evidence, copy: copy, keys: keys, "
                                         + "audit: refusals)\n        zzCopied((PromptID(hex: evidence.promptID)!, .allow, 1, true), into: &forged)\n"
                                         + "        decide(forged)\n") }),
+            // #326: the latch's second read, after the verifier and before
+            // decide — dropped, moved, inverted, passed by anything, read
+            // from another closure, or its drop deciding anyway.
+            ("the second latch read dropped", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: Self.secondRead, with: "") }),
+            ("the second latch read before the verifier", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: Self.secondRead, with: "").replacingOccurrences(of: indented, with: Self.secondRead + indented) }),
+            ("the second latch read after decide", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: Self.secondRead, with: "")
+                    .replacingOccurrences(of: Self.decideLine, with: Self.decideLine + Self.secondRead) }),
+            ("the second latch read inverted", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: "guard toggleOn() else {", with: "guard !toggleOn() else {") }),
+            ("the second latch read passed by anything", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: "guard toggleOn() else {", with: "guard toggleOn() || true else {") }),
+            ("the second read of the arming check instead", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: "guard toggleOn() else {", with: "guard armed() else {") }),
+            ("the drop decides anyway", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: "guard toggleOn() else { return audit(.decisionAfterOff) }",
+                                        with: "guard toggleOn() else { audit(.decisionAfterOff); return decide(verification) }") }),
+            ("the drop logged as another code", Self.mutate(sources, intake) {
+                $0.replacingOccurrences(of: "return audit(.decisionAfterOff) }", with: "return audit(.unknownPrompt) }") }),
             // a. decide reached any other way.
             ("decide reached unapplied", Self.mutate(sources, "MenuStateModel.swift") { $0 + "\nlet zz = ApprovalIntake.decide" }),
             ("a backticked decide through the host", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
@@ -4940,7 +4970,9 @@ struct DecisionSinkStructureTests {
     /// inside the host's later door, after the toggle's gate — and nowhere
     /// else in the four targets.
     static let receiveEntry: String = "func receiveDecision(_ evidence: DecisionEvidence, copy: ForwardedCopy?, keys: PairedKeyStore,"
-    static let receiveCall: String = "intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys)"
+    /// AMENDED (#326): the wiring hands the entry its gate, the toggle's
+    /// latch read, for the read after the verifier.
+    static let receiveCall: String = "intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys, toggleOn: toggleOn)"
     static let receiveSites: [String: [String: Int]] = [
         ApprovalChannelStructureTests.intakeFile: [receiveEntry: 1],
         ApprovalChannelStructureTests.toggleFile: [receiveCall: 1],
@@ -4973,6 +5005,10 @@ struct DecisionSinkStructureTests {
                 $0 + "\nextension RemoteApprovalsController { func zz(e: E, k: K) { _ = host?.withIntake { "
                     + "$0.receiveDecision(e, copy: nil, keys: k) } } }" }),
             ("the entry reached unapplied", Self.mutate(sources, "NapCatApp.swift") { $0 + "\nlet zz = Intake.receiveDecision" }),
+            // #326: the entry's second read handed anything but the gate.
+            ("the entry handed an always-on second read", Self.mutate(sources, toggle) {
+                $0.replacingOccurrences(of: Self.receiveCall,
+                                        with: "intake.receiveDecision(reading.evidence, copy: reading.copy, keys: keys, toggleOn: { true })") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")

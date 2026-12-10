@@ -13,10 +13,10 @@
 // per line. The server opts into the channel and permission-relay
 // capabilities, answers `initialize` and `ping`, refuses every other request,
 // and reads exactly one notification: the relay's permission request. The
-// only message it would send on its own is a verdict for a request it
-// relayed, and it sends none while `ApprovalChannel.passesAnswersBack` is
-// false (#221). It never sends a channel message into the session (replies
-// are F4.1, out of the MVP).
+// only message it sends on its own is a verdict for a request it relayed,
+// still holds open and marked as a listed command, once
+// (`ApprovalChannel.passesAnswersBack`, on since #326). It never sends a
+// channel message into the session (replies are F4.1, out of the MVP).
 //
 // Wire 2, the server ↔ NapCat: the seam (NapCatSeam), one JSON object per
 // line over a Unix socket restricted to this user (which program is on the
@@ -26,15 +26,17 @@
 
 /// The channel server's constants.
 public enum ApprovalChannel {
-    /// The server's behaviour version. Bump it with every behaviour change;
-    /// the design doc carries the same value on its stamp line, and the app
-    /// bundle's Info.plist as `NapCatChannelVersion` (both parity-locked, like
-    /// the busy hook's version stamp). Claude Code sees it as the server's
+    /// The server's behaviour version. Bump it with every change to what the
+    /// server sends, answers or passes back. The design doc carries the same
+    /// value on its stamp line, and the app bundle's Info.plist as
+    /// `NapCatChannelVersion` (both parity-locked, like the busy hook's
+    /// version stamp). Claude Code sees it as the server's
     /// `serverInfo.version`; every prompt frame names it too (frame version
     /// 2), and NapCat refuses a frame from a server of another version
     /// (#150). Version 3 (#221): the server passes no answer back
-    /// (`passesAnswersBack`).
-    public static let serverVersion = 3
+    /// (`passesAnswersBack`). Version 4 (#326): the server passes an
+    /// answer back for a marked request alone.
+    public static let serverVersion = 4
 
     /// The design doc's stamp line starts with this, followed by the version.
     public static let serverVersionStampPrefix = "napcat-channel-version: "
@@ -55,13 +57,13 @@ public enum ApprovalChannel {
     public static let confirmedClients = [ChannelClient(name: "claude-code", version: "2.1.326")]
 
     /// Whether the server passes a verdict from the seam back to Claude Code
-    /// as the permission answer. False: the seam's peer check confirms that
-    /// the listener runs as this user, not that it is NapCat, so the relay
-    /// drops every verdict frame (`ChannelNote.verdictWithheld`) and each
-    /// dialog is answered in the terminal; prompts are still relayed. It
-    /// flips only in the slice that checks the listener's code identity on
-    /// the seam (#221; lint-locked: declared once, read once, by the relay).
-    public static let passesAnswersBack = false
+    /// as the permission answer. True (#326): the relay passes a verdict
+    /// back only for a request it relayed, still holds open and marked as a
+    /// listed command by its own reading of the gate, once; every other
+    /// dialog is answered in the terminal. The seam's peer check confirms
+    /// that the listener runs as this user, not which program it is
+    /// (lint-locked: declared once, read once, by the relay).
+    public static let passesAnswersBack = true
 
     /// The experimental capability that makes the server a channel.
     public static let channelCapability = "claude/channel"
@@ -95,8 +97,9 @@ public enum ApprovalChannel {
     public static let frameVersion = 2
     /// The longest seam frame either side sends or reads.
     public static let maxFrameBytes = 262_144
-    /// At most this many relayed requests are open over one link; a prompt
-    /// beyond them stays local. A request stays open until its link closes.
+    /// At most this many relayed requests are open over one link at once; a
+    /// prompt beyond them stays local. A request stays open until a verdict
+    /// frame for it arrives or its link closes.
     public static let maxOpenRequests = 1_024
     /// A prompt frame's members, exactly.
     static let promptFrameKeys = ["frame", "v", "request", "tool", "preview", "server", "client", "clientVersion"]

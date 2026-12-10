@@ -480,8 +480,8 @@ What is refused before the gate ever sees a prompt, or after:
   Claude Code build (`ApprovalChannel.confirmedClients`, name and version byte
   for byte) or did not name itself at `initialize` (the handshake is still
   answered; a later handshake can only keep prompts local); a request ID seen
-  before; a prompt too large for one frame; a prompt after 1,024 relayed over
-  one link. None is relayed.
+  before; a prompt too large for one frame; a prompt while 1,024 are open
+  over one link. None is relayed.
 - **Seam frames:** not exactly the members of its kind, another frame
   version (including `1`, the version before #150, and `"2"`, `2.0` and
   `20e-1`), a prompt frame's server version other than an integer or its
@@ -494,15 +494,15 @@ What is refused before the gate ever sees a prompt, or after:
   refused by NapCat's intake before the gate, logged
   `seam.serverVersionRefused` or `seam.clientRefused`, and closes the
   connection; no prompt ID is drawn and nothing is saved.
-- **Verdicts:** since #221 the server drops every verdict frame its strict
-  reader accepts, for an open request too (`relay: verdictWithheld`): it
-  passes no answer back to Claude Code until the seam checks which program
-  listens. Once it does, a verdict for a request the server never relayed,
-  already answered, or open on a link that has since closed is dropped,
-  and so is one for an open request whose prompt the server's own reading
-  of the gate did not mark as a listed command (`relay: verdictNotListed`,
-  #314). Every request that arrives first drops its ID's mark; only a
-  request that is relayed and read as a listed command is marked (#318).
+- **Verdicts:** from #221 through version 3 the server dropped every
+  verdict frame its strict reader accepted. Since version 4 (#326) a
+  verdict goes back only for a request the server relayed, still holds
+  open and marked as a listed command by its own reading of the gate
+  (#314); a verdict for a request it never relayed, already answered,
+  open on a link that has since closed, or not marked is dropped
+  (`relay: verdictIgnored`, `relay: verdictNotListed`). Every request
+  that arrives first drops its ID's mark; only a request that is relayed
+  and read as a listed command is marked (#318).
   On NapCat's side only a valid, signed decision inside the TTL for
   a forwarded prompt becomes a verdict frame; an unsigned, wrong-version,
   early, late, duplicate or retracted one is ignored and logged with its

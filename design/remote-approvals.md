@@ -184,9 +184,11 @@ interactive Claude Code sessions, away from the keyboard.
   after one is still accepted: its verdict frame is sent and logged
   `decided.remote.<verdict>`, a line that means sent, not applied. Claude
   Code drops a verdict for a dialog already answered, and in this build the
-  channel server passes no verdict back at all (#221).
+  channel server passes one back only for a listed command it marked
+  itself (#326).
 - **Race.** Claude Code applies whichever answer reaches it first and drops
-  the other (in this build only the terminal's reaches it, #221). NapCat
+  the other (in this build a remote answer reaches it only for a listed
+  command, #326). NapCat
   cannot see answers given at the Mac (the relay carries no such signal),
   so only remote decisions appear in its log. Local always keeps full
   capability.
@@ -359,7 +361,7 @@ inbound line on every path is read by the S0 strict reader and by nothing
 else. The server's version stamp, which must match
 `ApprovalChannel.serverVersion` (parity-locked, like the busy hook's):
 
-napcat-channel-version: 3
+napcat-channel-version: 4
 
 - **The server** (`Sources/NapCatChannel`, the wire in
   `NapCatWire/ApprovalChannel.swift`). MCP over stdio, one message per line,
@@ -377,15 +379,15 @@ napcat-channel-version: 3
   the handshake named a confirmed Claude Code build; since #150 its frame
   names that build and the server's own version), once per request ID
   (Claude Code drops any verdict for a repeated ID), and at most 1,024 are
-  relayed over one link. Since #221 no verdict goes back to Claude Code: the
-  seam checks the listener's user, not which program it is, so the server drops
-  every verdict frame right after its strict read (`relay: verdictWithheld`) and
-  each dialog is answered in the terminal; the request stays open until the
-  link closes. The switch is `ApprovalChannel.passesAnswersBack`, false
-  until the seam checks the listener's code identity (lint-locked). Once it
-  is true, a verdict goes back only for a request the server relayed and still
-  holds open, only once, and only when the server's own reading of that prompt
-  marked it as a listed command (#314). Every request that arrives first drops
+  open over one link at once. From #221 through version 3 no verdict went
+  back to Claude Code.
+  Since version 4 (#326) the switch, `ApprovalChannel.passesAnswersBack`,
+  is on (lint-locked): a verdict goes back only for a request the server
+  relayed, still holds open and marked as a listed command by its own
+  reading of the gate (#314), and only once. Any other verdict is dropped
+  (`relay: verdictNotListed`, `relay: verdictIgnored`) and its dialog is
+  answered in the terminal. The seam checks the listener's user, not which
+  program it is. Every request that arrives first drops
   its ID's mark, then has its ID recorded, before any other check; only a
   request that is relayed and read as a listed command is marked. A request
   whose ID has arrived before is held and nothing is relayed for it
@@ -440,8 +442,9 @@ napcat-channel-version: 3
   nothing to connect to unless another program of this user listens at that
   path (or takes the path over while NapCat listens, which NapCat does not
   notice). Such a program would read the prompts of sessions started with
-  the flag; a version-3 server passes none of its verdicts to Claude Code
-  (#221), so every prompt is answered locally.
+  the flag; a version-4 server passes back its verdicts for the prompts
+  it marked as listed commands, and no other (#326); every other
+  prompt is answered locally.
 - **The allowlist probe** (`ChannelPolicyProbe`, the reading in
   `NapCatWire/ApprovalChannelPolicy.swift`). It reads the file tier of the
   managed settings (`managed-settings.json`, then the `managed-settings.d`
@@ -476,7 +479,8 @@ CloudKit, the phone, pairing and the toggles (the Mac's is slice S2). The relay 
 that a dialog was answered at the Mac; a remote verdict that arrives after a
 local answer is dropped by Claude Code, and the TTL withdraws the record.
 The seam's peer check confirms that the peer runs as this user; the
-server passes no answer back (#221).
+server passes an answer back only for a request it marked as a listed
+command (#326).
 
 ## Slice S2: the Mac control surface
 
@@ -734,8 +738,10 @@ this section points at them.
     re-check; done, see slice S1's seam and intake), #221 (no answer
     passes back to Claude Code until the seam checks which program
     listens; done, see slice S1's server: the code identity check itself
-    is still owed), #153 (the alert lane's CloudKit structure locks and the
-    construction-count pins), #154 (the unconfirmed-Allow re-offer), #159
+    is still owed; since #326 the server passes one back for a listed
+    command it marked itself), #153 (the alert lane's CloudKit structure
+    locks and the construction-count pins), #154 (the unconfirmed-Allow
+    re-offer), #159
     (a forwarded path may hold quote and brace characters, so the phone's
     raw preview can look like more fields than it has: restrict them in
     the gate, or show the path as its own labelled field). For
@@ -2003,6 +2009,11 @@ and nothing was read (until #316, "The arming check").
   that queue reads whether remote approvals are on and listening
   (`RemoteApprovalsLatch`): a decision handled after the owner's
   off is not handed on, and the kill switch withdraws its prompt.
+  The intake reads the latch once more after the verifier returned
+  and before the decision reaches its prompt (#326): a decision
+  whose verification ends after the owner's off is dropped, logged
+  `seam.decisionAfterOff`, and its dialog stays answerable in the
+  terminal.
 - **The window.** A decision counts only inside the window its
   prompt opened with, on the Mac's clock; a later change of the
   prompt lifetime does not move it.
@@ -2014,7 +2025,9 @@ and nothing was read (until #316, "The arming check").
   one to 256 decision records of this account's approvals zone.
   Any other fetch is refused, as any other operation is.
 - **Locks.** One call hands a reading to the verifier, inside the
-  host's later door; the retraction's two names, the fetch's shape
+  host's later door; the intake's entry is pinned whole: the
+  verifier's one call, the latch's second read, then `decide`
+  (#326); the retraction's two names, the fetch's shape
   and the live database's check are pinned; the poll is scheduled
   at one site and stops with the last forwarded prompt, the kill
   switch and the host's release.
@@ -2081,9 +2094,8 @@ check").
 
 The channel server reads each prompt it relays through the gate once
 more, on its own side of the seam, to mark the open requests a verdict
-may ever answer. Nothing the server does changes: the answer switch
-is still off, so it passes no answer back and every dialog is answered
-in the terminal. The server version stays 3.
+may ever answer. Since #326 the answer switch is on: a verdict goes
+back for a marked request alone, and the server version is 4.
 
 - **The reading.** As it relays a prompt, the server classifies the
   tool name and the input preview exactly as Claude Code sent them,
@@ -2100,8 +2112,9 @@ in the terminal. The server version stays 3.
   before any other check; only a request that is relayed and read as a
   listed command is marked. A request whose ID has arrived before is
   held and nothing is relayed for it (`relay: heldRepeatedID`, #318).
-- **A verdict.** The switch's guard comes first and withholds every
-  verdict. A verdict is relayed only for a request the server relayed
+- **A verdict.** The switch's guard comes first; while the switch is
+  off it withholds every verdict. A verdict is relayed only for a
+  request the server relayed
   and still holds open, once, and only when that request is marked. A
   verdict for an open request that is
   not marked is dropped and logged `relay: verdictNotListed`; nothing
@@ -2112,15 +2125,17 @@ in the terminal. The server version stays 3.
   request, before any guard, and read at one, right before the one
   verdict notification; a request's ID is recorded at one site, as the
   relay's first guard, right after the drop, and no recorded ID is
-  removed; the switch is still declared false once and read once, and
-  its declaration is the whole statement.
+  removed; the switch is declared once, true since #326, and read
+  once, and its declaration is the whole statement.
 
 ## The arming check (#316)
 
 #316 arms the app's one host at one check, read on the seam's queue as
-each prompt opens. The iPhone shows a prompt the Mac sends; the channel
-server still passes no answer back to Claude Code (version 3), so every
-dialog is answered in the terminal. A preview, off by default.
+each prompt opens. The iPhone shows a prompt the Mac sends; at #316 the
+channel server passed no answer back to Claude Code (version 3). Since
+#326 it passes one back only for a listed command it marked itself
+(version 4); every other dialog is answered in the terminal. A preview,
+off by default.
 
 - **The check** (`RemoteApprovalsController.armingCheck`). In this
   order: the switch's latch (off: nothing more is read); the record
@@ -2133,13 +2148,15 @@ dialog is answered in the terminal. A preview, off by default.
   `suppressed.notArmed`. Nothing is cached: each prompt reads each
   fact. The debug simulator builds no host at all.
 - **A fresh switch-on.** The switch is stored under a key of its own,
-  `DefaultsKey.remoteApprovalsSendingEnabled`. The key it used while it
-  could not send is retired (`RetiredDefaultsKey`): nothing reads it,
-  and the launch's retired-key sweep deletes it, so a switch-on stored
-  before the switch could send is not carried over and the first launch
-  starts off. Only the owner's switch writes the new key; a later launch
-  reads it as the switch was read before, from the app's own domain with
-  the search list agreeing (lint-locked).
+  `DefaultsKey.remoteApprovalsAnswersEnabled` (#326). The key it
+  used while it could not send, and the key it used while it could send
+  but no answer could reach a dialog, are retired (`RetiredDefaultsKey`):
+  nothing reads them, and the launch's retired-key sweep deletes them, so
+  a switch-on stored before an answer could reach a dialog is not
+  carried over and the first launch starts off. Only the switch writes
+  the new key (the owner's on and off, and Unpair's off through it); a
+  later launch reads it as the switch was read before, from the app's own
+  domain with the search list agreeing (lint-locked).
 - **What is sent.** The category gate classifies each prompt before the
   check is read, as before: the never-sent floor first, then the listed
   commands alone. With every term true, only a Bash prompt whose whole
@@ -2170,7 +2187,8 @@ dialog is answered in the terminal. A preview, off by default.
   from the toggle and read by the row's caption alone. Removing,
   reordering or caching any term of the check fails the suite.
 - **Unchanged.** The channel server's answer switch (off) and version
-  (3), the phone app, the decision road, the verifier, the order of the
+  (3) at #316 (#326 turns it on, version 4), the phone app, the
+  decision road, the verifier, the order of the
   kill switch, the kept owner's off, the never-sent floor and the
   listed-only policy ahead of any save, and the fail-closed rule:
   anything the check or the gate cannot read keeps the prompt on the

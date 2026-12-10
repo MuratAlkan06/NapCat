@@ -37,9 +37,9 @@ struct PersistenceTests {
         #expect(DefaultsKey.updateCheckAutoEnabled == "updateCheckAutoEnabled")
         #expect(DefaultsKey.updateCheckLastAttempt == "updateCheckLastAttempt")
         #expect(DefaultsKey.updateCheckLatestTag == "updateCheckLatestTag")
-        // #316: the remote-approvals switch (default off; off is the kill
-        // switch), under its own key since it can send.
-        #expect(DefaultsKey.remoteApprovalsSendingEnabled == "remoteApprovalsSendingEnabled")
+        // #326: the remote-approvals switch (default off; off is the
+        // kill switch), under its own key since an answer can reach a dialog.
+        #expect(DefaultsKey.remoteApprovalsAnswersEnabled == "remoteApprovalsAnswersEnabled")
         // F4 slice S-PAIR-C1 (#168): the pairing record's NAME, never its nonce.
         #expect(DefaultsKey.pairingRecordToDelete == "pairingRecordToDelete")
         // #303: the prompt lifetime, in seconds.
@@ -273,20 +273,21 @@ struct PersistenceTests {
     /// argument, another persistent domain (standing in for the global one,
     /// which no test writes), a registered default — reads OFF; an
     /// outranking `false` (a launch argument) vetoes the app's own `true`,
-    /// and a lower one (a registered default) is shadowed by it. #316: only
-    /// the switch's own key is read. A value under the key it used before
-    /// (`RetiredDefaultsKey`), in the app's own domain or a launch argument,
-    /// never turns it on and never turns it off; and anything under the
-    /// switch's key but a Bool `true` (or a 1, which bridges to it) reads
-    /// off. The argument and registration domains are the whole process's:
-    /// only these two keys are added to them, and removed again.
+    /// and a lower one (a registered default) is shadowed by it. #316,
+    /// #326: only the switch's own key is read. A value under either key
+    /// it used before (`RetiredDefaultsKey`), in the app's own domain or a
+    /// launch argument, never turns it on and never turns it off; and
+    /// anything under the switch's key but a Bool `true` (or a 1, which
+    /// bridges to it) reads off. The argument and registration domains are
+    /// the whole process's: only these three keys are added to them, and
+    /// removed again.
     @Test func theRemoteApprovalsToggleReadsOnOnlyFromTheAppsOwnDomain() {
         let suite: String = "com.muratalkan.napcat.tests.\(UUID().uuidString)"
         let other: String = "com.muratalkan.napcat.tests.other.\(UUID().uuidString)"
         let defaults: UserDefaults = UserDefaults(suiteName: suite)!
         let outside: UserDefaults = UserDefaults(suiteName: other)!
-        let key: String = DefaultsKey.remoteApprovalsSendingEnabled
-        let old: String = RetiredDefaultsKey.remoteApprovalsEnabled
+        let key: String = DefaultsKey.remoteApprovalsAnswersEnabled
+        let retired: [String] = [RetiredDefaultsKey.remoteApprovalsEnabled, RetiredDefaultsKey.remoteApprovalsSendingEnabled]
         let arguments: String = UserDefaults.argumentDomain
         let registration: String = UserDefaults.registrationDomain
         func put(_ value: Any?, in domain: String, as name: String) {
@@ -299,8 +300,10 @@ struct PersistenceTests {
         defer {
             place(nil, in: arguments)
             place(nil, in: registration)
-            put(nil, in: arguments, as: old)
-            put(nil, in: registration, as: old)
+            for old in retired {
+                put(nil, in: arguments, as: old)
+                put(nil, in: registration, as: old)
+            }
             defaults.removeSuite(named: other)
             outside.removePersistentDomain(forName: other)
             defaults.removePersistentDomain(forName: suite)
@@ -342,30 +345,36 @@ struct PersistenceTests {
         defaults.removeObject(forKey: key)
         #expect(!reads())
 
-        // #316: a true under the retired key never turns it on…
+        // #316, #326: a true under either retired key never turns it on…
         place(nil, in: registration)
         #expect(defaults.object(forKey: key) == nil, "vacuity: nothing in the search list holds the switch's key")
-        defaults.set(true, forKey: old)
-        #expect(defaults.persistentDomain(forName: suite)?[old] as? Bool == true, "vacuity: the app's own domain holds it")
-        #expect(!reads(), "the retired key true, the switch's own unset")
-        defaults.set(false, forKey: key)
-        #expect(!reads(), "the retired key true, the switch's own false")
-        // …and nothing there turns the switch's own true off.
-        defaults.set(true, forKey: key)
-        #expect(reads(), "the retired key true, the switch's own true")
-        let olds: [(note: String, value: Any)] = [("false", false), ("NO", "NO")]
-        for (note, value) in olds {
-            defaults.set(value, forKey: old)
-            #expect(reads(), "the retired key holding \(note)")
+        for old in retired {
+            defaults.set(true, forKey: old)
+            #expect(defaults.persistentDomain(forName: suite)?[old] as? Bool == true, "vacuity: the app's own domain holds \(old)")
+            #expect(!reads(), "\(old) true, the switch's own unset")
+            defaults.set(false, forKey: key)
+            #expect(!reads(), "\(old) true, the switch's own false")
+            // …and nothing there turns the switch's own true off.
+            defaults.set(true, forKey: key)
+            #expect(reads(), "\(old) true, the switch's own true")
+            let olds: [(note: String, value: Any)] = [("false", false), ("NO", "NO")]
+            for (note, value) in olds {
+                defaults.set(value, forKey: old)
+                #expect(reads(), "\(old) holding \(note)")
+            }
+            defaults.removeObject(forKey: old)
+            #expect(reads(), "\(old) absent")
+            put(true, in: arguments, as: old)
+            #expect(defaults.object(forKey: old) as? Bool == true, "vacuity: the search list sees \(old)'s argument")
+            #expect(reads(), "a launch argument under \(old) changes nothing")
+            defaults.removeObject(forKey: key)
+            #expect(!reads(), "and \(old) never turns it on")
+            put(nil, in: arguments, as: old)
         }
-        defaults.removeObject(forKey: old)
-        #expect(reads(), "the retired key absent")
-        put(true, in: arguments, as: old)
-        #expect(defaults.object(forKey: old) as? Bool == true, "vacuity: the search list sees the retired key's argument")
-        #expect(reads(), "a launch argument under the retired key changes nothing")
-        defaults.removeObject(forKey: key)
-        #expect(!reads(), "and never turns it on")
-        put(nil, in: arguments, as: old)
+        // Both retired keys true at once: still off.
+        for old in retired { defaults.set(true, forKey: old) }
+        #expect(!reads(), "both retired keys true, the switch's own unset")
+        for old in retired { defaults.removeObject(forKey: old) }
 
         // Damaged values under the switch's key, the search list reading the
         // same: off. A 1 is the Bool it bridges to.
@@ -1148,9 +1157,10 @@ struct PersistenceTests {
     /// is retired — the panel is one fixed layout and nothing reads the key —
     /// so a plist that still holds it ("a", "c", or a stale "b") is cleaned up
     /// at startup, in the same run as every other retired key. #316: so is
-    /// the remote approvals switch's key from before it could send. The
+    /// the remote approvals switch's key from before it could send, and
+    /// (#326) its key from before an answer could reach a dialog. The
     /// switch's own key is left as it is, and nothing is carried over into
-    /// it: with only the retired key on, the switch reads off.
+    /// it: with only a retired key on, the switch reads off.
     @Test func theRetiredKeysAreDeletedAtStartup() {
         withSuite { defaults, suite in
             defaults.set("c", forKey: RetiredDefaultsKey.menuPanelStyle)
@@ -1167,26 +1177,31 @@ struct PersistenceTests {
             #expect(DefaultsMigration.removeRetiredKeys(in: defaults) == ["menuPanelStyle"], "alone, too")
             #expect(DefaultsMigration.removeRetiredKeys(in: defaults).isEmpty, "a second run is a no-op")
 
-            // The switch's old key and its own key both on: the old one goes,
+            // The switch's old keys and its own key all on: the old ones go,
             // the switch still reads on.
             let old: String = RetiredDefaultsKey.remoteApprovalsEnabled
-            let key: String = DefaultsKey.remoteApprovalsSendingEnabled
+            let sending: String = RetiredDefaultsKey.remoteApprovalsSendingEnabled
+            let key: String = DefaultsKey.remoteApprovalsAnswersEnabled
             defaults.set("+15550000000", forKey: RetiredDefaultsKey.lidGuardRecipient)
             defaults.set("c", forKey: RetiredDefaultsKey.menuPanelStyle)
             defaults.set(true, forKey: old)
+            defaults.set(true, forKey: sending)
             defaults.set(true, forKey: key)
-            #expect(DefaultsMigration.removeRetiredKeys(in: defaults) == ["lidGuardRecipient", "menuPanelStyle", old],
+            #expect(DefaultsMigration.removeRetiredKeys(in: defaults) == ["lidGuardRecipient", "menuPanelStyle", old, sending],
                     "every retired key, in `RetiredDefaultsKey.all` order")
             #expect(defaults.persistentDomain(forName: suite)?[old] == nil && defaults.object(forKey: old) == nil)
+            #expect(defaults.persistentDomain(forName: suite)?[sending] == nil && defaults.object(forKey: sending) == nil)
             #expect(RemoteApprovalsController.storedToggle(defaults, domain: suite), "the switch's own on is untouched")
 
-            // Only the old key on: nothing is carried over, the switch reads off.
-            defaults.removeObject(forKey: key)
-            defaults.set(true, forKey: old)
-            #expect(DefaultsMigration.removeRetiredKeys(in: defaults) == [old])
-            #expect(defaults.persistentDomain(forName: suite)?[key] == nil, "nothing is written to the switch's key")
-            #expect(!RemoteApprovalsController.storedToggle(defaults, domain: suite), "the switch reads off")
-            #expect(DefaultsMigration.removeRetiredKeys(in: defaults).isEmpty, "a second run is a no-op")
+            // Only an old key on: nothing is carried over, the switch reads off.
+            for retired in [old, sending] {
+                defaults.removeObject(forKey: key)
+                defaults.set(true, forKey: retired)
+                #expect(DefaultsMigration.removeRetiredKeys(in: defaults) == [retired])
+                #expect(defaults.persistentDomain(forName: suite)?[key] == nil, "nothing is written to the switch's key (\(retired))")
+                #expect(!RemoteApprovalsController.storedToggle(defaults, domain: suite), "the switch reads off (\(retired))")
+                #expect(DefaultsMigration.removeRetiredKeys(in: defaults).isEmpty, "a second run is a no-op (\(retired))")
+            }
         }
     }
 
@@ -1209,14 +1224,15 @@ struct PersistenceTests {
         #expect(RetiredDefaultsKey.menuPanelStyle == "menuPanelStyle")
         #expect(RetiredDefaultsKey.lidGuardNtfyTopic == "lidGuardNtfyTopic")
         #expect(RetiredDefaultsKey.remoteApprovalsEnabled == "remoteApprovalsEnabled")
-        #expect(RetiredDefaultsKey.all == ["lidGuardRecipient", "menuPanelStyle", "remoteApprovalsEnabled"])
+        #expect(RetiredDefaultsKey.remoteApprovalsSendingEnabled == "remoteApprovalsSendingEnabled")
+        #expect(RetiredDefaultsKey.all == ["lidGuardRecipient", "menuPanelStyle", "remoteApprovalsEnabled", "remoteApprovalsSendingEnabled"])
         let live = [DefaultsKey.limit, DefaultsKey.limitEnabled, DefaultsKey.stayAwakeIntent,
                     DefaultsKey.heatWarningAcknowledged, DefaultsKey.debugBattery,
                     DefaultsKey.lidGuardEnabled,
                     DefaultsKey.lidGuardNtfyServer, DefaultsKey.lidGuardPrimedAt,
                     DefaultsKey.claudeFinishAlertEnabled, DefaultsKey.finishAlertMinimumRunSeconds,
                     DefaultsKey.phoneTransportEnabled, DefaultsKey.settingsSelectedPane,
-                    DefaultsKey.remoteApprovalsSendingEnabled]
+                    DefaultsKey.remoteApprovalsAnswersEnabled]
         for key in RetiredDefaultsKey.all + [RetiredDefaultsKey.lidGuardNtfyTopic] {
             #expect(!live.contains(key), "'\(key)' is still in use — it must not be deleted at startup")
         }
