@@ -1029,9 +1029,10 @@ arms anything.
     stays owed for the run and is tried again as the menu or Settings
     opens, after each Unpair or Try Again, and as NapCat quits, after the
     kill switch; only the run that made a record writes it. While the Mac
-    has accepted neither write, Settings › Claude says so on a line of its
-    own and the `pairing` log says `pairing.unpairUnrecorded`, then
-    `pairing.unpairRecorded` once one is accepted. A prompt that names the
+    has accepted neither the removal of the live marker nor the write of
+    the record's file, Settings › Claude says so on a line of its own and
+    the `pairing` log says `pairing.unpairUnrecorded`, then
+    `pairing.unpairRecorded` once either is accepted. A prompt that names the
     preferences key is kept on the Mac. No new secret and no new keychain
     item.
   - *The live marker* (#339, `PairingLiveMarker`). The stored key counts
@@ -1121,7 +1122,8 @@ arms anything.
     whatever the slot reads after; its twin below the menu's cards says
     "Unpair failed — try again in Settings › Claude" (the panel has no Try
     Again), and the gear carries the badge. While the Mac has accepted
-    neither write of the record (#268), the pane's line is "Unpair failed —
+    neither the marker's removal nor the write of the record's file
+    (#343), the pane's line is "Unpair failed —
     the iPhone's key is still in your keychain; NapCat refuses that key and
     keeps trying to save the Unpair", its twin below the cards says
     "Unpair failed — not saved yet; try again in Settings › Claude", and
