@@ -88,9 +88,9 @@ final class OrderLog: @unchecked Sendable {
 
 /// F4 slice S-PAIR-C1 (#168): the shell around the ceremony, over fakes — a
 /// scripted pairing record, an in-memory slot, an in-memory outstanding-Unpair
-/// record (#247) and its second copy (#268), an in-memory remembered name, a
-/// hand-set clock and a hand-fired tick. No CloudKit, keychain, defaults,
-/// file or timer is touched.
+/// record (#247) and its second copy (#268), an in-memory live marker (#339),
+/// an in-memory remembered name, a hand-set clock and a hand-fired tick. No
+/// CloudKit, keychain, defaults, file or timer is touched.
 @MainActor
 final class PairingWorld {
     let records: ScriptedPairingRecords
@@ -103,6 +103,10 @@ final class PairingWorld {
     /// app), over the same rule.
     let unpairCopy: FakeTopicStore
     let unpairs: UnpairRecord
+    /// #339: the live marker's medium (what reaches the disk in the app),
+    /// and the marker over it (fresh for every world, as the record).
+    let markerMedium: FakeTopicStore
+    let liveMarker: PairingLiveMarker
     var remembered: String?
     var clock = Date(timeIntervalSince1970: 1_800_000_000)
     var killSwitches = 0
@@ -116,19 +120,23 @@ final class PairingWorld {
     var liveTickers = 0
     private(set) var controller: PairingController!
 
-    /// A handle on the controller's slot: the same item, the same record.
-    var keys: PairedKeyStore { PairedKeyStore(items: items, unpairs: unpairs) }
+    /// A handle on the controller's slot: the same item, the same record,
+    /// the same marker.
+    var keys: PairedKeyStore { PairedKeyStore(items: items, unpairs: unpairs, liveMarker: liveMarker) }
 
     init(records: ScriptedPairingRecords = ScriptedPairingRecords(), items: FakeTopicStore = FakeTopicStore(),
-         unpairMedium: FakeTopicStore = FakeTopicStore(), unpairCopy: FakeTopicStore = FakeTopicStore()) {
+         unpairMedium: FakeTopicStore = FakeTopicStore(), unpairCopy: FakeTopicStore = FakeTopicStore(),
+         markerMedium: FakeTopicStore = FakeTopicStore()) {
         self.records = records
         self.items = items
         self.unpairMedium = unpairMedium
         self.unpairCopy = unpairCopy
+        self.markerMedium = markerMedium
         unpairs = UnpairRecord(medium: unpairMedium, preference: unpairCopy)
+        liveMarker = PairingLiveMarker(medium: markerMedium)
         let order = self.order
         controller = PairingController(
-            source: records, keys: PairedKeyStore(items: items, unpairs: unpairs),
+            source: records, keys: PairedKeyStore(items: items, unpairs: unpairs, liveMarker: liveMarker),
             readRemembered: { [unowned self] in remembered }, writeRemembered: { [unowned self] in remembered = $0 },
             makeNonce: { [unowned self] in nonce }, clock: { [unowned self] in clock },
             killSwitch: { [unowned self] in
@@ -152,8 +160,9 @@ final class PairingWorld {
 
     /// #247: the keychain's and the record's calls join `order`, after the
     /// kill switch's, as `keychain.<call>` and `record.<call>` (#268: and the
-    /// second copy's, as `copy.<call>`); `onDelete` runs inside the
-    /// keychain's deletion, before it does anything.
+    /// second copy's, as `copy.<call>`; #339: and the live marker's, as
+    /// `marker.<call>`); `onDelete` runs inside the keychain's deletion,
+    /// before it does anything.
     func watchOrder(onDelete: @escaping @Sendable () -> Void = {}) {
         let order = self.order
         items.setObserver { call in
@@ -162,6 +171,7 @@ final class PairingWorld {
         }
         unpairMedium.setObserver { order.append("record." + $0) }
         unpairCopy.setObserver { order.append("copy." + $0) }
+        markerMedium.setObserver { order.append("marker." + $0) }
     }
 }
 
@@ -490,7 +500,7 @@ struct PairingControllerTests {
         #expect(first.controller.paneState == .unpairFailed)
         #expect(first.unpairMedium.storedValue != nil, "vacuity: the record reached the disk")
 
-        let relaunch = PairingWorld(items: first.items, unpairMedium: first.unpairMedium)
+        let relaunch = PairingWorld(items: first.items, unpairMedium: first.unpairMedium, markerMedium: first.markerMedium)
         relaunch.controller.refreshPaired()
         #expect(relaunch.controller.paneState == .unpairFailed && relaunch.controller.paired == .unpairOutstanding)
         #expect(relaunch.items.storedValue == PairedKeyStore.text(of: phone), "vacuity: the key is still stored")
@@ -507,8 +517,10 @@ struct PairingControllerTests {
 
     /// Unpair turns Remote approvals off BEFORE the keychain is asked to
     /// delete the key (and before the record is written), whether the
-    /// deletion goes through or is refused; so does Try Again. The record is
-    /// written before the deletion, and goes only after one that went through.
+    /// deletion goes through or is refused; so does Try Again. #339: the
+    /// live marker is removed next, before the keychain is asked for
+    /// anything. The record is written before the deletion, and goes only
+    /// after one that went through.
     @Test func theKillSwitchRunsBeforeTheKeychainIsAskedToDelete() throws {
         for refused in [false, true] {
             let world = PairingWorld()
@@ -517,8 +529,11 @@ struct PairingControllerTests {
             world.watchOrder()
             world.controller.unpair()
             let order = world.order.all
-            #expect(Array(order.prefix(5)) == ["killSwitch", "keychain.read", "record.write", "copy.write", "keychain.delete"],
-                    "refused \(refused): \(order)")
+            let asked: [String] = ["killSwitch", "marker.delete", "marker.read", "keychain.read", "record.write", "copy.write",
+                                   "keychain.delete"]
+            let removed: [String] = refused ? [] : ["record.delete", "copy.delete"]
+            #expect(Array(order.prefix(asked.count + removed.count)) == asked + removed, "refused \(refused): \(order)")
+            #expect(world.markerMedium.storedValue == nil, "refused \(refused): the marker is gone")
             #expect(order.contains("record.delete") == !refused, "refused \(refused): the record goes after a deletion only")
             #expect(order.contains("copy.delete") == !refused, "refused \(refused): and so does its copy")
             guard refused else { continue }
@@ -529,7 +544,9 @@ struct PairingControllerTests {
             let retried: [String] = Array(world.order.all.dropFirst(before))
             let deletion: Int = retried.firstIndex(of: "keychain.delete") ?? 0
             let recordGone: Int = retried.firstIndex(of: "record.delete") ?? 0
+            let markerGone: Int = retried.firstIndex(of: "marker.delete") ?? 0
             #expect(retried.first == "killSwitch" && deletion > 0 && recordGone > deletion, "Try Again: \(retried)")
+            #expect(markerGone > 0 && markerGone < deletion, "Try Again: the marker, then the deletion: \(retried)")
         }
     }
 
@@ -554,8 +571,10 @@ struct PairingControllerTests {
             }
             if retry { world.controller.retryUnpair() } else { world.controller.unpair() }
             let expected: [String] = retry
-                ? ["killSwitch", "keychain.read", "record.read", "copy.read", "keychain.delete", "record stored"]
-                : ["killSwitch", "keychain.read", "record.write", "copy.write", "keychain.delete", "record stored"]
+                ? ["killSwitch", "keychain.read", "record.read", "copy.read", "marker.delete", "marker.read", "keychain.delete",
+                   "record stored"]
+                : ["killSwitch", "marker.delete", "marker.read", "keychain.read", "record.write", "copy.write", "keychain.delete",
+                   "record stored"]
             #expect(atDeletion.all == expected, "retry \(retry): as the deletion was asked, \(atDeletion.all)")
             #expect(world.items.deleteCount == (retry ? 2 : 1) && world.controller.paneState == .unpairFailed,
                     "vacuity: the deletion was asked, and refused")
@@ -601,9 +620,13 @@ struct PairingControllerTests {
                                              pairedAt: stale.clock))
         #expect(stale.keys.commit(other))
         stale.items.setFailDeletes(false)
+        let marked: String? = stale.markerMedium.storedValue
+        #expect(marked != nil, "vacuity: the pairing written since has its live marker")
         stale.controller.retryUnpair()
         #expect(stale.items.storedValue == PairedKeyStore.text(of: other) && stale.items.deleteCount == 1,
                 "the pairing written since is never deleted")
+        #expect(stale.markerMedium.storedValue == marked && stale.markerMedium.deleteCount == 1,
+                "#339: nor is its marker removed (the one removal was the refused Unpair's)")
         #expect(stale.controller.paneState == .paired(other.fingerprint, since: other.pairedAt))
     }
 
@@ -630,7 +653,9 @@ struct PairingControllerTests {
         #expect(world.controller.paneState == .unpairUnrecorded && world.controller.paired == .unpairOutstanding)
         #expect(world.audits == [.unpairFailed, .unpairUnrecorded], "\(world.audits)")
         let order = world.order.all
-        #expect(Array(order.prefix(5)) == ["killSwitch", "keychain.read", "record.write", "copy.write", "keychain.delete"], "\(order)")
+        let asked: [String] = ["killSwitch", "marker.delete", "marker.read", "keychain.read", "record.write", "copy.write",
+                               "keychain.delete"]
+        #expect(Array(order.prefix(asked.count)) == asked, "\(order)")
         #expect(world.unpairMedium.storedValue == nil && world.unpairCopy.storedValue == nil, "vacuity: neither copy kept")
     }
 
@@ -766,6 +791,139 @@ struct PairingControllerTests {
         #expect(refused.controller.paneState == .unpairFailed && refused.items.storedValue == "not a pairing")
     }
 
+    // MARK: - #339: the live marker
+
+    /// A stored key no live marker names (a key an earlier version stored):
+    /// not paired, its own pane state, and `pairing.notLive` logged once as
+    /// the reading becomes so, not at every read. A pairing begun from it is
+    /// a first one (the sheet never says an old pairing keeps working), and
+    /// Codes Match makes the new key live.
+    @Test func aStoredKeyWithNoMarkerIsNotLiveAndPairingAgainMakesItLive() async throws {
+        let world = PairingWorld()
+        let old = try #require(PairedPhone(publicKey: Array(P256.Signing.PrivateKey().publicKey.x963Representation),
+                                           pairedAt: Date(timeIntervalSince1970: 1_700_000_000)))
+        world.items.replaceValue(PairedKeyStore.text(of: old))
+        var changes = 0
+        world.controller.onPaneChange = { changes += 1 }
+        world.controller.refreshPaired()
+        #expect(world.controller.paired == .notLive && world.controller.paneState == .notLive)
+        #expect(world.audits == [.notLive] && changes == 1, "\(world.audits)")
+        world.controller.refreshPaired()
+        #expect(world.audits == [.notLive] && changes == 1, "once per change, not per read")
+        #expect(world.markerMedium.writeCount == 0, "no read writes a marker")
+
+        let response = try PhoneHalf.response()
+        world.records.answer(.found(.response(response)))
+        world.controller.begin()
+        #expect(!world.controller.state.rotating && world.controller.sheetContent.title == "Pair iPhone")
+        #expect(world.audits.last == .begun(rotating: false) && world.controller.paneState == .pairing)
+        await world.advance(to: 2.5)
+        world.controller.codesMatch()
+        let phone = try #require(PairedPhone(publicKey: response.publicKey, pairedAt: world.clock))
+        #expect(world.controller.paired == .paired(phone))
+        let item = try #require(UnpairRecord.digest(of: .found(PairedKeyStore.text(of: phone))))
+        #expect(world.markerMedium.storedValue == PairingLiveMarker.text(naming: item), "the marker names the new item")
+        world.controller.cancel()
+        await world.controller.settle()
+        #expect(world.controller.paneState == .paired(phone.fingerprint, since: phone.pairedAt))
+        #expect(world.audits.filter { $0 == .notLive }.count == 1)
+
+        world.markerMedium.replaceValue(nil)
+        world.controller.refreshPaired()
+        #expect(world.controller.paneState == .notLive && world.audits.filter { $0 == .notLive }.count == 2,
+                "logged again as the reading becomes not live again")
+    }
+
+    /// Over a live pairing, Codes Match whose marker write the Mac refuses,
+    /// or takes without the marker reading back: the ceremony ends
+    /// save-failed, the marker is removed, and the new key, stored, counts as
+    /// no pairing.
+    @Test func aMarkerWriteThatDoesNotCountEndsSaveFailedAndNotLive() async throws {
+        for refused in [true, false] {
+            let world = PairingWorld()
+            _ = try Self.paired(world)
+            #expect(world.markerMedium.storedValue != nil, "refused \(refused): vacuity: the old pairing is live")
+            let response = try PhoneHalf.response()
+            world.records.answer(.found(.response(response)))
+            world.controller.begin()
+            await world.advance(to: 2.5)
+            if refused { world.markerMedium.setFailWrites(true) } else { world.markerMedium.setReadAnswer(.notFound) }
+            world.controller.codesMatch()
+            let phone = try #require(PairedPhone(publicKey: response.publicKey, pairedAt: world.clock))
+            #expect(world.controller.state.phase == .ended(.saveFailed), "refused \(refused)")
+            #expect(world.items.storedValue == PairedKeyStore.text(of: phone), "refused \(refused): the new key is stored")
+            #expect(world.markerMedium.storedValue == nil, "refused \(refused): no marker is left")
+            #expect(world.controller.paired == .notLive, "refused \(refused): and it counts as no pairing")
+            world.controller.cancel()
+            await world.controller.settle()
+            #expect(world.controller.paneState == .notLive && world.audits.contains(.ended(.saveFailed)), "refused \(refused)")
+        }
+    }
+
+    /// A pairing made after an Unpair in the same run is live: a marker
+    /// write that counted ends "removed this run".
+    @Test func aPairingAfterAnUnpairInTheSameRunIsLive() async throws {
+        let world = PairingWorld()
+        _ = try Self.paired(world)
+        world.controller.unpair()
+        #expect(world.controller.paneState == .notPaired && world.markerMedium.storedValue == nil)
+        let response = try PhoneHalf.response()
+        world.records.answer(.found(.response(response)))
+        world.controller.begin()
+        await world.advance(to: 2.5)
+        world.controller.codesMatch()
+        let phone = try #require(PairedPhone(publicKey: response.publicKey, pairedAt: world.clock))
+        #expect(world.controller.paired == .paired(phone))
+        world.controller.cancel()
+        world.controller.refreshPaired()
+        #expect(world.controller.paneState == .paired(phone.fingerprint, since: phone.pairedAt))
+    }
+
+    /// A marker removal the Mac refused at Unpair stays owed and is tried
+    /// again first — as the menu or Settings opens, and at the quit, after
+    /// the kill switch — before the record's owed writes; the quit reads no
+    /// keychain. Once it lands, nothing more is asked of the marker.
+    @Test func anOwedMarkerRemovalLandsAtTheRefreshAndTheQuitBeforeTheRecord() throws {
+        for quit in [false, true] {
+            let world = PairingWorld()
+            _ = try Self.paired(world)
+            world.items.setFailDeletes(true)
+            world.markerMedium.setFailDeletes(true)
+            world.unpairMedium.setFailWrites(true)
+            world.controller.unpair()
+            #expect(world.controller.paneState == .unpairFailed && world.liveMarker.removalOwed, "quit \(quit): vacuity: owed")
+            #expect(world.markerMedium.storedValue != nil, "quit \(quit): vacuity: the marker is still stored")
+            #expect(world.liveMarker.reading() == nil, "quit \(quit): this run counts it as removed")
+            world.markerMedium.setFailDeletes(false)
+            world.unpairMedium.setFailWrites(false)
+            world.watchOrder()
+            let reads = world.items.readCount
+            let start = world.order.all.count
+            if quit { world.controller.keepUnpairRecord() } else { world.controller.refreshPaired() }
+            let order: [String] = Array(world.order.all.dropFirst(start))
+            #expect(Array(order.prefix(3)) == ["marker.delete", "marker.read", "record.write"], "quit \(quit): \(order)")
+            #expect(world.markerMedium.storedValue == nil && !world.liveMarker.removalOwed, "quit \(quit): it landed")
+            if quit { #expect(world.items.readCount == reads, "the quit reads no keychain") }
+            let landed = world.order.all.count
+            world.controller.keepUnpairRecord()
+            #expect(!world.order.all.dropFirst(landed).contains { $0.hasPrefix("marker.") }, "quit \(quit): nothing more owed")
+        }
+    }
+
+    /// Unpair… from a stored key no live marker names removes the item:
+    /// not paired.
+    @Test func unpairFromANotLiveKeyRemovesIt() throws {
+        let world = PairingWorld()
+        let phone = try #require(PairedPhone(publicKey: Array(P256.Signing.PrivateKey().publicKey.x963Representation),
+                                             pairedAt: world.clock))
+        world.items.replaceValue(PairedKeyStore.text(of: phone))
+        world.controller.refreshPaired()
+        #expect(world.controller.paneState == .notLive)
+        world.controller.unpair()
+        #expect(world.items.storedValue == nil && world.controller.paneState == .notPaired)
+        #expect(world.killSwitches == 1 && world.audits == [.notLive, .unpaired], "\(world.audits)")
+    }
+
     /// Zero idle cost: no tick before a ceremony, none after one ends.
     @Test func nothingTicksWhileNoCeremonyIsLive() async {
         let world = PairingWorld()
@@ -830,6 +988,7 @@ struct PairingControllerTests {
             ("the slot's item, from the slot", Mirror(reflecting: slot).descendant("items")),
             ("the slot's item, through an array", [slot].customMirror.descendant(0, "items")),
             ("#247: the slot's Unpair record, by its label", Mirror(reflecting: slot).descendant("unpairs")),
+            ("#339: the slot's live marker, by its label", Mirror(reflecting: slot).descendant("liveMarker")),
         ]
         for (name, reached) in routes {
             #expect(reached == nil, "\(name) reached a part")

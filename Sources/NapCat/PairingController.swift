@@ -71,6 +71,10 @@ enum PairingPaneState: Equatable, Sendable {
     /// the read, or the text is not a pairing this build reads) and no
     /// Unpair of it is outstanding: no pairing, with Unpair… to remove it.
     case unreadable
+    /// #339: a key is stored and reads as a pairing, and no live marker
+    /// names it (`PairedPhoneRead.notLive`): no pairing, with Pair a New
+    /// iPhone… to pair again and Unpair… to remove it.
+    case notLive
 }
 
 @MainActor
@@ -179,6 +183,7 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
         case .paired(let phone):
             return running ? .rotating(phone.fingerprint, since: phone.pairedAt) : .paired(phone.fingerprint, since: phone.pairedAt)
         case .unreadable: return running ? .pairing : .unreadable
+        case .notLive: return running ? .pairing : .notLive
         case .notPaired: return running ? .pairing : .notPaired
         }
     }
@@ -191,12 +196,14 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
 
     /// Re-reads the slot (Settings opening, and after every change to it),
     /// after trying again any write of the outstanding-Unpair record this
-    /// run still owes (#268).
+    /// run still owes (#268). #339: a reading that becomes `.notLive` logs
+    /// `pairing.notLive`, once each time it becomes so.
     func refreshPaired() {
         keepUnpairRecord()
         let read = keys.read()
         guard read != paired else { return }
         paired = read
+        if read == .notLive { audit(.notLive) }
         onPaneChange?()
     }
 

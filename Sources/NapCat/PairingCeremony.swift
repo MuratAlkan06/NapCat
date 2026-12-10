@@ -22,8 +22,9 @@ import NapCatWire
 //    else (another response, or none) refuses — never a swapped code.
 // 4. Only the owner's Codes Match commits the key (one effect, from one
 //    event: PairingStructureTests); They Don't Match stops. The keychain
-//    write comes before the record's deletion; a failed write ends as
-//    save-failed, the slot as it was.
+//    write comes before the record's deletion; a refused key write ends as
+//    save-failed, the slot as it was; a key stored whose live marker is not
+//    written ends as save-failed too, and counts as no pairing (#339).
 // 5. The five-minute window bounds everything before the commit, the
 //    comparison included. Every end — accept, cancel, mismatch, refusal,
 //    expiry, a failed save — burns the nonce and deletes the record.
@@ -224,6 +225,9 @@ enum PairingAudit: Equatable, Sendable {
     /// write the Mac accepted first.
     case unpairUnrecorded
     case unpairRecorded
+    /// #339: a read of the slot first found a stored key that no live
+    /// marker names (logged once each time the pane's reading becomes so).
+    case notLive
 
     var code: String {
         switch self {
@@ -241,6 +245,7 @@ enum PairingAudit: Equatable, Sendable {
         case .leftoverMalformed: return "pairing.leftover.malformed"
         case .unpairUnrecorded: return "pairing.unpairUnrecorded"
         case .unpairRecorded: return "pairing.unpairRecorded"
+        case .notLive: return "pairing.notLive"
         }
     }
 }

@@ -62,10 +62,12 @@ struct DecisionVerifierTests {
     /// S-PAIR-C2: the paired-phone slot over an in-memory item (never the
     /// keychain), holding `key`'s public half when one is given. #247: and
     /// over `unpairs`, an outstanding-Unpair record over an in-memory medium
-    /// (never the approvals folder).
+    /// (never the approvals folder). #339: and over `marker`, a live marker
+    /// over an in-memory medium (a commit writes it).
     static func slot(_ items: FakeTopicStore = FakeTopicStore(), unpairs: UnpairRecord = UnpairRecord(medium: FakeTopicStore()),
+                     marker: PairingLiveMarker = PairingLiveMarker(medium: FakeTopicStore()),
                      paired key: P256.Signing.PrivateKey? = phone) throws -> PairedKeyStore {
-        let keys = PairedKeyStore(items: items, unpairs: unpairs)
+        let keys = PairedKeyStore(items: items, unpairs: unpairs, liveMarker: marker)
         if let key {
             let paired: PairedPhone = try #require(PairedPhone(publicKey: Array(key.publicKey.x963Representation),
                                                                pairedAt: Date(timeIntervalSince1970: 1_800_000_000)))
@@ -373,7 +375,8 @@ struct DecisionVerifierTests {
     @Test func anUnpairBetweenTwoVerificationsMakesTheSecondRefuse() throws {
         let items = FakeTopicStore()
         let unpairs = UnpairRecord(medium: FakeTopicStore())
-        let keys = try Self.slot(items, unpairs: unpairs)
+        let marker = PairingLiveMarker(medium: FakeTopicStore())
+        let keys = try Self.slot(items, unpairs: unpairs, marker: marker)
         let evidence = try Self.signed()
         var lines: [String] = []
         let reads = items.readCount
@@ -386,7 +389,7 @@ struct DecisionVerifierTests {
         #expect(lines == ["prompt=\(Self.promptID.hex) decision.unverified.noPairedKey"])
         // A new pairing: the old key's signature no longer verifies, the new one's does.
         let newPhone = P256.Signing.PrivateKey()
-        let repaired = try Self.slot(items, unpairs: unpairs, paired: newPhone)
+        let repaired = try Self.slot(items, unpairs: unpairs, marker: marker, paired: newPhone)
         #expect(DecisionVerifier.verify(evidence, copy: Self.copy, keys: repaired) { _ in } == .unverified(.signatureInvalid))
         #expect(DecisionVerifier.verify(evidence, copy: Self.copy, keys: keys) { _ in } == .unverified(.signatureInvalid),
                 "every handle on the slot reads the slot")
@@ -402,8 +405,9 @@ struct DecisionVerifierTests {
         let none = UnpairRecord(medium: FakeTopicStore())
         let slots: [(String, PairedKeyStore)] = [
             ("never paired", try Self.slot(paired: nil)),
-            ("the keychain refused", PairedKeyStore(items: unread, unpairs: none)),
-            ("a stored text not this build's", PairedKeyStore(items: FakeTopicStore("napcat-paired-v1\nkey:04\n"), unpairs: none)),
+            ("the keychain refused", PairedKeyStore(items: unread, unpairs: none, liveMarker: PairingLiveMarker(medium: FakeTopicStore()))),
+            ("a stored text not this build's", PairedKeyStore(items: FakeTopicStore("napcat-paired-v1\nkey:04\n"), unpairs: none,
+                                                              liveMarker: PairingLiveMarker(medium: FakeTopicStore()))),
         ]
         for (name, keys) in slots {
             #expect(DecisionVerifier.verify(evidence, copy: Self.copy, keys: keys) { _ in } == .unverified(.noPairedKey), "\(name)")
@@ -420,7 +424,8 @@ struct DecisionVerifierTests {
     @Test func aKeyUnderAnOutstandingUnpairVerifiesNothingAcrossARelaunch() throws {
         let items = FakeTopicStore()
         let medium = FakeTopicStore()
-        let keys = try Self.slot(items, unpairs: UnpairRecord(medium: medium))
+        let markerMedium = FakeTopicStore()
+        let keys = try Self.slot(items, unpairs: UnpairRecord(medium: medium), marker: PairingLiveMarker(medium: markerMedium))
         let evidence = try Self.signed()
         #expect(Self.decision(DecisionVerifier.verify(evidence, copy: Self.copy, keys: keys) { _ in }) != nil, "vacuity: it verifies")
         items.setFailDeletes(true)
@@ -430,7 +435,7 @@ struct DecisionVerifierTests {
         #expect(DecisionVerifier.verify(evidence, copy: Self.copy, keys: keys) { lines.append($0.code) } == .unverified(.noPairedKey))
         #expect(lines == ["prompt=\(Self.promptID.hex) decision.unverified.noPairedKey"])
 
-        let relaunched = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: medium))
+        let relaunched = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: medium), liveMarker: PairingLiveMarker(medium: markerMedium))
         #expect(DecisionVerifier.verify(evidence, copy: Self.copy, keys: relaunched) { _ in } == .unverified(.noPairedKey),
                 "a relaunch keeps the refusal")
         items.setFailDeletes(false)
@@ -444,23 +449,28 @@ struct DecisionVerifierTests {
         #expect(DecisionVerifier.verify(evidence, copy: Self.copy, keys: repaired) { _ in } == .unverified(.signatureInvalid))
     }
 
-    /// #268: the refused Unpair's file write refused too, so only the
-    /// record's second copy (in NapCat's preferences) stands: after a
-    /// relaunch, a decision the held key signed, exactly right, does not
-    /// verify. With that copy gone, it would.
+    /// #268: the refused Unpair's file write refused too (and, #339, the
+    /// live marker's removal), so only the record's second copy (in
+    /// NapCat's preferences) stands: after a relaunch, a decision the held
+    /// key signed, exactly right, does not verify. With that copy gone, it
+    /// would.
     @Test func theRecordsSecondCopyAloneVerifiesNothingAfterARelaunch() throws {
         let items = FakeTopicStore()
         let file = FakeTopicStore()
         let copy = FakeTopicStore()
-        let keys = try Self.slot(items, unpairs: UnpairRecord(medium: file, preference: copy))
+        let markerMedium = FakeTopicStore()
+        let keys = try Self.slot(items, unpairs: UnpairRecord(medium: file, preference: copy), marker: PairingLiveMarker(medium: markerMedium))
         let evidence = try Self.signed()
         #expect(Self.decision(DecisionVerifier.verify(evidence, copy: Self.copy, keys: keys) { _ in }) != nil, "vacuity: it verifies")
         items.setFailDeletes(true)
         file.setFailWrites(true)
+        markerMedium.setFailDeletes(true)
         #expect(!keys.unpair())
         #expect(items.storedValue != nil && file.storedValue == nil && copy.storedValue != nil, "vacuity: the copy alone")
+        #expect(markerMedium.storedValue != nil, "vacuity: and the marker still names the key")
 
-        let relaunched = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: file, preference: copy))
+        let relaunched = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: file, preference: copy),
+                                        liveMarker: PairingLiveMarker(medium: markerMedium))
         #expect(DecisionVerifier.verify(evidence, copy: Self.copy, keys: relaunched) { _ in } == .unverified(.noPairedKey),
                 "the copy alone keeps the refusal")
         copy.replaceValue(nil)
@@ -500,6 +510,72 @@ struct DecisionVerifierTests {
         #expect(medium.storedValue == nil, "vacuity: the disk refused the record")
         #expect(DecisionVerifier.verify(evidence, copy: Self.copy, keys: keys) { _ in } == .unverified(.noPairedKey),
                 "this run keeps the record the disk refused")
+    }
+
+    // MARK: - #339: the live marker binds the verifier's read
+
+    /// A stored key no live marker names — no marker, or one naming
+    /// another item — verifies nothing, and the code says so; with its
+    /// marker, the same key verifies.
+    @Test func aStoredKeyWithNoLiveMarkerVerifiesNothing() throws {
+        let evidence = try Self.signed()
+        let paired: PairedPhone = try #require(PairedPhone(publicKey: Array(Self.phone.publicKey.x963Representation),
+                                                           pairedAt: Date(timeIntervalSince1970: 1_800_000_000)))
+        let other: PairedPhone = try #require(PairedPhone(publicKey: Array(P256.Signing.PrivateKey().publicKey.x963Representation),
+                                                          pairedAt: Date(timeIntervalSince1970: 1_800_000_000)))
+        let otherItem = try #require(UnpairRecord.digest(of: .found(PairedKeyStore.text(of: other))))
+        for foreign in [false, true] {
+            let items = FakeTopicStore(PairedKeyStore.text(of: paired))
+            let markerMedium = FakeTopicStore(foreign ? PairingLiveMarker.text(naming: otherItem) : nil)
+            let keys = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: FakeTopicStore()),
+                                      liveMarker: PairingLiveMarker(medium: markerMedium))
+            var lines: [String] = []
+            #expect(DecisionVerifier.verify(evidence, copy: Self.copy, keys: keys) { lines.append($0.code) } == .unverified(.noPairedKey),
+                    "foreign \(foreign)")
+            #expect(lines == ["prompt=\(Self.promptID.hex) decision.unverified.noPairedKey"], "foreign \(foreign): audited")
+            LiveMarkerSeed.seed(markerMedium, naming: items)
+            #expect(Self.decision(DecisionVerifier.verify(evidence, copy: Self.copy, keys: keys) { _ in }) != nil,
+                    "foreign \(foreign): vacuity: with its marker it verifies")
+        }
+    }
+
+    /// The keychain refused Unpair's deletion and the marker went: after a
+    /// relaunch with both of the record's copies gone, a decision the held
+    /// key signed, exactly right, still does not verify.
+    @Test func theMarkersRemovalAloneVerifiesNothingAfterARelaunch() throws {
+        let items = FakeTopicStore()
+        let file = FakeTopicStore()
+        let copy = FakeTopicStore()
+        let markerMedium = FakeTopicStore()
+        let keys = try Self.slot(items, unpairs: UnpairRecord(medium: file, preference: copy), marker: PairingLiveMarker(medium: markerMedium))
+        let evidence = try Self.signed()
+        items.setFailDeletes(true)
+        #expect(!keys.unpair())
+        file.replaceValue(nil)
+        copy.replaceValue(nil)
+        #expect(items.storedValue != nil && markerMedium.storedValue == nil, "vacuity: the key stored, no marker, no record")
+        let relaunched = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: file, preference: copy),
+                                        liveMarker: PairingLiveMarker(medium: markerMedium))
+        #expect(DecisionVerifier.verify(evidence, copy: Self.copy, keys: relaunched) { _ in } == .unverified(.noPairedKey))
+    }
+
+    /// A rotation moves the marker to the new key: the old key's signature
+    /// no longer verifies, the new key's does.
+    @Test func aRotationMovesTheMarkerToTheNewKey() throws {
+        let items = FakeTopicStore()
+        let markerMedium = FakeTopicStore()
+        let marker = PairingLiveMarker(medium: markerMedium)
+        let keys = try Self.slot(items, marker: marker)
+        let evidence = try Self.signed()
+        #expect(Self.decision(DecisionVerifier.verify(evidence, copy: Self.copy, keys: keys) { _ in }) != nil, "vacuity: it verifies")
+        let newPhone = P256.Signing.PrivateKey()
+        let rotated: PairedPhone = try #require(PairedPhone(publicKey: Array(newPhone.publicKey.x963Representation),
+                                                            pairedAt: Date(timeIntervalSince1970: 1_800_000_100)))
+        #expect(keys.commit(rotated))
+        let item = try #require(UnpairRecord.digest(of: .found(PairedKeyStore.text(of: rotated))))
+        #expect(markerMedium.storedValue == PairingLiveMarker.text(naming: item), "the marker names the new item")
+        #expect(DecisionVerifier.verify(evidence, copy: Self.copy, keys: keys) { _ in } == .unverified(.signatureInvalid))
+        #expect(Self.decision(DecisionVerifier.verify(try Self.signed(by: newPhone), copy: Self.copy, keys: keys) { _ in }) != nil)
     }
 
     // MARK: - The lifecycle keeps its own checks

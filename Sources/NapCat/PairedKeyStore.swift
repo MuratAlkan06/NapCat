@@ -30,7 +30,9 @@ import NapCatWire
 // The record goes once the deletion went through or a new key was written.
 // Try Again deletes only while the record holds what the slot reads, and
 // drops a record that holds nothing stored. #268: the record is kept twice,
-// and either copy alone holds the key.
+// and either copy alone holds the key. #339: the item counts as a pairing
+// only while the live marker names it (`PairingLiveMarker`); the slot reads
+// the marker before the item at every read.
 //
 // NOTHING ARMS here. Since S-PAIR-C2 (#181) the decision verifier reads this
 // slot at each verification, its one reader on the decision path (`read()`
@@ -70,12 +72,17 @@ enum PairedPhoneRead: Equatable, Sendable {
     /// removal has not gone through (`UnpairRecord`). Counts as no pairing,
     /// whatever the item holds; a deletion or a new pairing ends it.
     case unpairOutstanding
+    /// #339: an item is stored and reads as a pairing, and no live marker
+    /// names it. Counts as no pairing; a new pairing or Unpair… ends it.
+    case notLive
 }
 
 /// The paired-phone slot over a keychain text item (`TopicStore`: the app
-/// hands it `KeychainTopicStore.pairedPhoneKeychain`; tests a fake) and the
+/// hands it `KeychainTopicStore.pairedPhoneKeychain`; tests a fake), the
 /// outstanding-Unpair record (#247: the app hands it
-/// `UnpairRecord.approvalsFolder`; tests a record over a fake).
+/// `UnpairRecord.approvalsFolder`; tests a record over a fake) and the
+/// pairing's live marker (#339: the app hands it
+/// `PairingLiveMarker.markerFile`; tests a marker over a fake).
 struct PairedKeyStore: Sendable {
     /// Private (the C1 security review's R3): nothing but the slot's own
     /// `read`, `commit`, `unpair` and `retryUnpair` reaches the item — no
@@ -83,10 +90,13 @@ struct PairedKeyStore: Sendable {
     private let items: any TopicStore
     /// #247: what an Unpair asked to remove, until the removal went through.
     private let unpairs: UnpairRecord
+    /// #339: the marker that names the item while its pairing is live.
+    private let liveMarker: PairingLiveMarker
 
-    init(items: any TopicStore, unpairs: UnpairRecord) {
+    init(items: any TopicStore, unpairs: UnpairRecord, liveMarker: PairingLiveMarker) {
         self.items = items
         self.unpairs = unpairs
+        self.liveMarker = liveMarker
     }
 
     /// The stored text's first line.
@@ -96,31 +106,50 @@ struct PairedKeyStore: Sendable {
     /// reads as `.unpairOutstanding`, whatever it holds. The record is read
     /// first, and that one reading decides, so an item can never be judged
     /// by a record state taken after a later key write removed the record.
+    /// #339: then the live marker, before the item: an item that reads as
+    /// a pairing is `.paired` only while that marker reading names it, and
+    /// `.notLive` otherwise.
     func read() -> PairedPhoneRead {
         let outstanding = unpairs.reading()
+        let marker = liveMarker.reading()
         let held = items.read()
         if outstanding.holds(held) { return .unpairOutstanding }
         switch held {
-        case .found(let text): return Self.phone(from: text).map(PairedPhoneRead.paired) ?? .unreadable
+        case .found(let text):
+            guard let phone = Self.phone(from: text) else { return .unreadable }
+            return PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive
         case .notFound: return .notPaired
         case .failed: return .unreadable
         }
     }
 
     /// THE one write: `phone` becomes the paired phone, replacing any
-    /// earlier pairing in one step. True only when the keychain reported
-    /// success; on false the slot is as it was. #247: a key written replaces
+    /// earlier pairing in one step. False when the keychain refused the
+    /// write; then the slot is as it was. #247: a key written replaces
     /// whatever an outstanding Unpair named, so the record goes after it.
+    /// #339: the key is read back and must be the text written; then the
+    /// live marker is written, naming the item as read back. True only once
+    /// that marker write counted. A marker write that did not count is
+    /// followed by the marker's removal: the new key is stored and counts as
+    /// no pairing.
     func commit(_ phone: PairedPhone) -> Bool {
         guard items.write(Self.text(of: phone)) else { return false }
+        let stored = items.read()
+        guard stored == .found(Self.text(of: phone)) else { return false }
+        guard liveMarker.mark(naming: stored) else {
+            liveMarker.remove()
+            return false
+        }
         unpairs.clear()
         return true
     }
 
-    /// Unpair, once the owner confirmed it: the item the slot holds now is
-    /// recorded as the one to remove (#247), BEFORE the keychain is asked to
-    /// delete it. True when the slot is empty — deleted now, or never there.
+    /// Unpair, once the owner confirmed it: #339: the live marker is
+    /// removed first; then the item the slot holds now is recorded as the
+    /// one to remove (#247), BEFORE the keychain is asked to delete it. True
+    /// when the slot is empty — deleted now, or never there.
     func unpair() -> Bool {
+        liveMarker.remove()
         unpairs.record(items.read())
         return removeRecorded()
     }
@@ -128,12 +157,14 @@ struct PairedKeyStore: Sendable {
     /// #247: Try Again — the outstanding Unpair's own deletion. Try Again
     /// deletes only while the record holds what the slot reads; a record
     /// that no longer holds anything stored goes. True when the item Unpair
-    /// was asked to remove is gone.
+    /// was asked to remove is gone. #339: while the record holds it, the
+    /// live marker is removed before the deletion is asked for.
     func retryUnpair() -> Bool {
         guard unpairs.holds(items.read()) else {
             unpairs.clear()
             return true
         }
+        liveMarker.remove()
         return removeRecorded()
     }
 
@@ -148,7 +179,11 @@ struct PairedKeyStore: Sendable {
     var unpairStanding: UnpairRecord.Standing { unpairs.standing }
 
     /// #268: writes this run's record to each stored copy still owed.
-    func keepUnpairRecord() { unpairs.writeOwed() }
+    /// #339: first, the live marker's removal this run still owes.
+    func keepUnpairRecord() {
+        liveMarker.removeOwed()
+        unpairs.writeOwed()
+    }
 
     // MARK: - The stored text (pure, read strictly)
 

@@ -123,6 +123,21 @@ import Testing
 ///     menu or Settings opens, and as NapCat quits, right after the kill
 ///     switch) alone; and the copy's key is named at its declaration and in
 ///     the copy's store alone.
+///
+/// AMENDED (#339): lock 1's wiring line hands the slot the real live
+/// marker, and the slot's item calls include the commit's read-back; lock 3
+/// counts the marker's file and type among the pairing's; lock 4 keeps the
+/// C1 tests off the real marker and its file; lock 8 pins the slot's three
+/// bodies that remove or write the marker and every site of the not-live
+/// reading; lock 9 pins the marker's real file and the real marker; lock 11
+/// pins the slot's try again and the refresh's new line; and lock 12 is new —
+///
+/// 12. The pairing's live marker: its code is pinned whole; its medium is
+///     reached at its pinned sites alone; its type is named at its
+///     declaration, its real binding, the slot and the wiring alone; and
+///     the slot names its marker at its pinned sites alone (its member, its
+///     init, one reading, one write, three removals, one try again) and
+///     behind no dot but its init's, its try again pinned whole.
 struct PairingStructureTests {
     typealias Sources = ApprovalChannelStructureTests.Sources
 
@@ -130,7 +145,10 @@ struct PairingStructureTests {
     static let controllerFile = "PairingController.swift"
     static let slotFile = "PairedKeyStore.swift"
     static let sheetFile = "PairingSheet.swift"
-    static let pairingFiles = [ceremonyFile, controllerFile, slotFile, sheetFile]
+    /// #339: the pairing's live marker.
+    static let markerSourceFile = "PairingLiveMarker.swift"
+    /// AMENDED (#339): and the live marker's file.
+    static let pairingFiles = [ceremonyFile, controllerFile, slotFile, sheetFile, markerSourceFile]
 
     static func text(_ name: String, in sources: Sources) -> String { ApprovalChannelStructureTests.text(name, in: sources) }
 
@@ -188,9 +206,10 @@ struct PairingStructureTests {
     /// hands that one value to the pairing controller and the toggle.
     /// AMENDED (#316, deliberate): the real item reaches the slot through
     /// the read deadline, built on that same line over the real item, with
-    /// the deadline's one constant (lock 10).
+    /// the deadline's one constant (lock 10). AMENDED (#339): the slot is
+    /// handed the real live marker on the same line (`realMarker`, lock 9).
     static let wiringLine = "let keys = PairedKeyStore(items: KeychainReadDeadline(KeychainTopicStore." + realItem
-        + "), unpairs: UnpairRecord." + realRecord + ")"
+        + "), unpairs: UnpairRecord." + realRecord + ", liveMarker: PairingLiveMarker." + realMarker + ")"
     static let itemLine = "static let " + realItem + " = KeychainTopicStore(item: .pairedPhone, calls: ." + realCalls + ")"
 
     /// The slot and its item: built by the app's wiring alone; written by
@@ -257,14 +276,17 @@ struct PairingStructureTests {
     /// the compiler keeps every other file off it), handed on once by the
     /// init, and used at its pinned sites (AMENDED, #247: `slotItemCalls`).
     static let slotItemSites: [String: [String: Int]] = [
-        slotFile: slotItemCalls.merging(["private let items: any TopicStore": 1, "init(items: any TopicStore, unpairs: UnpairRecord) {": 1,
-                                         "self.items = items": 2]) { $1 },
+        slotFile: slotItemCalls.merging(["private let items: any TopicStore": 1, slotInitLine: 1, "self.items = items": 2]) { $1 },
     ]
+    /// The slot's init. AMENDED (#339): it takes the live marker too.
+    static let slotInitLine = "init(items: any TopicStore, unpairs: UnpairRecord, liveMarker: PairingLiveMarker) {"
     /// #247: every call on the slot's item — its reads, its one write and
-    /// its one deletion.
+    /// its one deletion. AMENDED (#339): and the commit's read-back of the
+    /// key it wrote.
     static let slotItemCalls: [String: Int] = [
         "let held = items.read()": 1, "unpairs.record(items.read())": 1, "guard unpairs.holds(items.read()) else {": 1,
-        "guard items.write(Self.text(of: phone)) else { return false }": 1, "guard items.delete() else { return false }": 1]
+        "guard items.write(Self.text(of: phone)) else { return false }": 1, "guard items.delete() else { return false }": 1,
+        "let stored = items.read()": 1]
 
     static func compareFailures(_ sources: Sources) -> [String] {
         let ceremony = text(ceremonyFile, in: sources)
@@ -617,8 +639,9 @@ struct PairingStructureTests {
     /// the list — `\bPairedPhone\b` does not match it, so a verifier handed a
     /// slot's reading (a C1 security review probe's shape) named no pinned
     /// type.
+    /// AMENDED (#339): and the live marker.
     static let pairingTypes = ["PairedKeyStore", "PairedPhone", "PairedPhoneRead", "PairingController", "PairingCeremonyState",
-                               "PairingCandidate"]
+                               "PairingCandidate", "PairingLiveMarker"]
     /// The approval files and the verifier.
     static let unwiredFiles = ApprovalRecordPathStructureTests.approvalFiles + [ApprovalRecordPathStructureTests.verifierFile]
     static let armingTokens = ApprovalRecordPathStructureTests.verdictAPITokens
@@ -728,7 +751,7 @@ struct PairingStructureTests {
                                             + "            guard case .paired = zzRead else { return false }\n") }),
             ("the check handed another slot", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
                 $0.replacingOccurrences(of: "recordPath: recordPath, keys: keys),",
-                                        with: "recordPath: recordPath, keys: PairedKeyStore(items: spare, unpairs: spareRecord)),") }),
+                                        with: "recordPath: recordPath, keys: PairedKeyStore(items: spare, unpairs: spareRecord, liveMarker: spareMarker)),") }),
             ("the slot's entry moved", Self.mutate(sources, verifier) {
                 $0.replacingOccurrences(of: "copy: ForwardedCopy?, keys: PairedKeyStore,", with: "copy: ForwardedCopy?, keys: PairedKeyStore?,") }),
             ("the pairing arms", Self.mutate(sources, Self.controllerFile) { $0 + "\nlet zzArmed = { true }\nlet armed = zzArmed" }),
@@ -755,9 +778,10 @@ struct PairingStructureTests {
     /// play CloudKit's part on the real operations through a scripted
     /// database — never the live one or its factory. AMENDED (#316): and
     /// the slot's read deadline's, over an item whose reads they hold.
+    /// AMENDED (#339): and the live marker's.
     static let testFiles = ["PairingCeremonyTests.swift", "PairingControllerTests.swift", "PairingPresentationTests.swift",
                             "PairingResponseReaderTests.swift", "PairedKeyStoreTests.swift", "PairingFingerprintVectorTests.swift",
-                            "CloudKitPairingRecordsTests.swift", "KeychainReadDeadlineTests.swift"]
+                            "CloudKitPairingRecordsTests.swift", "KeychainReadDeadlineTests.swift", "PairingLiveMarkerTests.swift"]
     /// The live parts: the real keychain items and bindings (split so no
     /// test file spells them), the real defaults, the app's factories, the
     /// live tick, the system random source, the announcer, and CloudKit's
@@ -768,7 +792,9 @@ struct PairingStructureTests {
                              "CKContainer", "CKDatabase", "SecRandomCopyBytes", "NSApp.", "makeKeyAndOrderFront",
                              "makeLive" + "PairingDatabase", "Live" + "PairingRecordDatabase",
                              // #247: the real outstanding-Unpair record (lock 9).
-                             realRecord]
+                             realRecord,
+                             // #339: the real live marker and its file (lock 9).
+                             realMarker, realLiveFile]
 
     static func liveFailures(_ tests: Sources) -> [String] {
         tests.flatMap { name, text in
@@ -1787,12 +1813,14 @@ struct PairingStructureTests {
     /// wiring, which hands the real one in. AMENDED (#268): and the slot's
     /// two new uses, one each — the record's standing (no I/O) and its try
     /// again of the writes this run still owes.
+    /// AMENDED (#339): the init takes the live marker too, and the slot's
+    /// try again spans its lines (its body is pinned whole, lock 12).
     static let recordSites: [String: [String: Int]] = [
-        slotFile: ["private let unpairs: UnpairRecord": 1, "init(items: any TopicStore, unpairs: UnpairRecord) {": 1,
+        slotFile: ["private let unpairs: UnpairRecord": 1, slotInitLine: 1,
                    "self.unpairs = unpairs": 2, "let outstanding = unpairs.reading()": 1,
                    "unpairs.record(items.read())": 1, "guard unpairs.holds(items.read()) else {": 1, "unpairs.clear()": 3,
                    "var unpairStanding: UnpairRecord.Standing { unpairs.standing }": 1,
-                   "func keepUnpairRecord() { unpairs.writeOwed() }": 1],
+                   "unpairs.writeOwed()": 1],
         "NapCatApp.swift": [wiringLine: 1],
     ]
     static let recordMemberSites: [String: [String: Int]] = [slotFile: ["self.unpairs = unpairs": 1]]
@@ -1805,14 +1833,39 @@ struct PairingStructureTests {
     static let modelRetryBody = "func retryUnpair() { pairing?.retryUnpair() refresh() }"
     /// #247: the slot's side, whole — Unpair records the item before the
     /// deletion; Try Again deletes only an item the record holds; the record
-    /// goes after a deletion that went through, or a key written.
-    static let slotUnpairBody = "func unpair() -> Bool { unpairs.record(items.read()) return removeRecorded() }"
+    /// goes after a deletion that went through, or a key written. AMENDED
+    /// (#339): Unpair removes the live marker first; Try Again removes it
+    /// after its guard and before the deletion, never on the branch that
+    /// finds the record holds nothing stored; the commit reads the key back,
+    /// must find the text written, then writes the marker naming the item as
+    /// read back, removes the marker when that write did not count, and
+    /// only then lets the record go.
+    static let slotUnpairBody = "func unpair() -> Bool { liveMarker.remove() unpairs.record(items.read()) return removeRecorded() }"
     static let slotRetryBody = "func retryUnpair() -> Bool { guard unpairs.holds(items.read()) else { unpairs.clear() return true }"
-        + " return removeRecorded() }"
+        + " liveMarker.remove() return removeRecorded() }"
     static let slotRemovalBody = "private func removeRecorded() -> Bool { guard items.delete() else { return false } unpairs.clear()"
         + " return true }"
     static let slotCommitBody = "func commit(_ phone: PairedPhone) -> Bool { guard items.write(Self.text(of: phone)) else { return false }"
-        + " unpairs.clear() return true }"
+        + " let stored = items.read() guard stored == .found(Self.text(of: phone)) else { return false }"
+        + " guard liveMarker.mark(naming: stored) else { liveMarker.remove() return false } unpairs.clear() return true }"
+    /// #339: every `notLive` not behind a dot is a case's declaration (the
+    /// slot's reading, the pane's state, the audit's); behind a dot, the
+    /// slot's read alone produces it, the verifier refuses it, the pane
+    /// shows it as its own state (a pairing begun from it shows as a first
+    /// pairing), the refresh logs it, the audit spells its code and
+    /// Settings shows its line, its panel twin and the unreadable item's
+    /// rows. So no reading of it is a pairing anywhere.
+    static let notLiveSites: [String: [String: Int]] = [
+        slotFile: ["case notLive": 1, "return PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive": 1],
+        ApprovalRecordPathStructureTests.verifierFile: ["case .notPaired, .unreadable, .unpairOutstanding, .notLive: nil": 1],
+        ceremonyFile: ["case notLive": 1, #"case .notLive: return "pairing.notLive""#: 2],
+        controllerFile: ["case notLive": 1, notLivePaneLine: 2, "if read == .notLive { audit(.notLive) }": 2],
+        "SettingsContent.swift": ["case .notLive: return PanelLine(text: pairingNotLiveLine, severity: .warning)": 1,
+                                  "case .notLive: return PanelLine(text: pairingNotLivePanelLine, severity: line.severity)": 1,
+                                  "case .unreadable, .notLive:": 1],
+    ]
+    /// #339: the pane's arm for a stored key no live marker names.
+    static let notLivePaneLine = "case .notLive: return running ? .pairing : .notLive"
 
     static func unpairFailures(_ sources: Sources) -> [String] {
         let controller = text(controllerFile, in: sources)
@@ -1837,14 +1890,17 @@ struct PairingStructureTests {
                                     rule: "nothing reaches the record through a member access or a key path but the slot's init")
         failures += appSiteFailures(#"\bremoveRecorded\b"#, in: sources, allowed: removalSites,
                                     rule: "the slot's one removal is reached from its Unpair and its Try Again alone")
+        failures += appSiteFailures(#"\bnotLive\b"#, in: sources, allowed: notLiveSites,
+                                    rule: "a stored key no live marker names is read by the slot alone and is no pairing anywhere: "
+                                        + "the verifier refuses it, the pane and Settings show it as its own state")
         for (body, file, what) in [
             (unpairBody, controller, "every Unpair runs the kill switch and the slot's Unpair in their order — exactly as pinned"),
             (retryBody, controller, "Try Again runs only while the pane shows a refusal — exactly as pinned"),
             (modelRetryBody, model, "the model's Try Again calls the controller's, then refreshes — exactly as pinned"),
-            (slotUnpairBody, slot, "the slot's Unpair records the item before the deletion — exactly as pinned"),
-            (slotRetryBody, slot, "the slot's Try Again deletes only an item its record holds — exactly as pinned"),
+            (slotUnpairBody, slot, "the slot's Unpair removes the marker, then records the item before the deletion — exactly as pinned"),
+            (slotRetryBody, slot, "the slot's Try Again removes the marker and deletes only an item its record holds — exactly as pinned"),
             (slotRemovalBody, slot, "the record goes only after a deletion that went through — exactly as pinned"),
-            (slotCommitBody, slot, "the record goes only after a key written — exactly as pinned"),
+            (slotCommitBody, slot, "the record goes only after a key written, read back and made live — exactly as pinned"),
         ] where ApprovalChannelStructureTests.count(body, in: MenuPanelStructureTests.flat(file)) != 1 {
             failures.append(what)
         }
@@ -1864,6 +1920,7 @@ struct PairingStructureTests {
         let removal = "        guard items.delete() else { return false }\n        unpairs.clear()\n"
         let retryCheck = "        guard unpairs.holds(items.read()) else {\n            unpairs.clear()\n            return true\n        }\n"
         let retryCall = "        pairing?.retryUnpair()\n"
+        let markerFirst = "        liveMarker.remove()\n        unpairs.record(items.read())\n        return removeRecorded()\n"
         let refreshHead = "    func refresh() {\n"
         let movedRetry = Self.mutate(sources, model) {
             $0.replacingOccurrences(of: retryCall + "        refresh()\n", with: "        refresh()\n")
@@ -1915,6 +1972,30 @@ struct PairingStructureTests {
             ("the slot's deletion taken unapplied", Self.mutate(sources, controller) {
                 $0 + "\nfunc zz(_ k: PairedKeyStore) -> Bool {\n    let del = k.unpair\n    return del()\n}" }),
             ("the model's Try Again call moved into refresh", movedRetry),
+            // #339: the live marker in the slot's Unpair, Try Again and
+            // commit; and a not-live reading shown as no pairing at all.
+            ("Unpair removes the marker after the record", Self.mutate(sources, slot) {
+                $0.replacingOccurrences(of: markerFirst, with: recordFirst.replacingOccurrences(of: "        return removeRecorded()\n", with: "")
+                                            + "        liveMarker.remove()\n        return removeRecorded()\n") }),
+            ("Unpair removes no marker", Self.mutate(sources, slot) {
+                $0.replacingOccurrences(of: markerFirst, with: recordFirst) }),
+            ("Try Again removes no marker", Self.mutate(sources, slot) {
+                $0.replacingOccurrences(of: retryCheck + "        liveMarker.remove()\n", with: retryCheck) }),
+            ("Try Again removes the marker on the nothing-stored branch", Self.mutate(sources, slot) {
+                $0.replacingOccurrences(of: "            unpairs.clear()\n            return true\n",
+                                        with: "            liveMarker.remove()\n            unpairs.clear()\n            return true\n") }),
+            ("the commit marks with no read-back", Self.mutate(sources, slot) {
+                $0.replacingOccurrences(of: "        let stored = items.read()\n", with: "        let stored = TopicStoreRead.found(Self.text(of: phone))\n") }),
+            ("the commit counts a marker write that did not count", Self.mutate(sources, slot) {
+                $0.replacingOccurrences(of: "        guard liveMarker.mark(naming: stored) else {\n            liveMarker.remove()\n            return false\n        }\n",
+                                        with: "        _ = liveMarker.mark(naming: stored)\n") }),
+            ("no removal after a marker write that did not count", Self.mutate(sources, slot) {
+                $0.replacingOccurrences(of: "        guard liveMarker.mark(naming: stored) else {\n            liveMarker.remove()\n",
+                                        with: "        guard liveMarker.mark(naming: stored) else {\n") }),
+            ("the pane shows a not-live key as never paired", Self.mutate(sources, controller) {
+                $0.replacingOccurrences(of: Self.notLivePaneLine, with: "case .notLive: return running ? .pairing : .notPaired") }),
+            ("a not-live reading named in the toggle", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0 + "\nfunc zz(_ r: PairedPhoneRead) -> Bool { r == .notLive }" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
@@ -1923,7 +2004,7 @@ struct PairingStructureTests {
         // Vacuity: the lines the canaries plant at, and the move itself (the
         // call gone from Try Again, now first in refresh, its sites unchanged
         // — only the pinned body sees it).
-        var anchors: [(String, String)] = [(heldLine, slot), (recordFirst, slot), (removal, slot)]
+        var anchors: [(String, String)] = [(heldLine, slot), (recordFirst, slot), (removal, slot), (markerFirst, slot)]
         anchors.append((killFirst, controller))
         anchors += [(retryCheck, slot), (retryKillFirst, controller)]
         for (anchor, file) in anchors {
@@ -1937,7 +2018,7 @@ struct PairingStructureTests {
         // naming the shapes.
         #expect(Self.unpairFailures(Self.mutate(sources, model) {
             $0 + "\nlet zzUnpaired = 1, unpairCount = 2, retryUnpairs = 3, isUnpairFailed = 4, unpairsCount = 5, removeRecordedAt = 6,"
-                + " zz = MenuStateModel.unpairAlertConfirm"
+                + " notLiveCount = 7, isNotLive = 8, zz = MenuStateModel.unpairAlertConfirm"
                 + "\nfunc zz(_ p: PairingPaneState) -> Bool { p == .unpairFailed }"
                 + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never pairing?.unpair() here, never unpairs.clear()")
         }).isEmpty)
@@ -1973,8 +2054,25 @@ struct PairingStructureTests {
         appWiringPath: [wiringLine: 1],
     ]
     static let realPreferenceSites: [String: [String: Int]] = [recordPath: [realPreferenceLine: 1, realRecordLine: 1]]
+    /// AMENDED (#339): and the live marker's file (`realLiveFile`, a second
+    /// file store in the record's file) and the real live marker over it
+    /// (`realMarker`, in the marker's own file).
     static let recordConstructionSites: [String: [String: Int]] = [
-        recordPath: [realRecordLine: 1, realFileLine: 1, realPreferenceLine: 1]]
+        recordPath: [realRecordLine: 1, realFileLine: 1, realPreferenceLine: 1, realLiveFileLine: 1],
+        markerPath: [realMarkerLine: 1]]
+
+    /// #339: the live marker's real file and the real marker, spelled split
+    /// so no test file names them. The file's binding is declared once, in
+    /// the record's file, built like the record's own file, and named once,
+    /// by the real marker's binding; the marker's binding is declared once,
+    /// in its own file, and named by the app's wiring alone.
+    static let markerPath = "Sources/NapCat/" + markerSourceFile
+    static let realMarker = "marker" + "File"
+    static let realLiveFile = "pairing" + "Live"
+    static let realLiveFileLine = "static let " + realLiveFile + " = UnpairRecordFile(path: SeamPaths.homeDirectory().map {"
+    static let realMarkerLine = "static let " + realMarker + " = PairingLiveMarker(medium: UnpairRecordFile." + realLiveFile + ")"
+    static let realLiveFileSites: [String: [String: Int]] = [recordPath: [realLiveFileLine: 1], markerPath: [realMarkerLine: 1]]
+    static let realMarkerSites: [String: [String: Int]] = [markerPath: [realMarkerLine: 1], appWiringPath: [wiringLine: 1]]
 
     /// The Swift files of `directories`, by path, comment-stripped or raw.
     static func filesByPath(_ directories: [String], strip: (String) -> String) throws -> Sources {
@@ -1991,21 +2089,29 @@ struct PairingStructureTests {
 
     static func realRecordFailures(sources: Sources, tests: Sources) -> [String] {
         guard sources.contains(where: { $0.name == recordPath }), sources.contains(where: { $0.name == appWiringPath }),
-              !tests.isEmpty else {
+              sources.contains(where: { $0.name == markerPath }), !tests.isEmpty else {
             return ["the record's file, the wiring or the tests are missing — the real-record lock would be vacuous"]
         }
         var failures = appSiteFailures(#"\b"# + realRecord + #"\b"#, in: sources, allowed: realRecordSites,
                                        rule: "the real record and its file are declared in the record's file and named by the app's wiring alone")
         failures += appSiteFailures(#"\b"# + realPreference + #"\b"#, in: sources, allowed: realPreferenceSites,
                                     rule: "the real preferences copy is declared once and named once, by the real record, in its file")
+        failures += appSiteFailures(#"\b"# + realLiveFile + #"\b"#, in: sources, allowed: realLiveFileSites,
+                                    rule: "the live marker's real file is declared once, in the record's file, and named by the real marker alone")
+        failures += appSiteFailures(#"\b"# + realMarker + #"\b"#, in: sources, allowed: realMarkerSites,
+                                    rule: "the real live marker is declared once, in its file, and named by the app's wiring alone")
         let construction = ApprovalRecordPathStructureTests.constructionPattern("UnpairRecord") + "|"
             + ApprovalRecordPathStructureTests.constructionPattern("UnpairRecordFile") + "|"
-            + ApprovalRecordPathStructureTests.constructionPattern("UnpairRecordPreference")
+            + ApprovalRecordPathStructureTests.constructionPattern("UnpairRecordPreference") + "|"
+            + ApprovalRecordPathStructureTests.constructionPattern("PairingLiveMarker")
         failures += appSiteFailures(construction, in: sources, allowed: recordConstructionSites,
-                                    rule: "a record, a record file and a preferences copy are built in the record's file alone, as the real ones")
+                                    rule: "a record, a record file, a preferences copy and a live marker are built in their own files alone, "
+                                        + "as the real ones")
         failures += tests.filter { $0.text.contains(realRecord) }.map { "\($0.name) names the real record — no test reaches the approvals folder" }
         failures += tests.filter { $0.text.contains(realPreference) }
             .map { "\($0.name) names the real preferences copy — no test reaches the app's own preferences" }
+        failures += tests.filter { $0.text.contains(realMarker) || $0.text.contains(realLiveFile) }
+            .map { "\($0.name) names the real live marker or its file — no test reaches the approvals folder" }
         return ApprovalRecordPathStructureTests.unique(failures)
     }
 
@@ -2047,6 +2153,22 @@ struct PairingStructureTests {
             ("a test naming the real preferences copy", sources, tests.map {
                 $0.name == "Tests/NapCatTests/UnpairRecordTests.swift"
                     ? ($0.name, $0.text + "\nlet zz = UnpairRecordPreference." + Self.realPreference) : $0 }),
+            // #339: the real live marker and its file.
+            ("the real marker named by the model", appended("Sources/NapCat/MenuStateModel.swift",
+                                                           "let zz = PairingLiveMarker." + Self.realMarker), tests),
+            ("the marker's real file named by the controller", appended("Sources/NapCat/PairingController.swift",
+                                                                       "let zz = UnpairRecordFile." + Self.realLiveFile + ".delete()"), tests),
+            ("a second marker built in the app", appended(Self.appWiringPath, "let zz = PairingLiveMarker(medium: FakeItems())"), tests),
+            ("a second marker built init-spelled in the slot's file", appended("Sources/NapCat/PairedKeyStore.swift",
+                                                                              "let zz = PairingLiveMarker.init(medium: m)"), tests),
+            ("a second marker over the marker's real file", appended(Self.markerPath,
+                                                                     "let zz = PairingLiveMarker(medium: UnpairRecordFile." + Self.realLiveFile + ")"),
+             tests),
+            ("a test naming the real marker", sources, tests.map {
+                $0.name == "Tests/NapCatTests/PairingLiveMarkerTests.swift" ? ($0.name, $0.text + "\nlet zz = PairingLiveMarker." + Self.realMarker) : $0 }),
+            ("a test naming the marker's real file", sources, tests.map {
+                $0.name == "Tests/NapCatTests/PairingLiveMarkerTests.swift"
+                    ? ($0.name, $0.text + "\nlet zz = UnpairRecordFile." + Self.realLiveFile) : $0 }),
         ]
         for (name, mutantSources, mutantTests) in mutants {
             #expect(mutantSources.map { $0.text } != sources.map { $0.text } || mutantTests.map { $0.text } != tests.map { $0.text },
@@ -2056,8 +2178,10 @@ struct PairingStructureTests {
         // Over-match controls: names that only contain the pinned ones.
         #expect(Self.realRecordFailures(sources: planted("Sources/NapCat/MenuStateModel.swift",
                                                          "let zzApprovalsFolderCount = 1, UnpairRecordFiles = 2, isUnpairRecord = 3,"
-                                                             + " zzOwnPreferencesCount = 4, UnpairRecordPreferences = 5"),
+                                                             + " zzOwnPreferencesCount = 4, UnpairRecordPreferences = 5,"
+                                                             + " zzMarkerFileCount = 6, PairingLiveMarkers = 7, isPairingLive = 8"),
                                         tests: tests).isEmpty)
+        #expect(tests.contains { $0.name == "Tests/NapCatTests/PairingLiveMarkerTests.swift" }, "vacuity: the marker's own tests are read")
     }
 
     // MARK: - 10. The slot's item is read under the deadline (#316)
@@ -2412,7 +2536,9 @@ struct PairingStructureTests {
 
     /// The controller's try again and its refresh, whole: the standing read
     /// before and after, the slot's try again between, no slot read; and the
-    /// refresh tries again first.
+    /// refresh tries again first. AMENDED (#339): the refresh logs
+    /// `pairing.notLive` when the reading it stores is not live (it stores
+    /// a reading only when it changed).
     static let controllerCode: [(what: String, code: String)] = [
         ("the controller's try again", MenuPanelStructureTests.flat("""
             func keepUnpairRecord() {
@@ -2433,6 +2559,7 @@ struct PairingStructureTests {
                 let read = keys.read()
                 guard read != paired else { return }
                 paired = read
+                if read == .notLive { audit(.notLive) }
                 onPaneChange?()
             }
             """)),
@@ -2457,12 +2584,15 @@ struct PairingStructureTests {
         "if copy, preference.write(text) { locked { copyOwed = false } }": 1]
 
     static let copySites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
+        // AMENDED (#339): the slot's try again spans its lines (its body is
+        // pinned whole, lock 12: the marker's owed removal, then the record's
+        // owed writes).
         (#"\bkeepUnpairRecord\b"#, [
-            slotPath: ["func keepUnpairRecord() { unpairs.writeOwed() }": 1],
+            slotPath: ["func keepUnpairRecord() {": 1],
             controllerPath: ["func keepUnpairRecord() {": 1, "keys.keepUnpairRecord()": 1, "keepUnpairRecord()": 1],
             appWiringPath: ["pairing?.keepUnpairRecord()": 1]],
          "the try again is declared by the slot and the controller, and called by the refresh and the quit alone"),
-        (#"\bwriteOwed\b"#, [recordPath: ["func writeOwed() {": 1], slotPath: ["func keepUnpairRecord() { unpairs.writeOwed() }": 1]],
+        (#"\bwriteOwed\b"#, [recordPath: ["func writeOwed() {": 1], slotPath: ["unpairs.writeOwed()": 1]],
          "the record's try again is called by the slot's alone"),
         (#"\bunpairStanding\b"#, [
             slotPath: ["var unpairStanding: UnpairRecord.Standing { unpairs.standing }": 1],
@@ -2544,6 +2674,10 @@ struct PairingStructureTests {
              "        let read = keys.read()\n"),
             ("the controller's try again reads the slot", Self.controllerPath, "        keys.keepUnpairRecord()\n",
              "        keys.keepUnpairRecord()\n        _ = keys.read()\n"),
+            // #339: the not-live line logged at every read, not as it changes.
+            ("the refresh logs every not-live read", Self.controllerPath,
+             "        guard read != paired else { return }\n        paired = read\n        if read == .notLive { audit(.notLive) }\n",
+             "        if read == .notLive { audit(.notLive) }\n        guard read != paired else { return }\n        paired = read\n"),
             ("the quit's try again removed", Self.appWiringPath, "        pairing?.keepUnpairRecord()\n", ""),
             ("the quit's try again before the kill switch", Self.appWiringPath,
              "        remoteApprovals?.shutdown()\n        pairing?.keepUnpairRecord()\n",
@@ -2581,5 +2715,236 @@ struct PairingStructureTests {
                                                + LidGuardStructureTests.codeOnly("\n/// never medium.write(x), never preference.delete()"))
         #expect(nearRecord.map { $0.text } != sources.map { $0.text } && Self.copyFailures(nearRecord).isEmpty,
                 "over-match: \(Self.copyFailures(nearRecord))")
+    }
+
+    // MARK: - 12. The pairing's live marker (#339)
+
+    /// The marker's code, whole (comment-stripped, flattened): its reading
+    /// (nothing while removed this run, a removal asked for during the read
+    /// winning; otherwise the stored text read strictly), "names" (both
+    /// sides there and equal), its write (counted only on the Mac's yes and
+    /// the text reading back, then ending "removed" and "owed"), its removal
+    /// (removed and owed from before the store is asked), its try again
+    /// (nothing called when nothing is owed), the counted removal (the
+    /// store's yes and a read finding no marker), its two locks (memory
+    /// alone under one, every mutation under the other), its text and its
+    /// strict parse. The real binding is spliced in split.
+    static let markerCode: String = MenuPanelStructureTests.flat("""
+        import Foundation
+        import NapCatWire
+        final class PairingLiveMarker: @unchecked Sendable {
+        """ + "\n" + realMarkerLine + "\n" + #"""
+            static let header = "napcat-pairing-live-v1"
+            private let medium: any TopicStore
+            private let lock = NSLock()
+            private let mutation = NSLock()
+            private var removed = false
+            private var owed = false
+            init(medium: any TopicStore) {
+                self.medium = medium
+            }
+            func reading() -> [UInt8]? {
+                guard !locked({ removed }) else { return nil }
+                guard case .found(let text) = medium.read(), !locked({ removed }) else { return nil }
+                return Self.item(from: text)
+            }
+            static func names(_ marker: [UInt8]?, _ held: TopicStoreRead) -> Bool {
+                guard let marker, let item = UnpairRecord.digest(of: held) else { return false }
+                return marker == item
+            }
+            func mark(naming held: TopicStoreRead) -> Bool {
+                guard let item = UnpairRecord.digest(of: held) else { return false }
+                let text = Self.text(naming: item)
+                return mutate {
+                    guard medium.write(text), medium.read() == .found(text) else { return false }
+                    locked {
+                        removed = false
+                        owed = false
+                    }
+                    return true
+                }
+            }
+            func remove() {
+                mutate {
+                    locked {
+                        removed = true
+                        owed = true
+                    }
+                    removeStored()
+                }
+            }
+            func removeOwed() {
+                mutate {
+                    guard locked({ owed }) else { return }
+                    removeStored()
+                }
+            }
+            var removalOwed: Bool { locked { owed } }
+            private func removeStored() {
+                guard medium.delete(), medium.read() == .notFound else { return }
+                locked { owed = false }
+            }
+            private func mutate<T>(_ body: () -> T) -> T {
+                mutation.lock()
+                defer { mutation.unlock() }
+                return body()
+            }
+            private func locked<T>(_ body: () -> T) -> T {
+                lock.lock()
+                defer { lock.unlock() }
+                return body()
+            }
+            static func text(naming item: [UInt8]) -> String {
+                header + "\n" + "item:" + ApprovalSigning.lowercaseHex(item) + "\n"
+            }
+            static func item(from text: String) -> [UInt8]? {
+                let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                guard lines.count == 3, lines[0] == header, lines[2].isEmpty, lines[1].hasPrefix("item:") else { return nil }
+                guard let item = PairedKeyStore.bytes(fromLowercaseHex: String(lines[1].dropFirst("item:".count))),
+                      item.count == ApprovalSigning.digestByteCount else { return nil }
+                return item
+            }
+        }
+        """#)
+
+    /// Every `medium` in the marker's file: kept, handed in, read by the
+    /// reading, written and read back by the write, removed and read back by
+    /// the counted removal; and the real binding's argument label.
+    static let markerMediumSites: [String: [String: Int]] = [markerPath: [
+        realMarkerLine: 1, "private let medium: any TopicStore": 1, "init(medium: any TopicStore) {": 1, "self.medium = medium": 2,
+        "guard case .found(let text) = medium.read(), !locked({ removed }) else { return nil }": 1,
+        "guard medium.write(text), medium.read() == .found(text) else { return false }": 2,
+        "guard medium.delete(), medium.read() == .notFound else { return }": 2]]
+    /// The marker's type: its declaration and its real binding, the slot's
+    /// member, init and read, and the app's wiring — no alias, extension,
+    /// subclass or second holder anywhere.
+    static let markerTypeSites: [String: [String: Int]] = [
+        markerPath: ["final class PairingLiveMarker: @unchecked Sendable {": 1, realMarkerLine: 1],
+        slotPath: ["private let liveMarker: PairingLiveMarker": 1, slotInitLine: 1,
+                   "return PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive": 1],
+        appWiringPath: [wiringLine: 1]]
+    /// The slot's marker: its member, its init, the read's one reading, the
+    /// commit's one write, three removals (Unpair, Try Again, a write that
+    /// did not count), the try again's one retry; and the wiring's label.
+    static let liveMarkerSites: [String: [String: Int]] = [
+        slotPath: ["private let liveMarker: PairingLiveMarker": 1, slotInitLine: 1, "self.liveMarker = liveMarker": 2,
+                   "let marker = liveMarker.reading()": 1, "guard liveMarker.mark(naming: stored) else {": 1,
+                   "liveMarker.remove()": 3, "liveMarker.removeOwed()": 1],
+        appWiringPath: [wiringLine: 1]]
+    /// The marker's try again and its owing, by name: declared by the
+    /// marker, the try again called by the slot's try again alone.
+    static let markerRetrySites: [(pattern: String, allowed: [String: [String: Int]])] = [
+        (#"\bremoveOwed\b"#, [markerPath: ["func removeOwed() {": 1], slotPath: ["liveMarker.removeOwed()": 1]]),
+        (#"\bremovalOwed\b"#, [markerPath: ["var removalOwed: Bool { locked { owed } }": 1]]),
+    ]
+    /// The slot's try again, whole: the marker's owed removal first, then
+    /// the record's owed writes.
+    static let slotKeepBody = "func keepUnpairRecord() { liveMarker.removeOwed() unpairs.writeOwed() }"
+
+    /// `sources`: the four targets, comment-stripped, by path.
+    static func markerFailures(_ sources: Sources) -> [String] {
+        let marker = text(markerPath, in: sources)
+        guard !marker.isEmpty, text(slotPath, in: sources).contains("struct PairedKeyStore"), !text(appWiringPath, in: sources).isEmpty else {
+            return ["the marker's file, the slot or the wiring is missing — the marker lock would be vacuous"]
+        }
+        var failures: [String] = []
+        if MenuPanelStructureTests.flat(marker) != markerCode {
+            failures.append("the marker's code — its reading, names, write, removal, try again, locks, text and parse — exactly as pinned")
+        }
+        if ApprovalChannelStructureTests.count(slotKeepBody, in: MenuPanelStructureTests.flat(text(slotPath, in: sources))) != 1 {
+            failures.append("the slot's try again removes the marker's owed removal first, then the record's owed writes — exactly as pinned")
+        }
+        failures += appSiteFailures(#"\bmedium\b"#, in: sources.filter { $0.name == markerPath }, allowed: markerMediumSites,
+                                    rule: "the marker's medium is read, written and removed at its pinned sites alone")
+        failures += appSiteFailures(#"\bPairingLiveMarker\b"#, in: sources, allowed: markerTypeSites,
+                                    rule: "the marker's type is named at its declaration, its real binding, the slot and the wiring alone")
+        failures += appSiteFailures(#"\bliveMarker\b"#, in: sources, allowed: liveMarkerSites,
+                                    rule: "the slot reads, writes and removes its marker at its pinned sites alone")
+        failures += appSiteFailures(#"\.\s*liveMarker\b"#, in: sources, allowed: [slotPath: ["self.liveMarker = liveMarker": 1]],
+                                    rule: "nothing reaches the slot's marker through a member access or a key path but the slot's init")
+        for (pattern, allowed) in markerRetrySites {
+            failures += appSiteFailures(pattern, in: sources, allowed: allowed,
+                                        rule: "the marker's try again is called by the slot's try again alone")
+        }
+        return ApprovalRecordPathStructureTests.unique(failures)
+    }
+
+    @Test func thePairingsLiveMarkerIsReadWrittenAndRemovedAtItsSites() throws {
+        let sources = try Self.filesByPath(ApprovalChannelStructureTests.directories, strip: LidGuardStructureTests.codeOnly)
+        #expect(Self.markerFailures(sources).isEmpty, "\(Self.markerFailures(sources))")
+        let marker = Self.markerPath
+        let slot = Self.slotPath
+        let edited: (String, String, String) -> Sources = { path, old, new in
+            sources.map { $0.name == path ? ($0.name, $0.text.replacingOccurrences(of: old, with: new)) : $0 }
+        }
+        let appended: (String, String) -> Sources = { path, line in
+            sources.map { $0.name == path ? ($0.name, $0.text + "\n" + line) : $0 }
+        }
+        // The marker's code bent in place: the structural twins of the
+        // marker's mutants, and its neighbours.
+        let bent: [(String, String, String, String)] = [
+            ("paired with no marker", slot, "return PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive", "return .paired(phone)"),
+            ("names true with nothing on either side", marker,
+             "guard let marker, let item = UnpairRecord.digest(of: held) else { return false }",
+             "guard let marker, let item = UnpairRecord.digest(of: held) else { return true }"),
+            ("names true for any marker", marker, "return marker == item", "return true"),
+            ("the parse takes any digest length", marker, "item.count == ApprovalSigning.digestByteCount else { return nil }",
+             "!item.isEmpty else { return nil }"),
+            ("the parse takes a wildcard", marker, "guard let item = PairedKeyStore.bytes(", "guard let item = lines[1] == \"item:unknown\" ? [] : PairedKeyStore.bytes("),
+            ("the reading ignores the removal", marker, "        guard !locked({ removed }) else { return nil }\n", ""),
+            ("the reading ignores a removal asked for during the read", marker, ", !locked({ removed }) else { return nil }", " else { return nil }"),
+            ("the write counted with no read-back", marker, "guard medium.write(text), medium.read() == .found(text) else { return false }",
+             "guard medium.write(text) else { return false }"),
+            ("a counted write leaves the removal", marker, "                removed = false\n", ""),
+            ("the removal not counted as removed before it is asked", marker, "                removed = true\n", ""),
+            ("a removal counted without the read-back", marker, "guard medium.delete(), medium.read() == .notFound else { return }",
+             "guard medium.delete() else { return }"),
+            ("the try again calls the store with nothing owed", marker, "            guard locked({ owed }) else { return }\n", ""),
+            ("the reading kept across reads", marker, "    private var owed = false\n", "    private var owed = false\n    private var zzKept: [UInt8]?\n"),
+            ("the lock held across a store call", marker, "        guard medium.delete(), medium.read() == .notFound else { return }\n",
+             "        guard locked({ medium.delete() }), medium.read() == .notFound else { return }\n"),
+            ("the slot's try again without the marker", slot, "        liveMarker.removeOwed()\n", ""),
+            ("the slot's try again writes the record first", slot, "        liveMarker.removeOwed()\n        unpairs.writeOwed()\n",
+             "        unpairs.writeOwed()\n        liveMarker.removeOwed()\n"),
+            ("Unpair removes no marker", slot, "        liveMarker.remove()\n        unpairs.record(items.read())\n",
+             "        unpairs.record(items.read())\n"),
+            ("no removal after a marker write that did not count", slot,
+             "        guard liveMarker.mark(naming: stored) else {\n            liveMarker.remove()\n",
+             "        guard liveMarker.mark(naming: stored) else {\n"),
+        ]
+        for (name, path, old, new) in bent {
+            #expect(ApprovalChannelStructureTests.count(old, in: Self.text(path, in: sources)) == 1, "vacuity: '\(name)' applies once")
+            let mutant: Sources = edited(path, old, new)
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.markerFailures(mutant).isEmpty, "the lock must fail on '\(name)'")
+        }
+        // The marker reached elsewhere: another holder, a write, a removal
+        // or a try again of it outside the slot, its type aliased or
+        // extended, the slot's marker behind a dot.
+        let elsewhere: [(String, Sources)] = [
+            ("a second holder of a marker in the model", appended("Sources/NapCat/MenuStateModel.swift", "let zz: PairingLiveMarker? = nil")),
+            ("the marker written from the controller", appended(Self.controllerPath,
+                                                                "func zz(_ m: PairingLiveMarker) -> Bool { m.mark(naming: .notFound) }")),
+            ("the marker's type taken as a value in the wiring", appended(Self.appWiringPath, "func zz() { _ = PairingLiveMarker.self }")),
+            ("the type aliased", appended("Sources/NapCat/MenuStateModel.swift", "typealias ZZ = PairingLiveMarker")),
+            ("the type extended", appended(marker, "extension PairingLiveMarker { func zz() { _ = medium.delete() } }")),
+            ("a fourth removal in the slot", appended(slot, "extension PairedKeyStore { func zz() { liveMarker.remove() } }")),
+            ("the slot's marker behind a dot", appended(slot, "extension PairedKeyStore { func zz() { self.liveMarker.remove() } }")),
+            ("a second try again of the marker", appended(slot, "extension PairedKeyStore { func zz() { liveMarker.removeOwed() } }")),
+            ("the owing read elsewhere", appended("Sources/NapCat/MenuStateModel.swift", "func zz(_ m: PairingLiveMarker) -> Bool { m.removalOwed }")),
+            ("a backticked marker in the slot", appended(slot, "extension PairedKeyStore { func zz() { `liveMarker`.remove() } }")),
+        ]
+        for (name, mutant) in elsewhere {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.markerFailures(mutant).isEmpty, "the lock must fail on '\(name)'")
+        }
+        // Over-match controls: words that only contain the pinned names, and
+        // a whole-line comment naming the shapes, elsewhere and in the file.
+        let near: Sources = appended("Sources/NapCat/MenuStateModel.swift",
+                                     "let zzLiveMarkers = 1, liveMarkerCount = 2, PairingLiveMarkers = 3, removeOwedCount = 4, isRemovalOwed = 5, mediums = 6"
+                                         + LidGuardStructureTests.codeOnly("\n/// never liveMarker.remove() here, never PairingLiveMarker(medium: m)"))
+        #expect(near.map { $0.text } != sources.map { $0.text } && Self.markerFailures(near).isEmpty, "over-match: \(Self.markerFailures(near))")
+        let commented: Sources = appended(marker, LidGuardStructureTests.codeOnly("/// never medium.write(x) here, never removed = false"))
+        #expect(Self.markerFailures(commented).isEmpty, "over-match: \(Self.markerFailures(commented))")
     }
 }

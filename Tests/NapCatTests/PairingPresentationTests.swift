@@ -590,6 +590,27 @@ struct PairingPresentationTests {
         #expect(MenuStateModel.pairingStatusLine(.unreadable) != MenuStateModel.pairingStatusLine(.unpairFailed))
     }
 
+    /// #339: a stored key no live marker names is a warning in Settings ›
+    /// Claude, its severity word first for VoiceOver, with no code and no
+    /// hint — then Pair a New iPhone… (to pair again) and Unpair… (which
+    /// removes it), with no Try Again. The panel's twin says where to pair
+    /// again.
+    @Test func aStoredKeyWithNoLiveMarkerShowsAWarningAndPairAgain() {
+        let text = "Pairing not live — pair your iPhone again; NapCat counts the stored key as no pairing until then"
+        let line = PanelLine(text: text, severity: .warning)
+        #expect(MenuStateModel.pairingNotLiveLine == text)
+        #expect(MenuStateModel.pairingStatusLine(.notLive) == line)
+        #expect(MenuStateModel.pairingRows(.notLive) == [
+            .pairingStatus(line: line, fingerprint: nil, hint: nil), .pairingButtons(paired: true)])
+        #expect(PanelSeverityTint.spoken(line) == "Warning: " + text)
+        #expect(MenuStateModel.placement(ofSettingsLine: line.severity) == .topLevel, "a warning never hides in Settings")
+        let panelText = "Pairing not live — pair again in Settings › Claude"
+        #expect(MenuStateModel.pairingPanelLine(.notLive) == PanelLine(text: panelText, severity: .warning))
+        #expect(MenuStateModel.pairingRows(.notLive) != MenuStateModel.pairingRows(.notPaired), "not the never-paired rows")
+        #expect(MenuStateModel.pairingStatusLine(.notLive) != MenuStateModel.pairingStatusLine(.unreadable))
+        #expect(MenuStateModel.pairingPanelLine(.notLive) != MenuStateModel.pairingPanelLine(.unreadable))
+    }
+
     /// Unpair takes a deliberate click (design review M4): the alert's Unpair
     /// is marked destructive and answers no key, Cancel keeps Esc, and
     /// nothing answers Return. Unpair stays the first button (the owner's

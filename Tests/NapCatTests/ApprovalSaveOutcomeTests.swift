@@ -187,6 +187,8 @@ final class ArmedApprovals {
         let latched: Bool
     }
     let slotReads = ApprovalsInbox<SlotRead>()
+    /// #339: what notes each read of the slot's item in `slotReads`.
+    private let observeItem: @Sendable (String) -> Void
     let seamQueue = QueueMark()
     /// #312: the wiring's remembered list, in memory: each value it wrote,
     /// in order, also noted in the database's journal.
@@ -215,13 +217,15 @@ final class ArmedApprovals {
         let cell = PromptLifetimeInForce(lifetime)
         let latch = RemoteApprovalsLatch()
         let items = FakeTopicStore()
-        let keys = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: FakeTopicStore()))
+        let keys = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: FakeTopicStore()), liveMarker: PairingLiveMarker(medium: FakeTopicStore()))
         let reads = slotReads
         let mark = seamQueue
-        items.setObserver { @Sendable call in
+        let observe: @Sendable (String) -> Void = { call in
             guard call == "read" else { return }
             reads.put(SlotRead(onSeamQueue: mark.isCurrent, onMain: Thread.isMainThread, latched: latch.isLatchedOn))
         }
+        items.setObserver(observe)
+        observeItem = observe
         self.items = items
         self.keys = keys
         self.database = database
@@ -277,10 +281,14 @@ final class ArmedApprovals {
     nonisolated static func retraction(_ id: PromptID) -> [String] { [id.hex, id.hex + "-decision"] }
 
     /// #308: the phone becomes the paired one, as Codes Match commits it.
+    /// #339: the commit's own read-back of the key is the pairing's, not a
+    /// read of the decision path's, so it is not noted in `slotReads`.
     func pair(_ key: P256.Signing.PrivateKey = ApprovalRecordRoutingTests.phone) throws {
         let phone: PairedPhone = try #require(PairedPhone(publicKey: Array(key.publicKey.x963Representation),
                                                           pairedAt: RoutedIntake.wallClock))
+        items.setObserver(nil)
         #expect(keys.commit(phone))
+        items.setObserver(observeItem)
     }
 
     /// #308: a prompt the wiring forwarded: relayed, saved, confirmed. Its
@@ -616,7 +624,7 @@ struct ApprovalSaveOutcomeLifetimeTests {
         var host: ApprovalSeamHost? = RemoteApprovalsController.approvalsHost(
             socketPath: scratch.socketPath, armed: { true }, secrets: { @Sendable in [] }, database: { @Sendable in database },
             audit: { @Sendable in audits.put($0.code) },
-            keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore())), toggleOn: { @Sendable in true },
+            keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore()), liveMarker: PairingLiveMarker(medium: FakeTopicStore())), toggleOn: { @Sendable in true },
             remembered: RememberedPromptList(nil, write: { _ in }),
             promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds },
             peerReader: SeamSocket.peer(of:))
@@ -640,7 +648,7 @@ struct ApprovalSaveOutcomeLifetimeTests {
         let period = 0.02
         var host: ApprovalSeamHost? = RemoteApprovalsController.approvalsHost(
             socketPath: scratch.socketPath, armed: { true }, secrets: { @Sendable in [] }, database: { @Sendable in database },
-            audit: { _ in }, keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore())),
+            audit: { _ in }, keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore()), liveMarker: PairingLiveMarker(medium: FakeTopicStore())),
             toggleOn: { @Sendable in true }, remembered: RememberedPromptList(nil, write: { _ in }),
             promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds },
             decisionPollSeconds: period, peerReader: SeamSocket.peer(of:))
@@ -667,7 +675,7 @@ struct ApprovalSaveOutcomeLifetimeTests {
         let period = 0.02
         var host: ApprovalSeamHost? = RemoteApprovalsController.approvalsHost(
             socketPath: scratch.socketPath, armed: { true }, secrets: { @Sendable in [] }, database: { @Sendable in database },
-            audit: { _ in }, keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore())),
+            audit: { _ in }, keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore()), liveMarker: PairingLiveMarker(medium: FakeTopicStore())),
             toggleOn: { @Sendable in true }, remembered: RememberedPromptList(nil, write: { _ in }),
             promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds }, now: { @Sendable in clock.now },
             withdrawalSeconds: period, peerReader: SeamSocket.peer(of:))

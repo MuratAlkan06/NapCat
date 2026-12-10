@@ -1441,19 +1441,24 @@ struct ApprovalChannelStructureTests {
         // (slice S2) by the Mac toggle's one factory — once each, nowhere
         // else. AMENDED (#247): the approvals folder's home is resolved once
         // more, for the outstanding-Unpair record's real file beside the
-        // socket (`unpairRecordFile`), never the socket's path.
+        // socket (`unpairRecordFile`), never the socket's path. AMENDED
+        // (#339): and once more in that file, for the pairing's live
+        // marker's real file, beside the record's, by the same rule — each
+        // on its own binding's line.
         for (name, text) in sources {
             let resolutions = count("SeamPaths.homeDirectory(", in: text)
-            let allowed = name == serverPath || name == toggleFile || name == unpairRecordFile ? 1 : 0
+            let allowed = name == unpairRecordFile ? 2 : name == serverPath || name == toggleFile ? 1 : 0
             if resolutions != allowed {
                 failures.append("\(resolutions) real socket path resolution(s) in \(name) — only the server's entry point, "
-                    + "the toggle's factory and the Unpair record's real file may, once each")
+                    + "the toggle's factory (once each) and the Unpair record's file, for its two real files' bindings, may")
             }
         }
         let record = text(unpairRecordFile, in: sources)
         if count("SeamPaths.socketPath(", in: record) != 0
-            || count(PairingStructureTests.realFileLine, in: record) != 1 {
-            failures.append("the Unpair record resolves the home once, for its own file's binding, and never the socket's path")
+            || count(PairingStructureTests.realFileLine, in: record) != 1
+            || count(PairingStructureTests.realLiveFileLine, in: record) != 1 {
+            failures.append("the Unpair record's file resolves the home once for each of its two real files' bindings, "
+                + "and never the socket's path")
         }
         let toggle = text(toggleFile, in: sources)
         if let factory = toggle.range(of: "static func makeIfEnabled("), let resolve = toggle.range(of: "SeamPaths.homeDirectory("),
@@ -1481,7 +1486,11 @@ struct ApprovalChannelStructureTests {
             ("the model resolves the real path", Self.mutate(sources, "MenuStateModel.swift") {
                 $0 + "\nlet h = SeamPaths.homeDirectory()" }),
             ("the toggle resolves it twice", Self.mutate(sources, Self.toggleFile) { $0 + "\nlet h = SeamPaths.homeDirectory()" }),
-            ("the Unpair record resolves it twice", Self.mutate(sources, Self.unpairRecordFile) { $0 + "\nlet h = SeamPaths.homeDirectory()" }),
+            ("the Unpair record's file resolves it a third time", Self.mutate(sources, Self.unpairRecordFile) { $0 + "\nlet h = SeamPaths.homeDirectory()" }),
+            // #339: the marker's binding resolving the home off its own line.
+            ("the marker's real file's line changed", Self.mutate(sources, Self.unpairRecordFile) {
+                $0.replacingOccurrences(of: PairingStructureTests.realLiveFileLine,
+                                        with: "static let zz = UnpairRecordFile(path: SeamPaths.homeDirectory().map {") }),
             ("the Unpair record names the socket", Self.mutate(sources, Self.unpairRecordFile) {
                 $0 + "\nlet h = SeamPaths.socketPath(home: \"x\")" }),
         ]
@@ -1814,7 +1823,7 @@ struct ApprovalChannelStructureTests {
                                             + "                    _ = toggleOn()\n") }),
             ("the slot rebound in the wiring", Self.mutate(sources, Self.toggleFile) {
                 $0.replacingOccurrences(of: "copy: reading.copy, keys: keys,",
-                                        with: "copy: reading.copy, keys: PairedKeyStore(items: spare, unpairs: spareRecord),") }),
+                                        with: "copy: reading.copy, keys: PairedKeyStore(items: spare, unpairs: spareRecord, liveMarker: spareMarker),") }),
             // #326: the entry's second read handed anything but the gate.
             ("the entry handed an always-on second read", Self.mutate(sources, Self.toggleFile) {
                 $0.replacingOccurrences(of: "keys: keys, toggleOn: toggleOn)", with: "keys: keys, toggleOn: { true })") }),

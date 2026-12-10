@@ -1503,6 +1503,40 @@ struct MenuPanelPresentationTests {
         }
     }
 
+    /// #339, through the model: a stored key no live marker names has its
+    /// own warning in Settings › Claude, on the gear's badge and below the
+    /// cards, with Pair a New iPhone… and Unpair…; the Remote approvals
+    /// toggle counts no pairing, and the log says `pairing.notLive` once.
+    @Test @MainActor func aStoredKeyWithNoLiveMarkerIsAWarningAndPairsNothing() throws {
+        let approvals = try ApprovalsWorld()
+        let pairing = PairingWorld()
+        try withDetection { detection in
+            detection.sample()
+            try withModel(detection: detection, remoteApprovals: approvals.controller, pairing: pairing.controller) { model, _, _ in
+                let phone: PairedPhone = try PairedKeyStoreTests.phone()
+                #expect(pairing.keys.commit(phone))
+                pairing.controller.refreshPaired()
+                model.refresh()
+                #expect(model.remoteApprovalsPaired && model.settingsBadge == .nominal, "vacuity: paired, nothing else raises the badge")
+
+                pairing.markerMedium.replaceValue(nil)
+                pairing.controller.refreshPaired()
+                model.refresh()
+                let settingsWarning = PanelLine(text: MenuStateModel.pairingNotLiveLine, severity: .warning)
+                let warning = PanelLine(text: MenuStateModel.pairingNotLivePanelLine, severity: .warning)
+                #expect(model.pairingPane == .notLive && model.pairingLine == warning)
+                #expect(model.claudePane.sections.last?.rows.suffix(4) == [
+                    .pairingStatus(line: settingsWarning, fingerprint: nil, hint: nil), .pairingButtons(paired: true),
+                    SettingsWindowTests.lifetimeRow(1_800), MenuStateModel.approvalsAdvancedRow])
+                #expect(model.settingsBadge == .warning, "the gear says where it lives")
+                #expect(!model.remoteApprovalsPaired, "a key no live marker names is not a pairing")
+                model.refresh()
+                pairing.controller.refreshPaired()
+                #expect(pairing.audits.filter { $0 == .notLive }.count == 1, "\(pairing.audits)")
+            }
+        }
+    }
+
     /// Without the detection stack there is no Claude state to report, so the
     /// footer shows no status caption at all instead of claiming "idle".
     @Test @MainActor func debugWiringShowsNoClaudeStatus() throws {

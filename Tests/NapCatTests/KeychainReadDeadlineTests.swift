@@ -373,7 +373,7 @@ struct KeychainReadDeadlineSlotTests {
         let held = HeldItemStore()
         defer { held.release() }
         let deadline = KeychainReadDeadline(held, seconds: 0.2)
-        let slot = PairedKeyStore(items: deadline, unpairs: UnpairRecord(medium: FakeTopicStore()))
+        let slot = PairedKeyStore(items: deadline, unpairs: UnpairRecord(medium: FakeTopicStore()), liveMarker: PairingLiveMarker(medium: FakeTopicStore()))
         let phone: PairedPhone = try PairedKeyStoreTests.phone()
         #expect(slot.commit(phone))
         #expect(slot.read() == .paired(phone), "vacuity: healthy, paired")
@@ -399,7 +399,7 @@ struct KeychainReadDeadlineSlotTests {
         defer { held.release() }
         let record = FakeTopicStore()
         let deadline = KeychainReadDeadline(held, seconds: 0.2)
-        let slot = PairedKeyStore(items: deadline, unpairs: UnpairRecord(medium: record))
+        let slot = PairedKeyStore(items: deadline, unpairs: UnpairRecord(medium: record), liveMarker: PairingLiveMarker(medium: FakeTopicStore()))
         #expect(slot.commit(try PairedKeyStoreTests.phone()))
         held.inner.setFailDeletes(true)
         #expect(!slot.unpair(), "vacuity: an Unpair the keychain refused")
@@ -423,7 +423,8 @@ struct KeychainReadDeadlineSlotTests {
         let held = HeldItemStore()
         defer { held.release() }
         let record = FakeTopicStore()
-        let slot = PairedKeyStore(items: KeychainReadDeadline(held, seconds: 0.2), unpairs: UnpairRecord(medium: record))
+        let slot = PairedKeyStore(items: KeychainReadDeadline(held, seconds: 0.2), unpairs: UnpairRecord(medium: record),
+                                  liveMarker: PairingLiveMarker(medium: FakeTopicStore()))
         #expect(slot.commit(try PairedKeyStoreTests.phone()))
         held.inner.setFailDeletes(true)
         held.hold()
@@ -443,15 +444,38 @@ struct KeychainReadDeadlineSlotTests {
         let routed = RoutedIntake()
         let held = HeldItemStore()
         defer { held.release() }
-        routed.keys = PairedKeyStore(items: KeychainReadDeadline(held, seconds: 0.2), unpairs: UnpairRecord(medium: FakeTopicStore()))
+        routed.keys = PairedKeyStore(items: KeychainReadDeadline(held, seconds: 0.2), unpairs: UnpairRecord(medium: FakeTopicStore()),
+                                     liveMarker: PairingLiveMarker(medium: FakeTopicStore()))
         try routed.pair(ApprovalRecordRoutingTests.phone)
         let (id, prompt) = try ApprovalDecisionRoundRoutingTests.confirmed(routed)
-        #expect(held.started == 0, "vacuity: nothing read the slot yet")
+        #expect(held.started == 1, "vacuity: nothing read the slot yet but the pairing's own read-back (#339)")
         held.hold()
         routed.poll([.record(0, try ApprovalRecordRoutingTests.phoneDecision(for: prompt)), .batchSucceeded])
         #expect(routed.refusals == ["prompt=\(id.hex) decision.unverified.noPairedKey"])
         #expect(routed.frames.isEmpty, "no verdict")
         #expect(routed.intake.prompts[id]?.lifecycle.phase == .forwarded, "nothing reached the lifecycle")
-        #expect(held.started == 1, "the verifier read the item once")
+        #expect(held.started == 2, "the verifier read the item once")
+    }
+
+    /// #339: Codes Match's read-back of the key goes through the deadline:
+    /// unanswered in time, the commit fails and no marker is written; the
+    /// key, stored, counts as no pairing.
+    @Test func aCommitWhoseReadBackIsUnansweredWritesNoMarker() throws {
+        let held = HeldItemStore()
+        defer { held.release() }
+        let marker = FakeTopicStore()
+        let deadline = KeychainReadDeadline(held, seconds: 0.2)
+        let slot = PairedKeyStore(items: deadline, unpairs: UnpairRecord(medium: FakeTopicStore()), liveMarker: PairingLiveMarker(medium: marker))
+        let phone: PairedPhone = try PairedKeyStoreTests.phone()
+        held.hold()
+        let start: UInt64 = Rows.now()
+        let committed: Bool? = Rows.onTestQueue("commit") { slot.commit(phone) }.next(within: Rows.ceiling)
+        #expect(Rows.since(start) < Rows.nanoseconds(Rows.ceiling))
+        #expect(committed == false, "the read-back had no answer in time")
+        #expect(held.inner.storedValue == PairedKeyStore.text(of: phone), "vacuity: the key was written")
+        #expect(marker.writeCount == 0 && marker.storedValue == nil, "no marker")
+        held.release()
+        #expect(Rows.firstAnswered(deadline) != nil, "the read returned")
+        #expect(slot.read() == .notLive, "the stored key counts as no pairing")
     }
 }
