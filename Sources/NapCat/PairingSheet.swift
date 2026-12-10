@@ -82,7 +82,8 @@ struct PairingSheetContent: Equatable, Sendable {
 
     static let qrAccessibilityLabel = "Pairing code — scan it with the NapCat app on your iPhone"
     static let rotationNote = "Your current pairing keeps working until you confirm the new code."
-    /// A rotation's end: nothing new was saved, so the old key still stands.
+    /// A rotation's end that saved nothing (expired, refused or stopped):
+    /// the old key still stands. A failed save shows no note.
     static let rotationEndedNote = "Your current pairing keeps working."
     static let privacyNote = "Pair in private — anyone who can see this code could try to pair while it is up."
     static let waiting = "Waiting — scan this code with the NapCat app on your iPhone"
@@ -106,7 +107,7 @@ struct PairingSheetContent: Equatable, Sendable {
             return PanelLine(text: "Stopped — the codes don't match, so nothing was saved. Cancel on your iPhone too, "
                              + "and pair again later, in private.", severity: .warning)
         case .saveFailed:
-            return PanelLine(text: "Failed — the key could not be saved; nothing changed. Start over to try again.", severity: .error)
+            return PanelLine(text: "Failed — the pairing could not be saved. Start over to try again.", severity: .error)
         }
     }
 
@@ -115,8 +116,8 @@ struct PairingSheetContent: Equatable, Sendable {
         case .code, .hidden: return rotating ? "Pair a New iPhone" : "Pair iPhone"
         case .compare: return "Compare the Codes"
         case .paired: return "iPhone Paired"
-        // A rotation that ends leaves the current pairing standing: never
-        // "Not Paired" while the old key still works.
+        // A rotation that ends keeps its title, never "Not Paired": an end
+        // that saved nothing leaves the old key working.
         case .ended: return rotating ? "Pair a New iPhone" : "Not Paired"
         }
     }
@@ -174,8 +175,12 @@ struct PairingSheetContent: Equatable, Sendable {
                                        fingerprint: fingerprint, status: PanelLine(text: pairedLine, severity: .nominal),
                                        notes: [pairedNote], countdown: nil, actions: [.done], actionsEnabled: true)
         case .ended(let end):
+            // Only an end that saved nothing says the current pairing keeps
+            // working; a failed save says only that the pairing could not be
+            // saved, and Settings › Claude shows whether a pairing is live.
+            let savedNothing = [PairingEnd.expired, .refused, .stoppedMismatch].contains(end)
             return PairingSheetContent(screen: .ended(end), title: title(.ended(end), rotating: state.rotating),
-                                       subtitle: state.rotating ? rotationEndedNote : nil,
+                                       subtitle: state.rotating && savedNothing ? rotationEndedNote : nil,
                                        qrPayload: nil, fingerprint: nil, status: endedLine(end), notes: [], countdown: nil,
                                        actions: end == .stoppedMismatch ? [.close] : [.close, .startOver], actionsEnabled: true)
         }

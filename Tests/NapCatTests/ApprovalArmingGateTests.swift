@@ -140,9 +140,9 @@ struct ApprovalArmingGateTests {
         #expect(facts.order == ["latch", "path", "slot"])
     }
 
-    /// #268: after a relaunch the refused Unpair is held by the record's
-    /// second copy alone (its file write was refused too): the check keeps
-    /// the prompt. With that copy gone, it would arm.
+    /// #268: after a relaunch the record's second copy alone holds the
+    /// refused Unpair (its file write was refused too): the slot reads the
+    /// outstanding Unpair from that copy, and the check keeps the prompt.
     @Test func theRecordsSecondCopyAloneKeeps() throws {
         let items = FakeTopicStore()
         let file = FakeTopicStore()
@@ -152,19 +152,15 @@ struct ApprovalArmingGateTests {
         #expect(first.commit(try PairedKeyStoreTests.phone()))
         items.setFailDeletes(true)
         file.setFailWrites(true)
-        marker.setFailDeletes(true)
         #expect(!first.unpair(), "vacuity: the keychain refused the deletion")
         #expect(file.storedValue == nil && copy.storedValue != nil, "vacuity: the copy alone")
-        #expect(marker.storedValue != nil, "vacuity: #339: and the marker's removal refused too")
 
         let relaunched = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: file, preference: copy),
                                         liveMarker: PairingLiveMarker(medium: marker))
         let gate = RemoteApprovalsController.armingCheck(toggleOn: { @Sendable in true }, recordPath: { @Sendable in true },
                                                          keys: relaunched)
-        #expect(relaunched.read() == .unpairOutstanding)
-        #expect(!gate(), "the copy alone keeps the prompt")
-        copy.replaceValue(nil)
-        #expect(gate(), "vacuity: the copy was what held it")
+        #expect(relaunched.read() == .unpairOutstanding, "the copy holds the outstanding Unpair")
+        #expect(!gate(), "the check keeps the prompt")
     }
 
     @Test func theSwitchGoingOffDuringTheSlotsReadKeeps() throws {

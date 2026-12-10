@@ -1064,7 +1064,7 @@ arms anything.
     key stored by an earlier version has no marker, so it reads `notLive`
     until the iPhone is paired again. Settings › Claude says so on a line
     of its own, with Pair a New iPhone… and Unpair…, and the `pairing`
-    log says `pairing.notLive` when a read first finds it. A prompt that
+    log says `pairing.notLive` when a refresh first finds it. A prompt that
     names the marker's file is kept on the Mac. No new secret, no new
     keychain item and no new preference.
   - *The ceremony* (`PairingCeremonyState`, a pure state machine, and
@@ -1097,13 +1097,16 @@ arms anything.
     and monospaced, "confirm here first, then on your iPhone"), paired
     (no auto-close), and four closed ends: expired, refused, stopped (no
     Start Over) and save failed. A rotation that ends keeps its title,
-    "Pair a New iPhone", and says the current pairing keeps working —
-    never "Not Paired" while the old key works. (After a refused Unpair,
-    below, a pairing begun is a first one: the owner asked for the old key
-    to go, so the sheet never says it keeps working; if that ceremony ends
-    without a save its title is "Not Paired" although the old key is still
-    stored, and the pane behind it keeps saying the key couldn't be
-    removed.) Esc ends the sheet in every state (in the comparison, whose
+    "Pair a New iPhone", never "Not Paired". One that expires, is refused
+    or is stopped saved nothing and says the current pairing keeps
+    working; one whose save failed says only that the pairing could not
+    be saved, and Settings › Claude shows whether a pairing is live.
+    (After a refused Unpair, below, a pairing begun is a first one: the
+    owner asked for the old key to go, so the sheet never says it keeps
+    working; if that ceremony ends before a new key is written its title
+    is "Not Paired" although the old key is still stored, and the pane
+    behind it keeps saying the key couldn't be removed.) Esc ends the
+    sheet in every state (in the comparison, whose
     two buttons each decide something, through a Cancel with no button of
     its own); no button is the default, so nothing answers Return and only
     a click on Codes Match writes the key. The QR payload is drawn and

@@ -145,7 +145,7 @@ enum PairingEnd: String, CaseIterable, Sendable {
     case refused
     /// The owner said the codes differ.
     case stoppedMismatch
-    /// The owner confirmed, but the key could not be saved.
+    /// The owner confirmed, but the pairing could not be saved.
     case saveFailed
 }
 
@@ -225,8 +225,8 @@ enum PairingAudit: Equatable, Sendable {
     /// write the Mac accepted first.
     case unpairUnrecorded
     case unpairRecorded
-    /// #339: a read of the slot first found a stored key that no live
-    /// marker names (logged once each time the pane's reading becomes so).
+    /// #339: a stored key that no live marker names (logged when a refresh
+    /// of the pane's reading finds it changed to not live).
     case notLive
 
     var code: String {
