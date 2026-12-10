@@ -105,22 +105,22 @@ struct UnpairRecordTests {
         }
     }
 
-    /// This run keeps its record from before the write: a record the disk
-    /// refused still holds here (a relaunch reads the disk alone); one the
-    /// disk would not remove still holds here too.
+    /// This run keeps its record from before the write: a record whose
+    /// file write the Mac refused still holds here, by this run's own copy;
+    /// one the file would not remove still holds here too.
     @Test func thisRunsCopyStandsBesideTheDisks() {
         let medium = FakeTopicStore()
         medium.setFailWrites(true)
         let record = UnpairRecord(medium: medium)
         record.record(.found(Self.item))
-        #expect(medium.storedValue == nil && record.holds(.found(Self.item)), "the disk refused it; this run keeps it")
-        #expect(!UnpairRecord(medium: medium).holds(.found(Self.item)), "what a relaunch reads: the disk alone")
+        #expect(medium.storedValue == nil && record.holds(.found(Self.item)), "the file refused it; this run keeps it")
+        #expect(medium.read() == .notFound, "vacuity: the file holds no record, so the hold is this run's own copy")
 
         medium.setFailWrites(false)
         record.record(.found(Self.item))
         medium.setFailDeletes(true)
         record.clear()
-        #expect(medium.storedValue != nil && record.holds(.found(Self.item)), "a removal the disk refused ends nothing")
+        #expect(medium.storedValue != nil && record.holds(.found(Self.item)), "a removal the file refused ends nothing")
         medium.setFailDeletes(false)
         record.clear()
         #expect(medium.storedValue == nil && !record.holds(.found(Self.item)))
@@ -301,9 +301,10 @@ struct UnpairRecordTests {
     }
 
     /// One write refused: a relaunch holds by the other copy; the record's
-    /// standing is `kept`. Once the Mac takes it, a try again writes the
-    /// record's own text to that copy once and leaves the other alone; then
-    /// nothing is owed and a try again calls nothing.
+    /// standing follows its file (#343): `unrecorded` while the file's
+    /// write is owed, `kept` once it is accepted. Once the Mac takes it, a
+    /// try again writes the record's own text to that copy once and leaves
+    /// the other alone; then nothing is owed and a try again calls nothing.
     @Test func aCopyTheMacRefusedIsWrittenOnceItIsTaken() {
         for fileRefused in [true, false] {
             let file = FakeTopicStore()
@@ -313,7 +314,7 @@ struct UnpairRecordTests {
             refusing.setFailWrites(true)
             let record = UnpairRecord(medium: file, preference: copy)
             record.record(.found(Self.item))
-            #expect(record.standing == .kept, "file refused \(fileRefused)")
+            #expect(record.standing == (fileRefused ? .unrecorded : .kept), "file refused \(fileRefused)")
             #expect(UnpairRecord(medium: file, preference: copy).holds(.found(Self.item)),
                     "file refused \(fileRefused): a relaunch holds by the other copy")
             record.writeOwed()
@@ -325,6 +326,28 @@ struct UnpairRecordTests {
             let before = Self.calls(file, copy)
             record.writeOwed()
             #expect(Self.calls(file, copy) == before && record.standing == .kept, "file refused \(fileRefused): nothing owed")
+        }
+    }
+
+    /// #343: the standing follows the file's write alone. The file refused
+    /// and the preferences copy taken is `unrecorded`; the file taken and
+    /// the copy refused is `kept`; no record is `none`. Both copies are
+    /// written, and the refused one tried again, either way.
+    @Test func theStandingFollowsTheFilesWriteAlone() {
+        for fileRefused in [true, false] {
+            let file = FakeTopicStore()
+            let copy = FakeTopicStore()
+            let refusing = fileRefused ? file : copy
+            let taking = fileRefused ? copy : file
+            refusing.setFailWrites(true)
+            let record = UnpairRecord(medium: file, preference: copy)
+            #expect(record.standing == .none, "file refused \(fileRefused): no record")
+            record.record(.found(Self.item))
+            #expect(taking.storedValue == Self.text(naming: Self.item), "file refused \(fileRefused): vacuity: the other one taken")
+            #expect(record.standing == (fileRefused ? .unrecorded : .kept), "file refused \(fileRefused)")
+            record.writeOwed()
+            #expect(refusing.writeCount == 2 && taking.writeCount == 1, "file refused \(fileRefused): the refused one tried again")
+            #expect(record.standing == (fileRefused ? .unrecorded : .kept), "file refused \(fileRefused): as before")
         }
     }
 
@@ -475,7 +498,7 @@ struct UnpairRecordTests {
             defaults.set(text, forKey: key)
             #expect(!noDomain.delete(), "no domain: no removal")
             #expect(defaults.persistentDomain(forName: suite)?[key] as? String == text, "nothing removed")
-            #expect(flushed.count == 0, "no domain: nothing saved")
+            #expect(flushed.count == 0, "no domain: nothing flushed")
         }
     }
 
@@ -484,42 +507,42 @@ struct UnpairRecordTests {
     /// back; a removal counts only when it answers so and the value is gone
     /// (removing nothing is done). A store that keeps nothing it is handed
     /// refuses both.
-    @Test func aWriteCountsOnceSavedAndReadBack() throws {
+    @Test func aWriteCountsOnceThePreferencesTakeItAndItReadsBack() throws {
         try Self.withSuite { defaults, suite in
             let flushed = ScriptedFlush()
             let store = UnpairRecordPreference(defaults: defaults, domain: suite, flush: { flushed.flush() })
             let key: String = DefaultsKey.remoteApprovalsUnpairOutstanding
             let text = Self.text(naming: Self.item)
             #expect(store.delete() && flushed.count == 1, "removing nothing is done")
-            #expect(store.write(text) && flushed.count == 2, "one save a write")
+            #expect(store.write(text) && flushed.count == 2, "one flush a write")
             let domain = defaults.persistentDomain(forName: suite) ?? [:]
             #expect(Array(domain.keys) == [key] && domain[key] as? String == text, "this key alone: \(domain.keys)")
             flushed.answer(false)
-            #expect(!store.write(Self.text(naming: Self.other)), "not saved: not kept")
-            #expect(!store.delete(), "not saved: not gone")
+            #expect(!store.write(Self.text(naming: Self.other)), "not taken: not kept")
+            #expect(!store.delete(), "not taken: not gone")
             flushed.answer(true)
             #expect(store.delete() && store.read() == .notFound && flushed.count == 5)
         }
         try Self.withSuite { _, suite in
             let unkept = try #require(UnkeptDefaults(suiteName: suite))
             let store = UnpairRecordPreference(defaults: unkept, domain: suite, flush: { true })
-            #expect(!store.write(Self.text(naming: Self.item)), "saved but not read back: not kept")
+            #expect(!store.write(Self.text(naming: Self.item)), "taken but not read back: not kept")
             #expect(store.read() == .notFound)
             UserDefaults(suiteName: suite)?.set(Self.text(naming: Self.item), forKey: DefaultsKey.remoteApprovalsUnpairOutstanding)
             #expect(store.read() != .notFound, "vacuity: a copy stands")
-            #expect(!store.delete(), "saved but still there: not gone")
+            #expect(!store.delete(), "taken but still there: not gone")
         }
     }
 
     /// The real flush (`synchronize()`), on the test's own suite: it answers
     /// true, and a write and a removal over it count.
-    @Test func aRealSaveOfTheTestsOwnSuiteAnswersTrue() throws {
+    @Test func aRealFlushOfTheTestsOwnSuiteAnswersTrue() throws {
         try Self.withSuite { defaults, suite in
             let store = UnpairRecordPreference(defaults: defaults, domain: suite, flush: {
                 UserDefaults(suiteName: suite)?.synchronize() ?? false
             })
-            #expect(store.write(Self.text(naming: Self.item)), "written, saved and read back")
-            #expect(defaults.synchronize(), "the save answers true")
+            #expect(store.write(Self.text(naming: Self.item)), "written, flushed and read back")
+            #expect(defaults.synchronize(), "the flush answers true")
             #expect(store.delete() && store.read() == .notFound)
         }
     }

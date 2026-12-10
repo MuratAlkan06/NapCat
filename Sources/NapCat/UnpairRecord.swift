@@ -55,14 +55,15 @@ final class UnpairRecord: @unchecked Sendable {
         let item: [UInt8]?
     }
 
-    /// How this run's record stands (#268), read with no I/O.
+    /// How this run's record stands (#268), read with no I/O. #343: by the
+    /// write of its file alone.
     enum Standing: Equatable, Sendable {
         /// This run made no record, or its record was cleared.
         case none
-        /// This run's record, with the write of at least one stored copy
-        /// accepted by the Mac.
+        /// This run's record, with its file's write accepted by the Mac.
         case kept
-        /// This run's record, while the Mac has accepted neither write.
+        /// This run's record, while the Mac has not accepted the write of
+        /// its file.
         case unrecorded
     }
 
@@ -175,12 +176,14 @@ final class UnpairRecord: @unchecked Sendable {
         }
     }
 
-    /// How this run's record stands: none, owed by both stored copies, or
-    /// with the write of at least one accepted. No I/O.
+    /// How this run's record stands: none, owed to its file, or with its
+    /// file's write accepted (#343: the file's answer alone; the
+    /// preferences copy is still written, tried again and read as a hold).
+    /// No I/O.
     var standing: Standing {
         locked {
             guard kept != nil else { return .none }
-            return fileOwed && copyOwed ? .unrecorded : .kept
+            return fileOwed ? .unrecorded : .kept
         }
     }
 

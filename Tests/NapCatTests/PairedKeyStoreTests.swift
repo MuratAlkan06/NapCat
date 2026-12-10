@@ -708,6 +708,41 @@ struct PairedKeyStoreTests {
         #expect(fakes.calls(since: again).isEmpty, "nothing owed: no call")
     }
 
+    // MARK: - #343: the standing the not-saved line follows
+
+    /// The slot's standing, read with no I/O: none with no record of this
+    /// run's; not saved yet (`unrecorded`) only while the Mac has accepted
+    /// neither the removal of the live marker nor the write of the record's
+    /// file, and `kept` once either is accepted, whatever the preferences
+    /// copy answered; none again once a deletion went through.
+    @Test func theSlotsStandingFollowsTheMarkersRemovalAndTheFile() throws {
+        for markerRefused in [true, false] {
+            for fileRefused in [true, false] {
+                let label = "marker refused \(markerRefused), file refused \(fileRefused)"
+                let fakes = Fakes()
+                let slot = fakes.slot()
+                #expect(slot.commit(try Self.phone()))
+                #expect(slot.unpairStanding == .none, "\(label): no record yet")
+                fakes.items.setFailDeletes(true)
+                fakes.marker.setFailDeletes(markerRefused)
+                fakes.file.setFailWrites(fileRefused)
+                fakes.copy.setFailWrites(!fileRefused)
+                #expect(!slot.unpair())
+                let markerStored: Bool = fakes.marker.storedValue != nil
+                let fileStored: Bool = fakes.file.storedValue != nil
+                let copyStored: Bool = fakes.copy.storedValue != nil
+                #expect(markerStored == markerRefused && fileStored == !fileRefused && copyStored == fileRefused, "\(label): vacuity")
+                let calls = fakes.order.all.count
+                let standing = slot.unpairStanding
+                #expect(fakes.order.all.count == calls, "\(label): no I/O")
+                #expect(standing == (markerRefused && fileRefused ? .unrecorded : .kept), "\(label): \(standing)")
+                fakes.items.setFailDeletes(false)
+                #expect(slot.retryUnpair())
+                #expect(slot.unpairStanding == .none, "\(label): the deletion went through")
+            }
+        }
+    }
+
     // MARK: - The real store's item (recording fake keychain)
 
     /// One generic-password item addressed by its own account, labelled for

@@ -138,6 +138,13 @@ import Testing
 ///     the slot names its marker at its pinned sites alone (its member, its
 ///     init, one reading, one write, three removals, one try again) and
 ///     behind no dot but its init's, its try again pinned whole.
+///
+/// AMENDED (#343): lock 11 pins the record's standing as following its
+/// file's write alone, and the slot's standing whole: not saved only while
+/// the Mac has accepted neither the removal of the live marker nor the
+/// write of the record's file; locks 8 and 11 pin the slot's standing at its
+/// new lines, and lock 12 lets the slot's standing alone read whether the
+/// marker's removal is owed (no I/O).
 struct PairingStructureTests {
     typealias Sources = ApprovalChannelStructureTests.Sources
 
@@ -1800,7 +1807,9 @@ struct PairingStructureTests {
     /// pane's case, from the slot's reading, and the audit's, nothing through
     /// `self` or a key path. AMENDED (#268): the pane's case reads the
     /// record's standing too, and is `unpairUnrecorded` while the Mac has
-    /// accepted neither write.
+    /// accepted neither write. AMENDED (#343): the standing is the slot's,
+    /// so the case is `unpairUnrecorded` while the Mac has accepted neither
+    /// the removal of the live marker nor the write of the record's file.
     static let paneStateLine: String =
         "case .unpairOutstanding: return keys.unpairStanding == .unrecorded ? .unpairUnrecorded : .unpairFailed"
     static let refusalMemberSites: [String: [String: Int]] = [
@@ -1815,11 +1824,14 @@ struct PairingStructureTests {
     /// again of the writes this run still owes.
     /// AMENDED (#339): the init takes the live marker too, and the slot's
     /// try again spans its lines (its body is pinned whole, lock 12).
+    /// AMENDED (#343): the slot's standing spans its lines, its one read of
+    /// the record's standing on a line of its own (its body is pinned
+    /// whole, lock 11).
     static let recordSites: [String: [String: Int]] = [
         slotFile: ["private let unpairs: UnpairRecord": 1, slotInitLine: 1,
                    "self.unpairs = unpairs": 2, "let outstanding = unpairs.reading()": 1,
                    "unpairs.record(items.read())": 1, "guard unpairs.holds(items.read()) else {": 1, "unpairs.clear()": 3,
-                   "var unpairStanding: UnpairRecord.Standing { unpairs.standing }": 1,
+                   "let standing = unpairs.standing": 1,
                    "unpairs.writeOwed()": 1],
         "NapCatApp.swift": [wiringLine: 1],
     ]
@@ -2394,7 +2406,8 @@ struct PairingStructureTests {
     /// flattened): the record's reading, a reading's hold, its Unpair write,
     /// its clear, its try again, its standing, a stored copy's reading, the
     /// one-at-a-time rule; the copy's binding, read, write and removal; and
-    /// the file's write, its fresh file (`mkostemp`) included.
+    /// the file's write, its fresh file (`mkostemp`) included. AMENDED
+    /// (#343): the standing follows the file's write alone.
     static let recordCode: [(what: String, code: String)] = [
         ("the record's reading", MenuPanelStructureTests.flat("""
             func reading() -> Reading {
@@ -2460,7 +2473,7 @@ struct PairingStructureTests {
             var standing: Standing {
                 locked {
                     guard kept != nil else { return .none }
-                    return fileOwed && copyOwed ? .unrecorded : .kept
+                    return fileOwed ? .unrecorded : .kept
                 }
             }
             """)),
@@ -2565,6 +2578,12 @@ struct PairingStructureTests {
             """)),
     ]
 
+    /// #343: the slot's standing, whole (flattened): the record's standing,
+    /// read once, and not saved only while the marker's removal is owed
+    /// too; none and kept as the record has them.
+    static let slotStandingBody = "var unpairStanding: UnpairRecord.Standing { let standing = unpairs.standing"
+        + " return standing == .unrecorded && !liveMarker.removalOwed ? .kept : standing }"
+
     /// The quit: the kill switch, then the try again, adjacent, in the
     /// shutdown revert.
     static let quitPair: String = "remoteApprovals?.shutdown() pairing?.keepUnpairRecord()"
@@ -2594,8 +2613,10 @@ struct PairingStructureTests {
          "the try again is declared by the slot and the controller, and called by the refresh and the quit alone"),
         (#"\bwriteOwed\b"#, [recordPath: ["func writeOwed() {": 1], slotPath: ["unpairs.writeOwed()": 1]],
          "the record's try again is called by the slot's alone"),
+        // AMENDED (#343): the slot's standing spans its lines (its body is
+        // pinned whole, `slotStandingBody`).
         (#"\bunpairStanding\b"#, [
-            slotPath: ["var unpairStanding: UnpairRecord.Standing { unpairs.standing }": 1],
+            slotPath: ["var unpairStanding: UnpairRecord.Standing {": 1],
             controllerPath: [paneStateLine: 1, "let before = keys.unpairStanding": 1, "let after = keys.unpairStanding": 1]],
          "the standing is read by the pane's case and the controller's try again alone"),
         (#"\bremoteApprovalsUnpairOutstanding\b"#, [
@@ -2609,13 +2630,19 @@ struct PairingStructureTests {
     static func copyFailures(_ sources: Sources) -> [String] {
         let record = text(recordPath, in: sources)
         let app = text(appWiringPath, in: sources)
+        let slot = text(slotPath, in: sources)
         guard record.contains("final class UnpairRecord"), record.contains("struct UnpairRecordPreference"),
-              text(controllerPath, in: sources).contains("final class PairingController"), !app.isEmpty else {
-            return ["the record's file, the controller or the app is missing — the copy lock would be vacuous"]
+              text(controllerPath, in: sources).contains("final class PairingController"), !app.isEmpty,
+              slot.contains("struct PairedKeyStore") else {
+            return ["the record's file, the slot, the controller or the app is missing — the copy lock would be vacuous"]
         }
         var failures: [String] = []
         for (what, code) in recordCode where ApprovalChannelStructureTests.count(code, in: MenuPanelStructureTests.flat(record)) != 1 {
             failures.append("\(what) — exactly as pinned, once")
+        }
+        if ApprovalChannelStructureTests.count(slotStandingBody, in: MenuPanelStructureTests.flat(slot)) != 1 {
+            failures.append("the slot's standing: not saved only while the marker's removal and the record's file are both owed"
+                + " — exactly as pinned, once")
         }
         let controller = MenuPanelStructureTests.flat(text(controllerPath, in: sources))
         for (what, code) in controllerCode where ApprovalChannelStructureTests.count(code, in: controller) != 1 {
@@ -2659,7 +2686,18 @@ struct PairingStructureTests {
             ("the clear leaves the owing", record, "            locked {\n                fileOwed = false\n                copyOwed = false\n            }\n",
              ""),
             ("the try again writes both", record, "if file, medium.write(text)", "if medium.write(text)"),
-            ("the standing kept while owed by both", record, "return fileOwed && copyOwed ? .unrecorded : .kept", "return .kept"),
+            // AMENDED (#343): the standing follows the file's write alone.
+            ("the standing kept while the file is owed", record, "return fileOwed ? .unrecorded : .kept", "return .kept"),
+            ("the standing owed only by both copies", record, "return fileOwed ? .unrecorded : .kept",
+             "return fileOwed && copyOwed ? .unrecorded : .kept"),
+            ("the slot's standing without the marker", Self.slotPath,
+             "        return standing == .unrecorded && !liveMarker.removalOwed ? .kept : standing\n", "        return standing\n"),
+            ("the slot's standing not saved on the marker alone", Self.slotPath,
+             "return standing == .unrecorded && !liveMarker.removalOwed ? .kept : standing",
+             "return standing == .none ? .none : liveMarker.removalOwed ? .unrecorded : .kept"),
+            ("the slot's standing never none", Self.slotPath,
+             "return standing == .unrecorded && !liveMarker.removalOwed ? .kept : standing",
+             "return standing == .unrecorded && liveMarker.removalOwed ? .unrecorded : .kept"),
             ("the copy read through the search list", record,
              "defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsUnpairOutstanding]",
              "defaults.object(forKey: DefaultsKey.remoteApprovalsUnpairOutstanding)"),
@@ -2826,16 +2864,20 @@ struct PairingStructureTests {
     /// The slot's marker: its member, its init, the read's one reading, the
     /// commit's one write, three removals (Unpair, Try Again, a write that
     /// did not count), the try again's one retry; and the wiring's label.
+    /// AMENDED (#343): and the slot's standing's one read of whether the
+    /// marker's removal is owed (no I/O).
+    static let slotStandingLine = "return standing == .unrecorded && !liveMarker.removalOwed ? .kept : standing"
     static let liveMarkerSites: [String: [String: Int]] = [
         slotPath: ["private let liveMarker: PairingLiveMarker": 1, slotInitLine: 1, "self.liveMarker = liveMarker": 2,
                    "let marker = liveMarker.reading()": 1, "guard liveMarker.mark(naming: stored) else {": 1,
-                   "liveMarker.remove()": 3, "liveMarker.removeOwed()": 1],
+                   "liveMarker.remove()": 3, "liveMarker.removeOwed()": 1, slotStandingLine: 1],
         appWiringPath: [wiringLine: 1]]
     /// The marker's try again and its owing, by name: declared by the
     /// marker, the try again called by the slot's try again alone.
+    /// AMENDED (#343): the owing read by the slot's standing alone.
     static let markerRetrySites: [(pattern: String, allowed: [String: [String: Int]])] = [
         (#"\bremoveOwed\b"#, [markerPath: ["func removeOwed() {": 1], slotPath: ["liveMarker.removeOwed()": 1]]),
-        (#"\bremovalOwed\b"#, [markerPath: ["var removalOwed: Bool { locked { owed } }": 1]]),
+        (#"\bremovalOwed\b"#, [markerPath: ["var removalOwed: Bool { locked { owed } }": 1], slotPath: [slotStandingLine: 1]]),
     ]
     /// The slot's try again, whole: the marker's owed removal first, then
     /// the record's owed writes.
@@ -2932,6 +2974,9 @@ struct PairingStructureTests {
             ("the slot's marker behind a dot", appended(slot, "extension PairedKeyStore { func zz() { self.liveMarker.remove() } }")),
             ("a second try again of the marker", appended(slot, "extension PairedKeyStore { func zz() { liveMarker.removeOwed() } }")),
             ("the owing read elsewhere", appended("Sources/NapCat/MenuStateModel.swift", "func zz(_ m: PairingLiveMarker) -> Bool { m.removalOwed }")),
+            // #343: the slot's standing reads the owing once, and nothing
+            // else in the slot reads it.
+            ("the owing read a second time in the slot", appended(slot, "extension PairedKeyStore { var zz: Bool { liveMarker.removalOwed } }")),
             ("a backticked marker in the slot", appended(slot, "extension PairedKeyStore { func zz() { `liveMarker`.remove() } }")),
         ]
         for (name, mutant) in elsewhere {

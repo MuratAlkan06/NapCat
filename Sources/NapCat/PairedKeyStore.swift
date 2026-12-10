@@ -176,7 +176,13 @@ struct PairedKeyStore: Sendable {
     }
 
     /// #268: how this run's outstanding-Unpair record stands (no I/O).
-    var unpairStanding: UnpairRecord.Standing { unpairs.standing }
+    /// #343: not saved yet (`.unrecorded`) only while the Mac has accepted
+    /// neither the removal of the live marker nor the write of the record's
+    /// file; once either is accepted, `.kept`.
+    var unpairStanding: UnpairRecord.Standing {
+        let standing = unpairs.standing
+        return standing == .unrecorded && !liveMarker.removalOwed ? .kept : standing
+    }
 
     /// #268: writes this run's record to each stored copy still owed.
     /// #339: first, the live marker's removal this run still owes.

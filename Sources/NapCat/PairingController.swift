@@ -63,9 +63,9 @@ enum PairingPaneState: Equatable, Sendable {
     /// (`PairedPhoneRead.unpairOutstanding`) until a deletion or a new
     /// pairing goes through, across relaunches.
     case unpairFailed
-    /// #268: as `unpairFailed`, while the Mac has accepted neither write of
-    /// this run's outstanding-Unpair record: NapCat refuses the key, and
-    /// keeps trying to save the Unpair.
+    /// #268: as `unpairFailed`, while the Mac has accepted neither the
+    /// removal of the live marker nor the write of the record's file
+    /// (#343): NapCat refuses the key, and keeps trying to save the Unpair.
     case unpairUnrecorded
     /// #247: an item is stored that NapCat cannot read (the keychain refused
     /// the read, or the text is not a pairing this build reads) and no
@@ -170,8 +170,8 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
 
     /// A refused Unpair shows first, in every phase: the slot reads it as
     /// outstanding (#247), whether or not the item itself still reads; and
-    /// (#268) on a line of its own while the Mac has accepted neither write
-    /// of the record.
+    /// (#268) on a line of its own while the Mac has accepted neither the
+    /// removal of the live marker nor the write of the record's file (#343).
     var paneState: PairingPaneState {
         let running: Bool
         switch state.phase {
@@ -261,12 +261,14 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
     }
 
     /// #268: writes this run's outstanding-Unpair record to each stored copy
-    /// still owed — as the menu or Settings opens, as a pairing begins,
+    /// still owed (#339: after the live marker's removal this run still
+    /// owes) — as the menu or Settings opens, as a pairing begins,
     /// after each Unpair or Try Again (`refreshPaired`), and as NapCat quits,
     /// after the kill switch. It reads no slot. While the Mac has accepted
-    /// neither write of the record, each try logs `pairing.unpairUnrecorded`;
-    /// the try whose write it accepts first logs `pairing.unpairRecorded`.
-    /// The pane hears of it when it moves into or out of that state.
+    /// neither the removal of the live marker nor the write of the record's
+    /// file (#343), each try logs `pairing.unpairUnrecorded`; the try at
+    /// which it first accepts either logs `pairing.unpairRecorded`. The
+    /// pane hears of it when it moves into or out of that state.
     func keepUnpairRecord() {
         let before = keys.unpairStanding
         keys.keepUnpairRecord()
