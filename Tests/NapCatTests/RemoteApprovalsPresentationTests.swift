@@ -222,15 +222,18 @@ struct RemoteApprovalsPresentationTests {
 
     /// The words: what it does (#316: with an iPhone paired, in a build
     /// that can reach iCloud, the listed prompts go to it through iCloud,
-    /// to be shown there, as the caption says; every other prompt stays on
-    /// this Mac), the one change it makes you can see on
-    /// the Mac, what stays on the Mac (what the gate recognizes, named as a
-    /// fixed list, and every Read, whatever file it names), that the gate
-    /// reads the prompt and not what a command goes on to do, that the
-    /// terminal keeps working, and that off is the kill switch. Never the
-    /// alert topic's lane (ntfy carries no approval semantics). No switch
-    /// name and no hint sentence promises answering from the iPhone. Honest
-    /// about the gate: no absolute "never leave" that a list could not keep.
+    /// as the caption says, where they can be allowed or denied with Face
+    /// ID or Touch ID; every other prompt stays on this Mac), the one
+    /// change it makes you can see on the Mac, what stays on the Mac (what
+    /// the gate recognizes, named as a fixed list, and every Read, whatever
+    /// file it names), that the gate reads the prompt and not what a
+    /// command goes on to do, that an answer reaches the prompt's dialog
+    /// only when the paired iPhone's key signed it, that the terminal keeps
+    /// working, and that off is the kill switch. Never the alert topic's
+    /// lane (ntfy carries no approval semantics). No switch name and no
+    /// caption names answering; the hint names it in those two phrases
+    /// alone. Honest about the gate: no absolute "never leave" that a list
+    /// could not keep.
     @Test func theCopy() {
         #expect(MenuStateModel.remoteApprovalsToggleTitle == "Remote approvals")
         #expect(MenuStateModel.remoteApprovalsSettingsToggleTitle == "Preview: listed prompts to iPhone",
@@ -239,26 +242,30 @@ struct RemoteApprovalsPresentationTests {
         let hint = MenuStateModel.remoteApprovalsHint
         #expect(hint == "NapCat listens for permission prompts from Claude Code sessions set up for it. With an iPhone "
                 + "paired, in a build that can reach iCloud, a prompt for one of a short list of build, test and status "
-                + "commands is sent to that iPhone through your iCloud, to be shown there; every other prompt stays on "
-                + "this Mac. A waiting push can count some of them by kind (“— 1 Bash permission prompt”). Prompts "
-                + "NapCat's gate recognizes as privileged, settings or secret — a fixed list of commands and locations "
-                + "— are never counted and never sent. Read prompts are never counted or sent either, whatever file they "
-                + "name. The gate reads the prompt, not what a command goes on to do. The terminal dialog always stays "
-                + "answerable. Off withdraws every prompt at once.")
+                + "commands is sent to that iPhone through your iCloud, where you can allow or deny it with Face ID or "
+                + "Touch ID; every other prompt stays on this Mac. A waiting push can count some of them by kind (“— 1 "
+                + "Bash permission prompt”). Prompts NapCat's gate recognizes as privileged, settings or secret — a "
+                + "fixed list of commands and locations — are never counted and never sent. Read prompts are never "
+                + "counted or sent either, whatever file they name. The gate reads the prompt, not what a command goes "
+                + "on to do. NapCat passes an answer to the prompt's dialog only when the paired iPhone's key signed it. "
+                + "The terminal dialog always stays answerable. Off withdraws every prompt at once.")
         for phrase in ["With an iPhone paired", "in a build that can reach iCloud", "a short list of build, test and status commands",
-                       "sent to that iPhone through your iCloud", "every other prompt stays on this Mac",
+                       "sent to that iPhone through your iCloud", "where you can allow or deny it with Face ID or Touch ID",
+                       "every other prompt stays on this Mac",
                        "A waiting push can count some of them", "1 Bash permission prompt",
                        "recognizes as privileged, settings or secret", "a fixed list of commands and locations",
                        "are never counted and never sent", "Read prompts are never counted or sent either", "whatever file they name",
                        "The gate reads the prompt, not what a command goes on to do",
+                       "NapCat passes an answer to the prompt's dialog only when the paired iPhone's key signed it",
                        "terminal dialog always stays answerable", "Off withdraws every prompt"] {
             #expect(hint.contains(phrase), "the hint must say '\(phrase)'")
         }
         for overclaim in ["never leave", "privileged, settings, and secret prompts are never counted"] {
             #expect(!hint.contains(overclaim), "the hint must not say '\(overclaim)'")
         }
-        // No promise of answering: no present-tense iPhone answering in the
-        // names, the hint or the captions.
+        // None of these spellings of answering appears in the names, the
+        // hint or the captions; the hint names answering in the two phrases
+        // above alone.
         for text in [hint, MenuStateModel.remoteApprovalsAccessibilityLabel, MenuStateModel.remoteApprovalsSettingsToggleTitle,
                      Self.notPaired.text, Self.toIPhone.text, Self.localOnly.text] {
             for promise in ["from iPhone", "from your iPhone", "Lets the NapCat iPhone app answer", "Answer permission", "answer it"] {
