@@ -220,8 +220,8 @@ enum PairingAudit: Equatable, Sendable {
     /// deleted by it, and it is forgotten (S-PAIR-C1.5, #170).
     case leftoverMalformed
     /// #268: this run's outstanding-Unpair record is owed by both stored
-    /// copies (logged at each try again while so), and the try again that
-    /// kept the first copy.
+    /// copies (logged at each try again while so), and the try again whose
+    /// write the Mac accepted first.
     case unpairUnrecorded
     case unpairRecorded
 

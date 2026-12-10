@@ -362,8 +362,8 @@ extension MenuStateModel {
     nonisolated static let unpairFailedPanelLine = "Unpair failed — try again in Settings › Claude"
     nonisolated static let unpairRetryButtonTitle = "Try Again"
     nonisolated static let unpairRetryAccessibilityLabel = "Try again to remove the iPhone's key"
-    /// #268: what Settings › Claude says after a refused Unpair while
-    /// neither stored copy of its record has been kept, and the panel's twin
+    /// #268: what Settings › Claude says after a refused Unpair while the
+    /// Mac has accepted neither write of its record, and the panel's twin
     /// below the cards. The buttons are the refused Unpair's.
     nonisolated static let unpairUnrecordedLine =
         "Unpair failed — the iPhone's key is still in your keychain; NapCat refuses that key and keeps trying to save the Unpair"
@@ -384,7 +384,8 @@ extension MenuStateModel {
     /// paired is the default, not a problem), so it raises no gear badge
     /// then. #240: a refused Unpair is a warning — the badge, and the
     /// panel's twin below the cards — and so (#247) is an item NapCat cannot
-    /// read, and (#268) a refused Unpair neither stored copy has kept yet.
+    /// read, and (#268) a refused Unpair while the Mac has accepted neither
+    /// write of its record.
     /// ("Changed" is reserved: no honest signal for it exists, so it is not
     /// shown.)
     nonisolated static func pairingStatusLine(_ pane: PairingPaneState) -> PanelLine {
@@ -401,8 +402,8 @@ extension MenuStateModel {
 
     /// The pairing line's panel twin: the pane's line, at the pane's
     /// severity, in the panel's words where they differ — #240, after a
-    /// refused Unpair, where to try again (#268: and, while neither stored
-    /// copy of its record has been kept, that it is not saved yet); #247,
+    /// refused Unpair, where to try again (#268: and, while the Mac has
+    /// accepted neither write of its record, that it is not saved yet); #247,
     /// for an item NapCat cannot read, where to remove it.
     nonisolated static func pairingPanelLine(_ pane: PairingPaneState) -> PanelLine {
         let line = pairingStatusLine(pane)

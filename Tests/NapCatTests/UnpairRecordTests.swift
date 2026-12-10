@@ -15,8 +15,8 @@ extension UnpairRecord {
     }
 }
 
-/// #268: a scripted save of the preferences — its answer set by the test,
-/// every call counted.
+/// #268: a scripted flush of the preferences — the preferences system's
+/// answer set by the test, every call counted.
 final class ScriptedFlush: @unchecked Sendable {
     private let lock = NSLock()
     private var saves = true
@@ -251,7 +251,8 @@ struct UnpairRecordTests {
     }
 
     /// Unpair writes the same text to the file, then to the preferences
-    /// copy; with both kept, nothing is owed and a try again calls nothing.
+    /// copy; with both accepted, nothing is owed and a try again calls
+    /// nothing.
     @Test func bothCopiesTakeTheRecordsTextFileFirst() {
         let file = FakeTopicStore()
         let copy = FakeTopicStore()
@@ -299,10 +300,10 @@ struct UnpairRecordTests {
         #expect(record.standing == .unrecorded && file.storedValue == nil && copy.storedValue == nil)
     }
 
-    /// One write refused: a relaunch holds by the other copy; the record
-    /// is kept. Once the Mac takes it, a try again writes the record's own
-    /// text to that copy once and leaves the other alone; then nothing is
-    /// owed and a try again calls nothing.
+    /// One write refused: a relaunch holds by the other copy; the record's
+    /// standing is `kept`. Once the Mac takes it, a try again writes the
+    /// record's own text to that copy once and leaves the other alone; then
+    /// nothing is owed and a try again calls nothing.
     @Test func aCopyTheMacRefusedIsWrittenOnceItIsTaken() {
         for fileRefused in [true, false] {
             let file = FakeTopicStore()
@@ -478,10 +479,11 @@ struct UnpairRecordTests {
         }
     }
 
-    /// A write sets the one key, saves once, and counts only when saved and
-    /// read back; a removal counts only when saved and gone (removing
-    /// nothing is done). A store that keeps nothing it is handed refuses
-    /// both.
+    /// A write sets the one key, flushes once, and counts only when the
+    /// preferences system answers that it took the write and the text reads
+    /// back; a removal counts only when it answers so and the value is gone
+    /// (removing nothing is done). A store that keeps nothing it is handed
+    /// refuses both.
     @Test func aWriteCountsOnceSavedAndReadBack() throws {
         try Self.withSuite { defaults, suite in
             let flushed = ScriptedFlush()
@@ -509,8 +511,8 @@ struct UnpairRecordTests {
         }
     }
 
-    /// The real save, on the test's own suite: it answers true, and a write
-    /// and a removal over it count.
+    /// The real flush (`synchronize()`), on the test's own suite: it answers
+    /// true, and a write and a removal over it count.
     @Test func aRealSaveOfTheTestsOwnSuiteAnswersTrue() throws {
         try Self.withSuite { defaults, suite in
             let store = UnpairRecordPreference(defaults: defaults, domain: suite, flush: {

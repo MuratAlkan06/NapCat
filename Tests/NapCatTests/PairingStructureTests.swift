@@ -1770,8 +1770,8 @@ struct PairingStructureTests {
     /// Every mention of `unpairFailed` behind a dot in the controller: the
     /// pane's case, from the slot's reading, and the audit's, nothing through
     /// `self` or a key path. AMENDED (#268): the pane's case reads the
-    /// record's standing too, and is `unpairUnrecorded` while neither stored
-    /// copy has been kept.
+    /// record's standing too, and is `unpairUnrecorded` while the Mac has
+    /// accepted neither write.
     static let paneStateLine: String =
         "case .unpairOutstanding: return keys.unpairStanding == .unrecorded ? .unpairUnrecorded : .unpairFailed"
     static let refusalMemberSites: [String: [String: Int]] = [

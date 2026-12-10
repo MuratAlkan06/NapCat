@@ -152,11 +152,11 @@ stored item and no secret: a file in
 `~/Library/Application Support/NapCat/approvals/` and a value in NapCat's
 own preferences. Either copy alone is enough. A copy the Mac refused to
 write is tried again while NapCat runs and as it quits; the running NapCat
-refuses the key from before the first write, and until a copy is kept,
-Settings › Claude says the Unpair is not saved yet and NapCat logs
-`pairing.unpairUnrecorded`. It fails closed: a copy NapCat cannot read
-holds whatever key is stored. **Try Again** deletes only while the record
-holds the stored item. A stored item
+refuses the key from before the first write, and until the Mac accepts one
+of the two writes, Settings › Claude says the Unpair is not saved yet and
+NapCat logs `pairing.unpairUnrecorded`. It fails closed: a copy NapCat
+cannot read holds whatever key is stored. **Try Again** deletes only while
+the record holds the stored item. A stored item
 NapCat cannot read has its own warning in Settings › Claude, and
 **Unpair…** removes it.
 `scripts/uninstall.sh` deletes it too, as

@@ -991,18 +991,18 @@ arms anything.
     that is not a real directory of this user's takes no write. The other
     copy (#268) is the same text under one key of NapCat's own
     preferences, `remoteApprovalsUnpairOutstanding`, read from that domain
-    alone and never through the defaults search list; its write counts
-    once the preferences are saved and the text reads back. Unpair writes
-    the file, then the preferences copy, each whatever the other answered.
-    Every read of the slot reads the running NapCat's own copy, the file
-    and the preferences copy before the item, and that one reading
-    decides: while any of them holds what the slot holds, the slot reads
-    `unpairOutstanding`, which counts as no pairing. Either stored copy
-    alone is enough, and no copy's absence ends what another holds.
-    Fail-closed: a copy that names no item, that cannot be read, or that
-    reads in any other form (in the preferences: a value that is not text,
-    or longer than the file may be) holds whatever item is stored (an empty
-    slot is held by none). Both copies are removed, each whatever the
+    alone and never through the defaults search list; its write counts once
+    the preferences system answers that it took the write and the text reads
+    back. Unpair writes the file, then the preferences copy, each whatever
+    the other answered. Every read of the slot reads the running NapCat's
+    own copy, the file and the preferences copy before the item, and that
+    one reading decides: while any of them holds what the slot holds, the
+    slot reads `unpairOutstanding`, which counts as no pairing. Either
+    stored copy alone is enough, and no copy's absence ends what another
+    holds. Fail-closed: a copy that names no item, that cannot be read, or
+    that reads in any other form (in the preferences: a value that is not
+    text, or longer than the file may be) holds whatever item is stored (an
+    empty slot is held by none). Both copies are removed, each whatever the
     other answered, only after the keychain deleted the item, after a new
     key was written over it, or when Try Again finds that the record holds
     nothing stored; nothing else removes or rewrites a copy. The running
@@ -1011,10 +1011,10 @@ arms anything.
     Mac will not remove stands, there and here. A write the Mac refused
     stays owed for the run and is tried again as the menu or Settings
     opens, after each Unpair or Try Again, and as NapCat quits, after the
-    kill switch; only the run that made a record writes it. While neither
-    write has been kept, Settings › Claude says so on a line of its own and
-    the `pairing` log says `pairing.unpairUnrecorded`, then
-    `pairing.unpairRecorded` once one is kept. A prompt that names the
+    kill switch; only the run that made a record writes it. While the Mac
+    has accepted neither write, Settings › Claude says so on a line of its
+    own and the `pairing` log says `pairing.unpairUnrecorded`, then
+    `pairing.unpairRecorded` once one is accepted. A prompt that names the
     preferences key is kept on the Mac. No new secret and no new keychain
     item.
   - *The ceremony* (`PairingCeremonyState`, a pure state machine, and
@@ -1069,9 +1069,9 @@ arms anything.
     failed — the iPhone's key couldn't be removed from your keychain",
     whatever the slot reads after; its twin below the menu's cards says
     "Unpair failed — try again in Settings › Claude" (the panel has no Try
-    Again), and the gear carries the badge. While neither copy of the
-    record has been kept (#268), the pane's line is "Unpair failed — the
-    iPhone's key is still in your keychain; NapCat refuses that key and
+    Again), and the gear carries the badge. While the Mac has accepted
+    neither write of the record (#268), the pane's line is "Unpair failed —
+    the iPhone's key is still in your keychain; NapCat refuses that key and
     keeps trying to save the Unpair", its twin below the cards says
     "Unpair failed — not saved yet; try again in Settings › Claude", and
     the buttons are the same. The pane's buttons are Try Again — already

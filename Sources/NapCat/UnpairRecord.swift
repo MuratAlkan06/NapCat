@@ -59,9 +59,10 @@ final class UnpairRecord: @unchecked Sendable {
     enum Standing: Equatable, Sendable {
         /// This run made no record, or its record was cleared.
         case none
-        /// This run's record, with at least one stored copy written.
+        /// This run's record, with the write of at least one stored copy
+        /// accepted by the Mac.
         case kept
-        /// This run's record, which neither stored copy has kept yet.
+        /// This run's record, while the Mac has accepted neither write.
         case unrecorded
     }
 
@@ -162,8 +163,8 @@ final class UnpairRecord: @unchecked Sendable {
     }
 
     /// Writes this run's record to each stored copy still owed; a write
-    /// that lands ends that owing. Nothing is called when nothing is owed;
-    /// nothing is removed, and this run's copy is left as it is.
+    /// the Mac accepts ends that owing. Nothing is called when nothing is
+    /// owed; nothing is removed, and this run's copy is left as it is.
     func writeOwed() {
         mutate {
             let (named, file, copy) = locked { (kept, fileOwed, copyOwed) }
@@ -175,7 +176,7 @@ final class UnpairRecord: @unchecked Sendable {
     }
 
     /// How this run's record stands: none, owed by both stored copies, or
-    /// kept by at least one. No I/O.
+    /// with the write of at least one accepted. No I/O.
     var standing: Standing {
         locked {
             guard kept != nil else { return .none }
@@ -335,13 +336,15 @@ struct UnpairRecordFile: TopicStore {
 /// ends a hold. No value there is no copy; a value that is not text, or is
 /// longer than the record's file may be, is a failed read (which the record
 /// counts as a copy naming none). A write counts only once the preferences
-/// are saved (`flush`) and the text reads back from that domain; a removal
-/// only once they are saved and the value is gone. With no domain, every
-/// read fails and every write and removal is refused, touching nothing.
+/// system answers that it took the write (`flush`) and the text reads back
+/// from that domain; a removal only once it answers so and the value is
+/// gone. With no domain, every read fails and every write and removal is
+/// refused, touching nothing.
 /// `@unchecked Sendable`: the defaults are thread-safe (Apple).
 struct UnpairRecordPreference: TopicStore, @unchecked Sendable {
-    /// The app's copy: the standard defaults over the app's own domain,
-    /// saved by `synchronize()`. Referenced by the app's record only.
+    /// The app's copy: the standard defaults over the app's own domain, its
+    /// writes handed to the preferences system by `synchronize()`.
+    /// Referenced by the app's record only.
     static let ownPreferences = UnpairRecordPreference(defaults: .standard, domain: Bundle.main.bundleIdentifier, flush: {
         UserDefaults.standard.synchronize()
     })
@@ -350,7 +353,8 @@ struct UnpairRecordPreference: TopicStore, @unchecked Sendable {
     /// The app's own persistent domain (the bundle identifier); nil when it
     /// is unknown (fail-closed).
     let domain: String?
-    /// Saves the preferences; true only when they were saved.
+    /// Hands pending writes to the preferences system; true when it answers
+    /// that it took them.
     let flush: @Sendable () -> Bool
 
     func read() -> TopicStoreRead {

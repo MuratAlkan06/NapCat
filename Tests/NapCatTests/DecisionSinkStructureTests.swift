@@ -3530,8 +3530,8 @@ struct DecisionSinkStructureTests {
         #"nonisolated static let unpairFailedPanelLine = "Unpair failed — try again in Settings › Claude""#: 1,
         #"nonisolated static let unpairRetryButtonTitle = "Try Again""#: 1,
         #"nonisolated static let unpairRetryAccessibilityLabel = "Try again to remove the iPhone's key""#: 1,
-        // #268: the refused Unpair's line while neither stored copy of its
-        // record has been kept, and its panel twin.
+        // #268: the refused Unpair's line while the Mac has accepted neither
+        // write of its record, and its panel twin.
         "nonisolated static let unpairUnrecordedLine =": 1,
         #"nonisolated static let unpairUnrecordedPanelLine = "Unpair failed — not saved yet; try again in Settings › Claude""#: 1,
         // #247: the line for an item NapCat cannot read, and its panel twin.

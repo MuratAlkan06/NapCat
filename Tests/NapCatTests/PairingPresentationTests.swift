@@ -551,11 +551,11 @@ struct PairingPresentationTests {
         }
     }
 
-    /// #268: a refused Unpair whose record neither stored copy has kept yet
-    /// has its own line — a warning, its severity word first for VoiceOver,
-    /// with no code and no hint — and the refused Unpair's buttons (Try
-    /// Again, then Pair iPhone…). The panel's twin is the same warning in its
-    /// own words: not saved yet, and where to try again.
+    /// #268: a refused Unpair, while the Mac has accepted neither write of
+    /// its record, has its own line — a warning, its severity word first
+    /// for VoiceOver, with no code and no hint — and the refused Unpair's
+    /// buttons (Try Again, then Pair iPhone…). The panel's twin is the same
+    /// warning in its own words: not saved yet, and where to try again.
     @Test func aRefusedUnpairNotYetSavedShowsItsOwnWarning() {
         let text = "Unpair failed — the iPhone's key is still in your keychain; NapCat refuses that key and keeps trying to "
             + "save the Unpair"

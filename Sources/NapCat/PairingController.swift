@@ -63,8 +63,8 @@ enum PairingPaneState: Equatable, Sendable {
     /// (`PairedPhoneRead.unpairOutstanding`) until a deletion or a new
     /// pairing goes through, across relaunches.
     case unpairFailed
-    /// #268: as `unpairFailed`, while neither stored copy of this run's
-    /// outstanding-Unpair record has been kept: NapCat refuses the key, and
+    /// #268: as `unpairFailed`, while the Mac has accepted neither write of
+    /// this run's outstanding-Unpair record: NapCat refuses the key, and
     /// keeps trying to save the Unpair.
     case unpairUnrecorded
     /// #247: an item is stored that NapCat cannot read (the keychain refused
@@ -166,8 +166,8 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
 
     /// A refused Unpair shows first, in every phase: the slot reads it as
     /// outstanding (#247), whether or not the item itself still reads; and
-    /// (#268) on a line of its own while neither stored copy of the record
-    /// has been kept.
+    /// (#268) on a line of its own while the Mac has accepted neither write
+    /// of the record.
     var paneState: PairingPaneState {
         let running: Bool
         switch state.phase {
@@ -256,10 +256,10 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
     /// #268: writes this run's outstanding-Unpair record to each stored copy
     /// still owed — as the menu or Settings opens, as a pairing begins,
     /// after each Unpair or Try Again (`refreshPaired`), and as NapCat quits,
-    /// after the kill switch. It reads no slot. While neither copy has kept
-    /// the record, each try logs `pairing.unpairUnrecorded`; the try that
-    /// keeps the first copy logs `pairing.unpairRecorded`. The pane hears of
-    /// it when it moves into or out of that state.
+    /// after the kill switch. It reads no slot. While the Mac has accepted
+    /// neither write of the record, each try logs `pairing.unpairUnrecorded`;
+    /// the try whose write it accepts first logs `pairing.unpairRecorded`.
+    /// The pane hears of it when it moves into or out of that state.
     func keepUnpairRecord() {
         let before = keys.unpairStanding
         keys.keepUnpairRecord()

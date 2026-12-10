@@ -636,7 +636,7 @@ struct PairingControllerTests {
 
     /// Then the Mac takes the file: the next menu or Settings opening
     /// writes it, the pane says Unpair failed as before (its own line gone,
-    /// and it hears of that), the log says the Unpair is saved, and a
+    /// and it hears of that), the log says `pairing.unpairRecorded`, and a
     /// relaunch still reads the refusal.
     @Test func theNextRefreshWritesTheFileOnceTheMacTakesIt() throws {
         let world = PairingWorld()
@@ -678,9 +678,9 @@ struct PairingControllerTests {
         }
     }
 
-    /// Try Again while neither copy was kept: the deletion goes through,
-    /// the refusal ends with no "saved" line, and later refreshes write
-    /// nothing, even once the Mac would take a write.
+    /// Try Again while the Mac has accepted neither write: the deletion goes
+    /// through, the refusal ends with no `pairing.unpairRecorded` line, and
+    /// later refreshes write nothing, even once the Mac would take a write.
     @Test func tryAgainWhileUnrecordedEndsItWithNoSavedLine() throws {
         let world = PairingWorld()
         try Self.unrecorded(world)
@@ -713,9 +713,9 @@ struct PairingControllerTests {
         #expect(world.audits == [.unpairFailed], "no line for it")
     }
 
-    /// A pairing committed while neither copy was kept replaces the key and
-    /// ends the record; a later refused Unpair whose writes are taken logs
-    /// no "saved" line.
+    /// A pairing committed while the Mac has accepted neither write replaces
+    /// the key and ends the record; a later refused Unpair whose writes are
+    /// taken logs no `pairing.unpairRecorded` line.
     @Test func aPairingCommittedWhileUnrecordedEndsIt() async throws {
         let world = PairingWorld()
         try Self.unrecorded(world)
