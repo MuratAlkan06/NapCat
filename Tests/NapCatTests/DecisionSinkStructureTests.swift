@@ -3628,6 +3628,10 @@ struct DecisionSinkStructureTests {
         #"nonisolated static let unpairFailedPanelLine = "Unpair failed — try again in Settings › Claude""#: 1,
         #"nonisolated static let unpairRetryButtonTitle = "Try Again""#: 1,
         #"nonisolated static let unpairRetryAccessibilityLabel = "Try again to remove the iPhone's key""#: 1,
+        // #268: the refused Unpair's line while the Mac has accepted neither
+        // write of its record, and its panel twin.
+        "nonisolated static let unpairUnrecordedLine =": 1,
+        #"nonisolated static let unpairUnrecordedPanelLine = "Unpair failed — not saved yet; try again in Settings › Claude""#: 1,
         // #247: the line for an item NapCat cannot read, and its panel twin.
         "nonisolated static let pairingUnreadableLine =": 1,
         #"nonisolated static let pairingUnreadablePanelLine = "Key unreadable — remove it or pair again in Settings › Claude""#: 1,
@@ -4009,8 +4013,11 @@ struct DecisionSinkStructureTests {
         "KeychainTopicStore.swift": ["func write(_ topic: String) -> Bool": 1, "func write(_ topic: String) -> Bool {": 1],
         // #247: the outstanding-Unpair record's file — its store's write, and
         // its one C write, to the fresh file `mkostemp` made in that function.
+        // AMENDED (#268): and its preferences copy's store's write, the name
+        // the store protocol requires; its body hands the text to the
+        // defaults, a method called on a value.
         "UnpairRecord.swift": [
-            "func write(_ text: String) -> Bool {": 1,
+            "func write(_ text: String) -> Bool {": 2,
             "let wrote = bytes.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress! + written, $0.count - written) }": 1],
         RecordPath.recordPathFile: [
             "func write(_ prompt: some GateApprovedPrompt, completion: @escaping @Sendable (ApprovalRecordOutcome) -> Void) {": 1],

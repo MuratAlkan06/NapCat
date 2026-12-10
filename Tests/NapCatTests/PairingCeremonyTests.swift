@@ -365,7 +365,8 @@ struct PairingCeremonyTests {
     @Test func auditCodesNameNoSecret() throws {
         let response = try PhoneHalf.response()
         let codes = [PairingAudit.begun(rotating: false), .begun(rotating: true), .verified, .cancelled, .committed,
-                     .nonceUnavailable, .unpaired, .unpairFailed, .leftoverDeleted, .leftoverKept, .leftoverMalformed]
+                     .nonceUnavailable, .unpaired, .unpairFailed, .leftoverDeleted, .leftoverKept, .leftoverMalformed,
+                     .unpairUnrecorded, .unpairRecorded]
             .map(\.code)
             + PairingEnd.allCases.map { PairingAudit.ended($0).code }
             + PairingResponseFault.allCases.map { PairingAudit.refused(.malformed($0)).code }

@@ -145,12 +145,18 @@ first, then records the Unpair and asks the keychain to delete the item. If
 the keychain refuses, the item stays and NapCat logs
 `pairing.unpairFailed`; Settings › Claude says the key could not be removed
 and offers **Try Again**, and the menu shows a warning too, until a deletion
-or a new pairing goes through. While the record (a file in
-`~/Library/Application Support/NapCat/approvals/` holding a digest of the
-stored item, no secret) names the stored item, across relaunches too,
-NapCat counts no pairing and verifies no answer signed by that key. It
-fails closed: a record NapCat cannot read holds whatever key is stored.
-**Try Again** removes only the item the refused Unpair named. A stored item
+or a new pairing goes through. While the record names the stored item,
+across relaunches too, NapCat counts no pairing and verifies no answer
+signed by that key. The record is kept twice, each copy a digest of the
+stored item and no secret: a file in
+`~/Library/Application Support/NapCat/approvals/` and a value in NapCat's
+own preferences. Either copy alone is enough. A copy the Mac refused to
+write is tried again while NapCat runs and as it quits; the running NapCat
+refuses the key from before the first write, and until the Mac accepts one
+of the two writes, Settings › Claude says the Unpair is not saved yet and
+NapCat logs `pairing.unpairUnrecorded`. It fails closed: a copy NapCat
+cannot read holds whatever key is stored. **Try Again** deletes only while
+the record holds the stored item. A stored item
 NapCat cannot read has its own warning in Settings › Claude, and
 **Unpair…** removes it.
 `scripts/uninstall.sh` deletes it too, as

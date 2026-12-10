@@ -28,8 +28,9 @@ import NapCatWire
 // record: while it holds what the slot holds, the slot reads
 // `.unpairOutstanding`, no pairing, during this run and after a relaunch.
 // The record goes once the deletion went through or a new key was written.
-// Try Again removes only the item the refused Unpair named, and drops a
-// record that holds nothing stored.
+// Try Again deletes only while the record holds what the slot reads, and
+// drops a record that holds nothing stored. #268: the record is kept twice,
+// and either copy alone holds the key.
 //
 // NOTHING ARMS here. Since S-PAIR-C2 (#181) the decision verifier reads this
 // slot at each verification, its one reader on the decision path (`read()`
@@ -124,11 +125,10 @@ struct PairedKeyStore: Sendable {
         return removeRecorded()
     }
 
-    /// #247: Try Again — the outstanding Unpair's own deletion, of the item
-    /// it recorded, only while that item is still what the slot holds. An
-    /// item written since (a new pairing) is left alone, and the record, which
-    /// no longer holds anything stored, goes. True when the item Unpair was
-    /// asked to remove is gone.
+    /// #247: Try Again — the outstanding Unpair's own deletion. Try Again
+    /// deletes only while the record holds what the slot reads; a record
+    /// that no longer holds anything stored goes. True when the item Unpair
+    /// was asked to remove is gone.
     func retryUnpair() -> Bool {
         guard unpairs.holds(items.read()) else {
             unpairs.clear()
@@ -143,6 +143,12 @@ struct PairedKeyStore: Sendable {
         unpairs.clear()
         return true
     }
+
+    /// #268: how this run's outstanding-Unpair record stands (no I/O).
+    var unpairStanding: UnpairRecord.Standing { unpairs.standing }
+
+    /// #268: writes this run's record to each stored copy still owed.
+    func keepUnpairRecord() { unpairs.writeOwed() }
 
     // MARK: - The stored text (pure, read strictly)
 
