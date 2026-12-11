@@ -94,37 +94,127 @@ struct ApprovalRelayFixtureTests {
 
     static let opensWithAssignment = "a command opens with an environment assignment"
     static let foreignHome = "a home folder other than /Users/someone/"
+    static let ownName = "a name holding the app's own name"
+    static let unreadable = "a preview read neither as JSON nor as raw text"
 
-    /// Why a preview is not neutral; empty when it is. A command must not
-    /// open with an environment assignment (`NAME=value` before the
-    /// command), read in the raw text and in the decoded command. Every
-    /// home folder must be `/Users/someone/`: each `/Users/`, in any case,
-    /// in the raw text and in every decoded key and string, is followed by
-    /// `someone/`.
+    /// Why a preview is not neutral; empty when it is. Every preview is read
+    /// three ways: as it stands, as raw text with its JSON string escapes
+    /// undone (`undoingEscapes`), and, when it is one strict object, as its
+    /// decoded keys and strings. A preview that is neither strict JSON nor
+    /// raw text whose escapes can be undone is refused.
+    ///
+    /// A command must not open with an environment assignment (`NAME=value`
+    /// before the command), read in the text as it stands, in the decoded
+    /// command, and, for a preview that is not strict JSON, in the text with
+    /// its escapes undone. Every home folder must be `/Users/someone/`, in
+    /// every reading and in any case, written with slashes or with dashes
+    /// (`-Users-someone-`, a home folder in a project path as Claude Code
+    /// writes it, every slash a dash). No reading holds the app's own name,
+    /// in any case.
     static func notNeutral(_ preview: String) -> [String] {
-        let members = ApprovalPreview.parseObject(preview) ?? []
+        let members = ApprovalPreview.parseObject(preview)
+        let unescaped = Self.undoingEscapes(preview)
+        var readings: [String] = [preview]
+        if let unescaped {
+            readings.append(unescaped)
+        }
+        readings += ApprovalPreview.strings(in: members ?? [])
+        var rawTexts: [String] = [preview]
+        if members == nil, let unescaped {
+            rawTexts.append(unescaped)
+        }
         var reasons: [String] = []
-        var assigns = preview.range(of: #""command"\s*:\s*"\s*[A-Za-z_][A-Za-z0-9_]*="#, options: .regularExpression) != nil
-        if case .string(let command)? = members.first(where: { $0.key == "command" })?.value,
+        let opening = #""command"\s*:\s*"\s*[A-Za-z_][A-Za-z0-9_]*="#
+        var assigns = rawTexts.contains { $0.range(of: opening, options: .regularExpression) != nil }
+        if case .string(let command)? = members?.first(where: { $0.key == "command" })?.value,
            command.range(of: #"^\s*[A-Za-z_][A-Za-z0-9_]*="#, options: .regularExpression) != nil {
             assigns = true
         }
         if assigns {
             reasons.append(Self.opensWithAssignment)
         }
-        if !([preview] + ApprovalPreview.strings(in: members)).allSatisfy(Self.everyHomeIsSomeone) {
+        if !readings.allSatisfy(Self.everyHomeIsSomeone) {
             reasons.append(Self.foreignHome)
+        }
+        if readings.contains(where: Self.holdsOwnName) {
+            reasons.append(Self.ownName)
+        }
+        if members == nil, unescaped == nil {
+            reasons.append(Self.unreadable)
         }
         return reasons
     }
 
+    /// Each `Users` folder named between two slashes is followed by
+    /// `someone/`, and each between two dashes by `someone-`, in any case.
     static func everyHomeIsSomeone(_ text: String) -> Bool {
-        var rest = text[...]
-        while let found = rest.range(of: "/Users/", options: .caseInsensitive) {
-            rest = rest[found.upperBound...]
-            guard rest.hasPrefix("someone/") else { return false }
+        ["/", "-"].allSatisfy { (separator: String) -> Bool in
+            var rest = text[...]
+            while let found = rest.range(of: separator + "Users" + separator, options: .caseInsensitive) {
+                rest = rest[found.upperBound...]
+                guard rest.hasPrefix("someone" + separator) else { return false }
+            }
+            return true
         }
-        return true
+    }
+
+    static func holdsOwnName(_ text: String) -> Bool {
+        text.range(of: "napcat", options: .caseInsensitive) != nil
+    }
+
+    /// `text` with every JSON string escape undone: `\"`, `\\`, `\/`, `\b`,
+    /// `\f`, `\n`, `\r`, `\t` and `\uXXXX`, a surrogate pair as the one
+    /// character it spells; every other character as it stands. Nil when a
+    /// backslash opens none of those, or a surrogate escape is unpaired.
+    static func undoingEscapes(_ text: String) -> String? {
+        var scalars = Array(text.unicodeScalars)[...]
+        var out = String.UnicodeScalarView()
+        while let scalar = scalars.popFirst() {
+            guard scalar == "\\" else {
+                out.append(scalar)
+                continue
+            }
+            guard let escape = scalars.popFirst() else { return nil }
+            switch escape {
+            case "\"", "\\", "/": out.append(escape)
+            case "b": out.append("\u{08}")
+            case "f": out.append("\u{0C}")
+            case "n": out.append("\n")
+            case "r": out.append("\r")
+            case "t": out.append("\t")
+            case "u":
+                guard var code = Self.hexQuad(&scalars) else { return nil }
+                if (0xD800...0xDBFF).contains(code) {
+                    let slash: Unicode.Scalar? = scalars.popFirst()
+                    let letter: Unicode.Scalar? = scalars.popFirst()
+                    guard slash == "\\", letter == "u", let low = Self.hexQuad(&scalars),
+                          (0xDC00...0xDFFF).contains(low) else { return nil }
+                    code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+                }
+                guard let decoded = Unicode.Scalar(code) else { return nil }
+                out.append(decoded)
+            default:
+                return nil
+            }
+        }
+        return String(out)
+    }
+
+    /// Four ASCII hex digits taken from the front of `scalars`, or nil.
+    static func hexQuad(_ scalars: inout ArraySlice<Unicode.Scalar>) -> UInt32? {
+        var value: UInt32 = 0
+        for _ in 0..<4 {
+            guard let scalar = scalars.popFirst() else { return nil }
+            let digit: UInt32
+            switch scalar.value {
+            case 0x30...0x39: digit = scalar.value - 0x30
+            case 0x41...0x46: digit = scalar.value - 0x41 + 10
+            case 0x61...0x66: digit = scalar.value - 0x61 + 10
+            default: return nil
+            }
+            value = value << 4 | digit
+        }
+        return value
     }
 
     /// The set is the relayed one: twenty-three, in order, every tool and
@@ -157,9 +247,12 @@ struct ApprovalRelayFixtureTests {
     }
 
     /// The neutrality check bites: a command that opens with an environment
-    /// assignment, in the raw text or only once decoded, and a home folder
-    /// other than `/Users/someone/`, even beside it or only once decoded,
-    /// are each refused; their near misses are not.
+    /// assignment, a home folder other than `/Users/someone/` (with slashes
+    /// or with dashes as in a project path), and the app's own name are each
+    /// refused, in the raw text, only once decoded, or only once the escapes
+    /// of a preview that is not strict JSON are undone; a preview that can
+    /// be read neither way is refused; text that only looks like one of
+    /// those is not.
     @Test func theNeutralityCheckBites() {
         let canaries: [(preview: String, reasons: [String])] = [
             (#"{ "command": "SOME_FLAG=1 git status" }"#, [Self.opensWithAssignment]),
@@ -171,14 +264,53 @@ struct ApprovalRelayFixtureTests {
             (#"{ "file_path": "/users/another/a.txt" }"#, [Self.foreignHome]),
             (#"{ "file_path": "\/Users\/another\/a.txt" }"#, [Self.foreignHome]),
             (#"{ "command": "A=1 cat /Users/someone/a.txt /Users/another/b.txt" }"#, [Self.opensWithAssignment, Self.foreignHome]),
+            // Not strict JSON: read with its escapes undone.
+            (#"{ "command": "\nA=1 ls"#, [Self.opensWithAssignment]),
+            (#"{ "command": "\u0041=1 ls"#, [Self.opensWithAssignment]),
+            (#"{ "file_path": "\/Users\/another\/a.txt"#, [Self.foreignHome]),
+            (#"{ "file_path": "\u002fusers\u002Fanother\u002Fa.txt"#, [Self.foreignHome]),
+            (#"{ "content": "\uD83D\uDE00 \/Users\/another\/a.txt"#, [Self.foreignHome]),
+            (#"{ "command": "echo n\u0061pcat-x"#, [Self.ownName]),
+            // A home folder as a project path.
+            (#"{ "cwd": "-Users-another-project" }"#, [Self.foreignHome]),
+            (#"{ "path": "/Users/someone/projects/-users-another-x/a.jsonl" }"#, [Self.foreignHome]),
+            (#"{ "cwd": "\u002DUsers\u002Danother\u002Dx"#, [Self.foreignHome]),
+            // The app's own name.
+            (#"{ "command": "echo NapCat" }"#, [Self.ownName]),
+            (#"{ "command": "echo n\u0061pcat" }"#, [Self.ownName]),
+            // Read neither way.
+            (#"{ "command": "echo \x41"#, [Self.unreadable]),
+            (#"{ "command": "echo \u12"#, [Self.unreadable]),
+            (#"{ "command": "echo \"#, [Self.unreadable]),
+            (#"{ "content": "\uD83D x"#, [Self.unreadable]),
+            (#"{ "content": "\uDE00"#, [Self.unreadable]),
+            (#"{ "cwd": "-Users-another-x \q"#, [Self.foreignHome, Self.unreadable]),
+            // Look-alikes, read as neutral.
             (#"{ "command": "git -c user.name=x commit" }"#, []),
             (#"{ "command": "echo A=1" }"#, []),
             (#"{ "command": "1A=x ls" }"#, []),
             (#"{ "description": "A=1 is the setting" }"#, []),
             (#"{ "file_path": "/Users/someone/a.txt", "content": "see /Users/someone/b.txt" }"#, []),
+            (#"{ "command": "echo A=1"#, []),
+            (#"{ "cwd": "-Users-someone-project" }"#, []),
+            (#"{ "path": "/Users/someone/projects/-Users-someone-x/a.jsonl" }"#, []),
+            (#"{ "text": "a users-guide, a cat nap and a nap-cat" }"#, []),
+            (#"{ "content": "a\nb \"q\" \\ \/ \u00e9 \uD83D\uDE00 \/Users\/someone\/a.txt"#, []),
         ]
         for canary in canaries {
             #expect(Self.notNeutral(canary.preview) == canary.reasons, "\(canary.preview)")
+        }
+    }
+
+    /// The raw reading undoes each JSON string escape once, a surrogate pair
+    /// as the one character it spells, and reads nothing it cannot decode.
+    @Test func theRawReadingUndoesEachEscape() {
+        #expect(Self.undoingEscapes(#"a\"b\\c\/d\be\ff\ng\rh\ti"#) == "a\"b\\c/d\u{08}e\u{0C}f\ng\rh\ti")
+        #expect(Self.undoingEscapes(#"\u0041\u00e9\u00E9\uD83D\uDE00"#) == "A\u{E9}\u{E9}\u{1F600}")
+        #expect(Self.undoingEscapes(#"\\u0041"#) == #"\u0041"#)
+        #expect(Self.undoingEscapes("plain \u{22EF} text\n") == "plain \u{22EF} text\n")
+        for unreadable in [#"\x"#, #"\"#, #"\u12"#, #"\u12G4"#, #"\uD83D"#, #"\uD83Dx"#, #"\uD83D\u0041"#, #"\uDE00"#] {
+            #expect(Self.undoingEscapes(unreadable) == nil, "\(unreadable)")
         }
     }
 }

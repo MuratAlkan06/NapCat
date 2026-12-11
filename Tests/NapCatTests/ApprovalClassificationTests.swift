@@ -1625,6 +1625,276 @@ struct ApprovalClassificationTests {
         #expect(ApprovalPreview.parseObject(" {} ") == [], "whitespace around an empty object")
     }
 
+    /// The characters a key is spelled with here: printable ASCII but the
+    /// quote and the backslash, so a key needs no escape.
+    static let keyAlphabet: [Character] = (0x20...0x7E).compactMap { (code: Int) -> Character? in
+        code == 0x22 || code == 0x5C ? nil : Character(Unicode.Scalar(UInt8(code)))
+    }
+
+    /// The `index`th shortest key over `keyAlphabet`: every one-character
+    /// key, then every two-character key, and so on, each one once.
+    static func distinctKey(_ index: Int) -> String {
+        var rest = index
+        var length = 1
+        var block = keyAlphabet.count
+        while rest >= block {
+            rest -= block
+            length += 1
+            block *= keyAlphabet.count
+        }
+        var key = ""
+        for _ in 0..<length {
+            key.append(keyAlphabet[rest % keyAlphabet.count])
+            rest /= keyAlphabet.count
+        }
+        return key
+    }
+
+    /// An object of distinct keys, `prefix` + `distinctKey(0)`, `prefix` +
+    /// `distinctKey(1)` and on, each with a one-digit value, as many as fit
+    /// in `cap` bytes; and the members the reader returns for it.
+    static func objectOfDistinctKeys(upTo cap: Int, prefix: String = "") -> (text: String, members: [PreviewMember]) {
+        var text = "{"
+        var members: [PreviewMember] = []
+        while true {
+            let index = members.count
+            let key = prefix + distinctKey(index)
+            let digit = String(index % 10)
+            let member = (index == 0 ? "" : ",") + "\"" + key + "\":" + digit
+            if text.utf8.count + member.utf8.count + 1 > cap { break }
+            text += member
+            members.append(PreviewMember(key: key, value: .number(digit)))
+        }
+        return (text + "}", members)
+    }
+
+    /// `text` with `member` (a key and its value, as written) added as its
+    /// last member.
+    static func appending(_ member: String, to text: String) -> String {
+        String(text.dropLast()) + "," + member + "}"
+    }
+
+    /// An object of distinct keys as long as a seam frame may be is read
+    /// whole, every member in document order with its own value; as a seam
+    /// frame it is then refused for its members, and with one more member,
+    /// past the cap, it is refused before it is read.
+    @Test func theReaderReadsAnObjectOfDistinctKeysAtTheFrameCap() throws {
+        let cap = ApprovalChannel.maxFrameBytes
+        let ascii = Self.objectOfDistinctKeys(upTo: cap)
+        let asciiBytes: Int = ascii.text.utf8.count
+        #expect(asciiBytes <= cap, "at most the cap: \(asciiBytes) bytes")
+        #expect(asciiBytes > cap - 16, "at the cap: \(asciiBytes) bytes")
+        #expect(ascii.members.count > 10_000, "vacuity: many members (\(ascii.members.count))")
+        #expect(ApprovalPreview.parseObject(ascii.text) == ascii.members)
+        #expect(ApprovalChannel.frame(Array(ascii.text.utf8)) == nil, "not a frame's members")
+        let longer = Self.appending("\"\(Self.distinctKey(ascii.members.count))\":0", to: ascii.text)
+        #expect(longer.utf8.count > cap, "vacuity: past the cap")
+        #expect(ApprovalChannel.frame(Array(longer.utf8)) == nil, "past the cap")
+        // Keys that share a decomposed letter (`e` and a combining acute).
+        let accented = Self.objectOfDistinctKeys(upTo: cap, prefix: "e\u{301}")
+        let accentedBytes: Int = accented.text.utf8.count
+        #expect(accentedBytes <= cap, "at most the cap: \(accentedBytes) bytes")
+        #expect(accentedBytes > cap - 32, "at the cap: \(accentedBytes) bytes")
+        #expect(ApprovalPreview.parseObject(accented.text) == accented.members)
+    }
+
+    /// A duplicate key is refused wherever it sits: in the first two
+    /// members, in the last two, first and last in an object at the frame
+    /// cap, in an object inside an array or another object (at the depth
+    /// limit too), and spelled with an escape. A key repeated in another
+    /// object, or equal to a value, is not a duplicate.
+    @Test func theReaderRefusesADuplicateKeyWhereverItSits() throws {
+        let big = Self.objectOfDistinctKeys(upTo: ApprovalChannel.maxFrameBytes - 64)
+        let first = try #require(big.members.first?.key)
+        let last = try #require(big.members.last?.key)
+        #expect(ApprovalPreview.parseObject(big.text) == big.members, "the control reads")
+        #expect(ApprovalPreview.parseObject(Self.appending("\"\(first)\":0", to: big.text)) == nil, "the first key again, last")
+        #expect(ApprovalPreview.parseObject(Self.appending("\"\(last)\":0", to: big.text)) == nil, "the last key twice")
+        let firstTwice: String = "{\"\(first)\":0," + String(big.text.dropFirst())
+        #expect(ApprovalPreview.parseObject(firstTwice) == nil, "the first key twice")
+        let inNested: String = "{\"o\":" + Self.appending("\"\(first)\":0", to: big.text) + "}"
+        #expect(ApprovalPreview.parseObject(inNested) == nil, "first and last, in a nested object")
+        #expect(first == " ", "vacuity: the first key is a space")
+        #expect(ApprovalPreview.parseObject(Self.appending("\"\\u0020\":0", to: big.text)) == nil, "the first key escaped, last")
+        #expect(ApprovalPreview.parseObject("{\"a\":[{\"x\":1},{\"y\":1,\"y\":2}]}") == nil, "in an object in an array")
+        #expect(ApprovalPreview.parseObject("{\"a\":[{\"x\":1},{\"y\":1,\"z\":2}]}") != nil, "the control reads")
+        // The inner object's values sit at the depth limit.
+        let depth = ApprovalPreview.maxDepth - 1
+        let nested = { (inner: String) in String(repeating: "{\"a\":", count: depth) + inner + String(repeating: "}", count: depth) }
+        #expect(ApprovalPreview.parseObject(nested("{\"b\":{\"c\":1}}")) == nil, "vacuity: one level deeper is past the limit")
+        #expect(ApprovalPreview.parseObject(nested("{\"b\":1,\"b\":2}")) == nil, "at the depth limit")
+        #expect(ApprovalPreview.parseObject(nested("{\"b\":1,\"c\":2}")) != nil, "the control reads")
+        let repeated = "{\"a\":{\"a\":{\"a\":1}},\"b\":[{\"a\":1},{\"a\":2}],\"c\":{\"a\":\"a\",\"b\":\"a\"}}"
+        let inner = { (value: PreviewValue) in PreviewValue.object([PreviewMember(key: "a", value: value)]) }
+        let expected: [PreviewMember] = [
+            PreviewMember(key: "a", value: inner(inner(.number("1")))),
+            PreviewMember(key: "b", value: .array([inner(.number("1")), inner(.number("2"))])),
+            PreviewMember(key: "c", value: .object([PreviewMember(key: "a", value: .string("a")), PreviewMember(key: "b", value: .string("a"))])),
+        ]
+        #expect(ApprovalPreview.parseObject(repeated) == expected, "a key in another object, or equal to a value")
+    }
+
+    /// Two keys are one key when Swift's String calls them equal, which is
+    /// canonical equivalence: a precomposed and a decomposed `é`, written
+    /// plainly or escaped, near or far apart, the Kelvin sign and `K`, and
+    /// two orders of the same combining marks are duplicates. Keys that
+    /// differ only in case, or are equal only under compatibility mapping,
+    /// are distinct, and each key keeps its own spelling.
+    @Test func theReaderComparesKeysAsSwiftStringsDo() throws {
+        let duplicates: [(String, String)] = [
+            ("{\"\u{E9}\":1,\"e\u{301}\":2}", "precomposed, then decomposed"),
+            ("{\"e\u{301}\":1,\"\u{E9}\":2}", "decomposed, then precomposed"),
+            ("{\"\\u00e9\":1,\"e\\u0301\":2}", "both escaped"),
+            ("{\"\\u00e9\":1,\"e\u{301}\":2}", "one escaped"),
+            ("{\"K\":1,\"\\u212a\":2}", "the Kelvin sign"),
+            ("{\"a\\u0301\\u0316\":1,\"a\\u0316\\u0301\":2}", "combining marks in another order"),
+        ]
+        for (text, note) in duplicates {
+            #expect(ApprovalPreview.parseObject(text) == nil, "\(note)")
+        }
+        let big = Self.objectOfDistinctKeys(upTo: ApprovalChannel.maxFrameBytes - 64, prefix: "\u{E9}")
+        let first = try #require(big.members.first?.key)
+        #expect(ApprovalPreview.parseObject(big.text) == big.members, "the control reads")
+        let decomposed = "e\u{301}" + String(first.dropFirst())
+        #expect(decomposed.unicodeScalars.count == first.unicodeScalars.count + 1, "vacuity: other scalars")
+        #expect(ApprovalPreview.parseObject(Self.appending("\"\(decomposed)\":0", to: big.text)) == nil, "first and last, far apart")
+        let distinct: [(String, [String], String)] = [
+            ("{\"A\":1,\"a\":2}", ["A", "a"], "case"),
+            ("{\"\\u00e9\":1,\"\\u00c9\":2}", ["\u{E9}", "\u{C9}"], "case, accented"),
+            ("{\"\\ufb01\":1,\"fi\":2}", ["\u{FB01}", "fi"], "a compatibility ligature"),
+            ("{\"e\\u0301\":1,\"e\":2}", ["e\u{301}", "e"], "a combining mark"),
+        ]
+        for (text, keys, note) in distinct {
+            let members = try #require(ApprovalPreview.parseObject(text), "\(note)")
+            #expect(members.map(\.key) == keys, "\(note)")
+            #expect(members.map { Array($0.key.unicodeScalars) } == keys.map { Array($0.unicodeScalars) }, "\(note): spelling kept")
+        }
+    }
+
+    /// Keys as JSON spells them and as they read: plain, escaped,
+    /// canonically equivalent, in other cases, and the empty key.
+    static let keySpellings: [(json: String, key: String)] = [
+        ("a", "a"), ("\\u0061", "a"), ("A", "A"), ("b", "b"), ("ab", "ab"), ("", ""), ("\\/", "/"), ("/", "/"),
+        ("\u{E9}", "\u{E9}"), ("e\u{301}", "e\u{301}"), ("\\u00e9", "\u{E9}"), ("e\\u0301", "e\u{301}"), ("\u{C9}", "\u{C9}"),
+        ("K", "K"), ("\\u212a", "\u{212A}"), ("\u{C5}", "\u{C5}"), ("\\u212b", "\u{212B}"), ("A\u{30A}", "A\u{30A}"),
+        ("\\ufb01", "\u{FB01}"), ("fi", "fi"), ("\\ud83d\\ude00", "\u{1F600}"), ("\u{1F600}", "\u{1F600}"),
+    ]
+
+    /// A small deterministic generator (a linear congruential one).
+    struct Seeded {
+        var state: UInt64
+        mutating func below(_ bound: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((state >> 33) % UInt64(bound))
+        }
+    }
+
+    /// Over thousands of documents of mixed spellings, each with three
+    /// objects (one beside the other two, and the third inside the second,
+    /// after its members), the reader refuses exactly those in which some
+    /// object holds two keys Swift's String calls equal, and reads every
+    /// other one with each object's keys as written, in order.
+    @Test func theReaderRefusesExactlyTheObjectsThatRepeatAKey() throws {
+        var seeded = Seeded(state: 229)
+        var refused = 0
+        var read = 0
+        for round in 0..<3_000 {
+            var objects: [(members: String, keys: [String])] = []
+            for _ in 0..<3 {
+                let count: Int = seeded.below(5)
+                let picks: [(json: String, key: String)] = (0..<count).map { _ in Self.keySpellings[seeded.below(Self.keySpellings.count)] }
+                let members: [String] = picks.enumerated().map { "\"\($0.element.json)\":\($0.offset)" }
+                objects.append((members.joined(separator: ","), picks.map(\.key)))
+            }
+            let repeats: Bool = objects.contains { (object: (members: String, keys: [String])) -> Bool in
+                object.keys.indices.contains { (index: Int) -> Bool in object.keys[..<index].contains(object.keys[index]) }
+            }
+            let second: String = objects[1].members.isEmpty ? "" : objects[1].members + ","
+            let text: String = "{\"p\":{" + objects[0].members + "},\"q\":{" + second + "\"t\":{" + objects[2].members + "}}}"
+            let members: [PreviewMember]? = ApprovalPreview.parseObject(text)
+            #expect((members == nil) == repeats, "round \(round): \(text)")
+            guard !repeats else {
+                refused += 1
+                continue
+            }
+            guard let top = members, top.map(\.key) == ["p", "q"], case .object(let first) = top[0].value,
+                  case .object(let outer) = top[1].value, outer.last?.key == "t", case .object(let inner)? = outer.last?.value else {
+                Issue.record("round \(round): not read as written: \(text)")
+                continue
+            }
+            let keys: [[String]] = [first.map(\.key), outer.dropLast().map(\.key), inner.map(\.key)]
+            #expect(keys == objects.map(\.keys), "round \(round): keys as written, in order")
+            read += 1
+        }
+        #expect(refused > 300, "vacuity: refusals seen (\(refused))")
+        #expect(read > 300, "vacuity: documents read (\(read))")
+    }
+
+    /// The object reader's head, once in the reader's file.
+    static let objectReaderHead = "private mutating func object(depth: Int) -> PreviewValue? {"
+    /// The duplicate-key check: the key just read goes into the object's
+    /// own set of keys, and a key the set already holds refuses the object.
+    static let keyCheck = "guard peek() == UInt8(ascii: \"\\\"\"), let key = string() else { return nil }\n"
+        + "            guard keys.insert(key).inserted else { return nil }\n"
+    /// The object reader's sites that name its members or its keys, each
+    /// whole line and how often: the members are appended to and returned,
+    /// and never read back; the set is declared there and asked once a key.
+    static let keySites: [(line: String, count: Int)] = [
+        ("        var members: [PreviewMember] = []\n", 1), ("return .object(members)\n", 2),
+        ("            members.append(PreviewMember(key: key, value: value))\n", 1),
+        ("        var keys: Set<String> = []\n", 1), ("            guard keys.insert(key).inserted else { return nil }\n", 1),
+    ]
+    /// Whole words, and how often the object reader names each.
+    static let keyWords: [String: Int] = ["members": 4, "keys": 2]
+
+    static func keyCheckFailures(_ code: String) -> [String] {
+        let head = PhoneTransportStructureTests.occurrences(of: objectReaderHead, in: code)
+        guard head == 1, let body = PhoneTransportStructureTests.body(after: objectReaderHead, in: code) else {
+            return ["the object reader's head is in the file \(head) time(s), 1 expected"]
+        }
+        var failures: [String] = []
+        if PhoneTransportStructureTests.occurrences(of: keyCheck, in: body) != 1 {
+            failures.append("the set's check does not follow the key's read once")
+        }
+        for (line, count) in keySites where PhoneTransportStructureTests.occurrences(of: line, in: body) != count {
+            failures.append("'\(line)' is in the object reader \(PhoneTransportStructureTests.occurrences(of: line, in: body)) time(s), \(count) expected")
+        }
+        for (word, count) in keyWords {
+            let found = ApprovalRecordPathStructureTests.matches(#"(?<![A-Za-z0-9_])"# + word + #"(?![A-Za-z0-9_])"#, in: body).count
+            if found != count { failures.append("the object reader names '\(word)' \(found) time(s), \(count) expected") }
+        }
+        let sets = ApprovalRecordPathStructureTests.matches(#"(?<![A-Za-z0-9_])Set(?![A-Za-z0-9_])"#, in: code).count
+        if sets != 1 { failures.append("the file names a Set \(sets) time(s), 1 expected (the object reader's own)") }
+        return failures
+    }
+
+    /// THE DUPLICATE-KEY CHECK IS ONE SET LOOKUP A KEY: each object keeps
+    /// the keys it has read in a set of its own, declared in the object
+    /// reader, and asks it once a key, directly after the key is read; the
+    /// reader never reads its members back, and the file holds no other set.
+    @Test func theReaderChecksEachKeyWithOneSetLookup() throws {
+        let code = try WireContractTests.wireCode("ApprovalPreview.swift")
+        #expect(Self.keyCheckFailures(code).isEmpty, "\(Self.keyCheckFailures(code))")
+        // The lock can fail: each changed copy below fails it.
+        let check = "guard keys.insert(key).inserted else { return nil }"
+        let scan = "guard !members.contains(where: { $0.key == key }) else { return nil }"
+        let declaration = "        var keys: Set<String> = []\n"
+        let changed: [(note: String, code: String)] = [
+            ("the members read back instead", code.replacingOccurrences(of: check, with: scan)),
+            ("the members read back as well", code.replacingOccurrences(of: check, with: check + "\n            " + scan)),
+            ("no check", code.replacingOccurrences(of: "            " + check + "\n", with: "")),
+            ("the key put in the set first", code.replacingOccurrences(of: "            " + check, with: "            keys.insert(key)\n            " + check)),
+            ("one set for every object", code.replacingOccurrences(of: declaration, with: "")
+                .replacingOccurrences(of: "    var index = 0\n", with: "    var index = 0\n    var keys: Set<String> = []\n")),
+            ("a key changed before the check", code.replacingOccurrences(of: "keys.insert(key)", with: "keys.insert(key.lowercased())")),
+            ("a second set", code + "\nlet otherKeys: Set<String> = []\n"),
+        ]
+        for (note, text) in changed {
+            #expect(text != code, "vacuity: \(note) changes the file")
+            #expect(!Self.keyCheckFailures(text).isEmpty, "the lock passes \(note)")
+        }
+    }
+
     // MARK: - The floor and the policy (#253)
 
     /// The floor's second pass reads every decoded string as free text, and
