@@ -99,6 +99,11 @@ private struct PreviewReader {
     private mutating func object(depth: Int) -> PreviewValue? {
         index += 1
         var members: [PreviewMember] = []
+        // The keys this object has read so far, its own and no other's: a
+        // duplicate is found with one set lookup per key. A set of String
+        // compares keys exactly as String's == does (canonical equivalence),
+        // so a key equal to an earlier one is refused, however it is spelled.
+        var keys: Set<String> = []
         skipWhitespace()
         if peek() == UInt8(ascii: "}") {
             index += 1
@@ -107,7 +112,7 @@ private struct PreviewReader {
         while true {
             skipWhitespace()
             guard peek() == UInt8(ascii: "\""), let key = string() else { return nil }
-            guard !members.contains(where: { $0.key == key }) else { return nil }
+            guard keys.insert(key).inserted else { return nil }
             skipWhitespace()
             guard peek() == UInt8(ascii: ":") else { return nil }
             index += 1

@@ -1377,10 +1377,10 @@ arms anything.
     files that names one of them fails (a line reaching the socket by none
     of them, through the connection handed on whole or the listener's peer
     reader, is not read itself, nor is one that changes the frames read
-    from the socket without naming any of them: the handler the
-    connection's `start` stores, the connection's line reader's
-    declaration; a new type named like the wire's line reader is read,
-    below); the channel server's stream writer and its
+    from the socket without naming any of them: the connection's line
+    reader's declaration; the handlers the connection's `start` stores are
+    pinned with it whole, #225, and a new type named like the wire's line
+    reader is read, below); the channel server's stream writer and its
     type, named in the four targets at its one call and their declarations
     alone (#210, by #221's pin), so a second caller fails (one through the
     relay's own `emit` is the relay's word pin's to read); the
@@ -1445,10 +1445,10 @@ arms anything.
     superclass, conformance or member of it and no second reader wired in
     `start` takes its one read of standard input over; the server's `main`,
     which hands the reader's lines to the relay, is pinned whole too, #221;
-    a read of standard input anywhere else the server's code reaches
-    (elsewhere in the channel target, or in seam code it calls, a new seam
-    file among them), and the wire's line reader's own body, are not read),
-    and the relay's two receives. A line added on any of them fails unless
+    standard input is named in the channel target on the server's pinned
+    lines alone and nowhere in the seam, #224, and the wire's line reader
+    is pinned whole, #225), and the relay's two receives (and, since #225,
+    the relay whole). A line added on any of them fails unless
     the stripper reads it as whitespace or a `//` comment, also
     beside a pinned copy kept in a literal or an inactive block. A raw-text
     lock over the four targets and the phone app keeps out the scalars a
@@ -1460,6 +1460,25 @@ arms anything.
     a forge reaching none of them stays the accepted residual (#163), and
     raw-memory writes into a live object stay the pairing locks' accepted
     residual.
+  - *The seam and the server, fenced (#224), and their start path, pinned
+    (#225).* The two targets that reach Claude Code's side of the channel
+    are fenced as the wire target is: each folder holds exactly today's
+    files, and each file imports exactly today's modules, one plain
+    `import` a line. Read by folder, not by file name, so a new file is
+    read too: no process is spawned and no library is loaded by name
+    (`Process`, `NSTask`, the `posix_spawn` family, `fork`, `vfork`,
+    `forkpty`, the `exec` family, `system`, `popen`, `dlopen`, `dlsym`),
+    applied or not, so an unapplied reference fails like a call; and the
+    standard streams, by their names and by the calls that read or write
+    one without naming it, are named nowhere in the seam and, in the
+    channel target, only on today's lines inside the server's bodies
+    pinned whole (its entry point, its stdin reader's type and its stream
+    type). Pinned whole beside them: the seam connection's `start` (the
+    handlers it stores and the read source it wires), the seam listener
+    (each accepted peer read, checked, then closed or handed on), the
+    wire's line reader that splits every line both readers read, and the
+    relay. A statement added to any of them fails its pin. Each check has
+    canaries and over-match controls.
   - *The pairing guard's refusal (#180).* The live pairing database's own
     check refuses with `invalidArguments`. Decided in #299 (see "The Mac's
     record path, unarmed"): the record path's batch reading calls it
