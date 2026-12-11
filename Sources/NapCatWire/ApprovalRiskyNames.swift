@@ -34,7 +34,8 @@
 //   and none right after it unless the rule names how a component starts.
 //   A rooted location's `/` stands at the start of the copy, or right after
 //   a byte that is not a piece byte, a `/` or a `~`. Either kind may also
-//   start right after an option cluster (`-o.zshenv`, `-so/opt/x`).
+//   start right after an option cluster (`-o.zshenv`, `-so/opt/x`). Each
+//   copy is read in one pass for all the locations.
 // - A substring matches anywhere.
 // Fail closed: a string that names a command, a path, a URL or a tool must
 // be printable ASCII as written (the floor's rule), and when one is not,
@@ -153,26 +154,59 @@ enum ApprovalRiskyNames {
         }
     }
 
-    /// The family of every location `copy` holds.
+    /// The index of every location in `locationSpellings` by first byte:
+    /// for each of the 256 byte values, the locations that start with it,
+    /// in the rules' order. Built once, so one pass over a copy reads every
+    /// location (`locations(in:)`).
+    static let locationsByFirstByte: [[Int]] = {
+        var byFirstByte: [[Int]] = Array(repeating: [], count: 256)
+        for (index, location) in locationSpellings.enumerated() {
+            if let first = location.bytes.first { byFirstByte[Int(first)].append(index) }
+        }
+        return byFirstByte
+    }()
+
+    /// The family of every location `copy` holds, in the rules' order, read
+    /// in one pass: at each place of the copy, each location that starts
+    /// with the byte there (`locationsByFirstByte`) and is not held yet is
+    /// checked as `holds` checks it there (`stands`). These are the
+    /// comparisons, at the places, that reading each location in turn
+    /// makes, so the answer is the same.
     static func locations(in copy: [UInt8]) -> [ForbiddenFamily] {
-        locationSpellings.filter { holds(copy, $0) }.map(\.family)
+        let spellings: [LocationSpelling] = locationSpellings
+        let byFirstByte: [[Int]] = locationsByFirstByte
+        var held: [Bool] = Array(repeating: false, count: spellings.count)
+        var start = 0
+        while start < copy.count {
+            for index in byFirstByte[Int(copy[start])] where !held[index] {
+                if stands(copy, start, spellings[index]) { held[index] = true }
+            }
+            start += 1
+        }
+        return spellings.indices.filter { held[$0] }.map { spellings[$0].family }
     }
 
     /// Whether `copy` holds `location` at a place where both its ends stand
     /// as it asks.
     static func holds(_ copy: [UInt8], _ location: LocationSpelling) -> Bool {
-        let bytes = location.bytes
-        let length = bytes.count
+        let length = location.bytes.count
         guard length > 0, copy.count >= length else { return false }
         var start = 0
         while start <= copy.count - length {
-            if copy[start] == bytes[0], endStands(copy, start + length, location),
-               copy[start..<(start + length)].elementsEqual(bytes), startStands(copy, start, location) {
-                return true
-            }
+            if stands(copy, start, location) { return true }
             start += 1
         }
         return false
+    }
+
+    /// Whether `location` stands at `start` of `copy`: it ends within the
+    /// copy, its bytes are there, and both its ends stand as it asks.
+    static func stands(_ copy: [UInt8], _ start: Int, _ location: LocationSpelling) -> Bool {
+        let bytes = location.bytes
+        let length = bytes.count
+        guard length > 0, start + length <= copy.count else { return false }
+        return copy[start] == bytes[0] && endStands(copy, start + length, location)
+            && copy[start..<(start + length)].elementsEqual(bytes) && startStands(copy, start, location)
     }
 
     /// Whether `location` may start at `start` of `copy`: a rooted one at

@@ -1328,16 +1328,17 @@ struct ApprovalChannelStructureTests {
 
     // MARK: - Only the gate's copy of a preview is ever saved
 
-    /// The relayed preview is read exactly twice — by the gate and by the
-    /// gate's copy — and what reaches `records.save(` is the copy (which has
-    /// no description); a forward without a copy stays local.
+    /// The relayed preview is read exactly once — by the gate, which hands
+    /// back the copy it built and checked (AMENDED, #344) — and what reaches
+    /// `records.save(` is that copy (which has no description); a forward
+    /// without a copy stays local.
     static func savedCopyFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
         let intake = text(intakeFile, in: sources)
-        let copy = "let copy = ApprovalGate.forwardedPreview(toolName: request.toolName, inputPreview: request.inputPreview)"
+        let copy = "ApprovalGate.classify(toolName: request.toolName, inputPreview: request.inputPreview, copy: &copy,"
         if count(copy, in: intake) != 1 { failures.append("the intake must take the gate's copy of the preview, once") }
-        if count("request.inputPreview", in: intake) != 2 {
-            failures.append("the relayed preview may be read only by the gate and by its copy")
+        if count("request.inputPreview", in: intake) != 1 {
+            failures.append("the relayed preview may be read only by the gate")
         }
         if count(".requiringCopy(copy)", in: intake) != 1 { failures.append("a forward without a copy must stay local") }
         if count("classified: (", in: intake) != 2
@@ -1349,9 +1350,8 @@ struct ApprovalChannelStructureTests {
                                 + "                records.save(id, tool: tool, inputPreview: preview, expiresAt: ") {
             failures.append("the one save must write the copy it was handed")
         }
-        for (name, text) in sources where name != intakeFile && name != "ApprovalClassification.swift"
-            && text.contains("forwardedPreview(") {
-            failures.append("\(name) takes a copy of a preview — only the intake may")
+        for (name, text) in sources where name != "ApprovalClassification.swift" && text.contains("forwardedPreview(") {
+            failures.append("\(name) takes a copy of a preview — only the gate may")
         }
         return failures
     }
@@ -1371,6 +1371,10 @@ struct ApprovalChannelStructureTests {
                 $0 + "\nfunc f(p: String) { records.save(id, tool: .bash, inputPreview: p, expiresAt: 0) }" }),
             ("a copy taken elsewhere", Self.mutate(sources, Self.hostFile) {
                 $0 + "\nlet c = ApprovalGate.forwardedPreview(toolName: t, inputPreview: p)" }),
+            ("the intake takes its own copy", Self.mutate(sources, Self.intakeFile) {
+                $0 + "\nlet c = ApprovalGate.forwardedPreview(toolName: request.toolName, inputPreview: request.inputPreview)" }),
+            ("the gate's copy not taken", Self.mutate(sources, Self.intakeFile) {
+                $0.replacingOccurrences(of: " copy: &copy,", with: "") }),
         ]
         for (name, mutant) in mutants {
             #expect(!Self.savedCopyFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")

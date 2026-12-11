@@ -462,7 +462,11 @@ in [remote-approvals.md](remote-approvals.md)). The path rules are unchanged.
 - **What leaves the Mac** for a forwarded prompt is the gate's own copy of its
   preview (`ApprovalGate.forwardedPreview`): the members the tool's row
   checks, re-serialized, without the Bash `description` member, which the
-  gate reads only to refuse. The relayed text itself is never saved.
+  gate reads only to refuse. The relayed text itself is never saved. The
+  gate builds that copy once, after the set admits the prompt, and hands
+  back the very copy its last floor pass read, with its one forward; the
+  intake saves exactly that copy and builds none of its own. A prompt the
+  gate hands back no copy for is kept on the Mac.
 
 ## The seam and the server (S1)
 

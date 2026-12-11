@@ -37,7 +37,8 @@
 //   U+FB01 and U+FB06 into `fi` and `st`. A reading that is all ASCII
 //   folds to its lowercase copy, so it is not folded apart; a reading that
 //   several strings give, byte for byte, is folded once; and a copy that
-//   several readings or strings give, byte for byte, is read once.
+//   several readings or strings give, byte for byte, is read once: each
+//   table reads it in one pass for all of its substring names.
 // The alert topic is matched as exact bytes: as written, without quotes,
 // backslashes and every `$` before a quote, and each of the two
 // percent-decoded. An empty topic is one that cannot be read. Its bytes are
@@ -154,6 +155,11 @@ public enum ApprovalFloor {
         /// once with the table and read for every copy.
         let wordBytes: [[UInt8]]
         let substringBytes: [[UInt8]]
+        /// `substringBytes` by first byte: for each of the 256 byte values,
+        /// the names that start with it, in the table's order. Built once
+        /// with the table, so one pass over a copy reads every substring
+        /// name (`holdsSubstring`).
+        let substringsByFirstByte: [[[UInt8]]]
 
         init(group: ApprovalFloorGroup, words: [String], substrings: [String]) {
             self.group = group
@@ -161,6 +167,11 @@ public enum ApprovalFloor {
             self.substrings = substrings
             wordBytes = words.map { Array($0.utf8) }
             substringBytes = substrings.map { Array($0.utf8) }
+            var byFirstByte: [[[UInt8]]] = Array(repeating: [], count: 256)
+            for name in substringBytes {
+                if let first = name.first { byFirstByte[Int(first)].append(name) }
+            }
+            substringsByFirstByte = byFirstByte
         }
     }
 
@@ -388,10 +399,30 @@ public enum ApprovalFloor {
     /// `matches(_:_:)` with the copy's `pieces`, split once for every table,
     /// and the table's names as the bytes it was built with.
     static func matches(_ table: Table, _ copy: [UInt8], _ pieces: [ArraySlice<UInt8>]) -> Bool {
-        table.substringBytes.contains { ApprovalGate.contains(copy, $0) }
+        holdsSubstring(table, copy)
             || pieces.contains { piece in
                 table.wordBytes.contains { piece.elementsEqual($0) || isGluedToOptions(piece, $0) }
             }
+    }
+
+    /// Whether `copy` holds a substring name of `table`, read in one pass:
+    /// at each place of the copy, each name that starts with the byte
+    /// there (`substringsByFirstByte`) and ends within the copy is compared
+    /// from its second byte on. These are the comparisons, at the places,
+    /// that a search for each name in turn makes (`ApprovalGate.contains`),
+    /// so the answer is the same.
+    static func holdsSubstring(_ table: Table, _ copy: [UInt8]) -> Bool {
+        let byFirstByte: [[[UInt8]]] = table.substringsByFirstByte
+        var start = 0
+        while start < copy.count {
+            for name in byFirstByte[Int(copy[start])] where start + name.count <= copy.count {
+                var offset = 1
+                while offset < name.count, copy[start + offset] == name[offset] { offset += 1 }
+                if offset == name.count { return true }
+            }
+            start += 1
+        }
+        return false
     }
 
     /// The pieces a word name is compared with: `copy` split on every byte
