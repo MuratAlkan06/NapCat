@@ -2019,7 +2019,8 @@ struct ApprovalClassificationTests {
     /// #297) and every risky kind found, and keeps a prompt of the lifted
     /// kind with the code it had before; then the gate's own copy, read back
     /// with the strict reader; then the floor over that copy (`copyStrings`,
-    /// #266, and `copyNames`, #297), final, directly before the forward.
+    /// #266, and `copyNames`, #297), final; then that copy handed back, and
+    /// the forward (AMENDED, #344).
     static let localOnlyRefusal: String = "if let localOnly = row.localOnly {\n            return kept(localOnly)\n        }\n"
         + "        guard policy.admits(kind, carrying: found.riskyKinds) else {\n"
         + "            return kept(lifted ?? .unclassifiable(.commandNotInTable))\n        }\n"
@@ -2029,6 +2030,7 @@ struct ApprovalClassificationTests {
         + "        " + copyStrings + "\n"
         + "            " + copyNames + "\n"
         + "        " + floorPass("sent") + "\n"
+        + "        checkedCopy = copy\n"
         + "        return .forward(row.tool)"
     /// What the floor's pass over the copy reads (#266): the tool name, as a
     /// name, the copy's text and every string the copy holds, keys included,
@@ -2081,8 +2083,11 @@ struct ApprovalClassificationTests {
     /// Where the gate reads the set it is handed: its signature, the code a
     /// kept prompt is logged with, and the policy's guard, asked once early
     /// for a prompt of the lifted kind (#297) and once before the copy.
+    /// AMENDED (#344): `classify` and the entry that also hands back the
+    /// gate's copy each take the set, and `classify` hands it on unchanged.
     static let policySites: [String: Int] = [
-        "policy: ApprovalForwardingSet) -> ApprovalClassification {": 1,
+        "policy: ApprovalForwardingSet) -> ApprovalClassification {": 2,
+        "return classify(toolName: toolName, inputPreview: inputPreview, copy: &copy, topic: topic, policy: policy)": 2,
         ".suppress(found.firstUnadmitted(by: policy) ?? reason)": 1,
         "guard policy.admits(kind, carrying: found.riskyKinds) else {": 2,
         "func firstUnadmitted(by policy: ApprovalForwardingSet) -> ApprovalSuppression? {": 1,
@@ -2115,8 +2120,8 @@ struct ApprovalClassificationTests {
             failures.append("the table-miss refusal or the single forward is missing")
         }
         if !code.contains(localOnlyRefusal) {
-            failures.append("the single forward must follow the row's local-only guard, the policy, the gate's copy "
-                            + "and the floor over that copy directly")
+            failures.append("the single forward must follow the row's local-only guard, the policy, the gate's copy, "
+                            + "the floor over that copy and that copy handed back directly")
         }
         for pin in omissionPins {
             let found = ApprovalRecordPathStructureTests.matches(pin.pattern, in: code).count
@@ -2201,8 +2206,8 @@ struct ApprovalClassificationTests {
             // or a copy read back from the relayed text; without the copy's
             // strings or the tool name; and handed no topic.
             code.replacingOccurrences(of: "        " + Self.floorPass("sent") + "\n", with: ""),
-            code.replacingOccurrences(of: "        " + Self.floorPass("sent") + "\n        return .forward(row.tool)\n",
-                                      with: "        return .forward(row.tool)\n        " + Self.floorPass("sent") + "\n"),
+            code.replacingOccurrences(of: "        " + Self.floorPass("sent") + "\n        checkedCopy = copy\n        return .forward(row.tool)\n",
+                                      with: "        checkedCopy = copy\n        return .forward(row.tool)\n        " + Self.floorPass("sent") + "\n"),
             code.replacingOccurrences(of: Self.floorPass("sent"),
                                       with: "if let floor = floorRefusal(ApprovalFloor.outcome(of: sent, topic: topic)) {\n            _ = floor\n        }"),
             code.replacingOccurrences(of: ".freeText(copy)] + ApprovalPreview.strings(in: copyMembers)",

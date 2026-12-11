@@ -10,7 +10,8 @@
 // the tool name and the parsed input preview, never the description. A
 // description member INSIDE the preview is read only to refuse (it is
 // scanned like every string), and what leaves the Mac is the gate's own copy
-// without it (`forwardedPreview`), never the relayed text.
+// without it (`forwardedPreview`), never the relayed text: the copy the gate
+// built and checked, handed back with its one forward.
 //
 // The order (design/remote-approvals-catalogue.md, "Precedence"): the
 // shape; the never-sent floor (`ApprovalFloor`) over the tool name and the
@@ -190,6 +191,20 @@ public enum ApprovalGate {
     /// first refusal.
     public static func classify(toolName: String, inputPreview: String, topic: ApprovalFloorTopic,
                                 policy: ApprovalForwardingSet) -> ApprovalClassification {
+        var copy: String?
+        return classify(toolName: toolName, inputPreview: inputPreview, copy: &copy, topic: topic, policy: policy)
+    }
+
+    /// `classify`'s answer, the same for every prompt, and in `checkedCopy`
+    /// the gate's own copy of the preview (`forwardedPreview`): built once,
+    /// after the set admits the prompt, read back by the strict reader and
+    /// by the floor's last pass, and handed back right before the one
+    /// forward. That copy is the only one that may leave the Mac.
+    /// `checkedCopy` is cleared first, so it is nil for every prompt the gate
+    /// keeps.
+    public static func classify(toolName: String, inputPreview: String, copy checkedCopy: inout String?, topic: ApprovalFloorTopic,
+                                policy: ApprovalForwardingSet) -> ApprovalClassification {
+        checkedCopy = nil
         let name = Array(toolName.utf8)
         let preview = Array(inputPreview.utf8)
         guard !name.isEmpty, name.count <= maxToolNameBytes, name.allSatisfy(isToolNameByte) else {
@@ -271,6 +286,7 @@ public enum ApprovalGate {
         if let floor = floorRefusal(ApprovalFloor.outcome(of: sent, topic: topic)) {
             return .suppress(floor)
         }
+        checkedCopy = copy
         return .forward(row.tool)
     }
 

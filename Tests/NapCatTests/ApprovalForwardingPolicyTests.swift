@@ -604,11 +604,13 @@ struct ApprovalForwardingPolicyTests {
     /// by line: the gate alone, which takes the effective set, gives its
     /// families their risky kinds and its rows their kinds (and, #297, the
     /// kind a row lifts a prompt to). Nothing else may: no source reads a
-    /// stored policy, a switch or the effective function.
+    /// stored policy, a switch or the effective function. AMENDED (#344):
+    /// the set is taken twice, by `classify` and by the entry that also
+    /// hands back the gate's copy, which `classify` calls.
     static let wiredSites: [String: [String: Int]] = [
         gatePath: [
             "var riskyKind: ApprovalRiskyKind {": 1,
-            "policy: ApprovalForwardingSet) -> ApprovalClassification {": 1,
+            "policy: ApprovalForwardingSet) -> ApprovalClassification {": 2,
             "var riskyKinds: Set<ApprovalRiskyKind> { Set(families.map(\\.riskyKind)) }": 1,
             "func firstUnadmitted(by policy: ApprovalForwardingSet) -> ApprovalSuppression? {": 1,
             "let kind: ApprovalPromptKind": 1,
