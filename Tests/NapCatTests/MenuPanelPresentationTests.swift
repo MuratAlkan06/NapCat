@@ -1470,10 +1470,11 @@ struct MenuPanelPresentationTests {
         }
     }
 
-    /// #268, through the model: a refused Unpair whose record neither stored
-    /// copy took has its own warning in Settings › Claude, on the gear's
-    /// badge and below the cards, with the refused Unpair's buttons; the
-    /// Remote approvals toggle counts no pairing.
+    /// #268, through the model: a refused Unpair whose live marker's
+    /// removal and record's file write the Mac both refused (#343) has its
+    /// own warning in Settings › Claude, on the gear's badge and below the
+    /// cards, with the refused Unpair's buttons; the Remote approvals
+    /// toggle counts no pairing.
     @Test @MainActor func aRefusedUnpairNotYetSavedIsAWarningAndPairsNothing() throws {
         let approvals = try ApprovalsWorld()
         let pairing = PairingWorld()
@@ -1487,8 +1488,8 @@ struct MenuPanelPresentationTests {
                 #expect(model.remoteApprovalsPaired && model.settingsBadge == .nominal, "vacuity: paired, nothing else raises the badge")
 
                 pairing.items.setFailDeletes(true)
+                pairing.markerMedium.setFailDeletes(true)
                 pairing.unpairMedium.setFailWrites(true)
-                pairing.unpairCopy.setFailWrites(true)
                 pairing.controller.unpair()
                 model.refresh()
                 let settingsWarning = PanelLine(text: MenuStateModel.unpairUnrecordedLine, severity: .warning)

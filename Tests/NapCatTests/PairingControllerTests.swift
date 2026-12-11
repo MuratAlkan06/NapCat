@@ -632,37 +632,59 @@ struct PairingControllerTests {
 
     // MARK: - #268: the record's two stored copies
 
-    /// A world with a refused Unpair whose record neither stored copy took
-    /// (the file's write and the preferences copy's both refused).
+    /// A world with a refused Unpair (#343) whose live marker's removal and
+    /// record's file write the Mac both refused; the preferences copy is
+    /// taken.
     static func unrecorded(_ world: PairingWorld, changes: @escaping @MainActor () -> Void = {}) throws {
         _ = try Self.paired(world, changes: changes)
         world.items.setFailDeletes(true)
+        world.markerMedium.setFailDeletes(true)
         world.unpairMedium.setFailWrites(true)
-        world.unpairCopy.setFailWrites(true)
         world.watchOrder()
         world.controller.unpair()
     }
 
-    /// The keychain refused the deletion and the Mac refused both writes of
-    /// the record: the kill switch ran first, the pane has its own line
-    /// (the running NapCat still refuses the key) and the log says the
-    /// Unpair is not saved yet.
-    @Test func aRefusedUnpairNeitherCopyKeptHasItsOwnLine() throws {
+    /// The keychain refused the deletion and the Mac refused both the live
+    /// marker's removal and the record's file write, the preferences copy
+    /// taken: the kill switch ran first, the pane has its own line (the
+    /// running NapCat still refuses the key) and the log says the Unpair is
+    /// not saved yet.
+    @Test func aRefusedUnpairWhoseMarkerAndFileTheMacRefusedHasItsOwnLine() throws {
         let world = PairingWorld()
         try Self.unrecorded(world)
         #expect(world.controller.paneState == .unpairUnrecorded && world.controller.paired == .unpairOutstanding)
         #expect(world.audits == [.unpairFailed, .unpairUnrecorded], "\(world.audits)")
         let order = world.order.all
-        let asked: [String] = ["killSwitch", "marker.delete", "marker.read", "keychain.read", "record.write", "copy.write",
-                               "keychain.delete"]
+        let asked: [String] = ["killSwitch", "marker.delete", "keychain.read", "record.write", "copy.write", "keychain.delete"]
         #expect(Array(order.prefix(asked.count)) == asked, "\(order)")
-        #expect(world.unpairMedium.storedValue == nil && world.unpairCopy.storedValue == nil, "vacuity: neither copy kept")
+        #expect(world.markerMedium.storedValue != nil && world.unpairMedium.storedValue == nil, "vacuity: neither taken")
+        #expect(world.unpairCopy.storedValue != nil, "vacuity: the preferences copy taken")
     }
 
-    /// Then the Mac takes the file: the next menu or Settings opening
-    /// writes it, the pane says Unpair failed as before (its own line gone,
-    /// and it hears of that), the log says `pairing.unpairRecorded`, and a
-    /// relaunch still reads the refusal.
+    /// Then the Mac takes the marker's removal, the file still refused: the
+    /// next menu or Settings opening removes it, the pane says Unpair failed
+    /// as before (its own line gone, and it hears of that) and the log says
+    /// `pairing.unpairRecorded`.
+    @Test func theNextRefreshEndsTheLineOnceTheMarkersRemovalLands() throws {
+        let world = PairingWorld()
+        var changes = 0
+        try Self.unrecorded(world) { changes += 1 }
+        let heard = changes
+        world.markerMedium.setFailDeletes(false)
+        world.controller.refreshPaired()
+        #expect(world.markerMedium.storedValue == nil && !world.liveMarker.removalOwed, "the marker is gone")
+        #expect(world.unpairMedium.storedValue == nil, "vacuity: the file still refused")
+        #expect(world.controller.paneState == .unpairFailed)
+        #expect(world.audits == [.unpairFailed, .unpairUnrecorded, .unpairRecorded], "\(world.audits)")
+        #expect(changes == heard + 1, "the pane hears that its line changed")
+        world.controller.refreshPaired()
+        #expect(world.audits.count == 3 && world.controller.paneState == .unpairFailed, "no further line")
+    }
+
+    /// Or the Mac takes the file, the marker's removal still refused: the
+    /// next menu or Settings opening writes it, the pane says Unpair failed
+    /// as before (its own line gone, and it hears of that), the log says
+    /// `pairing.unpairRecorded`, and a relaunch still reads the refusal.
     @Test func theNextRefreshWritesTheFileOnceTheMacTakesIt() throws {
         let world = PairingWorld()
         var changes = 0
@@ -683,30 +705,32 @@ struct PairingControllerTests {
         #expect(relaunch.controller.paneState == .unpairFailed && relaunch.audits.isEmpty)
     }
 
-    /// The quit's call writes what is owed and reads no keychain: the copy
-    /// taken, it is written and the log says so; still refused, the log
-    /// says the Unpair is not saved yet and the pane is as it was.
-    @Test func theQuitTriesTheOwedWritesAgainAndReadsNoKeychain() throws {
-        for copyTaken in [true, false] {
+    /// The quit's call tries what is owed and reads no keychain: the
+    /// marker's removal taken, it lands and the log says so; still refused,
+    /// with the file, the log says the Unpair is not saved yet and the pane
+    /// is as it was.
+    @Test func theQuitTriesWhatIsOwedAgainAndReadsNoKeychain() throws {
+        for removalTaken in [true, false] {
             let world = PairingWorld()
             try Self.unrecorded(world)
             let reads = world.items.readCount
             let audits = world.audits.count
-            world.unpairCopy.setFailWrites(!copyTaken)
+            world.markerMedium.setFailDeletes(!removalTaken)
             world.controller.keepUnpairRecord()
-            #expect(world.items.readCount == reads, "copy taken \(copyTaken): no keychain read")
-            #expect(world.unpairMedium.storedValue == nil, "copy taken \(copyTaken): the file still refused")
-            #expect((world.unpairCopy.storedValue != nil) == copyTaken, "copy taken \(copyTaken)")
+            #expect(world.items.readCount == reads, "removal taken \(removalTaken): no keychain read")
+            #expect(world.unpairMedium.storedValue == nil, "removal taken \(removalTaken): the file still refused")
+            #expect((world.markerMedium.storedValue == nil) == removalTaken, "removal taken \(removalTaken)")
             let lines: [PairingAudit] = Array(world.audits.dropFirst(audits))
-            #expect(lines == [copyTaken ? .unpairRecorded : .unpairUnrecorded], "copy taken \(copyTaken): \(lines)")
-            #expect(world.controller.paneState == (copyTaken ? .unpairFailed : .unpairUnrecorded), "copy taken \(copyTaken)")
+            #expect(lines == [removalTaken ? .unpairRecorded : .unpairUnrecorded], "removal taken \(removalTaken): \(lines)")
+            #expect(world.controller.paneState == (removalTaken ? .unpairFailed : .unpairUnrecorded), "removal taken \(removalTaken)")
         }
     }
 
-    /// Try Again while the Mac has accepted neither write: the deletion goes
-    /// through, the refusal ends with no `pairing.unpairRecorded` line, and
-    /// later refreshes write nothing, even once the Mac would take a write.
-    @Test func tryAgainWhileUnrecordedEndsItWithNoSavedLine() throws {
+    /// Try Again while the Mac has accepted neither the marker's removal
+    /// nor the file's write: the deletion goes through, the refusal ends
+    /// with no `pairing.unpairRecorded` line, and later refreshes write
+    /// nothing, even once the Mac would take a write.
+    @Test func tryAgainWhileUnrecordedEndsItWithNoRecordedLine() throws {
         let world = PairingWorld()
         try Self.unrecorded(world)
         world.items.setFailDeletes(false)
@@ -722,25 +746,53 @@ struct PairingControllerTests {
         #expect(world.unpairMedium.storedValue == nil && world.unpairCopy.storedValue == nil)
     }
 
-    /// One write refused: the refused Unpair's own line and log, as
-    /// before; the try again that writes the other copy logs nothing.
+    /// One write refused, while the Mac accepted the marker's removal or
+    /// the file's write (#343): the file refused with the marker removed,
+    /// or the preferences copy refused with the marker's removal refused
+    /// too. The refused Unpair's own line and log, as before; the try again
+    /// that lands what is owed logs nothing.
     @Test func oneWriteRefusedIsTheRefusedUnpairsLineAndItsRetryIsSilent() throws {
+        for fileRefused in [true, false] {
+            let world = PairingWorld()
+            _ = try Self.paired(world)
+            world.items.setFailDeletes(true)
+            let refusing = fileRefused ? world.unpairMedium : world.unpairCopy
+            let taking = fileRefused ? world.unpairCopy : world.unpairMedium
+            refusing.setFailWrites(true)
+            world.markerMedium.setFailDeletes(!fileRefused)
+            world.controller.unpair()
+            #expect(world.controller.paneState == .unpairFailed && world.audits == [.unpairFailed], "file refused \(fileRefused)")
+            #expect(refusing.storedValue == nil && taking.storedValue != nil, "file refused \(fileRefused): vacuity: one copy")
+            #expect((world.markerMedium.storedValue == nil) == fileRefused, "file refused \(fileRefused): vacuity: the marker")
+            refusing.setFailWrites(false)
+            world.markerMedium.setFailDeletes(false)
+            world.controller.refreshPaired()
+            #expect(world.unpairMedium.storedValue == world.unpairCopy.storedValue, "file refused \(fileRefused): the copy written")
+            #expect(world.markerMedium.storedValue == nil, "file refused \(fileRefused): the marker removed")
+            #expect(world.audits == [.unpairFailed], "file refused \(fileRefused): no line for it")
+        }
+    }
+
+    /// The marker's removal counted at Unpair, the record's file and
+    /// preferences writes both refused: the refused Unpair's own line and
+    /// log (#343).
+    @Test func aRefusedUnpairWhoseMarkerWasRemovedIsTheRefusedUnpairsLine() throws {
         let world = PairingWorld()
         _ = try Self.paired(world)
         world.items.setFailDeletes(true)
         world.unpairMedium.setFailWrites(true)
+        world.unpairCopy.setFailWrites(true)
         world.controller.unpair()
-        #expect(world.controller.paneState == .unpairFailed && world.audits == [.unpairFailed])
-        #expect(world.unpairMedium.storedValue == nil && world.unpairCopy.storedValue != nil, "vacuity: the copy alone")
-        world.unpairMedium.setFailWrites(false)
-        world.controller.refreshPaired()
-        #expect(world.unpairMedium.storedValue == world.unpairCopy.storedValue, "the file written")
-        #expect(world.audits == [.unpairFailed], "no line for it")
+        #expect(world.markerMedium.storedValue == nil && !world.liveMarker.removalOwed, "vacuity: the marker's removal counted")
+        #expect(world.unpairMedium.storedValue == nil && world.unpairCopy.storedValue == nil, "vacuity: neither copy taken")
+        #expect(world.controller.paneState == .unpairFailed && world.controller.paired == .unpairOutstanding)
+        #expect(world.audits == [.unpairFailed], "\(world.audits)")
     }
 
-    /// A pairing committed while the Mac has accepted neither write replaces
-    /// the key and ends the record; a later refused Unpair whose writes are
-    /// taken logs no `pairing.unpairRecorded` line.
+    /// A pairing committed while the Mac has accepted neither the marker's
+    /// removal nor the file's write replaces the key and ends the record; a
+    /// later refused Unpair whose writes are taken logs no
+    /// `pairing.unpairRecorded` line.
     @Test func aPairingCommittedWhileUnrecordedEndsIt() async throws {
         let world = PairingWorld()
         try Self.unrecorded(world)
@@ -888,7 +940,9 @@ struct PairingControllerTests {
     /// A marker removal the Mac refused at Unpair stays owed and is tried
     /// again first — as the menu or Settings opens, and at the quit, after
     /// the kill switch — before the record's owed writes; the quit reads no
-    /// keychain. Once it lands, nothing more is asked of the marker.
+    /// keychain. Once it lands, nothing more is asked of the marker. (#343:
+    /// with the file's write refused too, the pane says the Unpair is not
+    /// saved yet until then.)
     @Test func anOwedMarkerRemovalLandsAtTheRefreshAndTheQuitBeforeTheRecord() throws {
         for quit in [false, true] {
             let world = PairingWorld()
@@ -897,7 +951,7 @@ struct PairingControllerTests {
             world.markerMedium.setFailDeletes(true)
             world.unpairMedium.setFailWrites(true)
             world.controller.unpair()
-            #expect(world.controller.paneState == .unpairFailed && world.liveMarker.removalOwed, "quit \(quit): vacuity: owed")
+            #expect(world.controller.paneState == .unpairUnrecorded && world.liveMarker.removalOwed, "quit \(quit): vacuity: owed")
             #expect(world.markerMedium.storedValue != nil, "quit \(quit): vacuity: the marker is still stored")
             #expect(world.liveMarker.reading() == nil, "quit \(quit): this run counts it as removed")
             world.markerMedium.setFailDeletes(false)

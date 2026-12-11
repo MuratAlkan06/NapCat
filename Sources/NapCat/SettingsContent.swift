@@ -363,8 +363,9 @@ extension MenuStateModel {
     nonisolated static let unpairRetryButtonTitle = "Try Again"
     nonisolated static let unpairRetryAccessibilityLabel = "Try again to remove the iPhone's key"
     /// #268: what Settings › Claude says after a refused Unpair while the
-    /// Mac has accepted neither write of its record, and the panel's twin
-    /// below the cards. The buttons are the refused Unpair's.
+    /// Mac has accepted neither the removal of the live marker nor the write
+    /// of the record's file (#343), and the panel's twin below the cards.
+    /// The buttons are the refused Unpair's.
     nonisolated static let unpairUnrecordedLine =
         "Unpair failed — the iPhone's key is still in your keychain; NapCat refuses that key and keeps trying to save the Unpair"
     nonisolated static let unpairUnrecordedPanelLine = "Unpair failed — not saved yet; try again in Settings › Claude"
@@ -391,7 +392,8 @@ extension MenuStateModel {
     /// then. #240: a refused Unpair is a warning — the badge, and the
     /// panel's twin below the cards — and so (#247) is an item NapCat cannot
     /// read, and (#268) a refused Unpair while the Mac has accepted neither
-    /// write of its record, and (#339) a stored key no live marker names.
+    /// the removal of the live marker nor the write of the record's file
+    /// (#343), and (#339) a stored key no live marker names.
     /// ("Changed" is reserved: no honest signal for it exists, so it is not
     /// shown.)
     nonisolated static func pairingStatusLine(_ pane: PairingPaneState) -> PanelLine {
@@ -410,7 +412,8 @@ extension MenuStateModel {
     /// The pairing line's panel twin: the pane's line, at the pane's
     /// severity, in the panel's words where they differ — #240, after a
     /// refused Unpair, where to try again (#268: and, while the Mac has
-    /// accepted neither write of its record, that it is not saved yet); #247,
+    /// accepted neither the removal of the live marker nor the write of the
+    /// record's file (#343), that it is not saved yet); #247,
     /// for an item NapCat cannot read, where to remove it; #339, for a stored
     /// key no live marker names, where to pair again.
     nonisolated static func pairingPanelLine(_ pane: PairingPaneState) -> PanelLine {
