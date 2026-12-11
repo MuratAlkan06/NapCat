@@ -734,6 +734,10 @@ this section points at them.
     NapCat's own preferences, and either copy alone holds the key across
     relaunches; a write the Mac refused is tried again while NapCat runs
     and as it quits.
+  - Done (#339): the stored key counts only while a live marker names it;
+    Unpair removes the marker before the keychain is asked, so a key the
+    Mac was asked to remove stops counting once its marker is gone,
+    whatever the keychain answers.
   - The tracked pre-arming issues: #149 (Read's pages/offset/limit strictly
     validated), #150 (serverVersion bump and an intake-side client
     re-check; done, see slice S1's seam and intake), #221 (no answer
@@ -803,8 +807,9 @@ arms anything.
   what it showed, and the Mac checks that against what it sent.
 - **The verifier** (`Sources/NapCat/DecisionVerifier.swift`) is the one
   place a decision reading becomes the S0 decision value. It checks, in
-  this order, and the first failure wins: a phone is paired; the verdict
-  is exactly `allow` or `deny`; the decision time is a whole second in
+  this order, and the first failure wins: a phone is paired and its
+  pairing is live; the verdict is exactly `allow` or `deny`; the decision
+  time is a whole second in
   range; the signature is exactly 64 bytes, before any cryptography; the
   wire version; the prompt ID's one spelling; the Mac holds its own copy of
   that prompt; the signature verifies over the message rebuilt from the
@@ -815,7 +820,7 @@ arms anything.
 
   | Code (`decision.unverified.…`) | The decision … |
   | :- | :- |
-  | `noPairedKey` | arrived while no phone is paired |
+  | `noPairedKey` | arrived while no phone is paired, or while the stored key has no live marker |
   | `unknownVerdict` | carries a verdict other than exactly `allow` or `deny` |
   | `decidedAtOutOfRange` | carries a negative, non-finite or out-of-range time |
   | `fractionalDecidedAt` | carries a time that is not a whole second |
@@ -855,7 +860,9 @@ arms anything.
   through (#240). Since #247 the Unpair is recorded before the keychain
   call, and the slot, the decision verifier's read included, reads the key
   it names as no pairing until it is gone, across relaunches. Since #268
-  the record is kept in two copies, and either holds the key. Re-enrolling
+  the record is kept in two copies, and either holds the key. Since #339
+  the stored key counts only while its live marker names it, and Unpair
+  removes the marker first. Re-enrolling
   Face ID invalidates the phone's key in hardware; the phone then unpairs
   itself and asks to pair again. A new or restored phone arrives unpaired
   (Secure Enclave keys never leave their device). Each case is recovered
@@ -1027,6 +1034,38 @@ arms anything.
     `pairing.unpairRecorded` once one is accepted. A prompt that names the
     preferences key is kept on the Mac. No new secret and no new keychain
     item.
+  - *The live marker* (#339, `PairingLiveMarker`). The stored key counts
+    as a pairing only while a marker names it: a file in the approvals
+    folder, `napcat-pairing-live`, mode 0600, kept by the record's file
+    store (read as a regular file only and never through a symlink,
+    written to a fresh file and renamed over the old one). Two lines,
+    `napcat-pairing-live-v1` and `item:` followed by the SHA-256 of the
+    stored item's text in lowercase hex (no secret: the item holds a
+    public key); the form has no value that names every item. Only Codes
+    Match writes it: the key is written and read back, then the marker is
+    written, naming the item as read back, and read back itself; a marker
+    write that does not count is followed by the marker's removal, and
+    the save fails. Every read of the slot reads the record, then the
+    marker, then the item, and that one reading decides: the slot reads
+    `paired` only while the marker names the item this read found.
+    Fail-closed: no marker, a marker that cannot be read or reads in any
+    other form, and a marker that names another item each read `notLive`,
+    which counts as no pairing: the arming check sends nothing and the
+    verifier refuses (`noPairedKey`). Unpair and Try Again remove the
+    marker first, before the Unpair is recorded and before the keychain
+    is asked for anything; a removal counts once a read finds no file.
+    The running NapCat counts the marker as removed from before the
+    removal is asked for, whatever the Mac answers, until a new key's
+    marker is written; a removal the Mac refused stays owed for the run
+    and is tried again as the menu or Settings opens, after each Unpair
+    or Try Again, and as NapCat quits, before the record's owed writes.
+    Nothing else writes or removes a marker, and no launch writes one: a
+    key stored by an earlier version has no marker, so it reads `notLive`
+    until the iPhone is paired again. Settings › Claude says so on a line
+    of its own, with Pair a New iPhone… and Unpair…, and the `pairing`
+    log says `pairing.notLive` when a refresh first finds it. A prompt that
+    names the marker's file is kept on the Mac. No new secret, no new
+    keychain item and no new preference.
   - *The ceremony* (`PairingCeremonyState`, a pure state machine, and
     `PairingController`, its shell). Pair iPhone… in Settings › Claude
     makes a fresh nonce, remembers the record's name (never the nonce) for
@@ -1042,8 +1081,9 @@ arms anything.
     passes is frozen: the QR never returns, and any later poll that reads
     anything else (another response, or none) refuses too. The owner
     compares the codes; only Codes Match writes the key (lint-locked: no
-    other road reaches the slot's one write), then the record's deletion is
-    asked for. They Don't Match, Cancel, Esc, closing the window, the five
+    other road reaches the slot's one write) and then its live marker
+    (#339), and then the record's deletion is asked for. They Don't Match,
+    Cancel, Esc, closing the window, the five
     minutes, a refusal or a failed write each burn the nonce and ask for
     the record's deletion (one try; if it did not go through, one more at
     each later launch until it does or a new ceremony begins: see
@@ -1056,13 +1096,16 @@ arms anything.
     and monospaced, "confirm here first, then on your iPhone"), paired
     (no auto-close), and four closed ends: expired, refused, stopped (no
     Start Over) and save failed. A rotation that ends keeps its title,
-    "Pair a New iPhone", and says the current pairing keeps working —
-    never "Not Paired" while the old key works. (After a refused Unpair,
-    below, a pairing begun is a first one: the owner asked for the old key
-    to go, so the sheet never says it keeps working; if that ceremony ends
-    without a save its title is "Not Paired" although the old key is still
-    stored, and the pane behind it keeps saying the key couldn't be
-    removed.) Esc ends the sheet in every state (in the comparison, whose
+    "Pair a New iPhone", never "Not Paired". One that expires, is refused
+    or is stopped saved nothing and says the current pairing keeps
+    working; one whose save failed says only that the pairing could not
+    be saved, and Settings › Claude shows whether a pairing is live.
+    (After a refused Unpair, below, a pairing begun is a first one: the
+    owner asked for the old key to go, so the sheet never says it keeps
+    working; if that ceremony ends before a new key is written its title
+    is "Not Paired" although the old key is still stored, and the pane
+    behind it keeps saying the key couldn't be removed.) Esc ends the
+    sheet in every state (in the comparison, whose
     two buttons each decide something, through a Cancel with no button of
     its own); no button is the default, so nothing answers Return and only
     a click on Codes Match writes the key. The QR payload is drawn and
@@ -1073,7 +1116,8 @@ arms anything.
     marked destructive and answers no key, and Esc cancels — then turns
     Remote approvals off through its kill switch first, whatever the
     deletion will come to (#247: so a refused or slow deletion never leaves
-    it on), records the Unpair, and asks the keychain to delete the key.
+    it on), removes the live marker (#339), records the Unpair, and asks
+    the keychain to delete the key.
     When the keychain refuses
     the deletion (#240) the pane's pairing line is a warning, "Unpair
     failed — the iPhone's key couldn't be removed from your keychain",
@@ -1347,7 +1391,10 @@ arms anything.
     and (#247) after one still outstanding, whose record makes the slot
     read its key as no pairing, across relaunches — and after a new
     pairing only the new key's
-    signatures verify. Lint-locked: the slot is read at that one site, the
+    signatures verify. Since #339 a stored key whose live marker is gone,
+    cannot be read or names another item reads as no pairing too, and the
+    verifier refuses (`noPairedKey`). Lint-locked: the slot is read at
+    that one site, the
     checks that take a key are reached from that entry alone, no approval
     file or the verifier names a pairing type anywhere else, and a P-256
     public key is named only at today's sites.
@@ -2168,8 +2215,9 @@ off by default.
   path, this process's own iCloud entitlement (a build signed for
   iCloud has it; a plain `make` build and the test runner do not); the
   app's one paired-key slot, `.paired` alone (no pairing, a slot that
-  cannot be read and an Unpair that has not gone through each count as
-  no pairing); and the latch again, after the slot's read returned.
+  cannot be read, an Unpair that has not gone through and a stored key
+  with no live marker each count as no pairing); and the latch again,
+  after the slot's read returned.
   Any false term keeps the prompt on the Mac, logged
   `suppressed.notArmed`. Nothing is cached: each prompt reads each
   fact. The debug simulator builds no host at all.
@@ -2234,7 +2282,9 @@ discarded; the next read asks the keychain again.
   the item goes through it: the arming check's, the verifier's, and
   the menu's and Settings' reads of the slot. The slot's read, the
   check, the verifier, the keychain store, the intake and the host are
-  unchanged.
+  unchanged. The live marker (#339) is a file, read before the item at
+  each read of the slot; the item's read stays the slot's one keychain
+  read.
 - **How.** The wrapped read is made on the deadline's own serial queue
   alone, so one thread at most waits on the keychain for a read of the
   item. The caller waits on its own semaphore until its deadline, on the

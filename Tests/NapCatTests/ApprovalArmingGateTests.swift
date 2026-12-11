@@ -22,12 +22,14 @@ final class ArmingFacts: @unchecked Sendable {
     private var reads: [String] = []
     let items = FakeTopicStore()
     let record = FakeTopicStore()
+    /// #339: the slot's live marker's medium.
+    let marker = FakeTopicStore()
     let keys: PairedKeyStore
 
     init(latched: Bool = true, recordPath: Bool = true) {
         self.latched = latched
         path = recordPath
-        keys = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: record))
+        keys = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: record), liveMarker: PairingLiveMarker(medium: marker))
         items.setObserver { @Sendable [weak self] call in
             guard call == "read", let self else { return }
             self.locked {
@@ -75,9 +77,10 @@ struct ApprovalArmingGateTests {
         let facts = ArmingFacts()
         try facts.pair()
         facts.clearReads()
+        let reads: Int = facts.items.readCount
         #expect(facts.gate())
         #expect(facts.order == ["latch", "path", "slot", "latch"], "switch, record path, slot, switch again")
-        #expect(facts.items.readCount == 1, "one read of the slot's item")
+        #expect(facts.items.readCount == reads + 1, "one read of the slot's item")
     }
 
     @Test func theSwitchOffReadsNothingElse() throws {
@@ -103,7 +106,7 @@ struct ApprovalArmingGateTests {
     /// Every slot that is not `.paired` keeps the prompt, and the switch is
     /// not read again.
     enum Slot: String, CaseIterable, Sendable {
-        case empty, unreadable, notAPairing, unpairOutstanding
+        case empty, unreadable, notAPairing, unpairOutstanding, notLive
     }
 
     @Test(arguments: Slot.allCases)
@@ -125,6 +128,11 @@ struct ApprovalArmingGateTests {
             facts.items.setFailDeletes(true)
             #expect(!facts.keys.unpair(), "vacuity: the keychain refused the deletion")
             expected = .unpairOutstanding
+        case .notLive:
+            // #339: a stored key no live marker names.
+            try facts.pair()
+            facts.marker.replaceValue(nil)
+            expected = .notLive
         }
         #expect(facts.keys.read() == expected, "vacuity: the slot reads \(expected)")
         facts.clearReads()
@@ -132,27 +140,27 @@ struct ApprovalArmingGateTests {
         #expect(facts.order == ["latch", "path", "slot"])
     }
 
-    /// #268: after a relaunch the refused Unpair is held by the record's
-    /// second copy alone (its file write was refused too): the check keeps
-    /// the prompt. With that copy gone, it would arm.
+    /// #268: after a relaunch the record's second copy alone holds the
+    /// refused Unpair (its file write was refused too): the slot reads the
+    /// outstanding Unpair from that copy, and the check keeps the prompt.
     @Test func theRecordsSecondCopyAloneKeeps() throws {
         let items = FakeTopicStore()
         let file = FakeTopicStore()
         let copy = FakeTopicStore()
-        let first = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: file, preference: copy))
+        let marker = FakeTopicStore()
+        let first = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: file, preference: copy), liveMarker: PairingLiveMarker(medium: marker))
         #expect(first.commit(try PairedKeyStoreTests.phone()))
         items.setFailDeletes(true)
         file.setFailWrites(true)
         #expect(!first.unpair(), "vacuity: the keychain refused the deletion")
         #expect(file.storedValue == nil && copy.storedValue != nil, "vacuity: the copy alone")
 
-        let relaunched = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: file, preference: copy))
+        let relaunched = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: file, preference: copy),
+                                        liveMarker: PairingLiveMarker(medium: marker))
         let gate = RemoteApprovalsController.armingCheck(toggleOn: { @Sendable in true }, recordPath: { @Sendable in true },
                                                          keys: relaunched)
-        #expect(relaunched.read() == .unpairOutstanding)
-        #expect(!gate(), "the copy alone keeps the prompt")
-        copy.replaceValue(nil)
-        #expect(gate(), "vacuity: the copy was what held it")
+        #expect(relaunched.read() == .unpairOutstanding, "the copy holds the outstanding Unpair")
+        #expect(!gate(), "the check keeps the prompt")
     }
 
     @Test func theSwitchGoingOffDuringTheSlotsReadKeeps() throws {
@@ -262,6 +270,13 @@ final class GatedApprovals {
     let recordPath: CountedFact
     let items = FakeTopicStore()
     let record = FakeTopicStore()
+    /// #339: the slot's live marker's medium.
+    let marker = FakeTopicStore()
+    /// #339: what notes each read of the slot's item in `slotReads`.
+    private let observeItem: @Sendable (String) -> Void
+    /// #339: the item reads the pairings' own read-backs started (the held
+    /// store, in a world built with a read deadline, counts every read).
+    private(set) var pairingReads = 0
     /// #316: in a world built with a read deadline, the slot's item as the
     /// deadline wraps it (`items`, behind reads the test can hold); nil in
     /// every other world, whose slot reads `items` directly.
@@ -293,15 +308,17 @@ final class GatedApprovals {
             held = nil
             slotItem = items
         }
-        let keys = PairedKeyStore(items: slotItem, unpairs: UnpairRecord(medium: record))
+        let keys = PairedKeyStore(items: slotItem, unpairs: UnpairRecord(medium: record), liveMarker: PairingLiveMarker(medium: marker))
         self.keys = keys
         let latch = RemoteApprovalsLatch()
         let reads = slotReads
         let mark = seamQueue
-        items.setObserver { @Sendable call in
+        let observe: @Sendable (String) -> Void = { call in
             guard call == "read" else { return }
             reads.put(SlotRead(onSeamQueue: mark.isCurrent, latched: latch.isLatchedOn))
         }
+        items.setObserver(observe)
+        observeItem = observe
         let database = self.database
         let asks = self.asks
         let writes = listWrites
@@ -343,10 +360,16 @@ final class GatedApprovals {
     }
 
     /// The phone becomes the paired one, as Codes Match commits it.
+    /// #339: the commit's own read-back of the key is the pairing's, not a
+    /// read of the decision path's, so it is not noted in `slotReads`.
     func pair(_ key: P256.Signing.PrivateKey = ApprovalRecordRoutingTests.phone) throws {
         let phone: PairedPhone = try #require(PairedPhone(publicKey: Array(key.publicKey.x963Representation),
                                                           pairedAt: RoutedIntake.wallClock))
+        let started: Int = held?.started ?? 0
+        items.setObserver(nil)
         #expect(keys.commit(phone))
+        items.setObserver(observeItem)
+        pairingReads += (held?.started ?? 0) - started
     }
 
     /// A Bash prompt for one of the listed commands.
@@ -475,11 +498,12 @@ struct ApprovalArmingFactoryTests {
     }
 
     enum NoPairing: String, CaseIterable, Sendable {
-        case notPaired, unreadable, unpairOutstanding
+        case notPaired, unreadable, unpairOutstanding, notLive
     }
 
-    /// No iPhone paired, a slot that cannot be read, or an Unpair that has
-    /// not gone through: every listed prompt stays on this Mac.
+    /// No iPhone paired, a slot that cannot be read, an Unpair that has
+    /// not gone through, or (#339) a stored key no live marker names: every
+    /// listed prompt stays on this Mac.
     @Test(arguments: NoPairing.allCases)
     func noPairingKeepsEveryPrompt(_ slot: NoPairing) throws {
         let gated = try GatedApprovals()
@@ -493,6 +517,9 @@ struct ApprovalArmingFactoryTests {
             try gated.pair()
             gated.items.setFailDeletes(true)
             #expect(!gated.keys.unpair(), "vacuity: the keychain refused the deletion")
+        case .notLive:
+            try gated.pair()
+            gated.marker.replaceValue(nil)
         }
         let before: Int = gated.slotReads.all.count
         gated.promptListed()
@@ -670,7 +697,8 @@ struct ApprovalArmingDeadlineTests {
         let save: CKModifyRecordsOperation = try #require(gated.database.handed.next(where: HeldApprovalDatabase.saves))
         #expect(gated.slotReads.all == [GatedApprovals.SlotRead(onSeamQueue: false, latched: true)],
                 "read once, with the switch on, off the seam's queue, before the save")
-        #expect(held.calls.filter { $0.call == "read" }.map(\.onMain) == [false], "off the main thread")
+        #expect(gated.pairingReads == 1, "vacuity: the pairing read the key back once")
+        #expect(held.calls.filter { $0.call == "read" }.dropFirst(gated.pairingReads).map(\.onMain) == [false], "off the main thread")
         let id: PromptID = try #require(HeldApprovalDatabase.prompt(of: save))
         gated.database.answer(save: 0, ArmedApprovals.saved)
         #expect(gated.heard(id, "forwarded"))
@@ -692,7 +720,7 @@ struct ApprovalArmingDeadlineTests {
         gated.settled()
         #expect(gated.nothingSent)
         #expect(script.reads == 1, "the switch read once")
-        #expect(held.started == 1)
+        #expect(held.started == gated.pairingReads + 1)
         gated.world.controller.setEnabled(false)
     }
 
@@ -705,7 +733,7 @@ struct ApprovalArmingDeadlineTests {
         try gated.pair()
         held.hold()
         gated.promptListed()
-        #expect(held.waitForStarted(1, within: Rows.ceiling), "the check waits on the item")
+        #expect(held.waitForStarted(gated.pairingReads + 1, within: Rows.ceiling), "the check waits on the item")
         let start: UInt64 = Rows.now()
         gated.world.controller.setEnabled(false)
         let elapsed: UInt64 = Rows.since(start)
@@ -730,7 +758,7 @@ struct ApprovalArmingDeadlineTests {
         let pairing: PairingController = Self.pairing(over: gated.keys)
         held.hold()
         gated.promptListed()
-        #expect(held.waitForStarted(1, within: Rows.ceiling), "the check waits on the item")
+        #expect(held.waitForStarted(gated.pairingReads + 1, within: Rows.ceiling), "the check waits on the item")
         let start: UInt64 = Rows.now()
         switch wait {
         case .waitingPrompts: _ = gated.world.controller.waitingPrompts()
@@ -764,7 +792,7 @@ struct ApprovalArmingDeadlineTests {
         let elapsed: UInt64 = Rows.since(start)
         #expect(kept == 20, "every one kept")
         #expect(elapsed < Rows.nanoseconds(Self.deadline + Rows.ceiling), "\(elapsed) ns for twenty prompts and the off")
-        #expect(held.started == 1, "one read started")
+        #expect(held.started == gated.pairingReads + 1, "one read started")
         #expect(gated.nothingSent)
     }
 
@@ -830,7 +858,7 @@ struct ApprovalArmingDeadlineTests {
         let pairing: PairingController = Self.pairing(over: gated.keys, killSwitch: { [weak controller] in controller?.setEnabled(false) })
         held.hold()
         gated.promptListed()
-        #expect(held.waitForStarted(1, within: Rows.ceiling), "the check waits on the item")
+        #expect(held.waitForStarted(gated.pairingReads + 1, within: Rows.ceiling), "the check waits on the item")
         let start: UInt64 = Rows.now()
         pairing.unpair()
         #expect(Rows.since(start) < Rows.nanoseconds(Rows.ceiling))

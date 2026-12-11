@@ -121,11 +121,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // F4: the ONE paired-key slot (#308), bound once and handed to both
         // the toggle's decision path and the pairing controller, so both read
         // the same item and the same outstanding-Unpair record (#247: the
-        // slot reads that record in the approvals folder at every read).
+        // slot reads that record in the approvals folder at every read) and
+        // (#339) the pairing's live marker, a file in that folder.
         // The item is read under a deadline (`KeychainReadDeadline`: a read
         // the keychain has not answered within two seconds counts as
         // unreadable). Construction does no I/O.
-        let keys = PairedKeyStore(items: KeychainReadDeadline(KeychainTopicStore.pairedPhoneKeychain), unpairs: UnpairRecord.approvalsFolder)
+        let keys = PairedKeyStore(items: KeychainReadDeadline(KeychainTopicStore.pairedPhoneKeychain), unpairs: UnpairRecord.approvalsFolder, liveMarker: PairingLiveMarker.markerFile)
         // F4 slice S2 (remote approvals). Same wiring-predicate gate, and it
         // needs the lid guard (which holds the alert topic, a secret the
         // category gate keeps on the Mac). Construction does no I/O: the seam

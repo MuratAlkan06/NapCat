@@ -234,13 +234,16 @@ final class UnpairRecord: @unchecked Sendable {
     }
 }
 
-/// The record's file, as a text item: read as a regular file only, through
-/// no symlink and no larger than `maxBytes`; written to a fresh file beside
-/// it and renamed over it; removed by unlinking it. The folder is made, mode
-/// 0700, when missing; a folder that is not a real directory of this user's
-/// takes no write.
+/// A small text file in the approvals folder, as a text item: the
+/// outstanding-Unpair record's file and (#339) the pairing's live marker are
+/// each one. Read as a regular file only, through no symlink and no larger
+/// than `maxBytes`; written to a fresh file beside it and renamed over it;
+/// removed by unlinking it. The folder is made, mode 0700, when missing; a
+/// folder that is not a real directory of this user's takes no write.
 struct UnpairRecordFile: TopicStore {
     static let fileName = "unpair-outstanding"
+    /// #339: the pairing's live marker's file name.
+    static let liveMarkerName = "napcat-pairing-live"
     /// The largest record read (a record is under 100 bytes).
     static let maxBytes = 256
 
@@ -249,6 +252,12 @@ struct UnpairRecordFile: TopicStore {
     /// record only.
     static let approvalsFolder = UnpairRecordFile(path: SeamPaths.homeDirectory().map {
         $0 + "/" + SeamPaths.directoryRelativePath + "/" + fileName
+    })
+
+    /// #339: the pairing's live marker's file, in the same folder by the
+    /// same rule. Referenced by the app's marker only.
+    static let pairingLive = UnpairRecordFile(path: SeamPaths.homeDirectory().map {
+        $0 + "/" + SeamPaths.directoryRelativePath + "/" + liveMarkerName
     })
 
     /// nil when the home could not be found: then every read fails and

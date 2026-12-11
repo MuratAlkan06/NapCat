@@ -533,7 +533,9 @@ Settings › Claude says so and offers **Try Again** until a deletion or a new
 pairing goes through. While NapCat's record of the refused Unpair names the
 item, that holds across relaunches too. The record is kept twice — a small
 file in `~/Library/Application Support/NapCat/approvals/` and a value in
-NapCat's preferences — and either is enough.
+NapCat's preferences — and either is enough. NapCat counts the stored key
+only while a small marker file in the same folder names it; **Unpair…**
+removes that marker first.
 
 ## Debug battery simulator
 

@@ -607,7 +607,8 @@ struct DecisionSinkStructureTests {
         "let pairedKey: P256.Signing.PublicKey? = switch keys.read() {",
         "case .paired(let phone): try? P256.Signing.PublicKey(x963Representation: phone.publicKey)",
         // AMENDED (#247): a key under an outstanding Unpair is no key.
-        "case .notPaired, .unreadable, .unpairOutstanding: nil", "}",
+        // AMENDED (#339): nor is a stored key no live marker names.
+        "case .notPaired, .unreadable, .unpairOutstanding, .notLive: nil", "}",
         "let verification = verification(of: evidence, copy: copy, pairedKey: pairedKey)",
         "if case .unverified(let reason) = verification {",
         "audit(DecisionVerifierAudit(promptID: PromptID(hex: evidence.promptID), reason: reason))", "}",
@@ -678,11 +679,15 @@ struct DecisionSinkStructureTests {
     /// The slot's read, whole: the keychain's answer, read now and kept
     /// nowhere. AMENDED (#247): an answer the outstanding-Unpair record
     /// holds reads as no pairing, whatever the item holds; the record is
-    /// read before the item, and that one reading decides.
+    /// read before the item, and that one reading decides. AMENDED (#339):
+    /// the live marker is read next, before the item, kept nowhere either;
+    /// an item that reads as a pairing is paired only while that marker
+    /// reading names it, and not live otherwise.
     static let slotReadWhole: String = [
         #"static let header = "napcat-paired-v1" func read() -> PairedPhoneRead {"#, "let outstanding = unpairs.reading()",
-        "let held = items.read()", "if outstanding.holds(held) { return .unpairOutstanding }", "switch held {",
-        "case .found(let text): return Self.phone(from: text).map(PairedPhoneRead.paired) ?? .unreadable",
+        "let marker = liveMarker.reading()", "let held = items.read()", "if outstanding.holds(held) { return .unpairOutstanding }",
+        "switch held {", "case .found(let text):", "guard let phone = Self.phone(from: text) else { return .unreadable }",
+        "return PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive",
         "case .notFound: return .notPaired", "case .failed: return .unreadable", "}", "}",
     ].joined(separator: " ")
     static let roadPins: [WholePin] = [
@@ -3243,14 +3248,19 @@ struct DecisionSinkStructureTests {
     /// verbatim: a reading kept per handle, forgotten on the handle's own
     /// commit or unpair alone. AMENDED (#247): today's read, commit and
     /// unpair, which read and keep the outstanding-Unpair record; the plant
-    /// keeps a reading the same way over them.
+    /// keeps a reading the same way over them. AMENDED (#339): today's read,
+    /// commit and unpair, which also read, write and remove the live marker;
+    /// the plant keeps a reading the same way over them.
     static let slotRead: String = """
             func read() -> PairedPhoneRead {
                 let outstanding = unpairs.reading()
+                let marker = liveMarker.reading()
                 let held = items.read()
                 if outstanding.holds(held) { return .unpairOutstanding }
                 switch held {
-                case .found(let text): return Self.phone(from: text).map(PairedPhoneRead.paired) ?? .unreadable
+                case .found(let text):
+                    guard let phone = Self.phone(from: text) else { return .unreadable }
+                    return PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive
                 case .notFound: return .notPaired
                 case .failed: return .unreadable
                 }
@@ -3263,13 +3273,19 @@ struct DecisionSinkStructureTests {
             func read() -> PairedPhoneRead {
                 if let kept = zzKept.value { return kept }
                 let outstanding = unpairs.reading()
+                let marker = liveMarker.reading()
                 let held = items.read()
                 let now: PairedPhoneRead
                 if outstanding.holds(held) {
                     now = .unpairOutstanding
                 } else {
                     switch held {
-                    case .found(let text): now = Self.phone(from: text).map(PairedPhoneRead.paired) ?? .unreadable
+                    case .found(let text):
+                        if let phone = Self.phone(from: text) {
+                            now = PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive
+                        } else {
+                            now = .unreadable
+                        }
                     case .notFound: now = .notPaired
                     case .failed: now = .unreadable
                     }
@@ -3282,6 +3298,12 @@ struct DecisionSinkStructureTests {
     static let slotCommit: String = """
             func commit(_ phone: PairedPhone) -> Bool {
                 guard items.write(Self.text(of: phone)) else { return false }
+                let stored = items.read()
+                guard stored == .found(Self.text(of: phone)) else { return false }
+                guard liveMarker.mark(naming: stored) else {
+                    liveMarker.remove()
+                    return false
+                }
                 unpairs.clear()
                 return true
             }
@@ -3295,6 +3317,12 @@ struct DecisionSinkStructureTests {
 
             private func zzWrite(_ phone: PairedPhone) -> Bool {
                 guard items.write(Self.text(of: phone)) else { return false }
+                let stored = items.read()
+                guard stored == .found(Self.text(of: phone)) else { return false }
+                guard liveMarker.mark(naming: stored) else {
+                    liveMarker.remove()
+                    return false
+                }
                 unpairs.clear()
                 return true
             }
@@ -3302,6 +3330,7 @@ struct DecisionSinkStructureTests {
         """
     static let slotUnpair: String = """
             func unpair() -> Bool {
+                liveMarker.remove()
                 unpairs.record(items.read())
                 return removeRecorded()
             }
@@ -3314,6 +3343,7 @@ struct DecisionSinkStructureTests {
             }
 
             private func zzDelete() -> Bool {
+                liveMarker.remove()
                 unpairs.record(items.read())
                 return removeRecorded()
             }
@@ -3338,12 +3368,25 @@ struct DecisionSinkStructureTests {
         #expect(!Self.wholeFailures(d2, pin).isEmpty, "D2 was NOT caught by the read's pin alone")
         #expect(Self.sinkFailures(d2) == Self.sinkFailures(sources), "D2 is the read's pin to catch")
         let secondRead: String = "    func read(_ zz: Int) -> PairedPhoneRead { .notPaired }\n\n" + Self.slotCommit
+        // #339: the marker's reading and the item's, in their order.
+        let markerThenItem: String = "        let marker = liveMarker.reading()\n        let held = items.read()\n"
+        #expect(Self.text(slot, in: sources).contains(markerThenItem), "vacuity: the marker is read, then the item")
         let mutants: [(String, Sources)] = [
             ("a reading answered from elsewhere", Self.mutate(sources, slot) {
                 $0.replacingOccurrences(of: "        case .notFound: return .notPaired\n", with: "        case .notFound: return zzFallback()\n") }),
             ("read made dynamic", Self.mutate(sources, slot) {
                 $0.replacingOccurrences(of: "    func read() -> PairedPhoneRead {\n", with: "    dynamic func read() -> PairedPhoneRead {\n") }),
             ("a second read beside it", Self.mutate(sources, slot) { $0.replacingOccurrences(of: Self.slotCommit, with: secondRead) }),
+            // #339: paired with no marker, the item read before the marker,
+            // and a marker reading kept across reads.
+            ("paired with no marker", Self.mutate(sources, slot) {
+                $0.replacingOccurrences(of: "PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive", with: ".paired(phone)") }),
+            ("the item read before the marker", Self.mutate(sources, slot) {
+                $0.replacingOccurrences(of: markerThenItem, with: "        let held = items.read()\n        let marker = liveMarker.reading()\n") }),
+            ("a marker reading kept across reads", Self.mutate(sources, slot) {
+                $0.replacingOccurrences(of: "        let marker = liveMarker.reading()\n",
+                                        with: "        let marker = zzMarkerKept.value ?? liveMarker.reading()\n        zzMarkerKept.value = marker\n")
+                    + "\nlet zzMarkerKept = ZZMarkerKept()\nfinal class ZZMarkerKept: @unchecked Sendable { var value: [UInt8]? }\n" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
@@ -3667,6 +3710,10 @@ struct DecisionSinkStructureTests {
         // #247: the line for an item NapCat cannot read, and its panel twin.
         "nonisolated static let pairingUnreadableLine =": 1,
         #"nonisolated static let pairingUnreadablePanelLine = "Key unreadable — remove it or pair again in Settings › Claude""#: 1,
+        // #339: the line for a stored key no live marker names, and its
+        // panel twin.
+        "nonisolated static let pairingNotLiveLine =": 1,
+        #"nonisolated static let pairingNotLivePanelLine = "Pairing not live — pair again in Settings › Claude""#: 1,
         "nonisolated static func pairingPairedLine(since: Date) -> String {": 1,
         "nonisolated static func pairingStatusLine(_ pane: PairingPaneState) -> PanelLine {": 1,
         "nonisolated static func pairingPanelLine(_ pane: PairingPaneState) -> PanelLine {": 1,
@@ -4564,6 +4611,8 @@ struct DecisionSinkStructureTests {
             "struct WaitingPromptCounts": 1],
         "MenuStateModel.swift": ["class MenuStateModel": 1, "enum PanelSeverity": 1, "struct PanelLine": 1],
         PairingStructureTests.slotFile: ["enum PairedPhoneRead": 1, "struct PairedKeyStore": 1],
+        // #339: the live marker's type, which the slot's pinned read names.
+        PairingStructureTests.markerSourceFile: ["class PairingLiveMarker": 1],
         PairingStructureTests.ceremonyFile: ["enum PairingEvent": 1, "struct PairingCandidate": 1, "struct PairingCeremonyState": 1],
         PairingStructureTests.controllerFile: ["enum PairingPaneState": 1],
         PairingStructureTests.sheetFile: ["struct PairingSheetContent": 1, "struct QRCodeView": 1],
@@ -4636,10 +4685,11 @@ struct DecisionSinkStructureTests {
         for name in ["Darwin", "Dispatch", "Foundation", "CryptoKit", "NapCat", "NapCatWire", "NapCatSeam", "NapCatChannel", "Swift"] {
             #expect(modules.contains(name), "vacuity: '\(name)' is an imported module")
         }
-        // Every home is a type's own: seventy-nine, none named like a module
-        // or like the imported types the pinned lines call.
+        // Every home is a type's own: eighty (#339: the live marker's, which
+        // the slot's pinned read names), none named like a module or like the
+        // imported types the pinned lines call.
         let homes: [String] = Self.homeDeclarations.values.flatMap { $0.keys }
-        #expect(homes.count == 79 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
+        #expect(homes.count == 80 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
         let imported: Set<String> = modules.union(["DispatchSource", "DispatchQueue", "P256", "SHA256", "Int32", "Sendable", "Equatable"])
         #expect(homes.allSatisfy { !imported.contains(Self.asciiWords($0).last ?? "") }, "a home borrows an imported name: \(homes.sorted())")
         let intake: String = ApprovalChannelStructureTests.intakeFile

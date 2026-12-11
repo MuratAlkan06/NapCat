@@ -374,6 +374,12 @@ extension MenuStateModel {
     nonisolated static let pairingUnreadableLine =
         "Key unreadable — the iPhone's key stored in your keychain can't be read"
     nonisolated static let pairingUnreadablePanelLine = "Key unreadable — remove it or pair again in Settings › Claude"
+    /// #339: what Settings › Claude says while a key is stored that no live
+    /// marker names, and what the panel says below the cards (where to pair
+    /// again).
+    nonisolated static let pairingNotLiveLine =
+        "Pairing not live — pair your iPhone again; NapCat counts the stored key as no pairing until then"
+    nonisolated static let pairingNotLivePanelLine = "Pairing not live — pair again in Settings › Claude"
 
     /// `Paired — iPhone, since Nov 24, 2026`.
     nonisolated static func pairingPairedLine(since: Date) -> String {
@@ -385,7 +391,7 @@ extension MenuStateModel {
     /// then. #240: a refused Unpair is a warning — the badge, and the
     /// panel's twin below the cards — and so (#247) is an item NapCat cannot
     /// read, and (#268) a refused Unpair while the Mac has accepted neither
-    /// write of its record.
+    /// write of its record, and (#339) a stored key no live marker names.
     /// ("Changed" is reserved: no honest signal for it exists, so it is not
     /// shown.)
     nonisolated static func pairingStatusLine(_ pane: PairingPaneState) -> PanelLine {
@@ -397,6 +403,7 @@ extension MenuStateModel {
         case .unpairFailed: return PanelLine(text: unpairFailedLine, severity: .warning)
         case .unpairUnrecorded: return PanelLine(text: unpairUnrecordedLine, severity: .warning)
         case .unreadable: return PanelLine(text: pairingUnreadableLine, severity: .warning)
+        case .notLive: return PanelLine(text: pairingNotLiveLine, severity: .warning)
         }
     }
 
@@ -404,13 +411,15 @@ extension MenuStateModel {
     /// severity, in the panel's words where they differ — #240, after a
     /// refused Unpair, where to try again (#268: and, while the Mac has
     /// accepted neither write of its record, that it is not saved yet); #247,
-    /// for an item NapCat cannot read, where to remove it.
+    /// for an item NapCat cannot read, where to remove it; #339, for a stored
+    /// key no live marker names, where to pair again.
     nonisolated static func pairingPanelLine(_ pane: PairingPaneState) -> PanelLine {
         let line = pairingStatusLine(pane)
         switch pane {
         case .unpairFailed: return PanelLine(text: unpairFailedPanelLine, severity: line.severity)
         case .unpairUnrecorded: return PanelLine(text: unpairUnrecordedPanelLine, severity: line.severity)
         case .unreadable: return PanelLine(text: pairingUnreadablePanelLine, severity: line.severity)
+        case .notLive: return PanelLine(text: pairingNotLivePanelLine, severity: line.severity)
         case .notPaired, .pairing, .paired, .rotating: return line
         }
     }
@@ -425,9 +434,10 @@ extension MenuStateModel {
         case .unpairFailed, .unpairUnrecorded:
             return [.pairingStatus(line: pairingStatusLine(pane), fingerprint: nil, hint: nil),
                     .pairingButtons(paired: false, retry: true)]
-        case .unreadable:
+        case .unreadable, .notLive:
             // #247: no code to show; Pair a New iPhone… replaces the item,
-            // and Unpair… (the same confirmed Unpair) removes it.
+            // and Unpair… (the same confirmed Unpair) removes it. #339: the
+            // same for a stored key no live marker names.
             return [.pairingStatus(line: pairingStatusLine(pane), fingerprint: nil, hint: nil), .pairingButtons(paired: true)]
         }
     }

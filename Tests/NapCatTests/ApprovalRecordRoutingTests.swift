@@ -30,7 +30,10 @@ final class RoutedIntake {
     /// S-PAIR-C2: the paired-phone slot over an in-memory item (never the
     /// keychain), the record reader's lines and the verifier's refusals.
     let items = FakeTopicStore()
-    lazy var keys = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: FakeTopicStore()))
+    /// #339: the slot's live marker's medium.
+    let markerMedium = FakeTopicStore()
+    lazy var keys = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: FakeTopicStore()),
+                                   liveMarker: PairingLiveMarker(medium: markerMedium))
     var readings: [String] = []
     var refusals: [String] = []
     /// #303: the lifetime the intake opens each prompt with (the wire's
@@ -754,10 +757,11 @@ struct ApprovalDecisionRoundRoutingTests {
         #expect(routed.frames.count == 2, "each counts once")
     }
 
-    /// The slot as the verifier reads it: an outstanding Unpair, or an item
-    /// that cannot be read, is no pairing — the signed decision does not
-    /// verify, logged once, and is not asked for again.
-    @Test(arguments: ["unpairOutstanding", "unreadable"])
+    /// The slot as the verifier reads it: an outstanding Unpair, an item
+    /// that cannot be read, or (#339) a stored key no live marker names, is
+    /// no pairing — the signed decision does not verify, logged once, and is
+    /// not asked for again.
+    @Test(arguments: ["unpairOutstanding", "unreadable", "notLive"])
     func aSlotWithNoPairingRefusesTheDecision(_ state: String) throws {
         let routed = RoutedIntake()
         try routed.pair(Routing.phone)
@@ -766,6 +770,9 @@ struct ApprovalDecisionRoundRoutingTests {
             routed.items.setFailDeletes(true)
             #expect(!routed.keys.unpair())
             #expect(routed.keys.read() == .unpairOutstanding)
+        } else if state == "notLive" {
+            routed.markerMedium.replaceValue(nil)
+            #expect(routed.keys.read() == .notLive)
         } else {
             routed.items.setReadAnswer(.failed(status: -25_293))
             #expect(routed.keys.read() == .unreadable)

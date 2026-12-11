@@ -34,8 +34,9 @@ import os
 // key from the slot (`PairedKeyStore.read()`) at each verification, here and
 // nowhere else, keeping nothing: a verification after an Unpair finds no
 // key and refuses — the key is gone, or (#247) the slot reads the Unpair as
-// outstanding until its removal goes through, across relaunches. The
-// app's one host is armed by the toggle's arming check alone (#316), and a
+// outstanding until its removal goes through, across relaunches (#339: nor
+// while the stored key has no live marker). The app's one host is armed by
+// the toggle's arming check alone (#316), and a
 // decision reaches a real session only through the channel server, which
 // passes an answer back to Claude Code only while its own answer switch is
 // on, and then only for a listed command it marked itself (#326).
@@ -70,7 +71,8 @@ struct ForwardedCopy: Sendable {
 /// `decision.unverified.<rawValue>`.
 enum DecisionUnverifiedReason: String, CaseIterable, Sendable {
     /// No phone is paired, so nothing can verify (#247: nor while an Unpair
-    /// of the stored key is outstanding).
+    /// of the stored key is outstanding; #339: nor while the stored key has
+    /// no live marker).
     case noPairedKey
     /// The verdict is not exactly `allow` or `deny`.
     case unknownVerdict
@@ -125,7 +127,7 @@ enum DecisionVerifier {
                        audit: (DecisionVerifierAudit) -> Void = DecisionVerifierLog.record) -> DecisionVerification {
         let pairedKey: P256.Signing.PublicKey? = switch keys.read() {
         case .paired(let phone): try? P256.Signing.PublicKey(x963Representation: phone.publicKey)
-        case .notPaired, .unreadable, .unpairOutstanding: nil
+        case .notPaired, .unreadable, .unpairOutstanding, .notLive: nil
         }
         let verification = verification(of: evidence, copy: copy, pairedKey: pairedKey)
         if case .unverified(let reason) = verification {
