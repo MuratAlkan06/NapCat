@@ -1437,8 +1437,10 @@ struct DecisionSinkStructureTests {
         "guard prompts.values.filter({ $0.connection == connection }).count < Self.maxPromptsPerConnection else {",
         "return audit(.connectionPromptLimit)", "}", "guard prompts.count < Self.maxPrompts else { return audit(.capacityReached) }",
         "guard let id = newPromptID(), prompts[id] == nil else { return audit(.promptIDUnavailable) }",
-        "let copy = ApprovalGate.forwardedPreview(toolName: request.toolName, inputPreview: request.inputPreview)", "let known = secrets()",
-        "let classification = ApprovalGate.classify(toolName: request.toolName, inputPreview: request.inputPreview,",
+        // AMENDED (#344): the copy is the one the gate built and checked,
+        // handed back by its one call.
+        "var copy: String?", "let known = secrets()",
+        "let classification = ApprovalGate.classify(toolName: request.toolName, inputPreview: request.inputPreview, copy: &copy,",
         "topic: Self.floorTopic(known), policy: .listedOnly).failingClosed(secretsKnown: known != nil)", ".requiringCopy(copy)",
         "let opened = ApprovalLifecycle.open(id: id, classification: classification, armed: armed(), now: now(), timeToLive: promptLifetime())",
         "prompts[id] = Entry(connection: connection, request: request.requestID, lifecycle: opened.lifecycle,",
