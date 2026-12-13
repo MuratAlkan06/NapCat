@@ -2593,7 +2593,8 @@ or read, no offer is made, and nothing is armed.
   changed text, time or shown digest, another kind or version, a text the
   rules refuse, and no pairing. The iPhone takes the same pairing digest
   of the same two keys. A test keeps the reply wire's names in the Mac's
-  app targets to the verifier's own lines, and the slot table's lifetime
+  app targets to the verifier's own lines (since #365, and to the sites
+  the Mac's reply records may name), and the slot table's lifetime
   numbers and status codes are tied to the wire's by tests. Nothing calls
   the verifier.
 
@@ -2681,3 +2682,46 @@ admit list is unchanged, so it runs no reply operation.
   signs a reply message; the reply screen draws stored strings alone; no
   reply value is coded or stored; the reply records' file builds no
   container, names no database and runs nothing itself.
+
+## Replies: the Mac's records (#365)
+
+#365 gives the Mac its reply records, in `CloudKitReplyRecords.swift`,
+the Mac's third file that imports CloudKit. No app source names its
+types, so no reply record is written or read live, and nothing is armed.
+
+- **Offers and statuses.** The Mac builds the offer and the status
+  records through the wire's tables alone, field for field as the twin
+  table `recordShapes` says: under the slot's name in the approvals zone,
+  every field encrypted but the version, the times and an offer's kind.
+  An empty label, context or reply digest is spelled by leaving the field
+  out. A record with an empty pairing or signature, a time outside whole
+  seconds from 0 to 2^53, or a suppressed context that is not empty is
+  not built.
+- **Saves.** Each save is create-only: one record, none deleted, never
+  an overwrite; a record already there under its name reads as taken.
+  The file builds no container, names no database and runs nothing: its
+  operations go to a seam of its own, which no app type adopts.
+- **The reply.** A reply record is read strictly into the verifier's
+  evidence: a `Reply` under a reply's name in the approvals zone, the slot
+  from the name alone; the exact field set, each field stored as the wire
+  says and all of them present; the version an Int, the time whole
+  seconds, the kind read byte for byte by the wire, the text 1 to 8,192
+  bytes and the signature 64, both from the encrypted values only. Any
+  other key, kind, type, zone or name form is a closed fault, never a
+  repair. The decision reader refuses each reply record type, and the
+  reply reader each decision, prompt, offer, status and stop record.
+- **The stop.** Its presence is read from the stop record's own fetch
+  result, by its one name: any record there reads as stopped, whatever
+  its type or fields. Only CloudKit's "no record by that ID" reads as
+  absent; any other error, or no result, never does.
+- **Known answer.** The signing vectors' reply, as its record carries it,
+  reads into evidence the Mac's verifier accepts.
+- **Fail closed.** A record outside these rules is refused, never
+  repaired.
+- **Locks.** The file imports CloudKit by path, with an exact list of
+  CloudKit names; no app source names its types; its save is pinned
+  create-only, with no deletion. The reply wire's names keep one rule
+  each: the reply messages on the verifier's message line; the text
+  rules on the verifier's text line and the reply text's byte bound; the
+  wire's members in the record file from a list; and the offer's and the
+  status's messages in no app source.

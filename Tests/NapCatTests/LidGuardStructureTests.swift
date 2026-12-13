@@ -1661,8 +1661,16 @@ struct LidGuardStructureTests {
     /// The CloudKit import is matched in ANY form (`cloudKitImport`): the
     /// literal "import CloudKit" let a scoped `import class CloudKit.X` into a
     /// third file (security review G2).
+    ///
+    /// AMENDED (deliberate, #365): CloudKitReplyRecords.swift shares the same
+    /// four tokens of the record vocabulary, and no other: it builds the
+    /// reply records and their create-only save, and ApprovalRecordPathStructureTests
+    /// lock 4 holds it to its own exact list and its own seam.
     static let approvalRecordsFile = "CloudKitApprovalRecords.swift"
+    static let replyRecordsFile = "CloudKitReplyRecords.swift"
     static let approvalRecordVocabulary: Set<String> = ["import CloudKit", "CKRecord", "CKModifyRecordsOperation", "CKError"]
+    /// The files that share the record vocabulary.
+    static let recordVocabularyFiles: [String] = [approvalRecordsFile, replyRecordsFile]
 
     static let oneOwnerTable: [String: String] = [
         "httpBody": "NtfyMessageSender.swift",
@@ -1708,7 +1716,7 @@ struct LidGuardStructureTests {
         var failures: [String] = []
         for (token, owner) in oneOwnerTable.sorted(by: { $0.key < $1.key }) {
             for source in scanned where names(token, code: source.code, uncut: source.uncut) {
-                let shared = source.name == approvalRecordsFile && approvalRecordVocabulary.contains(token)
+                let shared = recordVocabularyFiles.contains(source.name) && approvalRecordVocabulary.contains(token)
                 if source.name != owner && !shared {
                     failures.append("'\(token)' leaked into \(source.name) — it must stay in \(owner)")
                 }
@@ -1720,16 +1728,19 @@ struct LidGuardStructureTests {
         if !approvalRecordVocabulary.isSubset(of: Set(oneOwnerTable.keys)) {
             failures.append("the amendment names table tokens only")
         }
-        guard let approvals = scanned.first(where: { $0.name == approvalRecordsFile }) else {
-            return failures + ["\(approvalRecordsFile) not found — the amendment would be vacuous"]
-        }
-        for token in approvalRecordVocabulary.sorted() where !names(token, code: approvals.code, uncut: approvals.uncut) {
-            failures.append("'\(token)' not in \(approvalRecordsFile) — the amendment names only what it uses (vacuity)")
-        }
-        // The amendment shares the record vocabulary, never a door to iCloud.
-        for token in oneOwnerTable.keys.sorted() where !approvalRecordVocabulary.contains(token)
-            && names(token, code: approvals.code, uncut: approvals.uncut) {
-            failures.append("'\(token)' in \(approvalRecordsFile) — only the record vocabulary is shared")
+        for file in recordVocabularyFiles {
+            guard let records = scanned.first(where: { $0.name == file }) else {
+                failures.append("\(file) not found — the amendment would be vacuous")
+                continue
+            }
+            for token in approvalRecordVocabulary.sorted() where !names(token, code: records.code, uncut: records.uncut) {
+                failures.append("'\(token)' not in \(file) — the amendment names only what it uses (vacuity)")
+            }
+            // The amendment shares the record vocabulary, never a door to iCloud.
+            for token in oneOwnerTable.keys.sorted() where !approvalRecordVocabulary.contains(token)
+                && names(token, code: records.code, uncut: records.uncut) {
+                failures.append("'\(token)' in \(file) — only the record vocabulary is shared")
+            }
         }
         return failures
     }
@@ -1762,6 +1773,15 @@ struct LidGuardStructureTests {
                 "import class // one type only\n    CloudKit.CKFetchRecordsOperation\n" + $0 }),
             ("a record token in a third file", mutate("MessageSender.swift") { $0 + "\nlet canary: CKRecord? = nil" }),
             ("the approvals file takes a container", mutate(Self.approvalRecordsFile) { $0 + "\nlet canary = CKContainer.default()" }),
+            // #365: the reply records' file shares the vocabulary, no door.
+            ("the reply records' file takes a container", mutate(Self.replyRecordsFile) { $0 + "\nlet canary = CKContainer.default()" }),
+            ("the reply records' file names a database", mutate(Self.replyRecordsFile) { $0 + "\nlet canary: CKDatabase? = nil" }),
+            ("the reply records' file checks the account", mutate(Self.replyRecordsFile) {
+                $0 + "\nfunc canary(s: CKAccountStatus) {}" }),
+            ("the reply records' file reads its entitlements", mutate(Self.replyRecordsFile) {
+                $0 + "\nlet canary = SecTaskCreateFromSelf(nil)" }),
+            ("the reply records' file without its import", mutate(Self.replyRecordsFile) {
+                $0.replacingOccurrences(of: "import CloudKit\n", with: "") }),
             // #155: a URL in a string literal no longer hides the rest of its line.
             ("a record token behind a URL", mutate("MessageSender.swift") {
                 $0 + "\nlet u = \"https://www.icloud.com\"; let canary: CKRecord? = nil" }),

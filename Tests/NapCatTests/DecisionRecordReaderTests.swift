@@ -100,6 +100,12 @@ struct DecisionRecordReaderTests {
         FaultRow(name: "a prompt record", record: { phoneRecord(type: ApprovalWire.RecordType.prompt.rawValue) },
                  fault: .wrongRecordType),
         FaultRow(name: "an alert record", record: { phoneRecord(type: AlertWire.recordType) }, fault: .wrongRecordType),
+        // #365: a reply record's type, with the decision's own fields under
+        // a decision name, is no decision either.
+        FaultRow(name: "an offer record", record: { phoneRecord(type: ReplyWire.RecordType.offer.rawValue) }, fault: .wrongRecordType),
+        FaultRow(name: "a reply record", record: { phoneRecord(type: ReplyWire.RecordType.reply.rawValue) }, fault: .wrongRecordType),
+        FaultRow(name: "a status record", record: { phoneRecord(type: ReplyWire.RecordType.status.rawValue) }, fault: .wrongRecordType),
+        FaultRow(name: "a stop record", record: { phoneRecord(type: ReplyWire.RecordType.remoteStop.rawValue) }, fault: .wrongRecordType),
         FaultRow(name: "the default zone", record: { phoneRecord(zone: CKRecordZone.ID.defaultZoneName) }, fault: .wrongZone),
         FaultRow(name: "an extra field", record: {
             let record = phoneRecord()
