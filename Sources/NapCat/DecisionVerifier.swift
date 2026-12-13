@@ -27,12 +27,13 @@ import os
 // SOFTWARE KEYS ONLY: the Mac never holds a private key. This file verifies
 // with CryptoKit's P-256 public key and names nothing of the Secure Enclave,
 // biometrics, the keychain's calls or iCloud (lint-locked): the paired key
-// comes from the slot.
+// comes from the slot, through `PairedSignature`, which also holds the one
+// signature check.
 //
 // WIRED (S-PAIR-C2, #181): `verify` is the one road from a decision record's
 // reading to the intake's `decide` (lint-locked), and it reads the paired
-// key from the slot (`PairedKeyStore.read()`) at each verification, here and
-// nowhere else, keeping nothing: a verification after an Unpair finds no
+// key from the slot (`PairedKeyStore.read()`, through `PairedSignature`) at
+// each verification, keeping nothing: a verification after an Unpair finds no
 // key and refuses — the key is gone, or (#247) the slot reads the Unpair as
 // outstanding until its removal goes through, across relaunches (#339: nor
 // while the stored key has no live marker). The app's one host is armed by
@@ -119,16 +120,13 @@ enum DecisionVerifier {
     static let latestDecidedAt: TimeInterval = 9_007_199_254_740_992
 
     /// THE verification (S-PAIR-C2): the paired key is the one the slot
-    /// holds NOW — read here, at this verification, and never kept — so no
-    /// key outlives an Unpair: a key under an outstanding Unpair (#247)
-    /// reads as no pairing. A refusal is audited by its code and counts for
+    /// holds NOW — read at this verification (`PairedSignature.paired`) and
+    /// never kept — so no key outlives an Unpair: a key under an outstanding
+    /// Unpair (#247) reads as no pairing. A refusal is audited by its code and counts for
     /// nothing; only a `.verified` result reaches a lifecycle.
     static func verify(_ evidence: DecisionEvidence, copy: ForwardedCopy?, keys: PairedKeyStore,
                        audit: (DecisionVerifierAudit) -> Void = DecisionVerifierLog.record) -> DecisionVerification {
-        let pairedKey: P256.Signing.PublicKey? = switch keys.read() {
-        case .paired(let phone): try? P256.Signing.PublicKey(x963Representation: phone.publicKey)
-        case .notPaired, .unreadable, .unpairOutstanding, .notLive: nil
-        }
+        let pairedKey: P256.Signing.PublicKey? = PairedSignature.paired(keys)?.key
         let verification = verification(of: evidence, copy: copy, pairedKey: pairedKey)
         if case .unverified(let reason) = verification {
             audit(DecisionVerifierAudit(promptID: PromptID(hex: evidence.promptID), reason: reason))
@@ -153,7 +151,7 @@ enum DecisionVerifier {
               let signature = try? P256.Signing.ECDSASignature(rawRepresentation: evidence.signature) else {
             return .unverified(.signatureInvalid)
         }
-        guard pairedKey.isValidSignature(signature, for: SHA256.hash(data: message)) else {
+        guard PairedSignature.isValid(signature, over: message, by: pairedKey) else {
             return .unverified(signedAnotherForm(claimed, of: copy, signature, pairedKey) ? .shownDigestMismatch : .signatureInvalid)
         }
         return .verified(ApprovalDecision(promptID: promptID, verdict: verdict, wireVersion: evidence.wireVersion, signatureVerified: true))
@@ -191,7 +189,7 @@ enum DecisionVerifier {
             guard ApprovalSigning.shownDigestInput(toolName: other.toolName, inputPreview: other.inputPreview,
                                                    projectLabel: other.projectLabel) != stored,
                   let message = message(claimed, shown: other) else { continue }
-            if pairedKey.isValidSignature(signature, for: SHA256.hash(data: message)) { return true }
+            if PairedSignature.isValid(signature, over: message, by: pairedKey) { return true }
         }
         return false
     }
