@@ -6,7 +6,8 @@
 // session that is idle. The Mac offers it (a record the Mac signs), the
 // phone answers once (a record the phone signs) and the Mac reports what
 // became of the offer, once (a record the Mac signs). The stop record is
-// presence only. Nothing in either app reads or writes these records yet.
+// presence only. The phone's readers and writers of these records run in
+// its tests alone (issue #362); nothing live reads or writes them yet.
 //
 // PURE — no imports, no I/O, no clock, no randomness: constants, strict
 // readers and one rule. Every token (a kind, a context state, a status

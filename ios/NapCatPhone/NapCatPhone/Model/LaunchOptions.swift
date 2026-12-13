@@ -24,12 +24,21 @@ import Foundation
 /// phone. It is the pairing screen's only way in until the pairing record
 /// path exists. One fixture at a time: a request fixture is not combined
 /// with it.
+/// `-NapCatReply shown|cut|suppressed|otherVersion|longLife|badSignature|`
+/// `badLabel|badContext|pastExpiry|delivered|unconfirmed|notDelivered|`
+/// `answeredAtMac|expired|refused|withdrawn|saveUnconfirmed` opens the launch
+/// on the reply screen (F4.1, #362) over a fixture board: one offer signed
+/// by a software Mac key made at launch, a software key in memory, a
+/// fixture writer and the real biometric gate; nothing leaves the phone. It
+/// is the reply screen's only way in, and is not combined with a request or
+/// a pairing fixture (either one wins, and the reply screen stays shut).
 struct LaunchOptions: Equatable, Sendable {
     static let fixtureKey = "NapCatFixture"
     static let connectionKey = "NapCatConnection"
     static let screenKey = "NapCatScreen"
     static let requestKey = "NapCatRequest"
     static let pairingKey = "NapCatPairing"
+    static let replyKey = "NapCatReply"
 
     /// The screen a launch opens on.
     enum Screen: String, Sendable {
@@ -46,6 +55,8 @@ struct LaunchOptions: Equatable, Sendable {
     var request: FixtureRequestState?
     /// The fixture pairing to open on, if any.
     var pairing: FixturePairingState?
+    /// The fixture reply board to open on, if any.
+    var reply: FixtureReplyState?
 
     init() {}
 
@@ -67,6 +78,9 @@ struct LaunchOptions: Equatable, Sendable {
         }
         if let raw = value(Self.pairingKey), let pairing = FixturePairingState(rawValue: raw) {
             self.pairing = pairing
+        }
+        if let raw = value(Self.replyKey), let reply = FixtureReplyState(rawValue: raw) {
+            self.reply = reply
         }
     }
 

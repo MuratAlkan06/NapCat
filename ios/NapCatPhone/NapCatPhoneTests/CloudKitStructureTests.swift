@@ -22,6 +22,11 @@ import Testing
 ///    construction is spelled.) AMENDED (S-PAIR-C1.6, #172): at TWO sites,
 ///    `makeLive()` and `makeLiveApprovalDatabase()`, each opening on that
 ///    guard and each building one container.
+///    AMENDED (#362): CloudKit lives in TWO receiver files, by path: this
+///    one and the reply records' file (`Live/CloudKitReplyRecords.swift`),
+///    which builds records and operations and hands them to the approvals
+///    seam alone: it builds no container, names no database, runs nothing
+///    itself, and its CloudKit names are an exact allow-list.
 /// 3. (#153) The alert lane's one database write is the subscription save:
 ///    the file's CloudKit identifiers are an exact allow-list, `save` and
 ///    the private database are pinned to their lines, and no other
@@ -44,6 +49,8 @@ import Testing
     static let appDir = "ios/NapCatPhone/NapCatPhone"
     static let testsDir = "ios/NapCatPhone/NapCatPhoneTests"
     static let cloudKitFile = "ios/NapCatPhone/NapCatPhone/Live/CloudKitAlertSource.swift"
+    /// AMENDED (#362): the reply records' file, the other CloudKit file.
+    static let replyRecordsFile = "ios/NapCatPhone/NapCatPhone/Live/CloudKitReplyRecords.swift"
 
     static let container = "CKContainer"
     /// AMENDED (S-PAIR-C1.6, #172): two factories, the alerts' and the
@@ -749,9 +756,9 @@ import Testing
         for (path, text) in tests where codeOnly(text).contains(constructor) {
             failures.append("\(path) builds a container; tests use fixture databases only")
         }
-        for (path, text) in receiver where path != cloudKitFile
+        for (path, text) in receiver where ![cloudKitFile, replyRecordsFile].contains(path)
             && wholeLineCommentsRemoved(text).range(of: cloudKitImport, options: .regularExpression) != nil {
-            failures.append("\(path) imports CloudKit; only \(cloudKitFile) may")
+            failures.append("\(path) imports CloudKit; only \(cloudKitFile) and \(replyRecordsFile) may")
         }
         let file = codeOnly(receiver.first { $0.path == cloudKitFile }?.text ?? "")
         for head in factoryHeads {
@@ -863,6 +870,74 @@ import Testing
             $0.path.hasSuffix("AlertFeed.swift") ? ($0.path, "/// never import class CloudKit.CKRecord here\n" + $0.text) : $0
         }
         #expect(Self.containerFailures(receiver: noted, tests: tests).isEmpty)
+    }
+
+    // MARK: Rule 2, the reply records' file (#362)
+
+    /// The reply records' file names exactly these CloudKit identifiers: a
+    /// record, a record's value, the modify operation and its
+    /// configuration. Another door fails by default.
+    static let replyRecordsIdentifiers: Set<String> = ["CKModifyRecordsOperation", "CKOperation", "CKRecord", "CKRecordValue"]
+    /// Named nowhere in the reply records' file: a database, a container's
+    /// door, and any way to run an operation (it hands each to the seam).
+    static let replyRecordsBans: [String] = [
+        #"\b(?:CKDatabase|privateCloudDatabase|publicCloudDatabase|sharedCloudDatabase|CKContainer)\b"#, #"\bdatabase\s*\(\s*with\b"#,
+        #"\.\s*add\b"#, #"\badd\s*\("#, #"\b(?:start|main|OperationQueue|addOperations?|perform|Selector|NSSelectorFromString)\b"#,
+        #"#selector\b"#, #"\bcontainer\b"#,
+    ]
+
+    static func replyRecordsFailures(receiver: [Source]) -> [String] {
+        guard let source = receiver.first(where: { $0.path == replyRecordsFile }) else {
+            return ["\(replyRecordsFile) is not read (the lock would be vacuous)"]
+        }
+        var failures: [String] = []
+        let file = wholeLineCommentsRemoved(source.text)
+        let named = Set(matches(#"\bCK\w*"#, in: file))
+        for identifier in named.subtracting(replyRecordsIdentifiers).sorted() {
+            failures.append("'\(identifier)' in \(replyRecordsFile) — not on the reply records' allow-list")
+        }
+        for identifier in replyRecordsIdentifiers.subtracting(named).sorted() {
+            failures.append("'\(identifier)' is allow-listed but unused in \(replyRecordsFile) — the list stays exact")
+        }
+        for copy in constructorScanCopies(codeOnly(source.text)) {
+            for pattern in replyRecordsBans where hits(pattern, in: copy) {
+                failures.append("'\(pattern)' in \(replyRecordsFile) — it builds no container, names no database and runs nothing")
+            }
+        }
+        return unique(failures)
+    }
+
+    @Test func theReplyRecordsFileBuildsAndRunsNothing() throws {
+        let receiver = try Self.swiftFiles(under: Self.appDir)
+        let tests = try Self.swiftFiles(under: Self.testsDir)
+        #expect(Self.replyRecordsFailures(receiver: receiver).isEmpty, "\(Self.replyRecordsFailures(receiver: receiver))")
+        func mutated(_ transform: (String) -> String) -> [Source] {
+            receiver.map { $0.path == Self.replyRecordsFile ? ($0.path, transform($0.text)) : $0 }
+        }
+        let mutants: [(String, [Source])] = [
+            ("a container in the reply records' file", mutated { $0 + "\nlet spare = \(Self.container)(identifier: \"x\")" }),
+            ("a container's default", mutated { $0 + "\nlet spare = \(Self.container).default()" }),
+            ("an add in the reply records' file", mutated { $0 + "\nfunc spare(d: CKDatabase, o: CKModifyRecordsOperation) { d.add(o) }" }),
+            ("the private database", mutated { $0 + "\nfunc spare(c: Any) {}\nlet spareName = \"x\".privateCloudDatabase" }),
+            ("an operation started", mutated { $0 + "\nfunc spare(o: CKModifyRecordsOperation) { o.start() }" }),
+            ("an operation queued", mutated { $0 + "\nlet spare = OperationQueue()" }),
+            ("a name off the list", mutated { $0 + "\nlet spare: CKQueryOperation? = nil" }),
+            ("a zone named", mutated { $0 + "\nlet spare: CKRecordZone.ID? = nil" }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != receiver.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.replyRecordsFailures(receiver: mutant).isEmpty || !Self.containerFailures(receiver: mutant, tests: tests).isEmpty,
+                    "canary '\(name)' did not bite")
+        }
+        // A third file importing CloudKit is caught, by path; the reply
+        // records' file is the second.
+        let third = receiver.map { $0.path.hasSuffix("ReplySigner.swift") ? ($0.path, "import CloudKit\n" + $0.text) : $0 }
+        #expect(!Self.containerFailures(receiver: third, tests: tests).isEmpty, "canary 'a third file importing CloudKit' did not bite")
+        let moved = receiver.map { $0.path == Self.replyRecordsFile ? ("\(Self.appDir)/Live/CloudKitReplies.swift", $0.text) : $0 }
+        #expect(!Self.containerFailures(receiver: moved, tests: tests).isEmpty, "canary 'the reply records moved to another path' did not bite")
+        #expect(!Self.replyRecordsFailures(receiver: moved).isEmpty, "the moved file is not read where the lock looks")
+        // A comment may name what the file does not do.
+        #expect(Self.replyRecordsFailures(receiver: mutated { $0 + "\n/// never container.privateCloudDatabase.add(operation)\n" }).isEmpty)
     }
 
     // MARK: Rule 3: the alert lane's one database write is the subscription save (#153)

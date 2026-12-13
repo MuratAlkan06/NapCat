@@ -15,8 +15,10 @@ import Testing
 /// The reply wire's record contract (#357), pinned on BOTH devices: the
 /// record types, the field sets and which fields are encrypted, the closed
 /// tokens and their strict reading, the record names and their strict
-/// reading, and the offer's lifetime. Every token and name is read byte for
-/// byte: another case, a space, a line break or a combining mark is another
+/// reading, the offer's lifetime, and the shape each record's fields take
+/// in CloudKit (#362: `recordShapes`, which each device's record reader and
+/// writer tests run from). Every token and name is read byte for byte:
+/// another case, a space, a line break or a combining mark is another
 /// value, and is refused.
 @Suite struct ReplyWireContractTests {
     // MARK: Constants
@@ -293,6 +295,138 @@ import Testing
         let id: PromptID = try #require(PromptID(high: 0x0123_4567_89ab_cdef, low: 0xfedc_ba98_7654_3210))
         #expect(ReplyWire.readName(ApprovalWire.decisionRecordName(for: id)) == nil)
         #expect(ReplyWire.readName(id.hex) == .offer(slot: Self.bytes(id.hex)), "the one shared form: 32 hex digits")
+    }
+
+    // MARK: Record shapes
+
+    /// What a field holds in its CloudKit record: an Int, a token (a String
+    /// read byte for byte by the wire's own `read`), a Date (whole seconds
+    /// from 0 to 2^53; a fraction or a value outside is refused), or bytes.
+    enum ValueKind: Sendable {
+        case int
+        case token
+        case date
+        case bytes
+    }
+
+    /// One field of one record type: what it holds; for bytes, how many a
+    /// present value holds (`least` to `most`) and whether its empty value
+    /// is spelled by leaving the field out (`absentIsEmpty`: a writer never
+    /// stores an empty value, and a reader takes an absent one as empty and
+    /// refuses a present empty one); and whether it is stored encrypted.
+    /// Every field that is not `absentIsEmpty` is required.
+    struct ShapeRow: Sendable, CustomTestStringConvertible {
+        let record: ReplyWire.RecordType
+        let field: String
+        let kind: ValueKind
+        let least: Int
+        let most: Int
+        let absentIsEmpty: Bool
+        let encrypted: Bool
+        var testDescription: String { record.rawValue + "." + field }
+
+        init(_ record: ReplyWire.RecordType, _ field: String, _ kind: ValueKind, least: Int = 0, most: Int = 0, absentIsEmpty: Bool = false,
+             encrypted: Bool) {
+            self.record = record
+            self.field = field
+            self.kind = kind
+            self.least = least
+            self.most = most
+            self.absentIsEmpty = absentIsEmpty
+            self.encrypted = encrypted
+        }
+    }
+
+    /// The record shapes, frozen for both devices: each field of each
+    /// record type once. The stop record has no field.
+    static let recordShapes: [ShapeRow] = [
+        ShapeRow(.offer, "wireVersion", .int, encrypted: false),
+        ShapeRow(.offer, "kind", .token, encrypted: false),
+        ShapeRow(.offer, "minted", .date, encrypted: false),
+        ShapeRow(.offer, "expires", .date, encrypted: false),
+        ShapeRow(.offer, "pairing", .bytes, least: 32, most: 32, encrypted: true),
+        ShapeRow(.offer, "label", .bytes, least: 1, most: 64, absentIsEmpty: true, encrypted: true),
+        ShapeRow(.offer, "context", .bytes, least: 1, most: 4_096, absentIsEmpty: true, encrypted: true),
+        ShapeRow(.offer, "contextState", .token, encrypted: true),
+        ShapeRow(.offer, "signature", .bytes, least: 64, most: 64, encrypted: true),
+        ShapeRow(.reply, "wireVersion", .int, encrypted: false),
+        ShapeRow(.reply, "decided", .date, encrypted: false),
+        ShapeRow(.reply, "kind", .token, encrypted: true),
+        ShapeRow(.reply, "text", .bytes, least: 1, most: 8_192, encrypted: true),
+        ShapeRow(.reply, "signature", .bytes, least: 64, most: 64, encrypted: true),
+        ShapeRow(.status, "wireVersion", .int, encrypted: false),
+        ShapeRow(.status, "time", .date, encrypted: false),
+        ShapeRow(.status, "pairing", .bytes, least: 32, most: 32, encrypted: true),
+        ShapeRow(.status, "code", .token, encrypted: true),
+        ShapeRow(.status, "reply", .bytes, least: 32, most: 32, absentIsEmpty: true, encrypted: true),
+        ShapeRow(.status, "signature", .bytes, least: 64, most: 64, encrypted: true),
+    ]
+
+    /// The rows of one record type, in order.
+    static func shapes(of record: ReplyWire.RecordType) -> [ShapeRow] {
+        recordShapes.filter { $0.record == record }
+    }
+
+    /// The table covers each field of the wire's tables once, in the wire's
+    /// order, and marks encrypted exactly the fields the wire encrypts; the
+    /// stop record has no row.
+    @Test func theRecordShapesFollowTheWire() {
+        let fields: [(ReplyWire.RecordType, [String], [String])] = [
+            (.offer, ReplyWire.OfferField.allCases.map(\.rawValue), ReplyWire.encryptedOfferFields.map(\.rawValue)),
+            (.reply, ReplyWire.ReplyField.allCases.map(\.rawValue), ReplyWire.encryptedReplyFields.map(\.rawValue)),
+            (.status, ReplyWire.StatusField.allCases.map(\.rawValue), ReplyWire.encryptedStatusFields.map(\.rawValue)),
+            (.remoteStop, [], []),
+        ]
+        #expect(fields.map { $0.0 } == ReplyWire.RecordType.allCases, "every record type")
+        for (record, wire, encrypted) in fields {
+            let rows: [ShapeRow] = Self.shapes(of: record)
+            #expect(rows.map(\.field) == wire, "\(record.rawValue): each field once, in the wire's order")
+            #expect(rows.filter(\.encrypted).map(\.field) == encrypted, "\(record.rawValue): encrypted as the wire says")
+        }
+        #expect(Self.recordShapes.count == 20, "vacuity: every row is compared")
+    }
+
+    /// The kinds and bounds: the version an Int, the times Dates, the kinds,
+    /// the context's state and the code tokens; every key-bound value its
+    /// exact length; the label, the context and the reply's text within the
+    /// wire's own caps; and only the label, the context and the status's
+    /// reply digest spelled empty by their absence.
+    @Test func theRecordShapesArePinned() {
+        let kinds: [String: ValueKind] = ["wireVersion": .int, "minted": .date, "expires": .date, "decided": .date, "time": .date,
+                                          "kind": .token, "contextState": .token, "code": .token]
+        for row in Self.recordShapes {
+            if let kind = kinds[row.field] {
+                #expect(row.kind == kind, "\(row.testDescription)")
+            } else {
+                #expect(row.kind == .bytes, "\(row.testDescription)")
+            }
+            if row.kind != .bytes {
+                #expect(row.least == 0 && row.most == 0 && !row.absentIsEmpty, "\(row.testDescription): no byte bound")
+            } else {
+                #expect(row.least >= 1 && row.least <= row.most, "\(row.testDescription): a present value holds a byte")
+            }
+        }
+        let bounds: [String: (Int, Int)] = [
+            "ReplyOffer.pairing": (ApprovalSigning.digestByteCount, ApprovalSigning.digestByteCount),
+            "ReplyOffer.label": (1, ApprovalProjectLabel.maxByteCount),
+            "ReplyOffer.context": (1, ReplyTextPolicy.maxShownContextByteCount),
+            "ReplyOffer.signature": (ApprovalSigning.signatureByteCount, ApprovalSigning.signatureByteCount),
+            "Reply.text": (1, ReplyTextPolicy.maxByteCount),
+            "Reply.signature": (ApprovalSigning.signatureByteCount, ApprovalSigning.signatureByteCount),
+            "ReplyStatus.pairing": (ApprovalSigning.digestByteCount, ApprovalSigning.digestByteCount),
+            "ReplyStatus.reply": (ApprovalSigning.digestByteCount, ApprovalSigning.digestByteCount),
+            "ReplyStatus.signature": (ApprovalSigning.signatureByteCount, ApprovalSigning.signatureByteCount),
+        ]
+        let byteRows: [ShapeRow] = Self.recordShapes.filter { $0.kind == .bytes }
+        #expect(byteRows.map(\.testDescription).sorted() == bounds.keys.sorted(), "every bytes field has its bound")
+        for row in byteRows {
+            let bound: (Int, Int) = bounds[row.testDescription] ?? (-1, -1)
+            let least: Bool = bound.0 == row.least
+            let most: Bool = bound.1 == row.most
+            #expect(least && most, "\(row.testDescription)")
+        }
+        let absent: [String] = Self.recordShapes.filter(\.absentIsEmpty).map(\.testDescription)
+        #expect(absent == ["ReplyOffer.label", "ReplyOffer.context", "ReplyStatus.reply"])
     }
 }
 // MARK: - END REPLY WIRE CONTRACT

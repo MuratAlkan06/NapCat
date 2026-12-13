@@ -38,6 +38,11 @@ import Testing
 /// pattern reads a later binding of a declaration and a tuple pattern (the
 /// review's G6, `static var (a, b): (Int, LAContext?)`).
 ///
+/// AMENDED (#362, replies on the phone, fixtures only): the reply board's
+/// one send takes a match from its one confirmation and hands it to its one
+/// delivery, which spends it on every path and hands it to the reply signer
+/// alone; lock 3's lists take in those lines, and nothing else.
+///
 /// Each lock catches planted canaries, so none can pass vacuously.
 @Suite struct MatchHygieneStructureTests {
     typealias Source = CloudKitStructureTests.Source
@@ -177,10 +182,15 @@ import Testing
         "Live/SecureEnclaveSigner.swift": [unwrap: 1],
     ])
     /// Every member access named `context` (#166): the enclave's unwrapping
-    /// and the carrier's own init.
+    /// and the carrier's own init. AMENDED (#362): and the reply records'
+    /// reader's two lines naming the wire's offer field `context`
+    /// (`ReplyWire.OfferField.context`), in a file that names no context of
+    /// a match (lock 1: only the gate and the carrier name `LAContext`).
     static let contextReadSites = CloudKitStructureTests.appSites([
         "Live/SecureEnclaveSigner.swift": [unwrap: 1],
         "Live/LocalAuthenticationMatch.swift": ["self.context = context": 1],
+        "Live/CloudKitReplyRecords.swift": ["absentIsEmpty: [Field.label.rawValue, Field.context.rawValue]),": 1,
+                                            "let context = optionalBytes(record, Field.context.rawValue),": 1],
     ])
 
     /// AMENDED (#166, the S-PAIR-B security review's B3 and B14): the
@@ -254,6 +264,9 @@ import Testing
             ("a second cast in the enclave file", Self.mutate(app, enclave) {
                 $0 + "\nextension SecureEnclaveSigner { func spare(_ m: any BiometricMatch) -> Bool { m is LocalAuthenticationMatch } }" }),
             ("a backticked member", Self.mutate(app, inbox) { $0 + "\nfunc spare(_ c: Spare) -> Bool { c.`context` != nil }" }),
+            // #362: a third member named context in the reply records' file.
+            ("a context read in the reply records' file", Self.mutate(app, "\(Self.appDir)/Live/CloudKitReplyRecords.swift") {
+                $0 + "\nfunc spare(_ c: Spare) -> Bool { c.context != nil }" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != app.map { $0.text }, "canary '\(name)' did not apply")
@@ -298,7 +311,8 @@ import Testing
     /// each function a match passes through on its one path to the
     /// enclave: the inbox's and the ceremony's sends, the signer, the
     /// keyring's two signatures and the enclave seam's (declared, live,
-    /// software).
+    /// software). AMENDED (#362): and the reply signer and the reply
+    /// board's delivery.
     static let matchTypeSites = CloudKitStructureTests.appSites([
         "Model/SigningKey.swift": ["protocol BiometricMatch: AnyObject, Sendable {": 1, enclaveSeamSign: 1],
         "Model/BiometricGate.swift": ["case confirmed(any BiometricMatch)": 1],
@@ -309,7 +323,13 @@ import Testing
         "Model/DecisionSigner.swift": ["match: any BiometricMatch) -> Outcome {": 1],
         "Model/RequestInbox.swift": [inboxSend: 1],
         "Model/PairingCeremony.swift": [ceremonyResponse: 1],
+        "Model/ReplySigner.swift": ["match: any BiometricMatch) -> Outcome {": 1],
+        "Model/ReplyComposer.swift": [replyDeliver: 1],
     ])
+    /// #362: the reply board's delivery, the one function its match
+    /// reaches after the confirmation.
+    static let replyDeliver = "private func deliver(_ slot: [UInt8], asked: VerifiedOffer, draft: [UInt8], match: any BiometricMatch) async {"
+    static let replySigning = "let signing = ReplySigner.sign(draft, for: offer, at: clock(), with: keyring, match: match)"
     static let enclaveSeamSign = "func sign(_ message: [UInt8], with keyData: Data, match: any BiometricMatch) -> SigningOutcome"
     static let keyringSign = "func sign(_ message: [UInt8], match: any BiometricMatch) -> Signing {"
     static let keyringSignProvisional = "func signProvisional(_ message: [UInt8], match: any BiometricMatch) -> SigningOutcome {"
@@ -344,6 +364,11 @@ import Testing
                                         "match.invalidate()": 2, ceremonyResponse: 1,
                                         "guard let response = Self.response(scan, publicKey: publicKey, keyring: keyring, match: match) else {": 2,
                                         "guard case .signed(let proof) = keyring.signProvisional(proofMessage, match: match) else { return nil }": 2],
+        "Model/ReplySigner.swift": ["match: any BiometricMatch) -> Outcome {": 1, "match.invalidate()": 1,
+                                    "switch keyring.sign(message, match: match) {": 2],
+        "Model/ReplyComposer.swift": ["guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason) else {": 1,
+                                      "await deliver(slot, asked: asked, draft: draft.bytes, match: match)": 2, replyDeliver: 1,
+                                      "defer { match.invalidate() }": 1, replySigning: 2],
         "Model/RequestStatus.swift": ["let match = biometric?.name ?? \"the biometric match\"": 2,
                                       "return PhoneLine(text: \"Confirming — \\(Self.name(verdict)), waiting for \\(match)\", severity: .nominal)": 1],
         "Screen/PairingScreen.swift": [
@@ -461,6 +486,15 @@ import Testing
             ("a local in the enclave", Self.mutate(app, Self.enclaveFile) {
                 $0.replacingOccurrences(of: "        defer { match.invalidate() }\n",
                                         with: "        defer { match.invalidate() }\n        let spare = match\n") }),
+            // #362: the reply board keeps its match, hands it to a second
+            // holder, or the reply signer stores it.
+            ("the reply board keeps its match", Self.mutate(app, "\(Self.appDir)/Model/ReplyComposer.swift") {
+                $0.replacingOccurrences(of: "        defer { match.invalidate() }\n        runChecks(slot)\n",
+                                        with: "        defer { match.invalidate() }\n        Stash.any = match\n        runChecks(slot)\n") }),
+            ("the reply board hands its match to a new holder", Self.mutate(app, "\(Self.appDir)/Model/ReplyComposer.swift") {
+                $0 + "\nextension ReplyBoard { func spare(_ m: any BiometricMatch) {} }" }),
+            ("the reply signer keeps the match", Self.mutate(app, "\(Self.appDir)/Model/ReplySigner.swift") {
+                $0 + "\nenum SpareHold { @MainActor static var held: (any BiometricMatch)? }" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != app.map { $0.text }, "canary '\(name)' did not apply")

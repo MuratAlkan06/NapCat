@@ -9,10 +9,18 @@ struct NapCatPhoneApp: App {
     private let opensSettings = LaunchOptions.fromLaunchArguments().screen == .settings
     /// The pairing screen's fixture, for a `-NapCatPairing` launch only.
     private let pairing = FixturePairing.make(options: LaunchOptions.fromLaunchArguments())
+    /// The reply screen's fixture board, for a `-NapCatReply` launch only
+    /// (F4.1, #362): such a launch shows the reply screen and nothing else.
+    /// Nothing live builds a board.
+    private let replies = FixtureReplies.make(options: LaunchOptions.fromLaunchArguments())
 
     var body: some Scene {
         WindowGroup {
-            ReceiverRoot(feed: appDelegate.feed, inbox: appDelegate.inbox, pairing: pairing, opensSettings: opensSettings)
+            if let replies {
+                ReplyRoot(board: replies)
+            } else {
+                ReceiverRoot(feed: appDelegate.feed, inbox: appDelegate.inbox, pairing: pairing, opensSettings: opensSettings)
+            }
         }
     }
 }

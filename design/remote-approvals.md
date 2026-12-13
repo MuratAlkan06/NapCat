@@ -2596,3 +2596,88 @@ or read, no offer is made, and nothing is armed.
   app targets to the verifier's own lines, and the slot table's lifetime
   numbers and status codes are tied to the wire's by tests. Nothing calls
   the verifier.
+
+## Replies on the iPhone (#362)
+
+#362 gives the iPhone its half of replies, in a fixture launch only
+(`-NapCatReply`): the phone reads a Mac-signed offer, draws it, takes a
+reply under the wire's text rules, signs it after one biometric match,
+writes it once, and shows a Mac-signed status. Nothing live reads, signs
+or writes any of it, and nothing is armed: the live approvals database's
+admit list is unchanged, so it runs no reply operation.
+
+- **Records** (`Live/CloudKitReplyRecords.swift`, the phone's second
+  CloudKit file). Each is read strictly by record type, zone and name
+  together: an offer only from a `ReplyOffer` under an offer's name, a
+  status only from a `ReplyStatus` under a status name, the slot from the
+  name alone. The fields follow the twin table `recordShapes` in
+  `ReplyWireContractTests` on both devices: the version an Int, the times
+  whole seconds, the tokens read byte for byte by the wire, every other
+  field encrypted bytes within its bound (pairing 32, label at most 64,
+  context at most 4,096, reply digest 32, signature 64), checked at the
+  read, before anything is hashed. An empty label, context or reply digest
+  is spelled by leaving the field out; a present empty one is refused, and
+  every other field is required. Any other key, or a field stored the
+  other way, is refused.
+- **The reply and the stop.** The reply record is built through the
+  wire's tables alone, its text encrypted as the draft's exact bytes. Its
+  save, and the stop record's, is create-only: one record, none deleted,
+  never an overwrite, and the record a refusal hands back is never read.
+  A stop record there already reads as stopped; no phone source deletes
+  or overwrites it. No app source builds either CloudKit writer.
+- **Rebuild, then check.** The phone rebuilds an offer's message from the
+  record's own fields, under the wire's version and with the record's
+  pairing, and hands that message and that same pairing to the Mac's
+  signature check, which compares the pairing with this phone's own
+  digest, read at that moment. Only the value the check makes is drawn,
+  answered or signed (`VerifiedOffer`), built at one site. A status is
+  checked the same way (`VerifiedStatus`).
+- **What is drawn.** An offer is drawn and answered only when all hold:
+  the wire version; its kind; a life the phone accepts; the Mac's
+  signature; a label of ASCII the label rule admits; a context the drawn
+  context's rule accepts (`ReplyTextPolicy.shownContextRefusal`: at most
+  4,096 bytes, the context rule, then at most 1,500 code points and 30
+  lines); and this phone's clock before the offer's end. The first
+  failure shows nothing, offers no composer and logs one closed code.
+  The offer's age is read from its signed mint time. Label, context,
+  preview and status words are drawn as plain text (`Text(verbatim:)`,
+  or the request screen's whitespace marks): nothing is read as markup,
+  a link or a data pattern.
+- **When it checks.** As claims arrive, each time the app becomes active,
+  and right before a signature; each run replaces what was held.
+  Verified values are dropped when the app enters the background, and
+  none is stored, coded or kept across a relaunch, a lock or a re-pair.
+  No timer, no retry.
+- **The composer.** One bytes value, the draft's exact UTF-8, feeds the
+  wire's reply rule, the preview, the digest and the record's text.
+  Nothing is trimmed, filtered or repaired, and Send is off while the
+  rule refuses. The field runs with autocorrection, autocapitalisation,
+  smart quotes, smart dashes and smart insert and delete off.
+- **One send.** One biometric match, asked for once; then the check
+  again, the window, the offer asked about and the draft unchanged and
+  accepted; one signature over the reply message (the SHA-256 of the
+  exact bytes, the offer's own shown digest, a whole second); one
+  create-only write. The match is spent on every path. Saved: sent. Not
+  confirmed, or the name taken: the draft is frozen, and only the same
+  bytes can be sent again, each time with a new match and a new
+  signature. Failed: nothing was saved.
+- **Statuses.** Shown only from a verified status, and only for a slot
+  whose offer is verified in memory. "Delivered" needs a `delivered`
+  status carrying the digest of what this phone sent; a status carrying
+  another digest shows the slot as ended. The sent digest is kept in
+  memory only.
+- **Fail closed.** A record, offer, status or draft outside these rules
+  is refused and shows nothing.
+- **Wire.** `ReplyTextPolicy` gains the drawn context's three caps and
+  its rule; the context rule itself keeps no cap. Both devices' twin
+  tables pin each cap at its number and one past it, and six more
+  ill-formed UTF-8 rows.
+- **Logs.** A closed code and a count, nothing else: no text, context,
+  label, digest, signature or key byte.
+- **Locks.** The Mac's signature check is called at one site each, in
+  the offer and status checks, each pinned whole; each verified type has
+  one initializer, private to its file; the board is built in the
+  fixtures alone; the reply signer is the one source that builds or
+  signs a reply message; the reply screen draws stored strings alone; no
+  reply value is coded or stored; the reply records' file builds no
+  container, names no database and runs nothing itself.
