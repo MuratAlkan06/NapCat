@@ -381,6 +381,17 @@ extension MenuStateModel {
     nonisolated static let pairingNotLiveLine =
         "Pairing not live — pair your iPhone again; NapCat counts the stored key as no pairing until then"
     nonisolated static let pairingNotLivePanelLine = "Pairing not live — pair again in Settings › Claude"
+    /// #355: what Settings › Claude says while the iPhone's pairing is of an
+    /// earlier version's form (no pairing counts until it is paired again),
+    /// and the panel's twin.
+    nonisolated static let pairingPairAgainLine =
+        "Pair again — your iPhone was paired by an earlier version of NapCat; remote answers need a new pairing"
+    nonisolated static let pairingPairAgainPanelLine = "Pair again — pair your iPhone in Settings › Claude"
+    /// #355: what Settings › Claude says after Pair iPhone… began nothing for
+    /// want of this Mac's pairing key, and the panel's twin.
+    nonisolated static let pairingMacKeyUnavailableLine =
+        "Can't pair — this Mac couldn't make its pairing key in its Secure Enclave"
+    nonisolated static let pairingMacKeyUnavailablePanelLine = "Can't pair — see Settings › Claude"
 
     /// `Paired — iPhone, since Nov 24, 2026`.
     nonisolated static func pairingPairedLine(since: Date) -> String {
@@ -406,6 +417,8 @@ extension MenuStateModel {
         case .unpairUnrecorded: return PanelLine(text: unpairUnrecordedLine, severity: .warning)
         case .unreadable: return PanelLine(text: pairingUnreadableLine, severity: .warning)
         case .notLive: return PanelLine(text: pairingNotLiveLine, severity: .warning)
+        case .pairAgain: return PanelLine(text: pairingPairAgainLine, severity: .warning)
+        case .macKeyUnavailable: return PanelLine(text: pairingMacKeyUnavailableLine, severity: .warning)
         }
     }
 
@@ -423,6 +436,8 @@ extension MenuStateModel {
         case .unpairUnrecorded: return PanelLine(text: unpairUnrecordedPanelLine, severity: line.severity)
         case .unreadable: return PanelLine(text: pairingUnreadablePanelLine, severity: line.severity)
         case .notLive: return PanelLine(text: pairingNotLivePanelLine, severity: line.severity)
+        case .pairAgain: return PanelLine(text: pairingPairAgainPanelLine, severity: line.severity)
+        case .macKeyUnavailable: return PanelLine(text: pairingMacKeyUnavailablePanelLine, severity: line.severity)
         case .notPaired, .pairing, .paired, .rotating: return line
         }
     }
@@ -432,6 +447,9 @@ extension MenuStateModel {
         case .notPaired, .pairing:
             return [.pairingStatus(line: pairingStatusLine(pane), fingerprint: nil, hint: pairingNotPairedHint),
                     .pairingButtons(paired: false)]
+        case .pairAgain, .macKeyUnavailable:
+            // #355: no pairing counts; Pair iPhone… pairs (again).
+            return [.pairingStatus(line: pairingStatusLine(pane), fingerprint: nil, hint: nil), .pairingButtons(paired: false)]
         case .paired(let fingerprint, _), .rotating(let fingerprint, _):
             return [.pairingStatus(line: pairingStatusLine(pane), fingerprint: fingerprint, hint: nil), .pairingButtons(paired: true)]
         case .unpairFailed, .unpairUnrecorded:

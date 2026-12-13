@@ -130,12 +130,24 @@ below); every other dialog is answered in the terminal.
 ## The paired iPhone key
 
 Remote approvals (a preview, off by default) pair one iPhone with the Mac.
-The Mac keeps that phone's **public** key as one generic-password item in
-your login keychain: service `com.muratalkan.napcat`, account
-`paired-iphone-key`, shown in Keychain Access as **NapCat paired iPhone
-key**. The item holds the phone's P-256 public key, the short code both
-devices showed, and when it was paired, as text. It asks for no
-synchronization, so iCloud Keychain never carries it off this Mac.
+The Mac keeps the pairing as one generic-password item in the
+data-protection keychain, in NapCat's own access group: service
+`com.muratalkan.napcat`, account `paired-iphone-v2`, labelled **NapCat
+paired iPhone key v2**. The item holds the phone's P-256 **public** key,
+the Mac's own pairing key (its public half, and the encrypted block of its
+private half that the Secure Enclave hands back, which only this Mac's
+Secure Enclave can use), the short code both devices showed, and when
+they were paired, as text. It is available once the Mac has been unlocked
+after it starts, on this Mac only, and never synchronized: iCloud Keychain
+never carries it off this Mac. That keychain needs NapCat's signed release
+build; any other build cannot save a pairing.
+
+The Mac's pairing key is made in the Secure Enclave as a pairing begins,
+for signing alone, with no prompt, one key per pairing. Before the code is
+shown, NapCat checks that the new key signs; a Mac that cannot make such a
+key cannot pair. In this version the Mac signs nothing but that local
+check: no message the Mac signs leaves it. A pairing made by an earlier
+version is not this item: after updating, pair the iPhone again.
 
 A read of the paired iPhone's key waits at most two seconds for the
 keychain, and one such read is made at a time. A read the keychain has not
@@ -144,10 +156,10 @@ answer signed by that key is not verified. Its late answer is discarded;
 the next read asks the keychain again. Settings › Claude and the menu read
 the key the same way.
 
-It is not a secret, but it is what the Mac would trust a signed answer by,
-so its integrity matters: NapCat writes it only when you confirm, on the
-Mac, that both devices show the same code, and a new pairing replaces it in
-one write. **Unpair…** in Settings › Claude turns Remote approvals off
+The phone's key in it is not a secret, but it is what the Mac would trust a
+signed answer by, so its integrity matters: NapCat writes the item only when
+you confirm, on the Mac, that both devices show the same code, and a new
+pairing replaces it in one write. **Unpair…** in Settings › Claude turns Remote approvals off
 first, then removes the pairing's live marker, records the Unpair and asks
 the keychain to delete the item. If
 the keychain refuses, the item stays and NapCat logs
@@ -168,11 +180,10 @@ cannot read holds whatever key is stored. **Try Again** deletes only while
 the record holds the stored item. A stored item
 NapCat cannot read has its own warning in Settings › Claude, and
 **Unpair…** removes it.
-`scripts/uninstall.sh` deletes it too, as
-you and without printing it. The keychain's access prompt guards reading
-this item, not replacing it: software already running as you can replace
-it without a prompt, so the key is as trustworthy as your user account, no
-more.
+Unpair before you remove NapCat: **Unpair…** removes the item.
+`scripts/uninstall.sh` removes an earlier version's item (account
+`paired-iphone-key`, in your login keychain), as you and without printing
+it. Treat the pairing as trustworthy as your user account, no more.
 
 NapCat counts the stored key as a pairing only while a live marker names
 it: a small file in `~/Library/Application Support/NapCat/approvals/` that

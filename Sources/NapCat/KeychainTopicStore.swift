@@ -12,11 +12,16 @@ struct KeychainItemName: Equatable, Sendable {
 
     /// The ntfy topic (issue #103, audit F-2).
     static let ntfyTopic = KeychainItemName(service: "com.muratalkan.napcat", account: "ntfy-topic")
-    /// F4 slice S-PAIR-C1 (#168): the paired iPhone's PUBLIC key, the one
-    /// slot (`PairedKeyStore`). Not a secret, but what it authenticates is
-    /// the point, so it lives beside the topic under the same rules: this
-    /// Mac only, never synchronized.
+    /// F4 slice S-PAIR-C1 (#168): the paired iPhone's PUBLIC key, the
+    /// earlier pairing's item, in the login keychain. #355: no store reads
+    /// it any more; `scripts/uninstall.sh` removes it by this name.
     static let pairedPhone = KeychainItemName(service: "com.muratalkan.napcat", account: "paired-iphone-key")
+    /// #355: the pairing v2 item, the one slot (`PairedKeyStore`): the
+    /// paired iPhone's public key, the Mac's own pairing key (its public half
+    /// and the Secure Enclave's block of it), their code and when they were
+    /// paired. In the data-protection keychain, this Mac only, never
+    /// synchronized (`usesDataProtection`).
+    static let pairingV2 = KeychainItemName(service: "com.muratalkan.napcat", account: "paired-iphone-v2")
 }
 
 /// What one read of the stored topic found. The value travels only inside
@@ -69,8 +74,9 @@ struct KeychainItemCalls: Sendable {
 }
 
 /// The topic as ONE generic-password item in the user's login keychain.
-/// (Since S-PAIR-C1 the same store, over `KeychainItemName.pairedPhone`,
-/// keeps the paired iPhone's public key as text: `PairedKeyStore`.)
+/// (Since S-PAIR-C1 the same store keeps the pairing as text:
+/// `PairedKeyStore`. #355: over `KeychainItemName.pairingV2`, in the
+/// data-protection keychain, `usesDataProtection`.)
 ///
 /// Item attributes (gate ruling, #103): class generic password;
 /// `kSecAttrAccessibleAfterFirstUnlock`; NO `kSecAttrSynchronizable`, so the
@@ -97,25 +103,38 @@ struct KeychainTopicStore: TopicStore {
     /// The app's store: the real keychain. Referenced by the app wiring only.
     static let loginKeychain = KeychainTopicStore(item: .ntfyTopic, calls: .securityFramework)
 
-    /// S-PAIR-C1 (#168): the paired key's slot in the real keychain.
-    /// Referenced by the app wiring only, handed to `PairedKeyStore`.
-    static let pairedPhoneKeychain = KeychainTopicStore(item: .pairedPhone, calls: .securityFramework)
+    /// #355: the pairing v2 item's slot in the real keychain. Referenced
+    /// by the app wiring only, handed to `PairedKeyStore`.
+    static let pairingV2Keychain = KeychainTopicStore(item: .pairingV2, calls: .securityFramework)
 
     /// The label Keychain Access (and the Allow dialog) shows for the item.
     static let itemLabel = "NapCat ntfy topic"
-    /// ... and for the paired key's item.
+    /// ... the earlier pairing's item's label (`scripts/uninstall.sh` names it).
     static let pairedPhoneItemLabel = "NapCat paired iPhone key"
+    /// ... and the pairing v2 item's.
+    static let pairingV2ItemLabel = "NapCat paired iPhone key v2"
 
     /// This store's item label.
-    var label: String { item == .pairedPhone ? Self.pairedPhoneItemLabel : Self.itemLabel }
+    var label: String { item == .pairingV2 ? Self.pairingV2ItemLabel : Self.itemLabel }
 
-    /// The item's identity — class, service, account. Every call starts here.
+    /// #355: the pairing v2 item alone lives in the data-protection keychain
+    /// (every call on it says so), available after the first unlock, on this
+    /// Mac only, never synchronized. That keychain needs the entitled build:
+    /// an ad-hoc build is refused there, and the pairing reads as not saved.
+    /// The topic's item is unchanged: the login keychain.
+    var usesDataProtection: Bool { item == .pairingV2 }
+
+    /// The item's identity — class, service, account, and (#355) the
+    /// data-protection keychain for the pairing v2 item. Every call starts
+    /// here.
     var baseQuery: [String: Any] {
-        [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: item.service,
             kSecAttrAccount as String: item.account,
         ]
+        if usesDataProtection { query[kSecUseDataProtectionKeychain as String] = true }
+        return query
     }
 
     var readQuery: [String: Any] {
@@ -130,7 +149,7 @@ struct KeychainTopicStore: TopicStore {
         baseQuery.merging([
             kSecValueData as String: data,
             kSecAttrLabel as String: label,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+            kSecAttrAccessible as String: usesDataProtection ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleAfterFirstUnlock,
         ]) { _, new in new }
     }
 

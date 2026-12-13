@@ -713,18 +713,19 @@ struct PairingV2VectorTwinTests {
 
 /// The Mac's own names beside the registry (Mac only: the phone has none of
 /// these records). The registry test's list of stored records' first lines
-/// holds the outstanding-Unpair record's header; with the app's two v1
-/// headers added, every name is still distinct and none begins another; and
+/// is the app's own three headers — the pairing item's, the live marker's
+/// and the outstanding-Unpair record's; with the live marker's earlier
+/// header added, every name is still distinct and none begins another; and
 /// the `napcat-` strings of `PairingV2.swift` are exactly the seven domains
 /// it builds.
 struct PairingV2MacNameTests {
     @Test func theRegistryMeetsTheMacsOwnNames() throws {
-        #expect(ApprovalSigningVectorTests.storedHeaders.contains(UnpairRecord.header))
+        #expect(ApprovalSigningVectorTests.storedHeaders == [PairedKeyStore.header, PairingLiveMarker.header, UnpairRecord.header])
         let v1: [String] = [ApprovalSigning.decisionDomain, ApprovalSigning.shownDomain, ApprovalSigning.pairDomain,
                             ApprovalSigning.pairConfirmDomain, ApprovalSigning.pairProofDomain, ApprovalSigning.pairNameLabel]
         let registry: [String] = v1 + PairingV2.domains + ApprovalSigningVectorTests.reservedNames + ApprovalSigningVectorTests.storedHeaders
-        let names: [String] = registry + [PairedKeyStore.header, PairingLiveMarker.header]
-        #expect(registry.count == 22 && names.count == 24 && Set(names).count == names.count, "\(names)")
+        let names: [String] = registry + [PairingLiveMarker.earlierHeader]
+        #expect(registry.count == 22 && names.count == 23 && Set(names).count == names.count, "\(names)")
         let opening: [String] = names.flatMap { first in names.filter { $0 != first && $0.hasPrefix(first) }.map { first + " opens " + $0 } }
         #expect(opening.isEmpty, "\(opening): a record of one could start like the other")
         let code = try WireContractTests.wireCode("PairingV2.swift")

@@ -1087,16 +1087,18 @@ struct ApprovalGateOracleTests {
     /// the row does not allow, a command the reading does not take, a kept
     /// run, an every-kind byte, name or run read in every reading kept and
     /// forwarded, a matcher kind kept and forwarded, the copy kept, and the
-    /// other forwards.
+    /// other forwards. AMENDED (#355): three more inputs, from the floor
+    /// tests' three new rows (the pairing item's account, as a command and
+    /// as an argument, and its label): each is the oracle's answer, kept.
     static let widerTallies: [String: [Int]] = [
-        "developer, mask 0": [2_764, 96, 25, 26, 97, 0, 18, 0, 4, 271],
-        "developer, mask 1": [2_701, 97, 27, 26, 98, 0, 9, 68, 4, 271],
-        "developer, mask 2": [2_703, 101, 31, 29, 99, 0, 13, 50, 4, 271],
-        "developer, mask 3": [2_636, 102, 33, 31, 100, 0, 4, 120, 4, 271],
-        "developer, mask 4": [2_696, 100, 25, 29, 110, 0, 14, 51, 4, 272],
-        "developer, mask 5": [2_633, 101, 27, 29, 111, 0, 5, 119, 4, 272],
-        "developer, mask 6": [2_635, 105, 31, 32, 112, 0, 9, 101, 4, 272],
-        "developer, mask 7": [2_568, 106, 33, 34, 0, 113, 0, 171, 4, 272],
+        "developer, mask 0": [2_767, 96, 25, 26, 97, 0, 18, 0, 4, 271],
+        "developer, mask 1": [2_704, 97, 27, 26, 98, 0, 9, 68, 4, 271],
+        "developer, mask 2": [2_706, 101, 31, 29, 99, 0, 13, 50, 4, 271],
+        "developer, mask 3": [2_639, 102, 33, 31, 100, 0, 4, 120, 4, 271],
+        "developer, mask 4": [2_699, 100, 25, 29, 110, 0, 14, 51, 4, 272],
+        "developer, mask 5": [2_636, 101, 27, 29, 111, 0, 5, 119, 4, 272],
+        "developer, mask 6": [2_638, 105, 31, 32, 112, 0, 9, 101, 4, 272],
+        "developer, mask 7": [2_571, 106, 33, 34, 0, 113, 0, 171, 4, 272],
     ]
 
     /// THE SHELL KIND'S DIFFERENTIAL. Under the listed commands alone the

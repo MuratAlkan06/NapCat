@@ -113,7 +113,7 @@ is active. It reopens on the pane you used last:
 |---|---|
 | **General** | Launch at Login · the charge limit (its switch, the 50–100% slider and its status) · whether Lock Screen is available on this macOS, and **Lock when the lid closes** · Updates: **Check for Updates…** and **Check for updates automatically** |
 | **Alerts** | the ntfy server and topic (the topic itself is never shown), **ntfy settings…** and **Send test message** · how long a Claude run must last before a session alert · History: the last lid alert, session alert and phone alert · Phone alerts (beta) |
-| **Claude** | the Claude status, when the busy hook last ran and whether its installed copy is current, whether Claude is holding the Mac awake · **Pause detection** · the command that installs the busy hook · Remote approvals: the **Preview: listed prompts to iPhone** switch and the iPhone pairing (**Pair iPhone…** while no iPhone is paired, then the paired phone's code, **Pair a New iPhone…** and **Unpair…**, and **Try Again** after an Unpair the keychain refused, which holds until the key is gone, across relaunches while NapCat's record of that Unpair names the key; a warning, with **Unpair…**, when the stored key cannot be read; pairing alone sends nothing, and the iPhone app shows the prompts it is sent and can answer them, each answer after Face ID or Touch ID; the Mac looks for the iPhone's reply in your iCloud, sent from the iPhone app's Settings › Pairing › **Pair with Mac**; the first live pairing waits on the pairing record type's deploy to NapCat's CloudKit schema in Production), then **Advanced**, collapsed: a switch for each riskier kind of prompt (admin commands; Claude settings and startup files; secrets) and whether the iPhone may turn them on, with what each one means and what is never sent in info-circle tooltips — shown only: every control there is disabled in this version and changes nothing |
+| **Claude** | the Claude status, when the busy hook last ran and whether its installed copy is current, whether Claude is holding the Mac awake · **Pause detection** · the command that installs the busy hook · Remote approvals: the **Preview: listed prompts to iPhone** switch and the iPhone pairing (**Pair iPhone…** while no iPhone is paired, then the paired phone's code, **Pair a New iPhone…** and **Unpair…**, and **Try Again** after an Unpair the keychain refused, which holds until the key is gone, across relaunches while NapCat's record of that Unpair names the key; a warning, with **Unpair…**, when the stored key cannot be read; a warning to pair again when the iPhone was paired by an earlier version, and one when this Mac could not make its pairing key in its Secure Enclave; pairing alone sends nothing, and the iPhone app shows the prompts it is sent and can answer them, each answer after Face ID or Touch ID; the Mac looks for the iPhone's reply in your iCloud, sent from the iPhone app's Settings › Pairing › **Pair with Mac**; the first live pairing waits on the pairing record type's deploy to NapCat's CloudKit schema in Production), then **Advanced**, collapsed: a switch for each riskier kind of prompt (admin commands; Claude settings and startup files; secrets) and whether the iPhone may turn them on, with what each one means and what is never sent in info-circle tooltips — shown only: every control there is disabled in this version and changes nothing |
 
 The Alerts and Claude panes are absent in the
 [debug battery simulator](#debug-battery-simulator) mode, like the Alerts card
@@ -477,9 +477,11 @@ after re-checking that `/usr/local`, `/usr/local/napcat` and the helper are
 still root-owned and not writable by anyone else; if they are not, that one
 step is skipped and reported, and everything else still runs), then
 removes the sudoers file, `/usr/local/napcat`, the failsafe LaunchAgent,
-NapCat's saved settings and its two keychain items, the ntfy topic and the
-paired iPhone's public key (without printing any of them), and prints a
-summary of everything it reverted. Then delete the app (`/Applications/NapCat.app` if
+NapCat's saved settings and its two login-keychain items, the ntfy topic and
+an earlier version's paired iPhone key (without printing any of them), and
+prints a summary of everything it reverted. If you paired an iPhone, choose
+**Unpair…** in Settings › Claude first: it removes the pairing (the
+**NapCat paired iPhone key v2** item, in the data-protection keychain). Then delete the app (`/Applications/NapCat.app` if
 you installed the disk image) and the repo / `dist/NapCat.app` and, if you
 enabled Launch at Login, remove the NapCat
 entry in System Settings › General › Login Items (or untick it in NapCat's
@@ -524,11 +526,14 @@ security delete-generic-password -s com.muratalkan.napcat -a paired-iphone-key >
 
 Don't skip the last three lines. The first keychain item is the ntfy topic,
 a bearer credential (anyone who has it can read and post to your feed), and an
-older install's settings may still hold a plaintext copy. The second is the
-paired iPhone's public key (the **NapCat paired iPhone key** item, kept if you
-paired an iPhone in Settings › Claude): not a secret, but what the Mac would
-trust a signed answer by. **Unpair…** in Settings › Claude asks the keychain
-to delete it too; if the keychain refuses, the item stays, and
+older install's settings may still hold a plaintext copy. The second is an
+earlier version's paired iPhone key (the **NapCat paired iPhone key** item):
+not a secret, but what that version would trust a signed answer by. This
+version keeps the pairing in the **NapCat paired iPhone key v2** item, in the
+data-protection keychain, with the Mac's own pairing key (made in its Secure
+Enclave, and usable by that Secure Enclave alone). **Unpair…** in
+Settings › Claude asks the keychain to delete it; if the keychain refuses, the
+item stays, and
 Settings › Claude says so and offers **Try Again** until a deletion or a new
 pairing goes through. While NapCat's record of the refused Unpair names the
 item, that holds across relaunches too. The record is kept twice — a small

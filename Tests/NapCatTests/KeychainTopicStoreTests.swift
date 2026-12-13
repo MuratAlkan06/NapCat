@@ -156,6 +156,62 @@ final class RecordingKeychainCalls: @unchecked Sendable {
     }
 }
 
+/// #355: a keychain of two items, played by a test: the earlier pairing's
+/// login-keychain item and the pairing v2 item in the data-protection
+/// keychain, each answered only to a query in its own configuration. Every
+/// query is recorded.
+final class TwoItemKeychain: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String: Data] = [:]
+    private var log: [[String: Any]] = []
+
+    static func key(_ query: [String: Any]) -> String {
+        let account = query[kSecAttrAccount as String] as? String ?? ""
+        return account + (query[kSecUseDataProtectionKeychain as String] as? Bool == true ? "|dataProtection" : "|login")
+    }
+
+    func seedEarlierItem(_ text: String) { locked { items["paired-iphone-key|login"] = Data(text.utf8) } }
+    var queries: [[String: Any]] { locked { log } }
+
+    var api: KeychainItemCalls {
+        KeychainItemCalls(
+            copyData: { query in
+                self.locked {
+                    self.log.append(query)
+                    guard let data = self.items[Self.key(query)] else { return (errSecItemNotFound, nil) }
+                    return (errSecSuccess, data)
+                }
+            },
+            add: { attributes in
+                self.locked {
+                    self.log.append(attributes)
+                    self.items[Self.key(attributes)] = attributes[kSecValueData as String] as? Data
+                    return errSecSuccess
+                }
+            },
+            update: { query, changes in
+                self.locked {
+                    self.log.append(query)
+                    guard self.items[Self.key(query)] != nil else { return errSecItemNotFound }
+                    self.items[Self.key(query)] = changes[kSecValueData as String] as? Data
+                    return errSecSuccess
+                }
+            },
+            delete: { query in
+                self.locked {
+                    self.log.append(query)
+                    return self.items.removeValue(forKey: Self.key(query)) == nil ? errSecItemNotFound : errSecSuccess
+                }
+            })
+    }
+
+    private func locked<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+}
+
 // MARK: - Tests
 
 /// Issue #103 (audit F-2): the ntfy topic's keychain seam. The REAL store's
@@ -176,6 +232,51 @@ struct KeychainTopicStoreTests {
     @Test func theItemNameIsLocked() {
         #expect(KeychainItemName.ntfyTopic == KeychainItemName(service: "com.muratalkan.napcat", account: "ntfy-topic"))
         #expect(KeychainTopicStore.itemLabel == "NapCat ntfy topic")
+        // #355: the pairing item's name and label; neither account begins
+        // the other's, so nothing written for one item names the other.
+        #expect(KeychainItemName.pairingV2 == KeychainItemName(service: "com.muratalkan.napcat", account: "paired-iphone-v2"))
+        #expect(KeychainTopicStore.pairingV2ItemLabel == "NapCat paired iPhone key v2")
+        let accounts: [String] = [KeychainItemName.pairedPhone.account, KeychainItemName.pairingV2.account]
+        #expect(!accounts[0].hasPrefix(accounts[1]) && !accounts[1].hasPrefix(accounts[0]))
+    }
+
+    /// #355: the pairing item: ONE generic-password item in the
+    /// data-protection keychain (every call on it says so), created
+    /// available after the first unlock, on this Mac only, with its own
+    /// label; never synchronizable, no access group. A build without the
+    /// keychain entitlement is refused there: the write reports failure and
+    /// the read is a refused read.
+    @Test func thePairingItemIsADataProtectionItemOfThisMacOnly() {
+        let store = KeychainTopicStore(item: .pairingV2, calls: RecordingKeychainCalls().api)
+        let base = store.baseQuery
+        #expect(base.count == 4)
+        #expect(base[kSecUseDataProtectionKeychain as String] as? Bool == true)
+        #expect(base[kSecAttrService as String] as? String == "com.muratalkan.napcat")
+        #expect(base[kSecAttrAccount as String] as? String == "paired-iphone-v2")
+        let read = store.readQuery
+        #expect(read.count == 6 && read[kSecUseDataProtectionKeychain as String] as? Bool == true)
+        let add = store.addAttributes(Data("napcat-x".utf8))
+        #expect(add.count == 7)
+        #expect(add[kSecAttrAccessible as String] as? String == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+        #expect(add[kSecAttrLabel as String] as? String == KeychainTopicStore.pairingV2ItemLabel)
+        for query in [base, read, add] {
+            #expect(query[kSecAttrSynchronizable as String] == nil, "the item must never sync")
+            #expect(query[kSecAttrAccessGroup as String] == nil, "the app's default group alone")
+        }
+        let fake = RecordingKeychainCalls()
+        let live = KeychainTopicStore(item: .pairingV2, calls: fake.api)
+        _ = live.read()
+        #expect(live.write("napcat-x") && live.delete())
+        #expect(fake.calls.map(\.name) == ["copyData", "update", "add", "delete"])
+        #expect(fake.calls.allSatisfy { $0.query[kSecUseDataProtectionKeychain as String] as? Bool == true
+            && $0.query[kSecAttrAccount as String] as? String == "paired-iphone-v2" }, "every call on the item is a data-protection call")
+        let unentitled = RecordingKeychainCalls()
+        unentitled.fail("update", with: errSecMissingEntitlement)
+        unentitled.fail("add", with: errSecMissingEntitlement)
+        unentitled.fail("copyData", with: errSecMissingEntitlement)
+        let refused = KeychainTopicStore(item: .pairingV2, calls: unentitled.api)
+        #expect(!refused.write("napcat-x"))
+        #expect(refused.read() == .failed(status: errSecMissingEntitlement))
     }
 
     /// Exactly one generic-password item, addressed by service + account;
@@ -202,7 +303,7 @@ struct KeychainTopicStoreTests {
 
         for query in [base, read, add] {
             #expect(query[kSecAttrSynchronizable as String] == nil, "the item must never sync")
-            #expect(query[kSecUseDataProtectionKeychain as String] == nil, "ad-hoc builds have no keychain entitlement")
+            #expect(query[kSecUseDataProtectionKeychain as String] == nil, "the topic stays in the login keychain")
             #expect(query[kSecAttrAccessGroup as String] == nil)
         }
     }
@@ -317,7 +418,7 @@ struct KeychainTopicStoreTests {
     /// reads remain the accepted R-1 residual.)
     @Test func theStoreReflectsAndPrintsNothing() {
         let fake = RecordingKeychainCalls()
-        let store = KeychainTopicStore(item: .pairedPhone, calls: fake.api)
+        let store = KeychainTopicStore(item: .pairingV2, calls: fake.api)
         #expect(Mirror(reflecting: store).children.isEmpty)
         let routes: [(String, Any?)] = [("its mirror", Mirror(reflecting: store).descendant("calls")),
                                         ("an array's", [store].customMirror.descendant(0, "calls")),
@@ -328,7 +429,7 @@ struct KeychainTopicStoreTests {
         var dumped = ""
         dump(store, to: &dumped)
         for text in [String(describing: store), String(reflecting: store), "\(store)", dumped] {
-            #expect(text.contains("keychain item (redacted)") && !text.contains(KeychainItemName.pairedPhone.account)
+            #expect(text.contains("keychain item (redacted)") && !text.contains(KeychainItemName.pairingV2.account)
                     && !text.contains("calls"), "\(text)")
         }
         struct Unredacted { let calls: KeychainItemCalls }
@@ -526,8 +627,9 @@ struct KeychainTopicStoreTests {
     /// What would let a test reach the real keychain: a Security item call,
     /// the binding to the real calls, or the app's real store. Raw text,
     /// comments included — a test file has no reason to name any of them.
-    /// S-PAIR-C1 (#168): and the real paired-key item.
-    static let bindingTokens = ["security" + "Framework", "login" + "Keychain", "pairedPhone" + "Keychain"]
+    /// S-PAIR-C1 (#168): and the real paired-key item. #355: and the real
+    /// pairing item (the earlier binding's name stays banned too).
+    static let bindingTokens = ["security" + "Framework", "login" + "Keychain", "pairedPhone" + "Keychain", "pairingV2" + "Keychain"]
 
     static func testFileViolations(_ sources: [(name: String, text: String)]) -> [String] {
         sources.flatMap { file in
@@ -654,16 +756,48 @@ struct KeychainTopicStoreTests {
         }
 
         // The binding to the real calls is used only where it is defined, and
-        // nothing anywhere asks for a synchronizable or data-protection item.
-        // (#244: the sources name the other targets' files by path, so the
-        // name below is the Sources/NapCat file's alone.)
+        // nothing anywhere asks for a synchronizable item. (#244: the sources
+        // name the other targets' files by path, so the name below is the
+        // Sources/NapCat file's alone.)
         for (name, text) in sources where text.contains("." + "security" + "Framework") {
             #expect(name == "KeychainTopicStore.swift", "\(name) binds the real keychain calls")
         }
         for (name, text) in sources {
             #expect(!text.contains("kSecAttrSynchronizable"), "\(name): the topic must never sync through iCloud Keychain")
-            #expect(!text.contains("kSecUseDataProtectionKeychain"), "\(name): ad-hoc builds cannot use the data-protection keychain")
         }
+        // AMENDED (#355, deliberate): the data-protection keychain is asked
+        // for in the store's file alone, on its one line, for the pairing
+        // item alone (`usesDataProtection`; the topic's queries name it
+        // nowhere, `theQueriesAddressOneNonSynchronizableGenericPasswordItem`).
+        // Every other file still names it nowhere.
+        #expect(Self.dataProtectionFailures(sources).isEmpty, "\(Self.dataProtectionFailures(sources))")
+        let dataProtectionMutants: [(String, [(name: String, text: String)])] = [
+            ("the data-protection keychain asked for in another file", mutate("PairedKeyStore.swift") {
+                $0 + "\nlet zz: [String: Any] = [kSecUseDataProtectionKeychain as String: true]" }),
+            ("a second data-protection line in the store", mutate(store) {
+                $0.replacingOccurrences(of: PairingStructureTests.accountLine,
+                                        with: PairingStructureTests.accountLine + "\n            kSecUseDataProtectionKeychain as String: true,") }),
+            ("every item in the data-protection keychain", mutate(store) {
+                $0.replacingOccurrences(of: "if usesDataProtection { query[kSecUseDataProtectionKeychain as String] = true }",
+                                        with: "query[kSecUseDataProtectionKeychain as String] = true") }),
+        ]
+        for (name, mutant) in dataProtectionMutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.dataProtectionFailures(mutant).isEmpty, "the lock must fail on '\(name)'")
+        }
+    }
+
+    /// #355: every site naming the data-protection keychain in the four
+    /// targets: the store's one configuration line.
+    static func dataProtectionFailures(_ sources: [(name: String, text: String)]) -> [String] {
+        var failures: [String] = []
+        for (name, text) in sources {
+            let allowed: [String: Int] = name == storeFile ? [PairingStructureTests.dataProtectionLine: 1] : [:]
+            failures += ApprovalRecordPathStructureTests.siteFailures(#"\bkSecUseDataProtectionKeychain\b"#, in: text, file: name,
+                                                                      allowed: allowed,
+                                                                      rule: "the data-protection keychain is the pairing item's, on the store's one line")
+        }
+        return ApprovalRecordPathStructureTests.unique(failures)
     }
 
     /// The matcher itself: identifiers that START with the prefix count; the
@@ -694,6 +828,7 @@ struct KeychainTopicStoreTests {
             "_ = " + "Sec" + "ItemDelete(query as CFDictionary)",
             "let calls = KeychainItemCalls." + "security" + "Framework",
             "let store = KeychainTopicStore." + "login" + "Keychain",
+            "let store = KeychainTopicStore." + "pairingV2" + "Keychain",
         ]
         for mutant in mutants {
             let mutated = sources + [(name: "Canary.swift", text: "func canary() { \(mutant) }")]

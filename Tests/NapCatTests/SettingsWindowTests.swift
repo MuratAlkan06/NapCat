@@ -2116,7 +2116,8 @@ struct SettingsWindowTests {
         "updateCheckLatestTag", "remoteApprovalsAnswersEnabled", "pairingRecordToDelete", "remoteApprovalsPromptLifetimeSeconds",
         "lidCloseLockEnabled", "remoteApprovalsRememberedPrompts", "remoteApprovalsUnpairOutstanding",
     ]
-    static let keychainItems = ["ntfyTopic", "pairedPhone"]
+    /// AMENDED (#355): and the pairing v2 item's name.
+    static let keychainItems = ["ntfyTopic", "pairedPhone", "pairingV2"]
 
     @Test func theAdvancedSectionStoresNothing() throws {
         let keys = try Self.code("DefaultsKeys.swift")
@@ -2128,7 +2129,8 @@ struct SettingsWindowTests {
         for (name, text) in try LidGuardStructureTests.swiftSources() {
             items += ApprovalRecordPathStructureTests.matches(#"KeychainItemName\("#, in: text).map { _ in name }
         }
-        #expect(items == ["KeychainTopicStore.swift", "KeychainTopicStore.swift"], "the keychain items' one home: \(items)")
+        #expect(items == ["KeychainTopicStore.swift", "KeychainTopicStore.swift", "KeychainTopicStore.swift"],
+                "the keychain items' one home: \(items)")
         let store = try Self.code("KeychainTopicStore.swift")
         #expect(Self.keychainItems.allSatisfy { store.contains("static let \($0) = KeychainItemName(") })
         // The composition and the view name no store at all (the window

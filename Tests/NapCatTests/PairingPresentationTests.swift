@@ -53,7 +53,7 @@ struct PairingPresentationTests {
         let (state, _) = PairingCeremonyTests.begun()
         let sheet = Self.content(state)
         #expect(sheet.screen == .code && sheet.title == "Pair iPhone" && sheet.subtitle == nil)
-        #expect(sheet.qrPayload == ApprovalSigning.pairingPayload(nonce: PhoneHalf.nonce))
+        #expect(sheet.qrPayload == PhoneHalf.payload())
         #expect(sheet.status == PanelLine(text: "Waiting — scan this code with the NapCat app on your iPhone", severity: .nominal))
         #expect(sheet.notes == ["Pair in private — anyone who can see this code could try to pair while it is up."])
         #expect(sheet.countdown == "Code expires in 4:58")
@@ -403,7 +403,7 @@ struct PairingPresentationTests {
     /// announcement or accessibility label of any state holds it, or any
     /// part of the nonce's encoding.
     @Test func thePayloadIsNeverSpokenOrWritten() throws {
-        let payload = try #require(ApprovalSigning.pairingPayload(nonce: PhoneHalf.nonce))
+        let payload = try #require(PhoneHalf.payload())
         let encoded = String(payload.dropFirst("napcat-pair-v1:".count))
         var states: [PairingCeremonyState] = []
         var (state, _) = PairingCeremonyTests.begun()
@@ -456,7 +456,7 @@ struct PairingPresentationTests {
     /// The image decodes back to exactly the payload, has a white quiet zone
     /// of four modules, and is drawn at a whole number of points a module.
     @Test func theQRIsThePayloadWithAQuietZoneOnThePixelGrid() throws {
-        let payload = try #require(ApprovalSigning.pairingPayload(nonce: PhoneHalf.nonce))
+        let payload = try #require(PhoneHalf.payload())
         let image = try #require(QRCodeView.image(payload))
         #expect(image.width == image.height)
         let detector = try #require(CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
@@ -628,6 +628,29 @@ struct PairingPresentationTests {
         #expect(MenuStateModel.pairingPanelLine(.notLive) != MenuStateModel.pairingPanelLine(.unreadable))
     }
 
+    /// #355: a pairing of the earlier version's form, and a Pair iPhone…
+    /// that began nothing for want of this Mac's pairing key: each a warning
+    /// in Settings › Claude, its severity word first for VoiceOver, with no
+    /// code and no hint — then Pair iPhone… alone. The panel's twin says
+    /// where to look.
+    @Test func pairAgainAndNoMacKeyShowAWarningAndPairIPhone() {
+        let rows: [(PairingPaneState, String, String)] = [
+            (.pairAgain, MenuStateModel.pairingPairAgainLine, MenuStateModel.pairingPairAgainPanelLine),
+            (.macKeyUnavailable, MenuStateModel.pairingMacKeyUnavailableLine, MenuStateModel.pairingMacKeyUnavailablePanelLine),
+        ]
+        for (pane, text, panelText) in rows {
+            let line = PanelLine(text: text, severity: .warning)
+            #expect(MenuStateModel.pairingStatusLine(pane) == line, "\(pane)")
+            #expect(MenuStateModel.pairingRows(pane) == [.pairingStatus(line: line, fingerprint: nil, hint: nil), .pairingButtons(paired: false)])
+            #expect(PanelSeverityTint.spoken(line) == "Warning: " + text)
+            #expect(MenuStateModel.placement(ofSettingsLine: line.severity) == .topLevel, "a warning never hides in Settings")
+            #expect(MenuStateModel.pairingPanelLine(pane) == PanelLine(text: panelText, severity: .warning))
+            #expect(MenuStateModel.pairingRows(pane) != MenuStateModel.pairingRows(.notPaired), "not the never-paired rows")
+            #expect(MenuStateModel.pairingStatusLine(pane) != MenuStateModel.pairingStatusLine(.notLive))
+        }
+        #expect(MenuStateModel.pairingStatusLine(.pairAgain) != MenuStateModel.pairingStatusLine(.macKeyUnavailable))
+    }
+
     /// Unpair takes a deliberate click (design review M4): the alert's Unpair
     /// is marked destructive and answers no key, Cancel keeps Esc, and
     /// nothing answers Return. Unpair stays the first button (the owner's
@@ -715,7 +738,7 @@ struct PairingPresentationTests {
     /// no part. A control: an unredacted value holding the same bytes leaks
     /// through every channel, so the probe can see a leak.
     @Test func theCodeIsNeverPrintedDumpedOrReflected() throws {
-        let begin = PairingEvent.begin(nonce: PhoneHalf.nonce, rotating: false, now: Self.start)
+        let begin = PairingEvent.begin(nonce: PhoneHalf.nonce, macKey: PairingV2Fixture.macKey, rotating: false, now: Self.start)
         var state = PairingCeremonyState()
         _ = state.apply(begin)
         let content = Self.content(state)

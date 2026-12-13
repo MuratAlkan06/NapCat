@@ -7,23 +7,39 @@ import NapCatWire
 import Testing
 @testable import NapCat
 
-/// The phone's half of a pairing, played the way S-PAIR-B's
-/// `PairingCeremony.response` does it, over a SOFTWARE key (CI has no Secure
-/// Enclave): the confirmation MAC keyed by the nonce, the proof signed by the
-/// new key, both over the wire's own builders.
+/// The phone's half of a pairing, played over SOFTWARE keys (CI has no
+/// Secure Enclave): #355, pairing v2 — the confirmation MAC keyed by the
+/// nonce over both keys, the proof signed by the new key over the nonce and
+/// both keys, all over the wire's own builders. The Mac key is the fixture
+/// Mac key (`PairingV2Fixture`) unless a row says otherwise.
 enum PhoneHalf {
     static let nonce = Array(0..<UInt8(32))
     static let otherNonce = Array(repeating: UInt8(0x5a), count: 32)
 
     static func response(nonce: [UInt8] = nonce, key: P256.Signing.PrivateKey = P256.Signing.PrivateKey(),
-                         macNonce: [UInt8]? = nil, proofNonce: [UInt8]? = nil,
+                         macKey: [UInt8] = PairingV2Fixture.macKey, macNonce: [UInt8]? = nil, proofNonce: [UInt8]? = nil,
+                         confirmedMacKey: [UInt8]? = nil, provedMacKey: [UInt8]? = nil,
                          signer: P256.Signing.PrivateKey? = nil) throws -> PairingResponseClaim {
         let publicKey = Array(key.publicKey.x963Representation)
-        let proofMessage = try #require(ApprovalSigning.pairingProofMessage(nonce: proofNonce ?? nonce, publicKey: publicKey))
-        let confirmationMessage = try #require(ApprovalSigning.pairingConfirmationMessage(wireVersion: ApprovalWire.wireVersion,
-                                                                                          publicKey: publicKey))
+        let proofMessage = try #require(PairingV2.proofMessage(nonce: proofNonce ?? nonce, phoneKey: publicKey,
+                                                               macKey: provedMacKey ?? macKey))
+        let confirmationMessage = try #require(PairingV2.confirmationMessage(wireVersion: ApprovalWire.wireVersion, phoneKey: publicKey,
+                                                                             macKey: confirmedMacKey ?? macKey))
         let proof = try (signer ?? key).signature(for: SHA256.hash(data: proofMessage)).rawRepresentation
         let confirmation = HMAC<SHA256>.authenticationCode(for: confirmationMessage, using: SymmetricKey(data: macNonce ?? nonce))
+        return PairingResponseClaim(publicKey: publicKey, confirmation: Array(confirmation), proof: Array(proof))
+    }
+
+    /// A response of the earlier pairing's form (its confirmation and proof
+    /// over the phone key alone), made honestly for the nonce.
+    static func earlierResponse(nonce: [UInt8] = nonce) throws -> PairingResponseClaim {
+        let key = P256.Signing.PrivateKey()
+        let publicKey = Array(key.publicKey.x963Representation)
+        let proofMessage = try #require(ApprovalSigning.pairingProofMessage(nonce: nonce, publicKey: publicKey))
+        let confirmationMessage = try #require(ApprovalSigning.pairingConfirmationMessage(wireVersion: ApprovalWire.wireVersion,
+                                                                                          publicKey: publicKey))
+        let proof = try key.signature(for: SHA256.hash(data: proofMessage)).rawRepresentation
+        let confirmation = HMAC<SHA256>.authenticationCode(for: confirmationMessage, using: SymmetricKey(data: nonce))
         return PairingResponseClaim(publicKey: publicKey, confirmation: Array(confirmation), proof: Array(proof))
     }
 
@@ -31,8 +47,15 @@ enum PhoneHalf {
         PairingResponseCheck.recordName(nonce: nonce) ?? ""
     }
 
-    static func fingerprint(_ response: PairingResponseClaim) -> PairingFingerprint? {
-        PairingFingerprint(digest: Array(SHA256.hash(data: response.publicKey)))
+    /// The code over the response's key and `macKey`.
+    static func fingerprint(_ response: PairingResponseClaim, macKey: [UInt8] = PairingV2Fixture.macKey) -> PairingFingerprint? {
+        PairingV2.pairingDigestInput(phoneKey: response.publicKey, macKey: macKey)
+            .flatMap { PairingFingerprint(digest: Array(SHA256.hash(data: $0))) }
+    }
+
+    /// The QR payload for `nonce` and the fixture Mac key.
+    static func payload(_ nonce: [UInt8] = nonce) -> String? {
+        PairingV2.payload(nonce: nonce, macKey: PairingV2Fixture.macKey)
     }
 }
 
@@ -49,7 +72,7 @@ struct PairingCeremonyTests {
     /// A ceremony begun at `start` with `PhoneHalf.nonce`.
     static func begun(rotating: Bool = false) -> (PairingCeremonyState, [PairingEffect]) {
         var state = PairingCeremonyState()
-        let effects = state.apply(.begin(nonce: PhoneHalf.nonce, rotating: rotating, now: start))
+        let effects = state.apply(.begin(nonce: PhoneHalf.nonce, macKey: PairingV2Fixture.macKey, rotating: rotating, now: start))
         return (state, effects)
     }
 
@@ -82,21 +105,24 @@ struct PairingCeremonyTests {
         let name = PhoneHalf.recordName()
         #expect(effects == [.rememberRecord(name), .audit(.begun(rotating: false))])
         #expect(name.count == 64 && name.allSatisfy { "0123456789abcdef".contains($0) })
-        #expect(!effects.contains { "\($0)".contains(ApprovalSigning.pairingPayload(nonce: PhoneHalf.nonce)!) },
-                "the payload is never an effect")
+        #expect(!effects.contains { "\($0)".contains(PhoneHalf.payload()!) }, "the payload is never an effect")
         #expect(state.phase == .showing(offline: false))
-        #expect(state.qrPayload == ApprovalSigning.pairingPayload(nonce: PhoneHalf.nonce))
-        #expect(ApprovalSigning.pairingNonce(fromPayload: try #require(state.qrPayload)) == PhoneHalf.nonce, "the phone reads it back")
+        #expect(state.qrPayload == PhoneHalf.payload())
+        let payload = try #require(state.qrPayload)
+        let read = try #require(PairingV2.readPayload(payload))
+        #expect(read.nonce == PhoneHalf.nonce && read.macKey == PairingV2Fixture.macKey, "the phone reads both back")
         #expect(state.holdsNonce)
         #expect(state.deadline == Self.start + 300 && state.secondsLeft(now: Self.start + 2) == 298)
     }
 
-    /// The name is SHA-256 of the label and the nonce — computed here from
-    /// the wire's own builder and an independent digest, and equal to the
-    /// one the phone derives (`PairingCeremony.response` on the phone uses
-    /// the same two builders).
+    /// The name is SHA-256 of pairing v2's label and the nonce — computed
+    /// here from the label's own spelling and an independent digest — and
+    /// never the earlier pairing's name for the same nonce.
     @Test func theRecordNameIsTheLabelledDigestOfTheNonce() throws {
-        let input = Array("napcat-pair-name-v1".utf8) + PhoneHalf.nonce
+        let input = Array("napcat-pair-name-v2".utf8) + PhoneHalf.nonce
+        let earlier = Array("napcat-pair-name-v1".utf8) + PhoneHalf.nonce
+        #expect(PairingResponseCheck.recordName(nonce: PhoneHalf.nonce)
+                != SHA256.hash(data: earlier).map { String(format: "%02x", $0) }.joined())
         let expected = SHA256.hash(data: input).map { String(format: "%02x", $0) }.joined()
         #expect(PairingResponseCheck.recordName(nonce: PhoneHalf.nonce) == expected)
         #expect(PairingResponseCheck.recordName(nonce: Array(PhoneHalf.nonce.dropLast())) == nil)
@@ -104,18 +130,28 @@ struct PairingCeremonyTests {
 
     @Test func aNonceOfTheWrongSizeBeginsNothing() {
         var state = PairingCeremonyState()
-        #expect(state.apply(.begin(nonce: [1, 2, 3], rotating: false, now: Self.start)) == [.audit(.nonceUnavailable)])
+        #expect(state.apply(.begin(nonce: [1, 2, 3], macKey: PairingV2Fixture.macKey, rotating: false, now: Self.start))
+                == [.audit(.nonceUnavailable)])
         #expect(state.phase == .idle && !state.holdsNonce && state.qrPayload == nil)
+    }
+
+    /// #355: a Mac key not of the x9.63 form begins nothing either.
+    @Test func aMacKeyOfAnotherFormBeginsNothing() {
+        for macKey in [Array(PairingV2Fixture.macKey.dropLast()), [0x03] + Array(PairingV2Fixture.macKey.dropFirst()), []] {
+            var state = PairingCeremonyState()
+            #expect(state.apply(.begin(nonce: PhoneHalf.nonce, macKey: macKey, rotating: false, now: Self.start)) == [.audit(.nonceUnavailable)])
+            #expect(state.phase == .idle && !state.holdsNonce && state.qrPayload == nil)
+        }
     }
 
     /// Starting a ceremony burns any live one: its record goes, its nonce
     /// dies, and the new one remembers its own name.
     @Test func startingANewCeremonyBurnsTheLiveOne() throws {
         var (state, _) = Self.begun()
-        let effects = state.apply(.begin(nonce: PhoneHalf.otherNonce, rotating: false, now: Self.start + 10))
+        let effects = state.apply(.begin(nonce: PhoneHalf.otherNonce, macKey: PairingV2Fixture.macKey, rotating: false, now: Self.start + 10))
         #expect(effects == [Self.deleted(), .rememberRecord(PhoneHalf.recordName(PhoneHalf.otherNonce)),
                             .audit(.begun(rotating: false))])
-        #expect(state.qrPayload == ApprovalSigning.pairingPayload(nonce: PhoneHalf.otherNonce))
+        #expect(state.qrPayload == PhoneHalf.payload(PhoneHalf.otherNonce))
     }
 
     // MARK: - Hidden (S1b)
@@ -128,7 +164,7 @@ struct PairingCeremonyTests {
         #expect(state.qrPayload == nil && state.holdsNonce && state.phase == .showing(offline: false))
         #expect(state.apply(.tick(now: Self.start + 3)) == [.fetch(recordName: PhoneHalf.recordName())], "polls go on")
         _ = state.apply(.visible(true))
-        #expect(state.qrPayload == ApprovalSigning.pairingPayload(nonce: PhoneHalf.nonce))
+        #expect(state.qrPayload == PhoneHalf.payload())
     }
 
     // MARK: - Polling
@@ -189,10 +225,26 @@ struct PairingCeremonyTests {
                                                          proof: Array(repeating: 0, count: 64)))) }, refusal: .proofInvalid),
         RefusalRow(name: "a key that is no curve point (its MAC honest)", fetch: {
             let key = [UInt8(0x04)] + Array(repeating: 0xab, count: 64)
-            let message = ApprovalSigning.pairingConfirmationMessage(wireVersion: 1, publicKey: key)!
+            let message = PairingV2.confirmationMessage(wireVersion: 1, phoneKey: key, macKey: PairingV2Fixture.macKey)!
             let mac = HMAC<SHA256>.authenticationCode(for: message, using: SymmetricKey(data: PhoneHalf.nonce))
             return .found(.response(PairingResponseClaim(publicKey: key, confirmation: Array(mac),
                                                          proof: Array(repeating: 1, count: 64)))) }, refusal: .proofInvalid),
+        // #355: pairing v2 alone, over both keys.
+        RefusalRow(name: "a response of the earlier pairing's form", fetch: {
+            .found(.response(try PhoneHalf.earlierResponse())) }, refusal: .confirmationInvalid),
+        RefusalRow(name: "a MAC over another Mac key", fetch: {
+            .found(.response(try PhoneHalf.response(confirmedMacKey: PairingV2Fixture.block(of: P256.Signing.PrivateKey()).macKey))) },
+                   refusal: .confirmationInvalid),
+        RefusalRow(name: "a proof over another Mac key", fetch: {
+            .found(.response(try PhoneHalf.response(provedMacKey: PairingV2Fixture.block(of: P256.Signing.PrivateKey()).macKey))) },
+                   refusal: .proofInvalid),
+        RefusalRow(name: "the whole response made for another Mac key", fetch: {
+            .found(.response(try PhoneHalf.response(macKey: PairingV2Fixture.block(of: P256.Signing.PrivateKey()).macKey))) },
+                   refusal: .confirmationInvalid),
+        RefusalRow(name: "the Mac's own key as the phone's", fetch: {
+            let honest = try PhoneHalf.response()
+            return .found(.response(PairingResponseClaim(publicKey: PairingV2Fixture.macKey, confirmation: honest.confirmation,
+                                                         proof: honest.proof))) }, refusal: .confirmationInvalid),
     ]
 
     @Test func everyBadFirstResponseRefusesAndBurns() throws {
@@ -210,12 +262,32 @@ struct PairingCeremonyTests {
     /// its MAC).
     @Test func theChecksRunInOrder() throws {
         let honest = try PhoneHalf.response()
-        #expect(PairingResponseCheck.check(honest, nonce: PhoneHalf.nonce)
-                == .verified(PairingCandidate(response: honest, fingerprint: try #require(PhoneHalf.fingerprint(honest)))))
+        let mac = PairingV2Fixture.macKey
+        #expect(PairingResponseCheck.check(honest, nonce: PhoneHalf.nonce, macKey: mac)
+                == .verified(PairingCandidate(response: honest, macKey: mac, fingerprint: try #require(PhoneHalf.fingerprint(honest)))))
         let both = try PhoneHalf.response(macNonce: PhoneHalf.otherNonce, signer: P256.Signing.PrivateKey())
-        #expect(PairingResponseCheck.check(both, nonce: PhoneHalf.nonce) == .refused(.confirmationInvalid))
-        #expect(PairingResponseCheck.check(honest, nonce: PhoneHalf.otherNonce) == .refused(.confirmationInvalid))
-        #expect(PairingResponseCheck.check(honest, nonce: []) == .refused(.confirmationInvalid))
+        #expect(PairingResponseCheck.check(both, nonce: PhoneHalf.nonce, macKey: mac) == .refused(.confirmationInvalid))
+        #expect(PairingResponseCheck.check(honest, nonce: PhoneHalf.otherNonce, macKey: mac) == .refused(.confirmationInvalid))
+        #expect(PairingResponseCheck.check(honest, nonce: [], macKey: mac) == .refused(.confirmationInvalid))
+        // #355: the honest response checked against another Mac key, or a
+        // key of another form, verifies nothing.
+        let other = PairingV2Fixture.block(of: P256.Signing.PrivateKey()).macKey
+        #expect(PairingResponseCheck.check(honest, nonce: PhoneHalf.nonce, macKey: other) == .refused(.confirmationInvalid))
+        #expect(PairingResponseCheck.check(honest, nonce: PhoneHalf.nonce, macKey: honest.publicKey) == .refused(.confirmationInvalid))
+        #expect(PairingResponseCheck.check(honest, nonce: PhoneHalf.nonce, macKey: Array(mac.dropLast())) == .refused(.confirmationInvalid))
+    }
+
+    /// #355: the code compared is the pairing digest's, over both keys:
+    /// another Mac key, or the earlier code over the phone key alone, is
+    /// another code.
+    @Test func theCodeIsTakenOverBothKeys() throws {
+        let (_, candidate) = try Self.comparing()
+        let input = try #require(PairingV2.pairingDigestInput(phoneKey: candidate.response.publicKey, macKey: PairingV2Fixture.macKey))
+        #expect(candidate.fingerprint == PairingFingerprint(digest: Array(SHA256.hash(data: input))))
+        #expect(candidate.fingerprint.lowercaseHex == PairingV2Fixture.code(phone: candidate.response.publicKey, mac: PairingV2Fixture.macKey))
+        #expect(candidate.fingerprint != PairingFingerprint(digest: Array(SHA256.hash(data: candidate.response.publicKey))))
+        #expect(candidate.fingerprint != PhoneHalf.fingerprint(candidate.response, macKey: PairingV2Fixture.block(of: P256.Signing.PrivateKey()).macKey))
+        #expect(candidate.macKey == PairingV2Fixture.macKey)
     }
 
     // MARK: - After the freeze
@@ -366,13 +438,13 @@ struct PairingCeremonyTests {
         let response = try PhoneHalf.response()
         let codes = [PairingAudit.begun(rotating: false), .begun(rotating: true), .verified, .cancelled, .committed,
                      .nonceUnavailable, .unpaired, .unpairFailed, .leftoverDeleted, .leftoverKept, .leftoverMalformed,
-                     .unpairUnrecorded, .unpairRecorded, .notLive]
+                     .unpairUnrecorded, .unpairRecorded, .notLive, .macKeyUnavailable, .macKeyOutOfBound, .macKeySelfTestFailed]
             .map(\.code)
             + PairingEnd.allCases.map { PairingAudit.ended($0).code }
             + PairingResponseFault.allCases.map { PairingAudit.refused(.malformed($0)).code }
             + [PairingRefusal.confirmationInvalid, .proofInvalid, .differentResponse, .responseGone].map { PairingAudit.refused($0).code }
-        let secrets = [ApprovalSigning.lowercaseHex(PhoneHalf.nonce), ApprovalSigning.pairingPayload(nonce: PhoneHalf.nonce)!,
-                       PhoneHalf.recordName(), ApprovalSigning.lowercaseHex(response.publicKey)]
+        let secrets = [ApprovalSigning.lowercaseHex(PhoneHalf.nonce), PhoneHalf.payload()!,
+                       PhoneHalf.recordName(), ApprovalSigning.lowercaseHex(response.publicKey), ApprovalSigning.lowercaseHex(PairingV2Fixture.macKey)]
         for code in codes {
             #expect(code.hasPrefix("pairing.") && code.range(of: #"^pairing\.[A-Za-z.]+( rotating)?$"#, options: .regularExpression) != nil,
                     "'\(code)' is a closed code")

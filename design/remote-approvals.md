@@ -773,7 +773,9 @@ arms anything.
   Allow or Deny alike (the uniform-signing ruling), covers both the in-app
   gate and the signature, and signs that answer only. The Mac keeps only the
   public key, in its local keychain, never synchronized through iCloud (a
-  synced item could be written from any device on the account).
+  synced item could be written from any device on the account). Under
+  pairing v2 (#355) the Mac also has a signing key of its own, in its
+  Secure Enclave, kept in the same one item (see "Pairing v2 on the Mac").
 - **What is signed.** Six lines of UTF-8, each ending in a line feed, built
   by one shared function (`ApprovalSigning.decisionMessage`):
 
@@ -887,8 +889,9 @@ arms anything.
   | `pairNameLabel` | `napcat-pair-name-v1` | the pairing record's name: SHA-256 of the label followed by the nonce, as 64 lowercase hex digits |
 
   Pairing v2 (`PairingV2`, in NapCatWire) binds the phone's new key and
-  the Mac's own per-pairing key; the phone pairs under it since #356 (see
-  "Pairing v2 on the phone").
+  the Mac's own per-pairing key. The Mac pairs by it since #355 (see
+  "Pairing v2 on the Mac"), and the phone since #356 (see "Pairing v2 on
+  the phone").
 
   | `PairingV2` constant | Value | Opens |
   | :- | :- | :- |
@@ -1009,12 +1012,14 @@ arms anything.
     holds here. A pairing replaces the item in place, in one write, so the
     Mac holds the old key or the new one, never a mix; Unpair asks the
     keychain to delete it (a refused deletion leaves it in place).
-    A stored text in any other form reads as no pairing.
+    A stored text in any other form reads as no pairing. Since #355 the
+    one item is the pairing v2 item, in the data-protection keychain (see
+    "Pairing v2 on the Mac").
   - *The outstanding-Unpair record* (#247, #268, `UnpairRecord`). Unpair
     writes it before the keychain is asked to delete the key: two lines,
     `napcat-unpair-v1` and `item:` followed by the SHA-256 of the stored
-    item's text in lowercase hex (no secret: the item holds a public key),
-    or `item:unknown` when the keychain refused the read as Unpair ran. It
+    item's text in lowercase hex, or `item:unknown` when the keychain
+    refused the read as Unpair ran. It
     is kept twice. One copy is a file in the approvals folder beside the
     seam's socket, `unpair-outstanding`, mode 0600, read as a regular file
     only and never through a symlink, written to a fresh file and renamed
@@ -2419,3 +2424,91 @@ verifier are as before, and this change arms nothing.
   build, decodes to the command it was read from. The inbox builds an entry at
   one site, after the one decode; no screen names the copy as received; the
   signer names nothing of the decoded form; no Mac target names the decoder.
+
+## Pairing v2 on the Mac (#355)
+
+#355 moves the Mac's half of the pairing to pairing v2 (the formats are
+`PairingV2`'s, in NapCatWire). The Mac now has a signing key of its own,
+one per pairing, in its Secure Enclave; the pairing binds it to the
+phone's key; and the pairing is kept in one item of the data-protection
+keychain. Nothing arms, and the Mac signs nothing but its own self-test,
+which never leaves it.
+
+- **The Mac's key.** Made in the Secure Enclave as a pairing begins,
+  under one access control: for signing alone, with no biometry, presence
+  or passcode flag, usable once the Mac has been unlocked after it
+  started, on this Mac only (`MacEnclaveSigner`, the one file that names
+  the enclave). It exists only as the block the enclave hands back, which
+  only this Mac's enclave can use. A Mac that makes no such key cannot
+  pair: Pair iPhone… begins nothing, nothing is stored, and Settings ›
+  Claude says this Mac cannot pair.
+- **Before the code is drawn.** The key is made; its block is held to its
+  bound (1 to 4,096 bytes); and it signs the self-test message over a
+  fresh nonce from the system's random source (never the ceremony's),
+  which the Mac checks with the key's public half and drops. Any failure:
+  no ceremony, a closed log code (`pairing.macKey.unavailable`,
+  `pairing.macKey.outOfBound`, `pairing.macKey.selfTestFailed`), and a
+  ceremony already under way stays as it was.
+- **The ceremony.** The QR code carries the nonce and the Mac key's
+  public half; it is drawn at four points a module. A response counts
+  only with pairing v2's confirmation and proof, each over the phone's
+  key and the Mac's; a response of the earlier form is refused. The code
+  both devices compare is cut from the digest of both keys. Every other
+  rule stands: the five-minute window, the first verified response
+  frozen, the owner's Codes Match, every end burning the nonce.
+- **The block, held.** From Begin to the ceremony's end the block is held
+  in one private member of the pairing controller and nowhere else: not
+  in the ceremony's state, events or effects, never published, printed
+  or logged (the values that hold it print and reflect as a fixed word).
+  Codes Match hands it to the slot's one write, which checks it was made
+  with the Mac key the response was checked against; the controller's
+  copy goes in that same step, whatever the write returns, and at every
+  other end. Nothing is written before Codes Match.
+- **The item.** One generic password, account `paired-iphone-v2`, in the
+  data-protection keychain (every call on it says so), available after
+  the first unlock, this Mac only, never synchronized, in the app's
+  default access group. Six lines, each ending in a line feed:
+  `napcat-paired-v2`, `phone:` and `mac:` (the two public keys),
+  `mackey:` (the block), `fingerprint:` and `paired:`. Read strictly: a
+  text longer than the longest legal one is refused before it is split;
+  both keys must be P-256 points, and two different keys; the block's
+  digits are counted and checked before they are decoded; the stored code
+  must be the one recomputed from both keys. Any other text reads as
+  unreadable. Every read stays behind the two-second deadline. The
+  data-protection keychain needs the entitled build; a build without the
+  entitlement is refused there, and its pairing reads as not saved.
+- **The commit.** The item written once; read back, and equal to what
+  was written; a self-test through the signer's own path over the block
+  as read back; then the live marker written and read back; then the
+  outstanding-Unpair record cleared. Any failure: not saved, and nothing
+  live.
+- **The live marker.** The same file and rules (#339), its first line
+  `napcat-pairing-live-v2`, naming the SHA-256 of the item's text. A
+  marker of the earlier form names nothing. Its first line alone is read
+  for display: with no pairing stored, Settings › Claude says to pair
+  again; that reading never counts as a pairing.
+- **The signer** (`MacSigner`). At each signature it reads the slot
+  fresh, through the slot's one signer-only read, which reads the record,
+  the marker and the item as the slot's own read does; `.paired` alone
+  hands out the block. It restores the key from the block, requires its
+  public half to equal the stored Mac key, signs, and keeps nothing. Any
+  other reading signs nothing, with a closed log code
+  (`signer.refused.…`). It signs typed messages alone, their bytes from a
+  `PairingV2` builder; in this build, the self-test alone.
+- **Unpair.** As before: the kill switch, then the live marker removed,
+  then the Unpair recorded, then the one item deleted (the phone's key
+  and the Mac's block go together). Unpair asks the enclave for nothing,
+  and once the marker is gone nothing is signed, also when the deletion
+  was refused.
+- **A pairing of the earlier form.** This build reads the pairing v2 item
+  alone. With none stored the slot reads no pairing: no decision verifies
+  (`decision.unverified.noPairedKey`), the arming check does not arm,
+  and the owner pairs again.
+- **Locks.** One file names the enclave, its access control and a
+  private key, and the key's access control is pinned whole. The block's
+  type is a member of the controller once and of nothing outside the
+  slot and the signer. The slot's one write, the signer's read, the
+  signer and its one signing path are pinned whole. No app source names
+  the earlier pairing's builders, payload reader or domains. The tests
+  play the enclave with software keys and reach neither the enclave nor
+  the keychain.

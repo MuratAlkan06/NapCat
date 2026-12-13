@@ -22,6 +22,19 @@ import Security
 // iCloud is unreachable; still trying", and the ceremony ends with its
 // window; no other surface appears. Nothing here arms anything: the stored
 // key is read by no decision path until S-PAIR-C2.
+//
+// #355, PAIRING V2: before a ceremony begins the shell makes the Mac's new
+// pairing key through the enclave seam (`MacEnclave`): the key made, its
+// block within its bound, and a self-test signature over a fresh nonce
+// checked with its public half. Any failure: no ceremony, nothing stored, a
+// closed log code, and the pane says this Mac cannot pair. The key's block
+// is held in ONE private, unpublished member (`macKeyBlock`) and nowhere
+// else: never in the ceremony's state, events or effects. Codes Match hands
+// it to the slot's one write, which checks it was made with the candidate's
+// Mac key; the shell's copy goes in that same call, whatever the write
+// returned, and at every other end: after every event the shell holds a
+// block exactly while the ceremony holds a nonce. Nothing is ever written
+// before Codes Match.
 // UNPRIVILEGED — no sudo, no PLAN §4 command, no subprocess.
 
 /// The repeating one-second tick a live ceremony runs on.
@@ -75,6 +88,14 @@ enum PairingPaneState: Equatable, Sendable {
     /// names it (`PairedPhoneRead.notLive`): no pairing, with Pair a New
     /// iPhone… to pair again and Unpair… to remove it.
     case notLive
+    /// #355: no pairing is stored, and the live marker's file holds a
+    /// marker of the earlier pairing's form: the iPhone was paired by an
+    /// earlier version, and is paired again here.
+    case pairAgain
+    /// #355: no pairing is stored, and the last Pair iPhone… began nothing:
+    /// this Mac made no pairing key (no Secure Enclave, or the key failed
+    /// its checks).
+    case macKeyUnavailable
 }
 
 @MainActor
@@ -86,6 +107,12 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
     @Published private(set) var now: Date
     /// The slot, as last read (`refreshPaired`).
     @Published private(set) var paired = PairedPhoneRead.notPaired
+    /// #355: as of the last refresh, no pairing is stored and the live
+    /// marker's file holds a marker of the earlier form (display only).
+    @Published private(set) var earlierPairing = false
+    /// #355: the last Pair iPhone… began nothing for want of the Mac's
+    /// pairing key; a begin that passes clears it.
+    @Published private(set) var macKeyRefused = false
 
     /// The sheet must show (true) or close (false).
     var onSheetChange: ((Bool) -> Void)?
@@ -97,6 +124,13 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
 
     private let source: any PairingRecordSource
     private let keys: PairedKeyStore
+    /// #355: the enclave seam the Mac's pairing key is made and self-tested
+    /// through.
+    private let enclave: any MacEnclave
+    /// #355: THE provisional Mac key block of the live ceremony, and its one
+    /// holder: made by `begin()`, handed to the slot's one write by Codes
+    /// Match, dropped at every end. Never published, printed or stored.
+    private var macKeyBlock: MacKeyBlock?
     private let readRemembered: () -> String?
     private let writeRemembered: (String?) -> Void
     private let makeNonce: () -> [UInt8]?
@@ -111,7 +145,7 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
     /// The record work under way (fetches, deletions), for `settle()`.
     private var work: [Task<Void, Never>] = []
 
-    init(source: any PairingRecordSource, keys: PairedKeyStore,
+    init(source: any PairingRecordSource, keys: PairedKeyStore, enclave: any MacEnclave,
          readRemembered: @escaping () -> String?, writeRemembered: @escaping (String?) -> Void,
          makeNonce: @escaping () -> [UInt8]? = PairingController.secureNonce,
          clock: @escaping () -> Date = Date.init, killSwitch: @escaping () -> Void,
@@ -119,6 +153,7 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
          makeTicker: @escaping TickerFactory = { TimerPairingTicker($0) }) {
         self.source = source
         self.keys = keys
+        self.enclave = enclave
         self.readRemembered = readRemembered
         self.writeRemembered = writeRemembered
         self.makeNonce = makeNonce
@@ -134,13 +169,15 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
     /// no I/O: the slot is read when Settings opens, and the live database is
     /// built on the record source's first fetch or deletion. The remembered
     /// name is read from the app's own persistent domain only
-    /// (`rememberedName`).
+    /// (`rememberedName`). #355: the enclave seam is this Mac's Secure
+    /// Enclave, built here alone.
     static func makeIfEnabled(remoteApprovals: RemoteApprovalsController?, keys: PairedKeyStore,
                               defaults: UserDefaults) -> PairingController? {
         guard let remoteApprovals else { return nil }
         let domain = Bundle.main.bundleIdentifier ?? ""
         return PairingController(
             source: CloudKitPairingRecords(database: { CloudKitMessageSender.makeLivePairingDatabase() }), keys: keys,
+            enclave: MacEnclaveSigner(),
             readRemembered: { Self.rememberedName(in: defaults.persistentDomain(forName: domain)) },
             writeRemembered: { name in
                 if let name { defaults.set(name, forKey: DefaultsKey.pairingRecordToDelete) }
@@ -184,9 +221,13 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
             return running ? .rotating(phone.fingerprint, since: phone.pairedAt) : .paired(phone.fingerprint, since: phone.pairedAt)
         case .unreadable: return running ? .pairing : .unreadable
         case .notLive: return running ? .pairing : .notLive
-        case .notPaired: return running ? .pairing : .notPaired
+        case .notPaired: return running ? .pairing : macKeyRefused ? .macKeyUnavailable : earlierPairing ? .pairAgain : .notPaired
         }
     }
+
+    /// #355: whether the shell holds a Mac key block (for the tests: it does
+    /// exactly while the ceremony holds a nonce).
+    var holdsMacKeyBlock: Bool { macKeyBlock != nil }
 
     var sheetContent: PairingSheetContent {
         PairingSheetContent.make(state, now: now.timeIntervalSince1970)
@@ -197,29 +238,60 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
     /// Re-reads the slot (Settings opening, and after every change to it),
     /// after trying again any write of the outstanding-Unpair record this
     /// run still owes (#268). #339: `pairing.notLive` is logged when this
-    /// refresh finds the reading changed to `.notLive`.
+    /// refresh finds the reading changed to `.notLive`. #355: with no
+    /// pairing stored, the live marker's file is read for a marker of the
+    /// earlier form (display only; no keychain read).
     func refreshPaired() {
         keepUnpairRecord()
         let read = keys.read()
-        guard read != paired else { return }
+        let earlier = read == .notPaired && keys.holdsEarlierPairing
+        guard read != paired || earlier != earlierPairing else { return }
         paired = read
+        earlierPairing = earlier
         if read == .notLive { audit(.notLive) }
         onPaneChange?()
     }
 
-    /// Pair iPhone… / Pair a New iPhone… / Start Over.
+    /// Pair iPhone… / Pair a New iPhone… / Start Over. #355: the Mac's new
+    /// pairing key is made first (`makeMacKey`); without it nothing begins,
+    /// and a live ceremony stays as it was.
     func begin() {
         refreshPaired()
         guard let nonce = makeNonce() else {
             audit(.nonceUnavailable)
             return
         }
+        guard let block = makeMacKey(avoiding: nonce) else { return }
+        macKeyRefused = false
+        macKeyBlock = block
         generation += 1
         // #240: after a refused Unpair the owner asked for the key to go, so
         // a pairing begun then is a first one (the slot reads it as no
         // pairing, #247): its sheet never says the old pairing keeps working.
         let rotating = if case .paired = paired { true } else { false }
-        run(.begin(nonce: nonce, rotating: rotating, now: clock().timeIntervalSince1970))
+        run(.begin(nonce: nonce, macKey: block.macKey, rotating: rotating, now: clock().timeIntervalSince1970))
+    }
+
+    /// #355: the Mac's new pairing key, through the enclave seam: made, its
+    /// block within its bound, and its self-test passed over a fresh nonce
+    /// from the system's random source that is not the ceremony's
+    /// (`MacSigner.selfTest`). nil otherwise, with a closed log code, and
+    /// the pane says this Mac cannot pair; nothing is stored.
+    private func makeMacKey(avoiding nonce: [UInt8]) -> MacKeyBlock? {
+        guard let block = enclave.makeKey() else { return refuseMacKey(.macKeyUnavailable) }
+        guard block.isWithinBound else { return refuseMacKey(.macKeyOutOfBound) }
+        guard let testNonce = Self.secureNonce(), testNonce != nonce,
+              MacSigner.selfTest(block, nonce: testNonce, enclave: enclave) else { return refuseMacKey(.macKeySelfTestFailed) }
+        return block
+    }
+
+    /// #355: a refused Mac key: its line logged, and the pane told.
+    private func refuseMacKey(_ line: PairingAudit) -> MacKeyBlock? {
+        audit(line)
+        let paneBefore = paneState
+        macKeyRefused = true
+        if paneState != paneBefore { onPaneChange?() }
+        return nil
     }
 
     func cancel() { run(.cancel) }
@@ -333,6 +405,8 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
         // #240, #247: a new key written replaces the one Unpair could not
         // remove, and the slot then reads it as the pairing.
         if slotChanged { paired = keys.read() }
+        // #355: the Mac key block lives exactly as long as the nonce.
+        if !state.holdsNonce { macKeyBlock = nil }
         let live = state.phase.isLive
         if live, ticker == nil { ticker = makeTicker { [weak self] in self?.tick() } }
         if !live { ticker?.cancel(); ticker = nil }
@@ -364,8 +438,18 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
                 if await source.delete(recordName: name), readRemembered() == name { writeRemembered(nil) }
             })
         case .commit(let candidate):
-            let phone = PairedPhone(publicKey: candidate.response.publicKey, pairedAt: clock())
-            return .committed(phone.map { keys.commit($0) } ?? false)
+            // #355: the block goes to the slot's one write, and the shell's
+            // copy goes now, whatever the write returns. The slot checks the
+            // block was made with the candidate's Mac key, and self-tests it
+            // as stored, over a fresh nonce that is not the ceremony's.
+            let block = macKeyBlock
+            macKeyBlock = nil
+            guard let block, let phone = PairedPhone(publicKey: candidate.response.publicKey, macKey: candidate.macKey,
+                                                     pairedAt: clock()) else { return .committed(false) }
+            return .committed(keys.commit(phone, block: block, selfTest: { kept in
+                guard let testNonce = Self.secureNonce(), !state.isNonce(testNonce) else { return false }
+                return MacSigner.selfTest(kept, nonce: testNonce, enclave: enclave)
+            }))
         case .audit(let line):
             audit(line)
         }

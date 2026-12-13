@@ -671,7 +671,8 @@ struct ApprovalArmingDeadlineTests {
     /// A pairing controller over the world's own slot (the menu's and
     /// Settings' reads, and Unpair), over fakes.
     static func pairing(over keys: PairedKeyStore, killSwitch: @escaping () -> Void = {}) -> PairingController {
-        PairingController(source: ScriptedPairingRecords(), keys: keys, readRemembered: { nil }, writeRemembered: { _ in },
+        PairingController(source: ScriptedPairingRecords(), keys: keys, enclave: SoftwareMacEnclave(), readRemembered: { nil },
+                          writeRemembered: { _ in },
                           makeNonce: { nil }, killSwitch: killSwitch, audit: { _ in },
                           makeTicker: { fire in ManualPairingTicker(fire) {} })
     }
