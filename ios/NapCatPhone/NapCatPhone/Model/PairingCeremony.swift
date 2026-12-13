@@ -3,26 +3,37 @@ import Foundation
 import NapCatWire
 import Observation
 
-/// The phone's half of the pairing ceremony (F4 slice S-PAIR-B, #161).
-/// Design: design/remote-approvals.md, "Slice S-PAIR".
+/// The phone's half of the pairing ceremony (F4 slice S-PAIR-B, #161;
+/// pairing v2, #356). Design: design/remote-approvals.md, "Slice S-PAIR"
+/// and "Pairing v2 on the phone".
 ///
-/// The Mac shows a single-use code (`napcat-pair-v1:` and a 256-bit nonce)
-/// for five minutes; the phone scans it ONCE and:
+/// The Mac shows a single-use code (`napcat-pair-v2:`, a 256-bit nonce and
+/// the Mac's own key for this pairing) for five minutes; the phone scans it
+/// ONCE and:
 ///
-/// 1. reads it strictly (`ApprovalSigning.pairingNonce`): any other text is
-///    refused, and the ceremony is over;
-/// 2. makes a new key, PROVISIONAL (S-PAIR amendment 3): the committed key,
-///    if there is one, keeps signing until the owner's confirm;
-/// 3. asks for the ceremony's one biometric match, which signs the proof;
-/// 4. writes ONE pairing response (`PairingResponse`) through the seam;
-/// 5. shows its own key's fingerprint and waits ("Waiting — confirm the code
-///    on your Mac"): never "Paired" before the owner's confirm here;
+/// 1. reads it strictly (`ScannedPairing`: `PairingV2.readPayload`, then the
+///    Mac key checked as a point on the curve, `PinnedMacKey`): any other
+///    text, the earlier version's code included, is refused, nothing is
+///    made, and the ceremony is over;
+/// 2. makes a new key, PROVISIONAL (S-PAIR amendment 3), its item pinning
+///    the scanned Mac key: the committed key, if there is one, keeps
+///    signing until the owner's confirm. A new key equal to the Mac key is
+///    refused;
+/// 3. asks for the ceremony's one biometric match, which signs the proof
+///    over the nonce and both keys;
+/// 4. writes ONE pairing response (`PairingResponse`) through the seam: the
+///    confirmation is the HMAC keyed by the nonce over both keys;
+/// 5. shows the code over both keys (`KeyFingerprint`) and waits ("Waiting
+///    — confirm the code on your Mac"): never "Paired" before the owner's
+///    confirm here;
 /// 6. on the owner's confirm that both devices show the same code, commits
-///    the key. A cancel, a timeout or any failure discards the provisional
-///    key and leaves the committed one as it was.
+///    the key, once its item is read back pinning the Mac key the code was
+///    computed over. A cancel, a timeout or any failure discards the
+///    provisional key and leaves the committed one as it was.
 ///
-/// The nonce lives in one call's locals and is never stored, logged or
-/// written. A response already saved for the code fails the ceremony:
+/// The nonce lives in one call's locals (inside the `ScannedPairing` that
+/// `scanned` holds) and is never stored, logged or written. A response
+/// already saved for the code fails the ceremony:
 /// nothing of it is adopted or shown. The window is five minutes from the
 /// scan (the Mac's own window ends no later, and burns the nonce).
 ///
@@ -126,11 +137,12 @@ final class PairingCeremony: Identifiable {
         refreshBiometry()
         guard case .available = biometry else { return }
         deadline = clock().addingTimeInterval(Self.window)
-        guard let nonce = ApprovalSigning.pairingNonce(fromPayload: code.payload) else {
+        guard let scan = ScannedPairing(code) else {
             phase = .refused
             return
         }
-        guard let publicKey = keyring.makeProvisional(), let fingerprint = KeyFingerprint(publicKey: publicKey) else {
+        guard let publicKey = keyring.makeProvisional(pinning: scan.mac),
+              let fingerprint = KeyFingerprint(phoneKey: publicKey, mac: scan.mac) else {
             end(.failed(.noKey))
             return
         }
@@ -144,7 +156,7 @@ final class PairingCeremony: Identifiable {
             if !phase.isFinal { end(.expired) }
             return
         }
-        guard let response = Self.response(nonce: nonce, publicKey: publicKey, keyring: keyring, match: match) else {
+        guard let response = Self.response(scan, publicKey: publicKey, keyring: keyring, match: match) else {
             end(.failed(.notSigned))
             return
         }
@@ -164,14 +176,15 @@ final class PairingCeremony: Identifiable {
     }
 
     /// The owner saw the same code on both devices: the key is committed,
-    /// replacing any earlier pairing. Only while waiting, inside the window.
+    /// replacing any earlier pairing, once its item pins the Mac key the
+    /// shown code was computed over. Only while waiting, inside the window.
     func confirmCodesMatch() {
         guard case .waiting(let fingerprint, _) = phase else { return }
         guard isOpen else {
             end(.expired)
             return
         }
-        guard keyring.commitProvisional() else {
+        guard keyring.commitProvisional(pinning: fingerprint.mac) else {
             end(.failed(.notKept))
             return
         }
@@ -220,21 +233,58 @@ final class PairingCeremony: Identifiable {
         phase = final
     }
 
-    /// The response for `nonce` and the new key: its record name, the
-    /// confirmation MAC keyed by the nonce, and the proof signed with the
-    /// provisional key under `match`, which is spent whatever happens.
-    static func response(nonce: [UInt8], publicKey: [UInt8], keyring: PhoneKeyring, match: any BiometricMatch) -> PairingResponse? {
-        guard let proofMessage = ApprovalSigning.pairingProofMessage(nonce: nonce, publicKey: publicKey),
-              let confirmationMessage = ApprovalSigning.pairingConfirmationMessage(wireVersion: ApprovalWire.wireVersion,
-                                                                                    publicKey: publicKey),
-              let nameInput = ApprovalSigning.pairingRecordNameInput(nonce: nonce),
-              let recordName = ApprovalSigning.pairingRecordName(digest: Array(SHA256.hash(data: nameInput))) else {
+    /// The response for the scanned code and the new key: its record name,
+    /// the confirmation MAC keyed by the nonce over both keys, and the proof
+    /// over the nonce and both keys, signed with the provisional key under
+    /// `match`, which is spent whatever happens.
+    static func response(_ scan: ScannedPairing, publicKey: [UInt8], keyring: PhoneKeyring, match: any BiometricMatch) -> PairingResponse? {
+        guard let proofMessage = scan.proofMessage(phoneKey: publicKey), let confirmation = scan.confirmation(phoneKey: publicKey),
+              let recordName = scan.recordName() else {
             match.invalidate()
             return nil
         }
         guard case .signed(let proof) = keyring.signProvisional(proofMessage, match: match) else { return nil }
-        let confirmation = Data(HMAC<SHA256>.authenticationCode(for: confirmationMessage, using: SymmetricKey(data: nonce)))
         return PairingResponse(recordName: recordName, wireVersion: ApprovalWire.wireVersion, publicKey: Data(publicKey),
                                confirmation: confirmation, proof: proof)
     }
+}
+
+/// A pairing code read strictly (pairing v2, #356): `PairingV2`'s payload
+/// read, wrapped where it is made. It holds the nonce, which never leaves
+/// it, and the Mac key the code carries, checked as a point on the curve
+/// before anything is made. Built from the camera's scan alone and held in
+/// `scanned`'s locals only; it describes, prints and reflects as its type's
+/// name alone.
+struct ScannedPairing: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    /// The Mac key the code carries.
+    let mac: PinnedMacKey
+    private let nonce: [UInt8]
+
+    /// nil unless `code` is a pairing v2 code, read strictly, whose Mac key
+    /// is a P-256 point.
+    init?(_ code: ScannedCode) {
+        guard let read = PairingV2.readPayload(code.payload), let mac = PinnedMacKey(x963: read.macKey) else { return nil }
+        self.mac = mac
+        nonce = read.nonce
+    }
+
+    /// The pairing response's record name: SHA-256 of the name label and
+    /// the nonce, as 64 lowercase hex digits.
+    func recordName() -> String? {
+        PairingV2.recordNameInput(nonce: nonce).flatMap { ApprovalSigning.pairingRecordName(digest: Array(SHA256.hash(data: $0))) }
+    }
+
+    /// The confirmation: HMAC-SHA256 keyed by the nonce over both keys.
+    func confirmation(phoneKey: [UInt8]) -> Data? {
+        mac.confirmationMessage(phoneKey: phoneKey).map { Data(HMAC<SHA256>.authenticationCode(for: $0, using: SymmetricKey(data: nonce))) }
+    }
+
+    /// The message the new key signs: the nonce and both keys.
+    func proofMessage(phoneKey: [UInt8]) -> [UInt8]? {
+        mac.proofMessage(nonce: nonce, phoneKey: phoneKey)
+    }
+
+    var description: String { "ScannedPairing(redacted)" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
 }

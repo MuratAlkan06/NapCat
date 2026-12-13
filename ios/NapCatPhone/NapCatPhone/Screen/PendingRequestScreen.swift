@@ -53,6 +53,9 @@ struct PendingRequestScreen: View {
                              severity: .warning)
         case .unreadable:
             return PhoneLine(text: "Unpaired — this iPhone couldn't read its key; answer on your Mac", severity: .warning)
+        case .pairAgain:
+            return PhoneLine(text: "Unpaired — this iPhone's pairing can't be used anymore; pair again with your Mac",
+                             severity: .warning)
         }
     }
 

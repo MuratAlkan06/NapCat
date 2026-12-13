@@ -318,8 +318,10 @@ import Testing
         + "match: any BiometricMatch) async {"
     /// AMENDED (#327): the signature is over the re-checked entry's request.
     static let inboxSigning = "let signing = DecisionSigner.sign(verdict, for: entry.request, at: clock(), with: keyring, match: match)"
-    static let ceremonyResponse = "static func response(nonce: [UInt8], publicKey: [UInt8], keyring: PhoneKeyring, match: any BiometricMatch) "
-        + "-> PairingResponse? {"
+    /// AMENDED (pairing v2, #356): the response takes the scanned code's
+    /// typed value (the nonce and the pinned Mac key) instead of the nonce.
+    static let ceremonyResponse = "static func response(_ scan: ScannedPairing, publicKey: [UInt8], keyring: PhoneKeyring, "
+        + "match: any BiometricMatch) -> PairingResponse? {"
 
     /// Every line naming a value called `match` (#166): where each match is
     /// taken from a confirmation, handed on, checked, spent and signed
@@ -340,7 +342,7 @@ import Testing
                                      "defer { match.invalidate() }": 1, inboxSigning: 2],
         "Model/PairingCeremony.swift": ["guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason) else {": 1,
                                         "match.invalidate()": 2, ceremonyResponse: 1,
-                                        "guard let response = Self.response(nonce: nonce, publicKey: publicKey, keyring: keyring, match: match) else {": 2,
+                                        "guard let response = Self.response(scan, publicKey: publicKey, keyring: keyring, match: match) else {": 2,
                                         "guard case .signed(let proof) = keyring.signProvisional(proofMessage, match: match) else { return nil }": 2],
         "Model/RequestStatus.swift": ["let match = biometric?.name ?? \"the biometric match\"": 2,
                                       "return PhoneLine(text: \"Confirming — \\(Self.name(verdict)), waiting for \\(match)\", severity: .nominal)": 1],

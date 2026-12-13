@@ -653,8 +653,16 @@ import Testing
     /// mirror, the scanned pairing code's, on its exact line: it hides the
     /// code from `dump` and every other `Mirror`-based reading, and reads
     /// nothing itself.
+    /// AMENDED (pairing v2, #356): and the same childless mirror, on the same
+    /// exact line, for each value that holds a Mac key, the nonce or a key
+    /// block (the pinned Mac key, the scanned pairing, the read key item):
+    /// each hides its bytes from `dump` and reads nothing itself.
+    static let redactionLine = "var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }"
     static let redactionMirror = CloudKitStructureTests.appSites([
-        "Live/QRScanner.swift": ["var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }": 2],
+        "Live/QRScanner.swift": [redactionLine: 2],
+        "Model/MacSignature.swift": [redactionLine: 2],
+        "Model/PairingCeremony.swift": [redactionLine: 2],
+        "Model/PhoneKeyring.swift": [redactionLine: 2],
     ])
 
     static func confirmationFailures(_ app: [Source]) -> [String] {
@@ -691,6 +699,10 @@ import Testing
                                         with: "Mirror(self, children: [\"payload\": payload], displayStyle: .struct)") }),
             ("a second mirror beside the redaction's", Self.mutate(app, "\(Self.appDir)/Live/QRScanner.swift") {
                 $0 + "\nfunc spare(c: ScannedCode) -> Int { Mirror(reflecting: c).children.count }" }),
+            // Pairing v2 (#356): a pairing value's redaction given its bytes.
+            ("the scanned pairing's mirror given its nonce", Self.mutate(app, "\(Self.appDir)/Model/PairingCeremony.swift") {
+                $0.replacingOccurrences(of: "Mirror(self, children: [], displayStyle: .struct)",
+                                        with: "Mirror(self, children: [\"nonce\": nonce], displayStyle: .struct)") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != app.map { $0.text }, "canary '\(name)' did not apply")

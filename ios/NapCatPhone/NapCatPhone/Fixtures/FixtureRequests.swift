@@ -40,15 +40,15 @@ enum FixtureRequests {
     static let enrolledAtPairing = Data("fixture-enrolled-at-pairing".utf8)
     static let enrolledLater = Data("fixture-enrolled-later".utf8)
 
-    /// The fixture's keys: a software key, committed (none for `unpaired`),
-    /// made under a fixed enrollment that has moved on for `changed`. In
-    /// memory only.
+    /// The fixture's keys: a software key, committed (none for `unpaired`)
+    /// in an item that pins a fixture Mac key, made under a fixed
+    /// enrollment that has moved on for `changed`. In memory only.
     @MainActor
     static func keyring(_ state: FixtureRequestState) -> PhoneKeyring {
         let store = MemorySigningKeyStore()
         let enclave = SoftwareEnclave()
-        if state != .unpaired, let key = enclave.makeKey() {
-            _ = store.write(StoredSigningKey(keyData: key.keyData, enrollment: enrolledAtPairing), to: .committed)
+        if state != .unpaired, let key = enclave.makeKey(), let item = FixturePairing.fixtureMac()?.phoneItem(keyBlock: key.keyData) {
+            _ = store.write(StoredSigningKey(itemData: Data(item), enrollment: enrolledAtPairing), to: .committed)
         }
         let enrolledNow = state == .changed ? enrolledLater : enrolledAtPairing
         return PhoneKeyring(store: store, enclave: enclave, enrollment: FixedEnrollment(hash: enrolledNow))

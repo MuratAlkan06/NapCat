@@ -186,20 +186,27 @@ import Testing
 }
 // MARK: - END FINGERPRINT VECTORS
 
-/// F4 slice S-PAIR-C1 (#168): the phone's own code is the shared one. The
-/// phone computes its code in `KeyFingerprint` (S-PAIR-B, unchanged), the
-/// Mac with NapCatWire's `PairingFingerprint`; for the owner's comparison to
-/// mean anything the two must render every key byte for byte alike, shown
-/// and spoken. Outside the twin region: the Mac has no `KeyFingerprint`.
+/// The phone's own code is the shared one (F4 slice S-PAIR-C1, #168;
+/// pairing v2, #356). The phone computes its code in `KeyFingerprint`, over
+/// its own key and the Mac key it pins, the Mac with NapCatWire's
+/// `PairingFingerprint` over the same pairing digest; for the owner's
+/// comparison to mean anything the two must render every pair of keys byte
+/// for byte alike, shown and spoken, and never as the phone key's code
+/// alone. Outside the twin region: the Mac has no `KeyFingerprint`.
 struct PhoneFingerprintParityTests {
-    @Test func thePhonesCodeIsTheSharedRenderersForEveryRow() throws {
-        for row in PairingFingerprintVectorTests.keys {
-            let phone = try #require(KeyFingerprint(publicKey: row.key), "\(row.name)")
-            let shared = try #require(PairingFingerprint(digest: Array(SHA256.hash(data: row.key))), "\(row.name)")
+    @Test func thePhonesCodeIsTheSharedRenderersOverBothKeys() throws {
+        for row in PairingFingerprintVectorTests.pairs {
+            let mac = try #require(PinnedMacKey(x963: PairingFingerprintVectorTests.bytes(row.macKey)), "\(row.name)")
+            let phone = try #require(KeyFingerprint(phoneKey: PairingFingerprintVectorTests.bytes(row.phoneKey), mac: mac), "\(row.name)")
+            let input = try #require(PairingV2.pairingDigestInput(phoneKey: PairingFingerprintVectorTests.bytes(row.phoneKey),
+                                                                  macKey: PairingFingerprintVectorTests.bytes(row.macKey)), "\(row.name)")
+            let shared = try #require(PairingFingerprint(digest: Array(SHA256.hash(data: input))), "\(row.name)")
             #expect(phone.grouped == row.grouped && phone.grouped == shared.grouped, "\(row.name): shown")
             #expect(phone.spoken == row.spoken && phone.spoken == shared.spoken, "\(row.name): spoken")
             #expect(phone.groups == shared.groups, "\(row.name): the groups")
             #expect(phone.digits == shared.lowercaseHex.uppercased(), "\(row.name): the digits")
+            let alone = try #require(PairingFingerprint(digest: Array(SHA256.hash(data: PairingFingerprintVectorTests.bytes(row.phoneKey)))))
+            #expect(phone.grouped != alone.grouped, "\(row.name): never the phone key's code alone")
         }
     }
 }
