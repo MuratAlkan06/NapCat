@@ -198,6 +198,13 @@ import Testing
                    recordName: "34d1b228474af4bf14a3d8ac4ba62811445a9ea0e014e88cd4fe01e56d0e5880"),
     ]
 
+    /// Names reserved for later messages: nothing is built under them.
+    static let reservedNames: [String] = ["napcat-offer-v1", "napcat-offer-shown-v1", "napcat-reply-v1", "napcat-status-v1",
+                                          "napcat-prompt-v1", "napcat-revoke-v1"]
+
+    /// The first lines of the stored pairing records.
+    static let storedHeaders: [String] = ["napcat-paired-v2", "napcat-pairing-live-v2", "napcat-unpair-v1"]
+
     // MARK: Helpers (the suite's own hex: it never borrows the wire's)
 
     static func hex(_ bytes: some Sequence<UInt8>) -> String { bytes.map { String(format: "%02x", $0) }.joined() }
@@ -254,6 +261,26 @@ import Testing
                 #expect(!second.hasPrefix(first), "\(first) opens \(second): a message of one could start like the other")
             }
         }
+        // The registry: v1's domains, then pairing v2's, the reserved names
+        // and the stored records' first lines. The whole list is distinct
+        // and no name begins another, old against new both ways.
+        #expect(PairingV2.payloadDomain == "napcat-pair-v2")
+        #expect(PairingV2.nameLabel == "napcat-pair-name-v2")
+        #expect(PairingV2.confirmDomain == "napcat-pair-confirm-v2")
+        #expect(PairingV2.proofDomain == "napcat-pair-proof-v2")
+        #expect(PairingV2.keysDomain == "napcat-pair-keys-v2")
+        #expect(PairingV2.phoneItemDomain == "napcat-pair-phone-v2")
+        #expect(PairingV2.selfTestDomain == "napcat-pair-selftest-v2")
+        let registry: [String] = domains + PairingV2.domains + Self.reservedNames + Self.storedHeaders
+        #expect(registry.count == 22 && Set(registry).count == registry.count)
+        func opensAnother(_ names: [String]) -> [String] {
+            names.flatMap { first in names.filter { $0 != first && $0.hasPrefix(first) }.map { first + " opens " + $0 } }
+        }
+        #expect(opensAnother(registry).isEmpty, "\(opensAnother(registry)): a message of one could start like the other")
+        // The rule bites, both ways: a new name that an old one begins, and
+        // a new name that begins an old one.
+        #expect(opensAnother(registry + ["napcat-pair-v1-x"]) == ["napcat-pair-v1 opens napcat-pair-v1-x"])
+        #expect(opensAnother(registry + ["napcat-pair"]).count == 13)
         #expect(ApprovalSigning.signatureByteCount == 64)
         #expect(ApprovalSigning.digestByteCount == 32)
         #expect(ApprovalSigning.pairingNonceByteCount == 32, "a 256-bit nonce")

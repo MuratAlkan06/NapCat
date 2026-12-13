@@ -112,6 +112,77 @@ import Testing
             #expect(spokenCharacters == shownCharacters, "every character on its own")
         }
     }
+
+    // MARK: Pairing v2: the code over both keys
+
+    /// A pairing v2 row: the code is cut from SHA-256 of
+    /// `PairingV2.pairingDigestInput` over the phone key AND the Mac key.
+    struct PairRow: Sendable {
+        let name: String
+        /// x9.63 P-256 public keys, as hex.
+        let phoneKey: String
+        let macKey: String
+        /// SHA-256 of the pairing digest input, as 64 lowercase hex digits.
+        let digest: String
+        let grouped: String
+        let spoken: String
+    }
+
+    /// The public halves of throwaway software keys made once with OpenSSL
+    /// for these rows (the pairing v2 vectors use the same four); no private
+    /// half was kept.
+    static let phoneKey = "0424661fdecf99f4b53bfb0fc8f644156e97cd45c6d7657954ecbb108ff4cb7a16b3e51ea2b950bbe47af91bf9bd643afd8a5b6c6da9e4d6a0dc18af3adbd7c2f9"
+    static let macKey = "04b3d8750d894a7812002a7e1d82516f90ed135223acab5882de7423d7e0c213784520099d6504bb95d52d592990b68b4eb619850cf228cb27ffe0c84e6bb9f8f3"
+    static let otherPhoneKey = "0400d447a2599954781996adf5c4526ba02df30e323340f823e4925563f4b745c76ed717df69d6f8d9f46a39025095cdf0f3de5c9f4c724506658265a799372421"
+    static let otherMacKey = "049c72e63db56072e862503d41346d0ca38f0b6abd4b6bf4a467402630bbd4572f96428671abad571a26239e59c6f53f4df01f35247eb5f74e49405a29edfdcb55"
+
+    static let pairs: [PairRow] = [
+        PairRow(name: "phone and Mac", phoneKey: phoneKey, macKey: macKey,
+                digest: "6e0871ce4d49f6a48f87cafb6d56a5ef45916f02498250b536eabf872bcc627c",
+                grouped: "6E08 71CE 4D49", spoken: "6 E 0 8, 7 1 C E, 4 D 4 9"),
+        PairRow(name: "another phone key", phoneKey: otherPhoneKey, macKey: macKey,
+                digest: "9877f0d586d969596e3636b61b362c7d218ff1fb3f18c92433847e81ed1a2efa",
+                grouped: "9877 F0D5 86D9", spoken: "9 8 7 7, F 0 D 5, 8 6 D 9"),
+        PairRow(name: "another Mac key", phoneKey: phoneKey, macKey: otherMacKey,
+                digest: "e742ba710f0bc252aabf963550582c7166f612789ba7a2bf69c0e8c5cc5a7f69",
+                grouped: "E742 BA71 0F0B", spoken: "E 7 4 2, B A 7 1, 0 F 0 B"),
+        PairRow(name: "the keys swapped", phoneKey: macKey, macKey: phoneKey,
+                digest: "a03ee7d83747a65099f544e72ea46324bc23476e3841f6f56368121a68b1bc55",
+                grouped: "A03E E7D8 3747", spoken: "A 0 3 E, E 7 D 8, 3 7 4 7"),
+    ]
+
+    static func bytes(_ hex: String) -> [UInt8] {
+        let digits = Array(hex.utf8)
+        return stride(from: 0, to: digits.count - 1, by: 2).map {
+            UInt8(String(decoding: digits[$0...$0 + 1], as: UTF8.self), radix: 16) ?? 0
+        }
+    }
+
+    @Test func aPairingsCodeIsTheFirstSixBytesOfTheDigestOverBothKeys() throws {
+        for row in Self.pairs {
+            let input = try #require(PairingV2.pairingDigestInput(phoneKey: Self.bytes(row.phoneKey), macKey: Self.bytes(row.macKey)),
+                                     "\(row.name)")
+            let digest = Array(SHA256.hash(data: input))
+            #expect(Self.hex(digest) == row.digest, "\(row.name): the digest")
+            let fingerprint = try #require(PairingFingerprint(digest: digest), "\(row.name)")
+            #expect(fingerprint.lowercaseHex == String(row.digest.prefix(12)), "\(row.name): the first 48 bits")
+            #expect(fingerprint.grouped == row.grouped, "\(row.name): shown")
+            #expect(fingerprint.spoken == row.spoken, "\(row.name): spoken")
+        }
+    }
+
+    /// Another phone key, another Mac key and the two keys in the other
+    /// order each give another code; the code over both keys is never the
+    /// code over the phone key alone; and one key twice has no code.
+    @Test func eachKeyAndTheirOrderChangeTheCode() throws {
+        #expect(Set(Self.pairs.map(\.grouped)).count == Self.pairs.count)
+        #expect(Set(Self.pairs.map(\.digest)).count == Self.pairs.count)
+        let phone = Self.bytes(Self.phoneKey)
+        let phoneAlone = try #require(PairingFingerprint(digest: Array(SHA256.hash(data: phone))))
+        #expect(phoneAlone.grouped == "514E 2B0B E086", "the code over the phone key alone")
+        #expect(!Self.pairs.contains { $0.grouped == phoneAlone.grouped })
+        #expect(PairingV2.pairingDigestInput(phoneKey: phone, macKey: phone) == nil, "one key twice")
+    }
 }
 // MARK: - END FINGERPRINT VECTORS
 

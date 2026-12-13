@@ -1052,6 +1052,8 @@ struct ApprovalFloorTests {
             Parity(name: "napcat-pair", group: .ownNames, relation: .prefix,
                    definitions: [ApprovalSigning.pairConfirmDomain, ApprovalSigning.pairProofDomain, ApprovalSigning.pairNameLabel],
                    source: "the pairing response's domains and name label"),
+            Parity(name: "napcat-pair", group: .ownNames, relation: .prefix, definitions: PairingV2.domains,
+                   source: "pairing v2's domains"),
             Parity(name: "napcat-pair", group: .ownNames, relation: .prefix,
                    definitions: [UnpairRecordFile.liveMarkerName, PairingLiveMarker.header],
                    source: "the pairing's live marker's file and its first line"),
