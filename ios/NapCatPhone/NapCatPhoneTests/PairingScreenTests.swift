@@ -10,7 +10,8 @@ import UIKit
 /// locked over the source, each lock run against mutated copies.
 @MainActor
 @Suite struct PairingScreenTests {
-    static let fingerprint = KeyFingerprint(publicKey: [0x04] + Array(repeating: UInt8(7), count: 64))!
+    static let fingerprint = KeyFingerprint(phoneKey: PairingFingerprintVectorTests.bytes(PairingFingerprintVectorTests.phoneKey),
+                                            mac: PairingCeremonyTests.mac)!
     static let until = Date(timeIntervalSince1970: 1_800_000_300)
 
     static let everyPhase: [PairingCeremony.Phase] = [.scanning, .refused, .confirming, .saving, .waiting(fingerprint, until: until),

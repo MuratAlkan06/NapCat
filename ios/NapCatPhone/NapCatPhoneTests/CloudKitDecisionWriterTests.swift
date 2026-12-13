@@ -201,8 +201,8 @@ final class ScriptedApprovalDatabase: CloudKitApprovalDatabase, @unchecked Senda
         let database = ScriptedApprovalDatabase(ModifyOperationScript(steps))
         let clock = TestClock()
         let keys = PhoneKeyringTests.World()
-        let publicKey = try #require(keys.keyring.makeProvisional())
-        #expect(keys.keyring.commitProvisional())
+        let publicKey = try #require(keys.keyring.makeProvisional(pinning: keys.mac))
+        #expect(keys.keyring.commitProvisional(pinning: keys.mac))
         let inbox = RequestInbox(writer: CloudKitDecisionWriter(database: database), biometrics: ScriptedBiometricGate(),
                                  keyring: keys.keyring, clock: { clock.now })
         let request = RequestFixtures.request(5, createdAt: clock.now)

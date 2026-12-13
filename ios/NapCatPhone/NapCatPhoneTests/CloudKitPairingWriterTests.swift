@@ -13,8 +13,10 @@ import Testing
 @Suite struct CloudKitPairingWriterTests {
     typealias Field = ApprovalWire.PairingResponseField
     static let nonce = Array((0..<32).map { UInt8(($0 * 5 + 3) & 0xff) })
-    static let recordName = ApprovalSigning.pairingRecordNameInput(nonce: nonce)
+    static let recordName = PairingV2.recordNameInput(nonce: nonce)
         .flatMap { ApprovalSigning.pairingRecordName(digest: Array(SHA256.hash(data: $0))) }!
+    /// The Mac key the scanned code carries (pairing v2, #356).
+    static let macKey = PairingFingerprintVectorTests.bytes(PairingFingerprintVectorTests.macKey)
     static let publicKey = Data([0x04] + (1...64).map { UInt8($0) })
     static let confirmation = Data((0..<32).map { UInt8(0xa0 + $0) })
     static let proof = Data((0..<64).map { UInt8(0x40 ^ $0) })
@@ -52,7 +54,7 @@ import Testing
     /// is a prompt's or a decision's.
     @Test func eachCodeHasItsOwnRecord() throws {
         let other = Array(Self.nonce.reversed())
-        let otherName = try #require(ApprovalSigning.pairingRecordNameInput(nonce: other)
+        let otherName = try #require(PairingV2.recordNameInput(nonce: other)
             .flatMap { ApprovalSigning.pairingRecordName(digest: Array(SHA256.hash(data: $0))) })
         let otherResponse = try #require(PairingResponse(recordName: otherName, wireVersion: ApprovalWire.wireVersion,
                                                          publicKey: Self.publicKey, confirmation: Self.confirmation, proof: Self.proof))
@@ -355,21 +357,22 @@ import Testing
         let keys = PhoneKeyringTests.World()
         let ceremony = PairingCeremony(keyring: keys.keyring, biometrics: ScriptedBiometricGate(),
                                        writer: CloudKitPairingResponseWriter(database: database), clock: { clock.now })
-        await ceremony.scanned(ScannedCode(payload: try #require(ApprovalSigning.pairingPayload(nonce: Self.nonce))))
+        await ceremony.scanned(ScannedCode(payload: try #require(PairingV2.payload(nonce: Self.nonce, macKey: Self.macKey))))
         try #require(database.submitted.count == 1)
         let record = try #require(database.submitted.first?.recordsToSave?.first)
         #expect(record.recordID.recordName == Self.recordName, "named from the scanned code's nonce")
         let publicKey = try #require(record.encryptedValues[Field.publicKey.rawValue] as? Data)
         let mac = try #require(record.encryptedValues[Field.confirmation.rawValue] as? Data)
         let proof = try #require(record.encryptedValues[Field.proof.rawValue] as? Data)
-        let confirmation = try #require(ApprovalSigning.pairingConfirmationMessage(wireVersion: ApprovalWire.wireVersion,
-                                                                                    publicKey: Array(publicKey)))
+        let confirmation = try #require(PairingV2.confirmationMessage(wireVersion: ApprovalWire.wireVersion, phoneKey: Array(publicKey),
+                                                                      macKey: Self.macKey))
         #expect(HMAC<SHA256>.isValidAuthenticationCode(mac, authenticating: confirmation, using: SymmetricKey(data: Self.nonce)))
-        let proofMessage = try #require(ApprovalSigning.pairingProofMessage(nonce: Self.nonce, publicKey: Array(publicKey)))
+        let proofMessage = try #require(PairingV2.proofMessage(nonce: Self.nonce, phoneKey: Array(publicKey), macKey: Self.macKey))
         #expect(SignatureCheck.verifies(proof, over: proofMessage, by: Array(publicKey)))
         switch outcome {
         case .saved:
-            let fingerprint = try #require(KeyFingerprint(publicKey: Array(publicKey)))
+            let mac = try #require(PinnedMacKey(x963: Self.macKey))
+            let fingerprint = try #require(KeyFingerprint(phoneKey: Array(publicKey), mac: mac))
             #expect(ceremony.phase == .waiting(fingerprint, until: clock.now.addingTimeInterval(PairingCeremony.window)))
         default:
             #expect(ceremony.phase == .failed(.alreadyAnswered))

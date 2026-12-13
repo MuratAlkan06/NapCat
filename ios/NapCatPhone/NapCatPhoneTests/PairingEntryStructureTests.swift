@@ -189,13 +189,16 @@ import Testing
     static let coordinatorBuilt: String = "Coordinator(scanned: scanned, failed: failed)"
     /// Every line naming the type outside Fixtures/ (its own description is
     /// a string that names it).
+    /// AMENDED (pairing v2, #356): and the strict read's one initializer,
+    /// which takes the camera's code and nothing else (`ScannedPairing`;
+    /// `MacSignatureTests` pins where it is made).
     static let scannedCodeSites = CloudKitStructureTests.appSites([
         "Live/QRScanner.swift": ["struct ScannedCode: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {": 1,
                                  "var description: String { \"ScannedCode(redacted)\" }": 1,
                                  "let scanned: @MainActor (ScannedCode) -> Void": 2,
                                  coordinatorInit: 1, cameraHandOn: 1],
         "Screen/PairingScreen.swift": ["let scanned: @MainActor (ScannedCode) -> Void": 1],
-        "Model/PairingCeremony.swift": ["func scanned(_ code: ScannedCode) async {": 1],
+        "Model/PairingCeremony.swift": ["func scanned(_ code: ScannedCode) async {": 1, "init?(_ code: ScannedCode) {": 1],
     ])
     static let scannedCodeBuilt = CloudKitStructureTests.appSites([
         "Live/QRScanner.swift": ["var description: String { \"ScannedCode(redacted)\" }": 1, cameraHandOn: 1],
@@ -317,6 +320,10 @@ import Testing
                 $0.replacingOccurrences(of: Self.cameraHandOn, with: "scanned(ScannedCode(payload: \"napcat-pair-v1:x\"))") }),
             ("a second entry into a ceremony", Self.mutate(app, "\(Self.appDir)/Screen/PairingScreen.swift") {
                 $0 + "\nfunc spare(c: PairingCeremony, s: ScannedCode) async { await c.scanned(s) }" }),
+            // Pairing v2 (#356): a second reader of the camera's code beside
+            // the strict read's one initializer.
+            ("a second reader of the scanned code", Self.mutate(app, "\(Self.appDir)/Model/PairingCeremony.swift") {
+                $0 + "\nfunc spare(_ code: ScannedCode) -> String { code.payload }" }),
             ("a code handed to the screen's closure elsewhere", Self.mutate(app, "\(Self.appDir)/Screen/PairingScreen.swift") {
                 $0.replacingOccurrences(of: "        .tint(theme.accent)\n        .onChange(of: phase)",
                                         with: "        .tint(theme.accent)\n        .onAppear { scanned(Spare.code) }\n        .onChange(of: phase)") }),

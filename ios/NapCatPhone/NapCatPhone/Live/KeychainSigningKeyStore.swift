@@ -29,7 +29,10 @@ struct PhoneKeychainCalls: Sendable {
 /// The phone's key items (F4 slice S-PAIR-B, #161): one generic password
 /// per `KeySlot`, holding the enclave's encrypted block for the key (Apple:
 /// "Storing CryptoKit Keys in the Keychain") and, in its generic attribute,
-/// the enrollment hash the key was made under.
+/// the enrollment hash the key was made under. Since pairing v2 (#356) the
+/// item's data is `PairingV2.phoneItem`: the block and the Mac key the
+/// pairing pins, together. This store keeps and returns those bytes as they
+/// are; `PhoneKeyring` builds and reads them strictly.
 ///
 /// Item attributes: class generic password; the data-protection keychain;
 /// `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` (readable only while the
@@ -70,11 +73,11 @@ struct KeychainSigningKeyStore: SigningKeyStore {
         ]) { _, new in new }
     }
 
-    /// What changes in an existing item: the block and the hash (an empty
+    /// What changes in an existing item: its data and the hash (an empty
     /// hash stands for "unreadable").
     func changes(_ key: StoredSigningKey) -> [String: Any] {
         [
-            kSecValueData as String: key.keyData,
+            kSecValueData as String: key.itemData,
             kSecAttrGeneric as String: key.enrollment ?? Data(),
         ]
     }
@@ -96,7 +99,7 @@ struct KeychainSigningKeyStore: SigningKeyStore {
                 return .failed(status: errSecDecode)
             }
             let enrollment = answer.item?[kSecAttrGeneric as String] as? Data
-            return .found(StoredSigningKey(keyData: data, enrollment: enrollment?.isEmpty == false ? enrollment : nil))
+            return .found(StoredSigningKey(itemData: data, enrollment: enrollment?.isEmpty == false ? enrollment : nil))
         case errSecItemNotFound:
             return .notFound
         default:
@@ -105,7 +108,7 @@ struct KeychainSigningKeyStore: SigningKeyStore {
         }
     }
 
-    /// Upsert: replace an existing item's block and hash, and create the
+    /// Upsert: replace an existing item's data and hash, and create the
     /// item only when there is none.
     func write(_ key: StoredSigningKey, to slot: KeySlot) -> Bool {
         let updated = calls.update(baseQuery(slot), changes(key))

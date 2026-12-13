@@ -18,6 +18,10 @@ struct SoftwareEnclave: SigningEnclave {
         return MadeKey(keyData: key.rawRepresentation, publicKey: Array(key.publicKey.x963Representation))
     }
 
+    func publicKey(of keyData: Data) -> [UInt8]? {
+        (try? P256.Signing.PrivateKey(rawRepresentation: keyData)).map { Array($0.publicKey.x963Representation) }
+    }
+
     func sign(_ message: [UInt8], with keyData: Data, match: any BiometricMatch) -> SigningOutcome {
         defer { match.invalidate() }
         guard match.isValid else { return .notAuthorized }

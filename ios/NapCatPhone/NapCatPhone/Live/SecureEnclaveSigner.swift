@@ -16,11 +16,14 @@ import Security
 ///   (`.privateKeyUsage`), on this device only, while it is unlocked. There
 ///   is no passcode fallback (CL-3): no `.devicePasscode`, no
 ///   `.userPresence`, no `.or`.
-/// - A key is restored from its stored block in ONE place, `sign`, with the
-///   context of the match that authorizes this one signature, so one match
-///   covers the app's own check and the key's (S-PAIR amendment 2). The
-///   match is invalidated after the signature, on every path, and nothing
-///   here is kept: no key handle, no context.
+/// - A key is restored from its stored block to sign in ONE place, `sign`,
+///   with the context of the match that authorizes this one signature, so
+///   one match covers the app's own check and the key's (S-PAIR amendment
+///   2). The match is invalidated after the signature, on every path, and
+///   nothing here is kept: no key handle, no context.
+/// - Pairing v2 (#356): `publicKey(of:)` restores a key with no context, to
+///   read its public half and nothing else, for the pairing digest a Mac
+///   signature names. It signs nothing and keeps nothing.
 /// - A key that could not be made, restored or used is logged on the N-25
 ///   line (`SigningFailureLog`, S-PAIR-C1.6), by its domain and code only.
 struct SecureEnclaveSigner: SigningEnclave {
@@ -36,6 +39,15 @@ struct SecureEnclaveSigner: SigningEnclave {
         do {
             let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: access)
             return MadeKey(keyData: key.dataRepresentation, publicKey: Array(key.publicKey.x963Representation))
+        } catch {
+            SigningFailureLog.record(error)
+            return nil
+        }
+    }
+
+    func publicKey(of keyData: Data) -> [UInt8]? {
+        do {
+            return try Array(SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData).publicKey.x963Representation)
         } catch {
             SigningFailureLog.record(error)
             return nil

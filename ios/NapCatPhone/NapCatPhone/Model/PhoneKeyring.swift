@@ -1,4 +1,5 @@
 import Foundation
+import NapCatWire
 
 /// The phone's signing keys (F4 slice S-PAIR-B, #161): ONE committed slot,
 /// the paired key, the only one that signs a decision; and one provisional
@@ -17,6 +18,16 @@ import Foundation
 ///   enrollment shows before anything is answered; it is a hint, and the
 ///   enclave alone decides. When a key still signs after the hash changed
 ///   (a system update can change it), the stored hash is brought up to date.
+///
+/// Pairing v2 (#356): each key item holds the key's block AND the Mac key
+/// the pairing pins (`PairingV2.phoneItem`), so the two are stored and
+/// swapped together. The provisional item is written once, at the scan,
+/// with the scanned Mac key; the confirm copies its bytes to the committed
+/// item in one write, after checking that it pins the Mac key the shown
+/// code was computed over; the enrollment refresh writes the same bytes
+/// back. Every read is strict (`PhoneKeyItem`): an item in any other form,
+/// the earlier one included, or one whose Mac key is no point on the curve,
+/// reads "pair again", and nothing signs with it.
 @MainActor
 final class PhoneKeyring {
     /// Where this phone's pairing stands, as last read.
@@ -39,6 +50,10 @@ final class PhoneKeyring {
         case enrollmentChanged
         /// The keychain would not say.
         case unreadable
+        /// A committed item this version can't use (an earlier pairing's
+        /// form, or a Mac key that is no point on the curve): nothing signs
+        /// with it, and the owner pairs again.
+        case pairAgain
     }
 
     /// What signing with the committed key came to.
@@ -53,6 +68,14 @@ final class PhoneKeyring {
         /// Not signed, and the phone unpaired itself: the key would not sign
         /// and the enrolled biometrics had changed.
         case selfUnpaired
+    }
+
+    /// One key item, read strictly.
+    private enum ItemRead {
+        case found(PhoneKeyItem)
+        case notFound
+        case failed
+        case pairAgain
     }
 
     private let store: any SigningKeyStore
@@ -79,14 +102,27 @@ final class PhoneKeyring {
 
     /// Reads the committed slot and the enrollment; asks for nothing.
     func health() -> Health {
-        switch store.read(.committed) {
+        switch item(.committed) {
         case .notFound:
             return .unpaired(unpairedItself ? .enrollmentChanged : .neverPaired)
         case .failed:
             return .unpaired(.unreadable)
+        case .pairAgain:
+            return .unpaired(.pairAgain)
         case .found(let key):
             return Self.enrollmentChanged(from: key.enrollment, to: enrollment.current()) ? .enrollmentChanged : .paired
         }
+    }
+
+    /// The committed pairing, read afresh from the committed item at each
+    /// call and kept nowhere: the Mac key it pins, and the pairing digest
+    /// over this phone's own key (the public half its block restores to)
+    /// and that Mac key. nil when there is no committed pairing in the
+    /// current form, or its key does not restore. Asks for nothing.
+    func pinnedPairing() -> PinnedPairing? {
+        guard case .found(let key) = item(.committed), let phoneKey = enclave.publicKey(of: key.keyData),
+              let digest = key.mac.pairingDigest(phoneKey: phoneKey) else { return nil }
+        return PinnedPairing(digest: digest, mac: key.mac)
     }
 
     // MARK: The committed key
@@ -94,7 +130,7 @@ final class PhoneKeyring {
     /// One signature over `message` with the committed key, authorized by
     /// `match`, which is spent whatever happens.
     func sign(_ message: [UInt8], match: any BiometricMatch) -> Signing {
-        guard case .found(let key) = store.read(.committed) else {
+        guard case .found(let key) = item(.committed) else {
             match.invalidate()
             return .unpaired
         }
@@ -102,7 +138,7 @@ final class PhoneKeyring {
         case .signed(let signature):
             let now = enrollment.current()
             if Self.enrollmentChanged(from: key.enrollment, to: now) {
-                _ = store.write(StoredSigningKey(keyData: key.keyData, enrollment: now), to: .committed)
+                _ = store.write(StoredSigningKey(itemData: key.stored.itemData, enrollment: now), to: .committed)
             }
             return .signed(signature)
         case .notAuthorized:
@@ -117,13 +153,14 @@ final class PhoneKeyring {
 
     // MARK: The provisional key (a pairing)
 
-    /// A new provisional key, replacing any earlier provisional one (never
-    /// the committed one): its public half, or nil when none could be made
-    /// or stored.
-    func makeProvisional() -> [UInt8]? {
+    /// A new provisional key, pinning `mac`, replacing any earlier
+    /// provisional one (never the committed one): its public half, or nil
+    /// when none could be made or stored, or the new key is `mac` itself.
+    func makeProvisional(pinning mac: PinnedMacKey) -> [UInt8]? {
         discardProvisional()
-        guard enclave.isAvailable, let made = enclave.makeKey(),
-              store.write(StoredSigningKey(keyData: made.keyData, enrollment: enrollment.current()), to: .provisional) else {
+        guard enclave.isAvailable, let made = enclave.makeKey(), !mac.isKey(made.publicKey),
+              let data = mac.phoneItem(keyBlock: made.keyData),
+              store.write(StoredSigningKey(itemData: Data(data), enrollment: enrollment.current()), to: .provisional) else {
             return nil
         }
         return made.publicKey
@@ -132,7 +169,7 @@ final class PhoneKeyring {
     /// One signature over `message` with the provisional key (the pairing's
     /// proof), authorized by `match`, which is spent whatever happens.
     func signProvisional(_ message: [UInt8], match: any BiometricMatch) -> SigningOutcome {
-        guard case .found(let key) = store.read(.provisional) else {
+        guard case .found(let key) = item(.provisional) else {
             match.invalidate()
             return .keyUnusable
         }
@@ -140,9 +177,12 @@ final class PhoneKeyring {
     }
 
     /// The owner confirmed the codes match: the provisional key becomes the
-    /// paired one, replacing any. True once the committed slot holds it.
-    func commitProvisional() -> Bool {
-        guard case .found(let key) = store.read(.provisional), store.write(key, to: .committed) else { return false }
+    /// paired one, replacing any, once its item is read strictly and pins
+    /// `mac`, the Mac key the shown code was computed over. Its bytes are
+    /// copied to the committed item in one write. True once the committed
+    /// slot holds them.
+    func commitProvisional(pinning mac: PinnedMacKey) -> Bool {
+        guard case .found(let key) = item(.provisional), key.mac == mac, store.write(key.stored, to: .committed) else { return false }
         _ = store.delete(.provisional)
         unpairedItself = false
         return true
@@ -153,4 +193,47 @@ final class PhoneKeyring {
     func discardProvisional() {
         _ = store.delete(.provisional)
     }
+
+    /// `slot`'s item, read strictly.
+    private func item(_ slot: KeySlot) -> ItemRead {
+        switch store.read(slot) {
+        case .notFound:
+            return .notFound
+        case .failed:
+            return .failed
+        case .found(let stored):
+            guard let key = PhoneKeyItem(stored) else { return .pairAgain }
+            return .found(key)
+        }
+    }
+}
+
+/// One key item read strictly (pairing v2, #356): `PairingV2`'s item read,
+/// wrapped where it is made. The key's block and the Mac key the item pins
+/// (a point on the curve, or the item does not read), with the item as
+/// stored, so a write-back keeps its bytes. Describes, prints and reflects
+/// as its type's name alone.
+struct PhoneKeyItem: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    /// The enclave's block for the key.
+    let keyData: Data
+    /// The Mac key the pairing pins.
+    let mac: PinnedMacKey
+    /// The item as the keychain keeps it.
+    let stored: StoredSigningKey
+
+    /// The enrolled biometrics' state hash when the key was made.
+    var enrollment: Data? { stored.enrollment }
+
+    /// nil unless `stored` holds an item in the current form whose Mac key
+    /// is a P-256 point.
+    init?(_ stored: StoredSigningKey) {
+        guard let read = PairingV2.readPhoneItem(Array(stored.itemData)), let mac = PinnedMacKey(x963: read.macKey) else { return nil }
+        keyData = Data(read.keyBlock)
+        self.mac = mac
+        self.stored = stored
+    }
+
+    var description: String { "PhoneKeyItem(redacted)" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
 }

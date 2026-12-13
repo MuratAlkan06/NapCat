@@ -192,8 +192,9 @@ import Testing
 /// byte-identical in both files (like the signing vectors' twins), so a row
 /// changed on one device alone fails here, and the phone's run of the rows
 /// proves its CryptoKit takes the same digests. The phone's file also holds
-/// one test outside the region: its own `KeyFingerprint` renders every row
-/// exactly as the shared renderer does.
+/// one test outside the region: its own `KeyFingerprint`, over its own key
+/// and the Mac key it pins, renders every pairing row exactly as the shared
+/// renderer does over the pairing digest.
 struct PairingFingerprintVectorTwinTests {
     static let macFile = "Tests/NapCatTests/PairingFingerprintVectorTests.swift"
     static let phoneFile = "ios/NapCatPhone/NapCatPhoneTests/PairingFingerprintVectorTests.swift"
@@ -224,8 +225,11 @@ struct PairingFingerprintVectorTwinTests {
         #expect(digit != mac && digit != phone)
         #expect(Self.region("x" + Self.opening + "a" + Self.closing + Self.opening + "b" + Self.closing) == nil)
         #expect(Self.region("x" + Self.opening + "a") == nil)
-        // The phone's own code is held to the rows outside the region.
+        // The phone's own code is held to the rows outside the region: over
+        // both keys of each pairing row.
         let phoneFile = try Self.file(Self.phoneFile)
-        #expect(phoneFile.contains("KeyFingerprint(publicKey: row.key)"), "vacuity: the phone compares its own code to the rows")
+        #expect(phoneFile.contains("for row in PairingFingerprintVectorTests.pairs {")
+                && phoneFile.contains("KeyFingerprint(phoneKey: PairingFingerprintVectorTests.bytes(row.phoneKey), mac: mac)"),
+                "vacuity: the phone compares its own code to the rows")
     }
 }
