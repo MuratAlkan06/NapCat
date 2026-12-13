@@ -1,4 +1,5 @@
 import Foundation
+import NapCatWire
 @testable import NapCatPhone
 import Security
 import Testing
@@ -44,7 +45,11 @@ final class RecordingKeychain: @unchecked Sendable {
 /// this device only, and never synchronized; and the store's own logic,
 /// over recorded calls.
 @Suite struct KeychainSigningKeyStoreTests {
-    static let key = StoredSigningKey(keyData: Data([1, 2, 3, 4]), enrollment: Data([9, 9]))
+    /// An item in the pairing v2 form: a block and a Mac key, together.
+    static let key = StoredSigningKey(
+        itemData: Data(PairingV2.phoneItem(keyBlock: [1, 2, 3, 4],
+                                           macKey: PairingFingerprintVectorTests.bytes(PairingFingerprintVectorTests.macKey))!),
+        enrollment: Data([9, 9]))
 
     static func store(_ keychain: RecordingKeychain) -> KeychainSigningKeyStore {
         KeychainSigningKeyStore(calls: keychain.calls)
@@ -69,14 +74,14 @@ final class RecordingKeychain: @unchecked Sendable {
         }
     }
 
-    /// A new item: the key block, the enrollment hash, readable only while
-    /// the phone is unlocked, on this device only.
+    /// A new item: the item's data as given, the enrollment hash, readable
+    /// only while the phone is unlocked, on this device only.
     @Test func aNewItemIsThisDeviceOnlyWhenUnlocked() throws {
         let keychain = RecordingKeychain()
         #expect(Self.store(keychain).write(Self.key, to: .committed))
         let add = try #require(keychain.recorded.first { $0.call == .add }?.query)
         #expect(add[kSecAttrAccessible as String] as? String == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
-        #expect(add[kSecValueData as String] as? Data == Self.key.keyData)
+        #expect(add[kSecValueData as String] as? Data == Self.key.itemData)
         #expect(add[kSecAttrGeneric as String] as? Data == Self.key.enrollment)
         #expect(add[kSecAttrLabel as String] as? String == "NapCat signing key")
     }
@@ -97,6 +102,20 @@ final class RecordingKeychain: @unchecked Sendable {
         #expect(keychain.recorded.map(\.call) == [.update])
     }
 
+    /// Pairing v2 (#356): the store keeps an item's bytes exactly as given,
+    /// in an update as in a new item, and reads them back as they are: the
+    /// key and the Mac key it pins are written, and swapped, together.
+    @Test func anItemsBytesAreKeptAsTheyAre() throws {
+        let keychain = RecordingKeychain()
+        keychain.updateStatus = errSecSuccess
+        #expect(Self.store(keychain).write(Self.key, to: .committed))
+        let update = try #require(keychain.recorded.first { $0.call == .update }?.query)
+        #expect(update[kSecValueData as String] as? Data == Self.key.itemData)
+        #expect(update.count == 6, "the identity, the data and the hash: \(update.keys.sorted())")
+        keychain.copyAnswer = (errSecSuccess, [kSecValueData as String: Self.key.itemData, kSecAttrGeneric as String: Data([9, 9])])
+        #expect(Self.store(keychain).read(.committed) == .found(Self.key))
+    }
+
     @Test func aFailedUpdateAddsNothing() {
         let keychain = RecordingKeychain()
         keychain.updateStatus = errSecInteractionNotAllowed
@@ -113,11 +132,11 @@ final class RecordingKeychain: @unchecked Sendable {
     /// An unreadable hash is stored as an empty one and read back as none.
     @Test func anUnreadableEnrollmentRoundTripsAsNone() throws {
         let keychain = RecordingKeychain()
-        _ = Self.store(keychain).write(StoredSigningKey(keyData: Data([7]), enrollment: nil), to: .provisional)
+        _ = Self.store(keychain).write(StoredSigningKey(itemData: Data([7]), enrollment: nil), to: .provisional)
         let add = try #require(keychain.recorded.first { $0.call == .add }?.query)
         #expect(add[kSecAttrGeneric as String] as? Data == Data())
         keychain.copyAnswer = (errSecSuccess, [kSecValueData as String: Data([7]), kSecAttrGeneric as String: Data()])
-        #expect(Self.store(keychain).read(.provisional) == .found(StoredSigningKey(keyData: Data([7]), enrollment: nil)))
+        #expect(Self.store(keychain).read(.provisional) == .found(StoredSigningKey(itemData: Data([7]), enrollment: nil)))
     }
 
     // MARK: Reading
@@ -133,9 +152,9 @@ final class RecordingKeychain: @unchecked Sendable {
     static let readRows: [ReadRow] = [
         ReadRow(name: "found", status: errSecSuccess,
                 item: [kSecValueData as String: Data([1, 2]), kSecAttrGeneric as String: Data([3])],
-                expected: .found(StoredSigningKey(keyData: Data([1, 2]), enrollment: Data([3])))),
+                expected: .found(StoredSigningKey(itemData: Data([1, 2]), enrollment: Data([3])))),
         ReadRow(name: "found, no hash attribute", status: errSecSuccess, item: [kSecValueData as String: Data([1, 2])],
-                expected: .found(StoredSigningKey(keyData: Data([1, 2]), enrollment: nil))),
+                expected: .found(StoredSigningKey(itemData: Data([1, 2]), enrollment: nil))),
         ReadRow(name: "an item with no key", status: errSecSuccess, item: [kSecAttrGeneric as String: Data([3])],
                 expected: .failed(status: errSecDecode)),
         ReadRow(name: "an empty key", status: errSecSuccess, item: [kSecValueData as String: Data()],

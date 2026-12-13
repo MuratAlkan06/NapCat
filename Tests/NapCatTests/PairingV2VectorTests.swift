@@ -594,6 +594,7 @@ import Testing
             ("count 01", Self.assembled(domain, [("key", "01", one), Self.field("mac", mac)])),
             ("count 4097 over one byte", Self.assembled(domain, [("key", "4097", one), Self.field("mac", mac)])),
             ("count 40960", Self.assembled(domain, [("key", "40960", one), Self.field("mac", mac)])),
+            ("a 20-digit count", Self.assembled(domain, [("key", "99999999999999999999", one), Self.field("mac", mac)])),
             ("count +1", Self.assembled(domain, [("key", "+1", one), Self.field("mac", mac)])),
             ("count -1", Self.assembled(domain, [("key", "-1", one), Self.field("mac", mac)])),
             ("an empty count", Self.assembled(domain, [("key", "", one), Self.field("mac", mac)])),
@@ -605,6 +606,7 @@ import Testing
             ("count 0 over one byte", Self.assembled(domain, [("key", "0", one), Self.field("mac", mac)])),
             ("mac count 065", Self.assembled(domain, [Self.field("key", block), ("mac", "065", mac)])),
             ("mac count 65 over 64 bytes", Self.assembled(domain, [Self.field("key", block), ("mac", "65", Array(mac.dropLast()))])),
+            ("a 20-digit mac count", Self.assembled(domain, [Self.field("key", block), ("mac", "99999999999999999999", mac)])),
         ]
         let keys: [(name: String, item: [UInt8])] = [
             ("mac of 64 bytes", Self.assembled(domain, [Self.field("key", block), Self.field("mac", Array(mac.dropLast()))])),
@@ -639,7 +641,7 @@ import Testing
         for (name, item) in counts + keys + shape {
             #expect(!Self.reads(item), "\(name) must be refused")
         }
-        #expect(counts.count + keys.count + shape.count == 43, "vacuity: every refusal row runs")
+        #expect(counts.count + keys.count + shape.count == 45, "vacuity: every refusal row runs")
     }
 
     /// The item reader never traps, and whatever it reads rebuilds to the

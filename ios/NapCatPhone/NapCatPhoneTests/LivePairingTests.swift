@@ -89,6 +89,11 @@ import VisionKit
         #expect(pairing.health() == .paired)
         keys.enrolled = PhoneKeyringTests.after
         #expect(pairing.health() == .enrollmentChanged)
+        // Pairing v2 (#356): a committed item in the earlier form (the
+        // block alone) reads "pair again".
+        let block: Data = try #require(keys.committedBlock())
+        #expect(keys.store.write(StoredSigningKey(itemData: block, enrollment: PhoneKeyringTests.before), to: .committed))
+        #expect(pairing.health() == .unpaired(.pairAgain))
         _ = keys.store.delete(.committed)
         #expect(pairing.health() == .unpaired(.neverPaired))
         #expect(gate.requests.isEmpty && keys.enclave.signed.isEmpty, "reading it asks for nothing and signs nothing")

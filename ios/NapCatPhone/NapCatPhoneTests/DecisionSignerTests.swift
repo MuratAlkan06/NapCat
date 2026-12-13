@@ -47,8 +47,8 @@ enum MacCheck {
     /// A paired software keyring and its public key.
     static func paired() -> (keys: PhoneKeyringTests.World, publicKey: [UInt8]) {
         let keys = PhoneKeyringTests.World()
-        let publicKey = keys.keyring.makeProvisional() ?? []
-        _ = keys.keyring.commitProvisional()
+        let publicKey = keys.keyring.makeProvisional(pinning: keys.mac) ?? []
+        _ = keys.keyring.commitProvisional(pinning: keys.mac)
         return (keys, publicKey)
     }
 
@@ -166,7 +166,7 @@ enum MacCheck {
         keys.enclave.forced = .notAuthorized
         #expect(DecisionSigner.sign(.allow, for: Self.tricky, at: Self.now, with: keys.keyring, match: TestMatch()) == .notSigned)
         keys.enclave.forced = nil
-        keys.enclave.killed = [try #require(keys.committed()).keyData]
+        keys.enclave.killed = [try #require(keys.committedBlock())]
         keys.enrolled = PhoneKeyringTests.after
         #expect(DecisionSigner.sign(.allow, for: Self.tricky, at: Self.now, with: keys.keyring, match: TestMatch()) == .selfUnpaired)
         let spent = TestMatch()

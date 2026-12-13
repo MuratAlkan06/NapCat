@@ -890,7 +890,8 @@ arms anything.
 
   Pairing v2 (`PairingV2`, in NapCatWire) binds the phone's new key and
   the Mac's own per-pairing key. The Mac pairs by it since #355 (see
-  "Pairing v2 on the Mac").
+  "Pairing v2 on the Mac"), and the phone since #356 (see "Pairing v2 on
+  the phone").
 
   | `PairingV2` constant | Value | Opens |
   | :- | :- | :- |
@@ -1572,6 +1573,54 @@ arms anything.
   forwarded prompt with an NFD file name and non-ASCII text verifies end
   to end on real CloudKit, which also proves the whole-second time's round
   trip.
+
+## Pairing v2 on the phone (#356)
+
+The phone pairs under pairing v2 (`PairingV2`). Nothing arms: no switch,
+gate or record path changes.
+
+- **The scan.** The phone reads the Mac's code strictly
+  (`PairingV2.readPayload`): the nonce and the Mac's own key for this
+  pairing. The Mac key must be a P-256 point (`PinnedMacKey`, through
+  CryptoKit) before any key is made. The earlier version's code, or any
+  other text, is refused, and nothing is made.
+- **The response.** The record type and its fields are unchanged. The
+  record name comes from the v2 label and the nonce; the confirmation is
+  the HMAC keyed by the nonce over both keys; the proof is the new key's
+  signature over the nonce and both keys, after the ceremony's one
+  biometric match. A new key equal to the Mac key is refused.
+- **The code.** Both devices show the first 48 bits of the pairing
+  digest, SHA-256 over both keys (`PairingV2.pairingDigestInput`), drawn
+  by the shared renderer (`PairingFingerprint`). The code keeps the Mac
+  key it was computed over.
+- **The key items.** Each item's data is the v2 item form: the enclave's
+  block and the Mac key, together. The scan writes the provisional item.
+  The confirm commits it only when it pins the Mac key the shown code was
+  computed over, and copies its bytes to the committed item in one write;
+  a refused write keeps the earlier pairing. The enrollment refresh writes
+  the same bytes back. Every read is strict: an item in any other form,
+  the earlier version's included, or one whose Mac key is no point on the
+  curve, reads "pair again", and no answer is offered or signed. The
+  items' class and accessibility and the key's access control are
+  unchanged.
+- **What the Mac signs** (`MacSignature`). At each check the phone reads
+  the committed item afresh. A message is verified only when its signature
+  is the pinned Mac key's, 64 raw bytes over exactly its bytes, and the
+  pairing it names is the phone's own digest, over the public half of its
+  own key and the pinned Mac key. Anything else is not verified, and only
+  a verified message (`MacVerified`, made by the check alone) is ever
+  acted on. Nothing calls the check yet.
+- **Locks** (`MacSignatureTests`, with canaries). A Mac key reaches the
+  wire's builders and the signature check only as a `PinnedMacKey`; only
+  the confirm puts a Mac key in the committed item; no app source names
+  the earlier version's pairing builders, payload reader or domains;
+  nothing of a pairing is logged, and the values that hold a Mac key, the
+  nonce or a key block print as their type's name alone. The enclave file
+  pins one more line: a key's public half, read with no context, which
+  signs nothing.
+- **Verification split.** As for the earlier phone half of pairing: CI
+  runs every rule above over software keys; the enclave half, the
+  public-half read included, is proven on a real device.
 
 ## The Mac's record path, unarmed (#299)
 

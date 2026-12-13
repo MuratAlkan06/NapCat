@@ -44,11 +44,14 @@ enum KeySlot: String, CaseIterable, Sendable {
 
 /// A signing key as the keychain keeps it.
 struct StoredSigningKey: Equatable, Sendable {
-    /// The enclave's encrypted block for the key (its `dataRepresentation`):
+    /// The item's data (pairing v2, #356): `PairingV2.phoneItem`, holding
+    /// the enclave's encrypted block for the key (its `dataRepresentation`:
     /// only this phone's Secure Enclave can restore a key from it, and the
-    /// private key itself never leaves the enclave. (A software key's raw
-    /// form for the fixtures and the tests.)
-    let keyData: Data
+    /// private key itself never leaves the enclave; a software key's raw
+    /// form for the fixtures and the tests) together with the Mac key the
+    /// pairing pins, so the two are stored and swapped together. Read
+    /// strictly by `PhoneKeyring`; anything else reads "pair again".
+    let itemData: Data
     /// The enrolled biometrics' state hash when the key was made; nil when
     /// it could not be read then.
     let enrollment: Data?
@@ -108,6 +111,11 @@ protocol SigningEnclave {
     /// on this device only, while it is unlocked. Making it asks nothing;
     /// nil when it could not be made.
     func makeKey() -> MadeKey?
+    /// The public half (x9.63, 65 bytes) of the key `keyData` restores,
+    /// read with no match and asking nothing; no signature is made. nil
+    /// when no key restores from it. (Pairing v2, #356: the pairing digest
+    /// a Mac signature names is taken over it.)
+    func publicKey(of keyData: Data) -> [UInt8]?
     /// One signature over SHA-256 of `message` with the key `keyData`
     /// restores, authorized by `match` — which this call invalidates
     /// whatever happens, so a match can never sign twice.

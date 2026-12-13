@@ -24,16 +24,21 @@ final class RecordingPairingWriter: PairingResponseWriter {
     }
 }
 
-/// The phone's half of the pairing ceremony (F4 slice S-PAIR-B): one strict
-/// scan, a provisional key, one match for the proof, one response written,
-/// the phone's own code shown, and the key committed only on the owner's
-/// confirm. Software keys, a scripted gate and a recording writer only.
+/// The phone's half of the pairing ceremony (F4 slice S-PAIR-B; pairing v2,
+/// #356): one strict scan, a provisional key pinning the scanned Mac key,
+/// one match for the proof, one response written, the code over both keys
+/// shown, and the key committed only on the owner's confirm. Software keys,
+/// a scripted gate and a recording writer only.
 @MainActor
 @Suite struct PairingCeremonyTests {
     nonisolated static let nonce = Array((0..<32).map { UInt8($0 * 7 & 0xff) })
-    nonisolated static let payload = ApprovalSigning.pairingPayload(nonce: nonce)!
+    /// The Mac key the code carries: a curve point from the shared vectors.
+    nonisolated static let macKey = PairingFingerprintVectorTests.bytes(PairingFingerprintVectorTests.macKey)
+    nonisolated static let otherMacKey = PairingFingerprintVectorTests.bytes(PairingFingerprintVectorTests.otherMacKey)
+    nonisolated static let payload = PairingV2.payload(nonce: nonce, macKey: macKey)!
     /// The payload as the camera would hand it on (S-PAIR-C1.6).
     nonisolated static let code = ScannedCode(payload: payload)
+    nonisolated static let mac = PinnedMacKey(x963: macKey)!
 
     @MainActor
     final class World {
@@ -46,8 +51,8 @@ final class RecordingPairingWriter: PairingResponseWriter {
 
         /// A pairing from an earlier ceremony, committed: its public key.
         func pairedBefore() -> [UInt8] {
-            let key = keys.keyring.makeProvisional() ?? []
-            _ = keys.keyring.commitProvisional()
+            let key = keys.keyring.makeProvisional(pinning: keys.mac) ?? []
+            _ = keys.keyring.commitProvisional(pinning: keys.mac)
             return key
         }
 
@@ -59,53 +64,94 @@ final class RecordingPairingWriter: PairingResponseWriter {
         }
     }
 
-    // MARK: One scan, one response, the phone's own code
+    // MARK: One scan, one response, the code over both keys
 
-    /// The response carries exactly what the Mac checks: the record name
-    /// from the labeled nonce digest, the new key, the HMAC keyed by the
-    /// nonce over the pinned confirmation layout, and the new key's proof
-    /// over the pinned proof layout. Then the phone shows ITS key's code and
-    /// waits: the key is provisional, and nothing reads "Paired".
-    @Test func aScanWritesOneResponseAndWaits() async throws {
+    /// The Mac's checks of a pairing response, rebuilt here from the wire
+    /// alone: the record name from the v2 label and the nonce; the
+    /// confirmation with the Mac's own key, over both keys; the proof with
+    /// the delivered key, over the nonce and both keys; and the code from the
+    /// delivered key and the Mac's own. nil when any check fails, as the
+    /// Mac refuses.
+    static func macChecks(_ response: PairingResponse, nonce: [UInt8], macKey: [UInt8]) -> String? {
+        let phoneKey = Array(response.publicKey)
+        let name = Array(SHA256.hash(data: Array("napcat-pair-name-v2".utf8) + nonce)).map { String(format: "%02x", $0) }.joined()
+        let confirmInput = Array("napcat-pair-confirm-v2\nwireVersion:1\n1\nphoneKey:65\n".utf8) + phoneKey
+            + Array("\nmacKey:65\n".utf8) + macKey + [0x0a]
+        let proofInput = Array("napcat-pair-proof-v2\nnonce:32\n".utf8) + nonce + Array("\nphoneKey:65\n".utf8) + phoneKey
+            + Array("\nmacKey:65\n".utf8) + macKey + [0x0a]
+        let keysInput = Array("napcat-pair-keys-v2\nphoneKey:65\n".utf8) + phoneKey + Array("\nmacKey:65\n".utf8) + macKey + [0x0a]
+        let confirmation = Data(HMAC<SHA256>.authenticationCode(for: confirmInput, using: SymmetricKey(data: nonce)))
+        guard response.recordName == name, response.wireVersion == 1, phoneKey != macKey, response.confirmation == confirmation,
+              SignatureCheck.verifies(response.proof, over: proofInput, by: phoneKey) else { return nil }
+        let digest = Array(SHA256.hash(data: keysInput))
+        return digest.prefix(6).map { String(format: "%02X", $0) }.joined()
+    }
+
+    /// The response passes the Mac's v2 checks, rebuilt from the wire alone,
+    /// after ONE biometric match; the code the Mac would show is the code
+    /// the phone shows. Then the phone waits: the key is provisional, its
+    /// item pins the scanned Mac key, and nothing reads "Paired".
+    @Test func aScanWritesOneResponseTheMacAcceptsAndWaits() async throws {
         let world = World()
         await world.ceremony.scanned(Self.code)
-        #expect(world.gate.requests == [PairingCeremony.reason])
+        #expect(world.gate.requests == [PairingCeremony.reason], "one match")
         try #require(world.writer.written.count == 1)
         let response = world.writer.written[0]
         let publicKey = Array(response.publicKey)
-        let nameDigest = SHA256.hash(data: Array(ApprovalSigning.pairNameLabel.utf8) + Self.nonce)
-        #expect(response.recordName == nameDigest.map { String(format: "%02x", $0) }.joined())
-        #expect(response.wireVersion == ApprovalWire.wireVersion)
         #expect(publicKey.count == 65 && publicKey.first == 0x04)
-        let confirmation = try #require(ApprovalSigning.pairingConfirmationMessage(wireVersion: 1, publicKey: publicKey))
-        let mac = HMAC<SHA256>.authenticationCode(for: confirmation, using: SymmetricKey(data: Self.nonce))
-        #expect(response.confirmation == Data(mac))
-        let proof = try #require(ApprovalSigning.pairingProofMessage(nonce: Self.nonce, publicKey: publicKey))
-        #expect(SignatureCheck.verifies(response.proof, over: proof, by: publicKey))
-        let fingerprint = try #require(KeyFingerprint(publicKey: publicKey))
+        let macCode = try #require(Self.macChecks(response, nonce: Self.nonce, macKey: Self.macKey), "the Mac refuses the response")
+        let fingerprint = try #require(KeyFingerprint(phoneKey: publicKey, mac: Self.mac))
+        #expect(fingerprint.digits == macCode, "the code the Mac would show")
         #expect(world.ceremony.phase == .waiting(fingerprint, until: world.clock.now.addingTimeInterval(PairingCeremony.window)))
         #expect(world.keys.committed() == nil, "provisional until the confirm")
-        #expect(world.keys.provisional() != nil)
+        let item = try #require(world.keys.provisional().flatMap { PairingV2.readPhoneItem(Array($0.itemData)) })
+        #expect(item.macKey == Self.macKey, "the provisional item pins the scanned Mac key")
         #expect(world.keys.keyring.health() == .unpaired(.neverPaired))
         #expect(world.gate.matches.allSatisfy { !$0.isValid }, "the proof spent its match")
+        // The Mac's checks bite: another Mac key, another nonce, and the
+        // earlier version's confirmation is another MAC.
+        #expect(Self.macChecks(response, nonce: Self.nonce, macKey: Self.otherMacKey) == nil)
+        #expect(Self.macChecks(response, nonce: Array(repeating: 9, count: 32), macKey: Self.macKey) == nil)
+        let v1Message = try #require(ApprovalSigning.pairingConfirmationMessage(wireVersion: 1, publicKey: publicKey))
+        #expect(response.confirmation != Data(HMAC<SHA256>.authenticationCode(for: v1Message, using: SymmetricKey(data: Self.nonce))))
     }
 
     /// The owner's confirm commits the key: from then on decisions are
-    /// signed by the key the pairing showed.
+    /// signed by the key the pairing showed, and the Mac key it pins is the
+    /// scanned one.
     @Test func theConfirmCommitsTheKey() async throws {
         let world = World()
         await world.ceremony.scanned(Self.code)
         let publicKey = Array(try #require(world.writer.written.first).publicKey)
-        let fingerprint = try #require(KeyFingerprint(publicKey: publicKey))
+        let fingerprint = try #require(KeyFingerprint(phoneKey: publicKey, mac: Self.mac))
         world.ceremony.confirmCodesMatch()
         #expect(world.ceremony.phase == .paired(fingerprint))
         #expect(world.keys.provisional() == nil)
         #expect(world.committedSigns(as: publicKey))
+        #expect(world.keys.keyring.pinnedPairing()?.mac == Self.mac)
     }
 
-    /// The code is this phone's own: computed from the key it made, the
-    /// one it wrote — never from anything it read.
-    @Test func theCodeIsThePhonesOwnKeys() async throws {
+    /// At the confirm, the item committed must pin the Mac key the shown
+    /// code was computed over: an item changed to pin another key meanwhile
+    /// is not kept, and the earlier pairing stays.
+    @Test func theConfirmChecksTheItemPinsTheShownMacKey() async throws {
+        let world = World()
+        let earlier = world.pairedBefore()
+        await world.ceremony.scanned(Self.code)
+        let block = try #require(world.keys.provisional().flatMap { PairingV2.readPhoneItem(Array($0.itemData)) }?.keyBlock)
+        let other = try #require(PinnedMacKey(x963: Self.otherMacKey))
+        let swapped = try #require(other.phoneItem(keyBlock: Data(block)))
+        #expect(world.keys.store.write(StoredSigningKey(itemData: Data(swapped), enrollment: PhoneKeyringTests.before), to: .provisional))
+        world.ceremony.confirmCodesMatch()
+        #expect(world.ceremony.phase == .failed(.notKept))
+        #expect(world.keys.provisional() == nil)
+        #expect(world.committedSigns(as: earlier), "the earlier pairing stays")
+        #expect(world.keys.keyring.pinnedPairing()?.mac == world.keys.mac)
+    }
+
+    /// The code is over BOTH keys: the key the phone made and wrote, and
+    /// the Mac key it scanned — never the phone key alone.
+    @Test func theCodeIsOverBothKeys() async throws {
         let world = World()
         await world.ceremony.scanned(Self.code)
         guard case .waiting(let shown, _) = world.ceremony.phase else {
@@ -113,7 +159,11 @@ final class RecordingPairingWriter: PairingResponseWriter {
             return
         }
         let written = Array(try #require(world.writer.written.first).publicKey)
-        #expect(shown == KeyFingerprint(publicKey: written))
+        #expect(shown == KeyFingerprint(phoneKey: written, mac: Self.mac))
+        let other = try #require(PinnedMacKey(x963: Self.otherMacKey))
+        #expect(shown.digits != KeyFingerprint(phoneKey: written, mac: other)?.digits, "another Mac key, another code")
+        let alone = Array(SHA256.hash(data: written)).prefix(6).map { String(format: "%02X", $0) }.joined()
+        #expect(shown.digits != alone, "never the phone key alone")
         // ... and the key the phone holds (provisionally) is that key.
         let probe = Array("probe".utf8)
         guard case .signed(let signature) = world.keys.keyring.signProvisional(probe, match: TestMatch()) else {
@@ -125,20 +175,27 @@ final class RecordingPairingWriter: PairingResponseWriter {
 
     // MARK: Strict reading; one scan per ceremony
 
+    /// The earlier version's code for the same nonce.
+    nonisolated static let v1Payload = ApprovalSigning.pairingPayload(nonce: nonce)!
+    /// A code in the wire's form whose Mac key is no point on the curve.
+    nonisolated static let offCurvePayload = PairingV2.payload(nonce: nonce, macKey: [0x04] + Array(repeating: 0, count: 64))!
+
     nonisolated static let refusedPayloads: [String] = {
         let good = payload
-        let encoded = String(good.dropFirst("napcat-pair-v1:".count))
+        let encoded = String(good.dropFirst("napcat-pair-v2:".count))
         return [
-            "", "napcat-pair-v1:", "napcat-pair-v1", good + "=", good + "\n", " " + good, good + " ",
-            "NAPCAT-PAIR-V1:" + encoded, "napcat-pair-v2:" + encoded, "napcat-pair-v1:" + String(encoded.dropLast()),
-            "napcat-pair-v1:" + encoded + "A", "napcat-pair-v1:" + encoded.replacingOccurrences(of: "-", with: "+"),
-            "napcat-pair-v1:" + String(encoded.dropLast()) + "/", "https://example.com/pair?code=" + encoded,
-            "napcat-pair-v1:" + encoded.uppercased(), FixturePairing.strayCode,
+            "", "napcat-pair-v2:", "napcat-pair-v2", good + "=", good + "\n", " " + good, good + " ",
+            "NAPCAT-PAIR-V2:" + encoded, "napcat-pair-v1:" + encoded, "napcat-pair-v2:" + String(encoded.dropLast()),
+            "napcat-pair-v2:" + encoded + "A", "napcat-pair-v2:" + encoded.replacingOccurrences(of: ".", with: ""),
+            "napcat-pair-v2:" + String(encoded.dropLast()) + "/", "https://example.com/pair?code=" + encoded,
+            "napcat-pair-v2:" + encoded.uppercased(), FixturePairing.strayCode, v1Payload, offCurvePayload,
         ].filter { $0 != good }
     }()
 
-    /// Anything but the exact payload is refused: no key is made, nothing
-    /// is asked, nothing is written, and the ceremony is over.
+    /// Anything but the exact payload is refused: the earlier version's
+    /// code, and a code whose Mac key is no point on the curve, included. No
+    /// key is made, nothing is asked, nothing is written, and the ceremony
+    /// is over.
     @Test(arguments: refusedPayloads)
     func anythingElseIsRefused(_ payload: String) async {
         let world = World()
@@ -157,7 +214,7 @@ final class RecordingPairingWriter: PairingResponseWriter {
         let world = World()
         await world.ceremony.scanned(Self.code)
         let first = try #require(world.writer.written.first)
-        let other = ApprovalSigning.pairingPayload(nonce: Array(repeating: 9, count: 32))!
+        let other = PairingV2.payload(nonce: Array(repeating: 9, count: 32), macKey: Self.otherMacKey)!
         await world.ceremony.scanned(ScannedCode(payload: other))
         world.ceremony.confirmCodesMatch()
         await world.ceremony.scanned(ScannedCode(payload: other))
@@ -308,6 +365,17 @@ final class RecordingPairingWriter: PairingResponseWriter {
         #expect(world.gate.requests.isEmpty && world.writer.written.isEmpty)
     }
 
+    /// A new key equal to the scanned Mac key is refused: nothing is kept,
+    /// asked or written.
+    @Test func aNewKeyEqualToTheMacKeyIsRefused() async {
+        let world = World()
+        world.keys.enclave.nextKey = MadeKey(keyData: Data(repeating: 1, count: 32), publicKey: Self.macKey)
+        await world.ceremony.scanned(Self.code)
+        #expect(world.ceremony.phase == .failed(.noKey))
+        #expect(world.keys.provisional() == nil)
+        #expect(world.gate.requests.isEmpty && world.writer.written.isEmpty)
+    }
+
     /// A scanner that won't start (the S-PAIR-C1.6 design review, M2) ends
     /// the ceremony at its start: nothing is made, asked or written, no
     /// window opens, and the screen says so with Scan Again, which takes the
@@ -375,20 +443,30 @@ final class RecordingPairingWriter: PairingResponseWriter {
 
     // MARK: The code shown
 
-    @Test func theCodeIsFortyEightBitsOfTheKeysDigest() throws {
-        let key = [UInt8(0x04)] + Array(repeating: UInt8(0xab), count: 64)
-        let fingerprint = try #require(KeyFingerprint(publicKey: key))
-        let digest = Array(SHA256.hash(data: key))
+    /// The code is the first 48 bits of the pairing digest over both keys,
+    /// and changes when either key changes; one key twice, or a phone key
+    /// off the wire's form, has none.
+    @Test func theCodeIsFortyEightBitsOfThePairingDigest() throws {
+        let key = PairingFingerprintVectorTests.bytes(PairingFingerprintVectorTests.phoneKey)
+        let fingerprint = try #require(KeyFingerprint(phoneKey: key, mac: Self.mac))
+        let input = try #require(PairingV2.pairingDigestInput(phoneKey: key, macKey: Self.macKey))
+        let digest = Array(SHA256.hash(data: input))
         #expect(fingerprint.digits == digest.prefix(6).map { String(format: "%02X", $0) }.joined())
+        #expect(fingerprint.digits == "6E0871CE4D49", "the shared vectors' row")
         #expect(fingerprint.digits.count == 12)
         #expect(fingerprint.grouped.split(separator: " ").map(\.count) == [4, 4, 4])
         #expect(fingerprint.grouped.replacingOccurrences(of: " ", with: "") == fingerprint.digits)
         #expect(fingerprint.spoken.split(separator: ",").count == 3)
         #expect(fingerprint.spoken.replacingOccurrences(of: ", ", with: " ").split(separator: " ").map(String.init)
                 == fingerprint.digits.map(String.init), "every character on its own")
-        #expect(KeyFingerprint(publicKey: Array(key.dropLast())) == nil)
-        #expect(KeyFingerprint(publicKey: [0x02] + Array(key.dropFirst())) == nil)
-        #expect(KeyFingerprint(publicKey: [0x04] + Array(repeating: UInt8(0xac), count: 64)) != fingerprint)
+        #expect(fingerprint.mac == Self.mac, "the Mac key it was computed over")
+        let otherPhone = PairingFingerprintVectorTests.bytes(PairingFingerprintVectorTests.otherPhoneKey)
+        let otherMac = try #require(PinnedMacKey(x963: Self.otherMacKey))
+        #expect(KeyFingerprint(phoneKey: otherPhone, mac: Self.mac)?.digits == "9877F0D586D9", "another phone key")
+        #expect(KeyFingerprint(phoneKey: key, mac: otherMac)?.digits == "E742BA710F0B", "another Mac key")
+        #expect(KeyFingerprint(phoneKey: Self.macKey, mac: Self.mac) == nil, "one key twice")
+        #expect(KeyFingerprint(phoneKey: Array(key.dropLast()), mac: Self.mac) == nil)
+        #expect(KeyFingerprint(phoneKey: [0x02] + Array(key.dropFirst()), mac: Self.mac) == nil)
     }
 
     /// The response refuses anything off the wire's shape.
@@ -417,14 +495,17 @@ final class RecordingPairingWriter: PairingResponseWriter {
     /// Every site naming the provisional key's three methods, in the app
     /// (#166): each declared once, by the keyring, and called once, by the
     /// ceremony.
+    /// AMENDED (pairing v2, #356): the provisional key is made pinning the
+    /// scanned Mac key, and committed pinning the Mac key the shown code was
+    /// computed over.
     static let provisionalSites = CloudKitStructureTests.appSites([
-        "Model/PhoneKeyring.swift": ["func makeProvisional() -> [UInt8]? {": 1,
+        "Model/PhoneKeyring.swift": ["func makeProvisional(pinning mac: PinnedMacKey) -> [UInt8]? {": 1,
                                      "func signProvisional(_ message: [UInt8], match: any BiometricMatch) -> SigningOutcome {": 1,
-                                     "func commitProvisional() -> Bool {": 1],
+                                     "func commitProvisional(pinning mac: PinnedMacKey) -> Bool {": 1],
         "Model/PairingCeremony.swift": [
-            "guard let publicKey = keyring.makeProvisional(), let fingerprint = KeyFingerprint(publicKey: publicKey) else {": 1,
+            "guard let publicKey = keyring.makeProvisional(pinning: scan.mac),": 1,
             "guard case .signed(let proof) = keyring.signProvisional(proofMessage, match: match) else { return nil }": 1,
-            "guard keyring.commitProvisional() else {": 1],
+            "guard keyring.commitProvisional(pinning: fingerprint.mac) else {": 1],
     ])
 
     /// The ceremony's one write, after the proof, in `scanned`; its key
@@ -475,12 +556,16 @@ final class RecordingPairingWriter: PairingResponseWriter {
         var failures: [String] = []
         let file = CloudKitStructureTests.codeOnly(app.first { $0.path == ceremonyFile }?.text ?? "")
         let flat = SettingsReachabilityTests.flat(file)
+        // AMENDED (pairing v2, #356): the strict read is the scanned code's
+        // wrapper (the payload read, then the Mac key's curve check), before
+        // any key is made; the code is taken over both keys.
         let order = ["func scanned(_ code: ScannedCode) async { guard phase == .scanning else { return } refreshBiometry() "
                         + "guard case .available = biometry else { return } deadline = clock().addingTimeInterval(Self.window)",
-                     "guard let nonce = ApprovalSigning.pairingNonce(fromPayload: code.payload) else {",
-                     "guard let publicKey = keyring.makeProvisional(), let fingerprint = KeyFingerprint(publicKey: publicKey) else {",
+                     "guard let scan = ScannedPairing(code) else { phase = .refused return }",
+                     "guard let publicKey = keyring.makeProvisional(pinning: scan.mac), "
+                        + "let fingerprint = KeyFingerprint(phoneKey: publicKey, mac: scan.mac) else {",
                      "guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason) else {",
-                     "guard let response = Self.response(nonce: nonce, publicKey: publicKey, keyring: keyring, match: match) else {",
+                     "guard let response = Self.response(scan, publicKey: publicKey, keyring: keyring, match: match) else {",
                      "phase = .saving let outcome = await writer.write(response)"]
         var cursor = flat.startIndex
         for step in order {
@@ -491,8 +576,10 @@ final class RecordingPairingWriter: PairingResponseWriter {
             cursor = found.upperBound
         }
         if !flat.contains("guard case .waiting(let fingerprint, _) = phase else { return } guard isOpen else { end(.expired) return } "
-                          + "guard keyring.commitProvisional() else { end(.failed(.notKept)) return } phase = .paired(fingerprint)") {
-            failures.append("the key is committed only from waiting, inside the window, and Paired only right after")
+                          + "guard keyring.commitProvisional(pinning: fingerprint.mac) else { end(.failed(.notKept)) return } "
+                          + "phase = .paired(fingerprint)") {
+            failures.append("the key is committed only from waiting, inside the window, pinning the shown code's Mac key, "
+                            + "and Paired only right after")
         }
         for (token, count) in [("writer.write(response)", 1), ("phase = .paired(", 1), ("KeyFingerprint(", 1), ("keyring.makeProvisional(", 1),
                                ("keyring.signProvisional(", 1), ("keyring.commitProvisional(", 1)] {
@@ -507,17 +594,24 @@ final class RecordingPairingWriter: PairingResponseWriter {
         if CloudKitStructureTests.occurrences(of: "writer.write(", in: file) != 1 {
             failures.append("the ceremony writes once: its one response")
         }
-        if CloudKitStructureTests.hits(#"(?m)^    (?:\w+ |\w+\(\w+\) )*(?:var|let) \w*[Nn]once"#, in: file) {
-            failures.append("a property holds the nonce — it lives in one call's locals")
+        // AMENDED (pairing v2, #356, the typed reader result): the nonce is
+        // held by the scanned code's wrapper (`ScannedPairing`), on its one
+        // pinned line, and the wrapper by `scanned`'s locals alone: no
+        // property of the file holds a nonce or a scanned pairing.
+        let held = CloudKitStructureTests.siteTally(#"(?m)^    (?:\w+ |\w+\(\w+\) )*(?:var|let) \w*[Nn]once"#, in: file)
+        if held != ["private let nonce: [UInt8]": 1] {
+            failures.append("a property holds the nonce — it lives in one call's locals, inside the scanned code's wrapper: \(held)")
+        }
+        if CloudKitStructureTests.hits(#"(?m)^ +(?:\w+ |\w+\(\w+\) )*(?:var|let) \w+\s*:[^=\n{"]*\bScannedPairing\b"#, in: file) {
+            failures.append("a property holds the scanned pairing — it lives in one call's locals")
         }
         let nonceUses = CloudKitStructureTests.siteTally(#"\bnonce\b"#, in: file)
         let allowedNonce: [String: Int] = [
-            "guard let nonce = ApprovalSigning.pairingNonce(fromPayload: code.payload) else {": 1,
-            "guard let response = Self.response(nonce: nonce, publicKey: publicKey, keyring: keyring, match: match) else {": 2,
-            "static func response(nonce: [UInt8], publicKey: [UInt8], keyring: PhoneKeyring, match: any BiometricMatch) -> PairingResponse? {": 1,
-            "guard let proofMessage = ApprovalSigning.pairingProofMessage(nonce: nonce, publicKey: publicKey),": 2,
-            "let nameInput = ApprovalSigning.pairingRecordNameInput(nonce: nonce),": 2,
-            "let confirmation = Data(HMAC<SHA256>.authenticationCode(for: confirmationMessage, using: SymmetricKey(data: nonce)))": 1,
+            "private let nonce: [UInt8]": 1,
+            "nonce = read.nonce": 2,
+            "PairingV2.recordNameInput(nonce: nonce).flatMap { ApprovalSigning.pairingRecordName(digest: Array(SHA256.hash(data: $0))) }": 2,
+            "mac.confirmationMessage(phoneKey: phoneKey).map { Data(HMAC<SHA256>.authenticationCode(for: $0, using: SymmetricKey(data: nonce))) }": 1,
+            "mac.proofMessage(nonce: nonce, phoneKey: phoneKey)": 2,
         ]
         if nonceUses != allowedNonce {
             failures.append("the nonce goes only to the wire's builders and the MAC's key: \(nonceUses)")
@@ -595,8 +689,8 @@ final class RecordingPairingWriter: PairingResponseWriter {
                 $0.replacingOccurrences(of: "case .saved: phase = .waiting(fingerprint, until: deadline ?? clock())",
                                         with: "case .saved: phase = .paired(fingerprint)") }),
             ("the confirm past the window", mutate(file) {
-                $0.replacingOccurrences(of: "        guard isOpen else {\n            end(.expired)\n            return\n        }\n        guard keyring.commitProvisional()",
-                                        with: "        guard keyring.commitProvisional()") }),
+                $0.replacingOccurrences(of: "        guard isOpen else {\n            end(.expired)\n            return\n        }\n        guard keyring.commitProvisional(",
+                                        with: "        guard keyring.commitProvisional(") }),
             ("a second write", mutate(file) {
                 $0 + "\nextension PairingCeremony { func spare(r: PairingResponse) async { _ = await writer.write(response) } }" }),
             ("the write before the proof", mutate(file) {
@@ -609,7 +703,21 @@ final class RecordingPairingWriter: PairingResponseWriter {
                 $0.replacingOccurrences(of: "        phase = .confirming\n", with: "        phase = .confirming\n        spare(nonce)\n") }),
             ("the code from the written record", mutate(file) {
                 $0.replacingOccurrences(of: "case .saved: phase = .waiting(fingerprint,",
-                                        with: "case .saved: phase = .waiting(KeyFingerprint(publicKey: Array(response.publicKey))!,") }),
+                                        with: "case .saved: phase = .waiting(KeyFingerprint(phoneKey: Array(response.publicKey), mac: scan.mac)!,") }),
+            // Pairing v2 (#356): the scanned code kept, the nonce leaving its
+            // wrapper, a key made before the strict read, and a confirm that
+            // pins no Mac key or another one.
+            ("the scanned code kept", mutate(file) {
+                $0.replacingOccurrences(of: "    private(set) var deadline: Date?\n",
+                                        with: "    private(set) var deadline: Date?\n    private var last: ScannedPairing?\n") }),
+            ("the nonce handed out of its wrapper", mutate(file) {
+                $0.replacingOccurrences(of: "    private let nonce: [UInt8]\n", with: "    let nonce: [UInt8]\n    var spare: [UInt8] { nonce }\n") }),
+            ("a key made before the strict read", mutate(file) {
+                $0.replacingOccurrences(of: "        guard let scan = ScannedPairing(code) else {\n",
+                                        with: "        _ = keyring.makeProvisional(pinning: spareMac)\n        guard let scan = ScannedPairing(code) else {\n") }),
+            ("the confirm pinning another Mac key", mutate(file) {
+                $0.replacingOccurrences(of: "guard keyring.commitProvisional(pinning: fingerprint.mac) else {",
+                                        with: "guard keyring.commitProvisional(pinning: spareMac) else {") }),
             ("a decision signed by the provisional key", mutate(inbox) { $0 + "\nfunc spare(k: PhoneKeyring) { _ = k.signProvisional(m, match: x); _ = keyring.signProvisional(m, match: x) }" }),
             ("a live writer", mutate(inbox) { $0 + "\nstruct SpareWriter: PairingResponseWriter { func write(_ r: PairingResponse) async -> PairingWriteOutcome { .saved } }" }),
             ("a live ceremony", mutate(inbox) { $0 + "\nlet spare = PairingCeremony.init(keyring: k, biometrics: b, writer: w)" }),

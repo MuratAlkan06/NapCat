@@ -191,6 +191,12 @@ import Testing
     static let makeLine = "let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: access)"
     static let restoreLine =
         "let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData, authenticationContext: context)"
+    /// AMENDED (pairing v2, #356): the pairing digest a Mac signature names
+    /// is taken over this phone's own key, so the enclave reads a key's
+    /// public half. That restore is pinned whole: no context, no binding,
+    /// nothing but the public half returned, so it can sign nothing.
+    static let publicHalfLine =
+        "return try Array(SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData).publicKey.x963Representation)"
 
     static func accessControlFailures(_ app: [Source]) -> [String] {
         var failures: [String] = []
@@ -204,8 +210,8 @@ import Testing
         failures += CloudKitStructureTests.siteFailures(#"\bSecAccessControlCreateWithFlags\b"#, in: enclave, file: enclaveFile,
                                                        allowed: [accessControlLine: 1], rule: "the key's one access control")
         failures += CloudKitStructureTests.siteFailures(#"\bSecureEnclave\s*\.\s*P256\b"#, in: enclave, file: enclaveFile,
-                                                       allowed: [makeLine: 1, restoreLine: 1],
-                                                       rule: "a key is made once and restored once")
+                                                       allowed: [makeLine: 1, restoreLine: 1, publicHalfLine: 1],
+                                                       rule: "a key is made once, restored once to sign, and read once for its public half")
         return failures
     }
 
@@ -223,6 +229,13 @@ import Testing
                 $0.replacingOccurrences(of: "PrivateKey(accessControl: access)", with: "PrivateKey()") }),
             ("a second restore", Self.mutate(app, enclave) {
                 $0 + "\nfunc spare(d: Data) { _ = try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: d) }" }),
+            // Pairing v2 (#356): the public-half read turned into a signature,
+            // or a second public-half read.
+            ("the public-half read signing", Self.mutate(app, enclave) {
+                $0.replacingOccurrences(of: "PrivateKey(dataRepresentation: keyData).publicKey.x963Representation)",
+                                        with: "PrivateKey(dataRepresentation: keyData).signature(for: SHA256.hash(data: [0])).rawRepresentation)") }),
+            ("a second public-half read", Self.mutate(app, enclave) {
+                $0 + "\nfunc spare(d: Data) -> Data? { try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: d).publicKey.rawRepresentation }" }),
             ("the enclave named elsewhere", Self.mutate(app, "\(Self.appDir)/Model/PhoneKeyring.swift") {
                 $0 + "\nlet spare = SecureEnclave.isAvailable" }),
         ]
@@ -648,10 +661,12 @@ import Testing
         + "case NSOSStatusErrorDomain: return (.osStatus, nsError.code) default: return (.other, nsError.code) }"
     /// The line is reached from these catches alone: the gate's evaluation,
     /// and the enclave's key making and its restore or signature.
+    /// AMENDED (pairing v2, #356): and the enclave's public-half read, a
+    /// restore too.
     static let recordSites = CloudKitStructureTests.appSites([
         "Live/SigningFailureLog.swift": ["enum SigningFailureLog {": 1],
         "Live/LocalAuthenticationGate.swift": ["SigningFailureLog.record(error)": 1],
-        "Live/SecureEnclaveSigner.swift": ["SigningFailureLog.record(error)": 2],
+        "Live/SecureEnclaveSigner.swift": ["SigningFailureLog.record(error)": 3],
     ])
     /// Any other way to log, in the four files the line covers.
     static let otherLogging = [#"\bLogger\b"#, #"\bos_log\b"#, #"\bNSLog\b"#, #"\b(?:print|debugPrint|dump)\s*\("#,

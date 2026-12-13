@@ -37,7 +37,7 @@ import UIKit
     static let everyUnavailableLine = (BiometryKind.allCases.map { Optional($0) } + [nil])
         .map(PendingRequestScreen.answersUnavailable)
     /// Every pairing line: unpaired for each reason, and changed.
-    static let everyPairingLine = [PhoneKeyring.UnpairedReason.neverPaired, .enrollmentChanged, .unreadable]
+    static let everyPairingLine = [PhoneKeyring.UnpairedReason.neverPaired, .enrollmentChanged, .unreadable, .pairAgain]
         .flatMap { reason in (BiometryKind.allCases.map { Optional($0) } + [nil]).map { PendingRequestScreen.unpaired(reason, $0) } }
         + BiometryKind.allCases.map(PendingRequestScreen.enrollmentChanged)
 
@@ -97,6 +97,8 @@ import UIKit
                 == "Unpaired — your biometrics changed, so this iPhone's key stopped working; pair again with your Mac")
         #expect(PendingRequestScreen.unpaired(.unreadable, .faceID).text
                 == "Unpaired — this iPhone couldn't read its key; answer on your Mac")
+        #expect(PendingRequestScreen.unpaired(.pairAgain, .faceID).text
+                == "Unpaired — this iPhone's pairing can't be used anymore; pair again with your Mac")
         #expect(PendingRequestScreen.enrollmentChanged(.faceID).text
                 == "Changed — Face ID changed since pairing; if answering fails, pair again with your Mac")
         #expect(PendingRequestScreen.longInput.text == "Long — the input scrolls inside its box")
@@ -249,7 +251,7 @@ import UIKit
     /// enrollment keeps both answers (the key decides) and says so.
     @Test func thePairingDecidesTheOffer() {
         let pending = RequestStatus.pending(until: Self.now.addingTimeInterval(540), note: nil)
-        for reason in [PhoneKeyring.UnpairedReason.neverPaired, .enrollmentChanged, .unreadable] {
+        for reason in [PhoneKeyring.UnpairedReason.neverPaired, .enrollmentChanged, .unreadable, .pairAgain] {
             for biometry in [BiometricAvailability.available(.faceID), .unavailable(.touchID), .unavailable(nil)] {
                 #expect(PendingRequestScreen.offer(for: pending, biometry: biometry, key: .unpaired(reason))
                         == PendingRequestScreen.Offer(answers: nil, caption: PendingRequestScreen.unpaired(reason, biometry.kind)))

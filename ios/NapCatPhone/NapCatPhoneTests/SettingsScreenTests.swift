@@ -116,7 +116,7 @@ import UIKit
         #expect(SettingsScreen.approvalsPairedFooter == paired)
         #expect(SettingsScreen.approvalsUnpairedFooter == unpaired)
         let healths: [PhoneKeyring.Health] = [.paired, .enrollmentChanged, .unpaired(.neverPaired), .unpaired(.enrollmentChanged),
-                                              .unpaired(.unreadable)]
+                                              .unpaired(.unreadable), .unpaired(.pairAgain)]
         for health in healths {
             let committed: Bool = health == .paired || health == .enrollmentChanged
             #expect(SettingsScreen.approvalsFooter(for: health) == (committed ? paired : unpaired), "\(health)")
@@ -133,7 +133,7 @@ import UIKit
     /// biometrics changed since) takes effect; off, or unpaired, nothing.
     @Test func theSwitchTakesEffectOnlyOnWithACommittedKey() {
         let healths: [PhoneKeyring.Health] = [.paired, .enrollmentChanged, .unpaired(.neverPaired), .unpaired(.enrollmentChanged),
-                                              .unpaired(.unreadable)]
+                                              .unpaired(.unreadable), .unpaired(.pairAgain)]
         for health in healths {
             #expect(!ApprovalsSwitch.effective(stored: false, keyHealth: health), "off, \(health)")
             let committed: Bool = health == .paired || health == .enrollmentChanged
@@ -155,7 +155,7 @@ import UIKit
     @MainActor
     @Test func theSwitchFollowsThePairing() {
         let healths: [PhoneKeyring.Health] = [.paired, .enrollmentChanged, .unpaired(.neverPaired), .unpaired(.enrollmentChanged),
-                                              .unpaired(.unreadable)]
+                                              .unpaired(.unreadable), .unpaired(.pairAgain)]
         for health in healths {
             let committed: Bool = ApprovalsSwitch.isCommitted(health)
             for stored in [false, true] {

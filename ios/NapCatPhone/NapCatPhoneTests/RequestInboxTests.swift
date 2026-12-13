@@ -475,8 +475,8 @@ final class ScriptedPromptSource: PromptSource, @unchecked Sendable {
         let clock = TestClock()
         let store = MemorySigningKeyStore()
         let enclave = SoftwareEnclave()
-        if let key = enclave.makeKey() {
-            _ = store.write(StoredSigningKey(keyData: key.keyData, enrollment: FixtureRequests.enrolledAtPairing), to: .committed)
+        if let key = enclave.makeKey(), let item = FixturePairing.fixtureMac()?.phoneItem(keyBlock: key.keyData) {
+            _ = store.write(StoredSigningKey(itemData: Data(item), enrollment: FixtureRequests.enrolledAtPairing), to: .committed)
         }
         let keyring = PhoneKeyring(store: store, enclave: enclave, enrollment: FixedEnrollment(hash: FixtureRequests.enrolledAtPairing))
         let source = ScriptedPromptSource(snapshots: [[F.request(1, createdAt: clock.now)]])
