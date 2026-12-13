@@ -152,13 +152,16 @@ struct WireContractTests {
     /// the record's copy with the gate's strict reader. Pairing v2's
     /// canonical bytes (`PairingV2.swift`, #351) joined under the same
     /// locks: byte assembly and strict reading only, over the v1 core;
-    /// PairingV2VectorTests pins it on both devices. The reply wire's
-    /// signing domains (`ReplySigning.swift`, #357) joined the same way.
+    /// PairingV2VectorTests pins it on both devices. The reply wire's core
+    /// (#357) joined the same way: its canonical bytes (`ReplySigning.swift`),
+    /// its records, names and tokens (`ReplyWire.swift`) and its text rules
+    /// (`ReplyTextPolicy.swift`), each pinned on both devices.
     static let pureFiles = ["ApprovalChannel.swift", "ApprovalChannelPolicy.swift", "ApprovalClassification.swift",
                             "ApprovalDecodedCommand.swift", "ApprovalFloor.swift",
                             "ApprovalForwardingPolicy.swift",
                             "ApprovalPreview.swift", "ApprovalProjectLabel.swift", "ApprovalRiskyNames.swift", "ApprovalSigning.swift",
-                            "ApprovalStateMachine.swift", "PairingFingerprint.swift", "PairingV2.swift", "ReplySigning.swift"]
+                            "ApprovalStateMachine.swift", "PairingFingerprint.swift", "PairingV2.swift", "ReplySigning.swift",
+                            "ReplyTextPolicy.swift", "ReplyWire.swift"]
 
     static func wireDirectory() -> URL {
         LidGuardStructureTests.repoRoot().appendingPathComponent("Sources/NapCatWire")
@@ -226,7 +229,7 @@ struct WireContractTests {
                 #expect(Self.printerSites(copy).isEmpty, "\(file) names a printer: \(Self.printerSites(copy))")
             }
         }
-        #expect(files == 16, "vacuity: every wire file is read (\(files))")
+        #expect(files == 18, "vacuity: every wire file is read (\(files))")
         let fingerprint = try Self.wireCode("PairingFingerprint.swift")
         #expect(fingerprint.contains("PairingFingerprint("), "vacuity: a substring `print(` the whole-word rule passes")
         // The lock can fail: each printer, however it is spelled, is seen.
@@ -254,13 +257,17 @@ struct WireContractTests {
     }
 
     /// The reply wire's `napcat-` strings are exactly its four domains, each
-    /// one whole literal in `ReplySigning.swift`.
+    /// one whole literal in `ReplySigning.swift`; its other two files hold
+    /// none.
     @Test func theReplyFilesHoldExactlyTheFourDomains() throws {
         let signing = try ApprovalFloorTests.napCatLiterals(in: WireContractTests.wireCode("ReplySigning.swift"))
         #expect(signing == ReplySigning.domains && signing.count == 4, "\(signing)")
-        // The check can fail: one more string added to the file is seen.
-        let extra = try ApprovalFloorTests.napCatLiterals(in: WireContractTests.wireCode("ReplySigning.swift") + "\nlet zz = \"napcat-zz-v1\"\n")
-        #expect(extra == ReplySigning.domains + ["napcat-zz-v1"], "\(extra)")
+        for file in ["ReplyWire.swift", "ReplyTextPolicy.swift"] {
+            #expect(try ApprovalFloorTests.napCatLiterals(in: WireContractTests.wireCode(file)).isEmpty, "\(file)")
+        }
+        // The check can fail: one more string added to a file is seen.
+        let extra = try ApprovalFloorTests.napCatLiterals(in: WireContractTests.wireCode("ReplyWire.swift") + "\nlet zz = \"napcat-zz-v1\"\n")
+        #expect(extra == ["napcat-zz-v1"], "\(extra)")
     }
 
     /// The locks themselves can fail: each catches a planted line.
