@@ -187,6 +187,25 @@ struct MacSignerTests {
         #expect(!MacSigner.selfTest(PairingV2Fixture.macBlock, nonce: [0, 1], enclave: SoftwareMacEnclave()))
     }
 
+    /// The self-test checks the signature itself: a restored key whose
+    /// public half is the block's own Mac key and whose 64-byte signature
+    /// that key does not check passes the signing path and fails the
+    /// self-test.
+    @Test func aSignatureTheMacKeyDoesNotCheckFailsTheSelfTest() throws {
+        let enclave = SoftwareMacEnclave()
+        enclave.setSignsAs(P256.Signing.PrivateKey())
+        let nonce = PairingV2Fixture.freshNonce()
+        let signing = MacSigner.signature(of: .selfTest(nonce: nonce), with: PairingV2Fixture.macBlock, enclave: enclave)
+        guard case .signed(let signature) = signing else {
+            Issue.record("vacuity: the signing path signs, \(signing)")
+            return
+        }
+        #expect(signature.count == ApprovalSigning.signatureByteCount, "vacuity: a signature of the right size")
+        #expect(try !Self.verifies(signing, nonce: nonce), "vacuity: the Mac key does not check it")
+        #expect(!MacSigner.selfTest(PairingV2Fixture.macBlock, nonce: nonce, enclave: enclave))
+        #expect(enclave.restoreCount == 2 && enclave.signCount == 2, "the self-test signed through the one path")
+    }
+
     // MARK: - Unpair: the marker first; nothing signs after it
 
     /// Unpair removes the marker before anything else, asks the enclave for

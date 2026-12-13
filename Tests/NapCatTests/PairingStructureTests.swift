@@ -163,8 +163,9 @@ import Testing
 ///     and none of the ceremony's values gains one; the controller holds it
 ///     at its pinned sites and hands it to the slot's one write at one site;
 ///     the signer alone reads the slot's block, through one read pinned
-///     whole; and no app source names the earlier pairing's builders, its
-///     payload reader or its domains.
+///     whole; the item's strict read opens with its length cap, ahead of
+///     the split; and no app source names the earlier pairing's builders,
+///     its payload reader or its domains.
 struct PairingStructureTests {
     typealias Sources = ApprovalChannelStructureTests.Sources
 
@@ -3265,6 +3266,14 @@ struct PairingStructureTests {
         + " guard let signature = key.sign(message), signature.count == ApprovalSigning.signatureByteCount else {"
         + " return .refused(.signatureRefused) } return .signed(signature) }"
 
+    /// The item's strict read, its opening: the length cap first, then the
+    /// split, so a text longer than the longest legal one is refused before
+    /// it is cut into lines.
+    static let itemLengthCapLine = "guard text.utf8.count <= maxItemByteCount else { return nil }"
+    static let itemSplitLine = #"let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)"#
+    static let itemReadOpening = "private static func pairing(from text: String) -> (phone: PairedPhone, block: MacKeyBlock)? {"
+        + " " + itemLengthCapLine + " " + itemSplitLine
+
     /// The calls into the seam and the signer's read, by name, in the four
     /// targets.
     static let seamCallSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
@@ -3327,6 +3336,7 @@ struct PairingStructureTests {
             (signerReadWhole, slot, "the signer's read reads the slot as read() does — exactly as pinned"),
             (signerSignWhole, signer, "the signer reads the slot at each signature and signs on .paired alone — exactly as pinned"),
             (signingPathWhole, signer, "the one signing path compares the restored public half before it signs — exactly as pinned"),
+            (itemReadOpening, slot, "the item's strict read refuses a text longer than the longest legal one before the split — exactly as pinned"),
         ] where ApprovalChannelStructureTests.count(body, in: MenuPanelStructureTests.flat(file)) != 1 {
             failures.append(what)
         }
@@ -3371,6 +3381,12 @@ struct PairingStructureTests {
              "    @Published private var macKeyBlock: MacKeyBlock?\n"),
             ("the commit's self-test over the ceremony's own nonce", Self.controllerPath, Self.commitSelfTestLine,
              "guard let testNonce = Self.secureNonce() else { return false }"),
+            ("the item's length cap dropped", Self.slotPath, "        " + Self.itemLengthCapLine + "\n", ""),
+            ("the item's length cap after the split", Self.slotPath,
+             "        " + Self.itemLengthCapLine + "\n        " + Self.itemSplitLine + "\n",
+             "        " + Self.itemSplitLine + "\n        " + Self.itemLengthCapLine + "\n"),
+            ("the item's length cap loosened", Self.slotPath, Self.itemLengthCapLine,
+             "guard text.utf8.count <= 2 * maxItemByteCount else { return nil }"),
         ]
         for (name, path, old, new) in bent {
             #expect(ApprovalChannelStructureTests.count(old, in: Self.text(path, in: sources)) >= 1, "vacuity: '\(name)' applies")

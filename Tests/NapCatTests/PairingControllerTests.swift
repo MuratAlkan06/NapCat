@@ -1132,6 +1132,8 @@ struct PairingControllerMacKeyTests {
         Refusal(name: "a block of 4,097 bytes", setUp: { $0.setPadding(4_097 - 32) }, audit: .macKeyOutOfBound),
         Refusal(name: "a key whose self-test fails", setUp: { $0.setRestoresAs(P256.Signing.PrivateKey()) }, audit: .macKeySelfTestFailed),
         Refusal(name: "a key the enclave will not sign with", setUp: { $0.setSignFails(true) }, audit: .macKeySelfTestFailed),
+        Refusal(name: "a key whose signature its public half does not check", setUp: { $0.setSignsAs(P256.Signing.PrivateKey()) },
+                audit: .macKeySelfTestFailed),
     ]
 
     /// No Mac key: no ceremony — no sheet, no remembered name, no fetch, no
@@ -1273,16 +1275,49 @@ struct PairingControllerMacKeyTests {
     }
 
     /// The commit's self-test over the stored block fails (the enclave
-    /// restores another key): not saved, the stored item counts as no
-    /// pairing, no block held.
+    /// restores another key, or a key whose signature its public half does
+    /// not check): not saved, the stored item counts as no pairing, no block
+    /// held.
     @Test func aFailedSelfTestAtTheCommitEndsNotSaved() async throws {
+        let failures: [(String, (SoftwareMacEnclave) -> Void)] = [
+            ("another key restored", { $0.setRestoresAs(P256.Signing.PrivateKey()) }),
+            ("a signature the public half does not check", { $0.setSignsAs(P256.Signing.PrivateKey()) }),
+        ]
+        for (name, fail) in failures {
+            let world = PairingWorld(records: ScriptedPairingRecords([.found(.response(try PhoneHalf.response()))]))
+            world.controller.begin()
+            await world.advance(to: 2.5)
+            fail(world.enclave)
+            world.controller.codesMatch()
+            #expect(world.controller.state.phase == .ended(.saveFailed), "\(name)")
+            #expect(world.items.storedValue != nil && world.markerMedium.storedValue == nil, "\(name)")
+            #expect(world.markerMedium.writeCount == 0, "\(name): no marker is written")
+            #expect(world.controller.paired == .notLive && !world.controller.holdsMacKeyBlock, "\(name)")
+        }
+    }
+
+    /// The commit reads back another pairing, whole and valid (another
+    /// phone, another Mac key, a block that passes the self-test): it is
+    /// not the text written, so no marker is written and the pairing is not
+    /// saved.
+    @Test func aReadBackOfAnotherPairingAtTheCommitEndsNotSaved() async throws {
+        let otherBlock = PairingV2Fixture.block(of: P256.Signing.PrivateKey())
+        let otherPhone = try #require(PairedPhone(publicKey: Array(P256.Signing.PrivateKey().publicKey.x963Representation),
+                                                  macKey: otherBlock.macKey, pairedAt: Date(timeIntervalSince1970: 1_800_000_000)))
+        let otherText = PairingV2Fixture.itemText(otherPhone, block: otherBlock)
+        #expect(PairedKeyStore.phone(from: otherText) == otherPhone && PairingV2Fixture.selfTest(otherBlock),
+                "vacuity: the read-back is a whole pairing whose block passes the self-test")
         let world = PairingWorld(records: ScriptedPairingRecords([.found(.response(try PhoneHalf.response()))]))
         world.controller.begin()
         await world.advance(to: 2.5)
-        world.enclave.setRestoresAs(P256.Signing.PrivateKey())
+        let items = world.items
+        items.setObserver { call in
+            if call == "write" { items.setReadAnswer(.found(otherText)) }
+        }
         world.controller.codesMatch()
+        #expect(items.writeCount == 1, "vacuity: the pairing was written")
         #expect(world.controller.state.phase == .ended(.saveFailed))
-        #expect(world.items.storedValue != nil && world.markerMedium.storedValue == nil)
+        #expect(world.markerMedium.writeCount == 0 && world.markerMedium.storedValue == nil, "no marker is written")
         #expect(world.controller.paired == .notLive && !world.controller.holdsMacKeyBlock)
     }
 

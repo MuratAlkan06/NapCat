@@ -146,7 +146,7 @@ final class PairingLiveMarker: @unchecked Sendable {
 
     /// Two lines, each ending in a line feed:
     ///
-    ///     napcat-pairing-live-v1
+    ///     napcat-pairing-live-v2
     ///     item:<64 lowercase hex digits>
     static func text(naming item: [UInt8]) -> String {
         header + "\n" + "item:" + ApprovalSigning.lowercaseHex(item) + "\n"

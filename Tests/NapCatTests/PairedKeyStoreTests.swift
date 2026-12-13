@@ -198,6 +198,20 @@ struct PairedKeyStoreTests {
         #expect(MacKeyBlock(enclaveBlock: Array(repeating: 1, count: 4_096), macKey: PairingV2Fixture.macKey).isWithinBound)
     }
 
+    /// The length cap is the longest legal text exactly: the two keys, a
+    /// block of 4,096 bytes, the code and the largest whole second come to
+    /// 8,541 bytes and read as a pairing. (The cap's place, ahead of the
+    /// split, is pinned in PairingStructureTests.)
+    @Test func theLongestLegalTextIsReadAtExactlyTheCap() throws {
+        let phone = try Self.phone()
+        let longest = PairingV2Fixture.itemText(phone: Self.key, mac: PairingV2Fixture.macKey,
+                                                block: Array(repeating: 0xa5, count: PairedKeyStore.maxMacKeyBlockByteCount),
+                                                code: phone.fingerprint.lowercaseHex, paired: String(Int.max))
+        #expect(longest.utf8.count == PairedKeyStore.maxItemByteCount)
+        let read = try #require(PairedKeyStore.phone(from: longest), "the longest legal text is read")
+        #expect(read.publicKey == Self.key && read.macKey == PairingV2Fixture.macKey && read.fingerprint == phone.fingerprint)
+    }
+
     /// The one write checks that the block was made with the Mac key of the
     /// phone being committed: another Mac key's block is not saved, and
     /// nothing is written.
@@ -787,6 +801,37 @@ struct PairedKeyStoreTests {
             fakes.items.setReadAnswer(nil)
             #expect(fakes.items.storedValue == PairedKeyStore.text(of: phone) && slot.read() == .notLive, "\(answer)")
         }
+    }
+
+    /// The key's read-back is another pairing, whole and valid (another
+    /// phone, another Mac key, a block that passes the self-test): it is not
+    /// the text written, so the self-test does not run, no marker is
+    /// written, the record's copies stand, and the commit fails.
+    @Test func aReadBackOfAnotherWholePairingWritesNoMarker() throws {
+        let otherBlock = PairingV2Fixture.block(of: P256.Signing.PrivateKey())
+        let other = try #require(PairedPhone(publicKey: Self.otherKey, macKey: otherBlock.macKey, pairedAt: Self.pairedAt))
+        let otherText = PairingV2Fixture.itemText(other, block: otherBlock)
+        #expect(PairedKeyStore.phone(from: otherText) == other && PairingV2Fixture.selfTest(otherBlock),
+                "vacuity: the read-back is a whole pairing whose block passes the self-test")
+        let fakes = Fakes()
+        let slot = fakes.slot()
+        let phone = try Self.phone()
+        #expect(otherText != PairedKeyStore.text(of: phone), "vacuity: the read-back is not the text written")
+        fakes.items.setObserver { call in
+            fakes.order.append("keychain." + call)
+            if call == "write" { fakes.items.setReadAnswer(.found(otherText)) }
+        }
+        var tested = 0
+        #expect(!slot.commit(phone, block: PairingV2Fixture.macBlock, selfTest: { block in
+            tested += 1
+            return PairingV2Fixture.selfTest(block)
+        }))
+        #expect(tested == 0, "the self-test does not run over a read-back that is not the text written")
+        #expect(fakes.marker.writeCount == 0 && fakes.marker.storedValue == nil, "no marker")
+        #expect(fakes.order.all == ["keychain.write", "keychain.read"], "\(fakes.order.all)")
+        #expect(slot.read() == .notLive, "the read-back counts as no pairing")
+        fakes.items.setReadAnswer(nil)
+        #expect(fakes.items.storedValue == PairedKeyStore.text(of: phone) && slot.read() == .notLive)
     }
 
     /// Over a live pairing, a marker write the Mac refuses, or takes and

@@ -10,7 +10,8 @@ import Testing
 /// The enclave, played with software keys (never the Secure Enclave): a
 /// block is a software key's raw bytes, then any padding a test asks for.
 /// Every call is counted; each can be made to fail; a restore can be made
-/// to hand back another key's public half.
+/// to hand back another key's public half, or the block's own public half
+/// with another key's signatures.
 final class SoftwareMacEnclave: MacEnclave, @unchecked Sendable {
     private let lock = NSLock()
     private var queued: [P256.Signing.PrivateKey]
@@ -19,6 +20,7 @@ final class SoftwareMacEnclave: MacEnclave, @unchecked Sendable {
     private var restoreFails = false
     private var signFails = false
     private var restoresAs: P256.Signing.PrivateKey?
+    private var signsAs: P256.Signing.PrivateKey?
     private var makes = 0
     private var restores = 0
     private var signs = 0
@@ -36,6 +38,9 @@ final class SoftwareMacEnclave: MacEnclave, @unchecked Sendable {
     func setSignFails(_ fail: Bool) { locked { signFails = fail } }
     /// Each later restore hands back `key` (its public half, its signatures).
     func setRestoresAs(_ key: P256.Signing.PrivateKey?) { locked { restoresAs = key } }
+    /// Each later restore keeps the restored key's public half and signs
+    /// with `key`: 64-byte signatures that the public half does not check.
+    func setSignsAs(_ key: P256.Signing.PrivateKey?) { locked { signsAs = key } }
 
     func makeKey() -> MacKeyBlock? {
         locked {
@@ -47,20 +52,21 @@ final class SoftwareMacEnclave: MacEnclave, @unchecked Sendable {
     }
 
     func restore(_ block: MacKeyBlock) -> RestoredMacKey? {
-        let (fails, other) = locked { () -> (Bool, P256.Signing.PrivateKey?) in
+        let (fails, other, signer) = locked { () -> (Bool, P256.Signing.PrivateKey?, P256.Signing.PrivateKey?) in
             restores += 1
-            return (restoreFails, restoresAs)
+            return (restoreFails, restoresAs, signsAs)
         }
         guard !fails, block.enclaveBlock.count >= 32,
               let own = try? P256.Signing.PrivateKey(rawRepresentation: block.enclaveBlock.prefix(32)) else { return nil }
         let key = other ?? own
+        let signing = signer ?? key
         return RestoredMacKey(publicKey: Array(key.publicKey.x963Representation)) { [self] message in
             let fails = locked { () -> Bool in
                 signs += 1
                 return signFails
             }
             guard !fails else { return nil }
-            return (try? key.signature(for: SHA256.hash(data: message))).map { Array($0.rawRepresentation) }
+            return (try? signing.signature(for: SHA256.hash(data: message))).map { Array($0.rawRepresentation) }
         }
     }
 
