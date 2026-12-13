@@ -46,7 +46,10 @@ import Testing
 ///    (G2; since #241 the other three targets' files are matched by path,
 ///    so none passes under a sanctioned name), and nothing in the app
 ///    conforms to its database seam — AMENDED (deliberate, #299): but the
-///    one live database, on its declaration's line in the container's file;
+///    one live database, on its declaration's line in the container's file.
+///    AMENDED (deliberate, #365): the reply records' file may import
+///    CloudKit too, by path, held to the same checks with an exact list of
+///    its own, and nothing in the four targets adopts its seam;
 /// 5. the S3 test files touch nothing live;
 /// 6. the prompt record is written only through the wire;
 /// 7. (#146) the record store writes the gate's forward answer exactly as
@@ -1859,7 +1862,33 @@ struct ApprovalRecordPathStructureTests {
     /// reaches iCloud without one, and this lock does not look for either.
     /// A class looked up by name at run time is the lookup ban's
     /// (`PairingStructureTests.objcLookupFailures`).
-    static let cloudKitFiles: Set<String> = ["CloudKitMessageSender.swift", recordPathFile]
+    ///
+    /// AMENDED (#365, deliberate): the reply records' file is the third, by
+    /// the same path rule. It is held as the record path is: no iCloud
+    /// token, an exact list of CloudKit names of its own, no way to run an
+    /// operation, and a seam of its own that nothing in the app adopts.
+    static let cloudKitFiles: Set<String> = ["CloudKitMessageSender.swift", recordPathFile, replyRecordsFile]
+
+    /// #365: the reply records' one Mac file (Sources/NapCat).
+    static let replyRecordsFile = "CloudKitReplyRecords.swift"
+
+    /// #365: the reply records' file's CloudKit identifiers, an exact list
+    /// matched as whole words, as the record path's: records, record IDs and
+    /// zones, the modify operation and its configuration, and the error
+    /// codes. No fetch, query, zone or subscription door.
+    static let replyRecordsCloudKitIdentifiers: Set<String> = [
+        "CKRecord", "CKRecordZone", "CKRecordValue", "CKCurrentUserDefaultName",
+        "CKModifyRecordsOperation", "CKOperation", "CKError", "CKErrorDomain",
+    ]
+
+    /// #365: each file that builds CloudKit operations, with its exact list
+    /// of CloudKit names.
+    static let operationFiles: [String: Set<String>] = [
+        recordPathFile: recordPathCloudKitIdentifiers, replyRecordsFile: replyRecordsCloudKitIdentifiers,
+    ]
+
+    /// #365: the reply records' seam. Nothing in the four targets adopts it.
+    static let replySeam = "ReplyRecordDatabase"
 
     /// Lock 4's sources (#241): the files and the form of `uncutSources()`
     /// (whole-line comments removed), Sources/NapCat named by file name and
@@ -1891,10 +1920,8 @@ struct ApprovalRecordPathStructureTests {
     /// security-review-2 checks read the uncut text.
     static func iCloudFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
-        let uncut = text(recordPathFile, in: sources)
-        let file = LidGuardStructureTests.codeOnly(uncut)
-        for token in iCloudTokens where file.contains(token) {
-            failures.append("'\(token)' in \(recordPathFile) — the record path cannot reach iCloud by itself")
+        for (operationFile, allowed) in operationFiles.sorted(by: { $0.key < $1.key }) {
+            failures += operationFileFailures(text(operationFile, in: sources), file: operationFile, allowed: allowed)
         }
         for (name, text) in sources {
             let lines = LidGuardStructureTests.codeOnly(text).split(separator: "\n")
@@ -1912,19 +1939,42 @@ struct ApprovalRecordPathStructureTests {
         for file in seamConformerSites.keys where !sources.contains(where: { $0.name == file }) {
             failures.append("\(file) is not where the seam's conformer pin looks — it would be vacuous")
         }
-        let named = Set(matches(#"\bCK\w*"#, in: uncut))
-        for identifier in named.subtracting(recordPathCloudKitIdentifiers).sorted() {
-            failures.append("'\(identifier)' in \(recordPathFile) — not on the record path's CloudKit allow-list")
+        // #365: the reply records' seam, adopted nowhere, however declared.
+        for (name, text) in sources {
+            for copy in LidGuardStructureTests.constructorScanCopies(text) where !siteTally(adoptionPattern(replySeam), in: copy).isEmpty {
+                failures.append("\(name) adopts \(replySeam): \(siteTally(adoptionPattern(replySeam), in: copy)) — no app type conforms to it")
+            }
         }
-        for identifier in recordPathCloudKitIdentifiers.subtracting(named).sorted() {
-            failures.append("'\(identifier)' is allow-listed but unused in \(recordPathFile) — the list stays exact")
-        }
-        for pattern in operationRunPatterns where uncut.range(of: pattern, options: .regularExpression) != nil {
-            failures.append("'\(pattern)' in \(recordPathFile) — only the database seam runs an operation")
+        if !text(replyRecordsFile, in: sources).contains("protocol \(replySeam): AnyObject, Sendable {") {
+            failures.append("the reply records' seam is not in \(replyRecordsFile) — its conformer check would be vacuous")
         }
         for (name, text) in sources where !cloudKitFiles.contains(name)
             && text.range(of: LidGuardStructureTests.cloudKitImport, options: .regularExpression) != nil {
             failures.append("\(name) imports CloudKit — only \(cloudKitFiles.sorted()) in Sources/NapCat may, in any of the four targets")
+        }
+        return failures
+    }
+
+    /// One file that builds CloudKit operations (`uncut`: as `iCloudSources()`
+    /// reads it): no iCloud token in its code, exactly the CloudKit names
+    /// `allowed` lists (each used), and no way to run an operation but its
+    /// seam. AMENDED (#365, deliberate): the record path's checks, unchanged,
+    /// moved here so the reply records' file is held by the same ones.
+    static func operationFileFailures(_ uncut: String, file name: String, allowed: Set<String>) -> [String] {
+        var failures: [String] = []
+        let code = LidGuardStructureTests.codeOnly(uncut)
+        for token in iCloudTokens where code.contains(token) {
+            failures.append("'\(token)' in \(name) — this file cannot reach iCloud by itself")
+        }
+        let named = Set(matches(#"\bCK\w*"#, in: uncut))
+        for identifier in named.subtracting(allowed).sorted() {
+            failures.append("'\(identifier)' in \(name) — not on its CloudKit allow-list")
+        }
+        for identifier in allowed.subtracting(named).sorted() {
+            failures.append("'\(identifier)' is allow-listed but unused in \(name) — the list stays exact")
+        }
+        for pattern in operationRunPatterns where uncut.range(of: pattern, options: .regularExpression) != nil {
+            failures.append("'\(pattern)' in \(name) — only the database seam runs an operation")
         }
         return failures
     }
@@ -1947,11 +1997,61 @@ struct ApprovalRecordPathStructureTests {
         #expect(ApprovalChannelStructureTests.directories.count == 4 && others.count == 3, "the four Mac targets")
         #expect(Set(withFile.filter { $0.name.contains("/") }.map { $0.name.split(separator: "/").dropLast().joined(separator: "/") })
                 == Set(others), "vacuity: every other Mac target is read, each file named by its path")
-        #expect(Self.cloudKitFiles.count == 2, "the allow-list is explicit: two names")
+        #expect(Self.cloudKitFiles.count == 3, "the allow-list is explicit: three names")
         for file in Self.cloudKitFiles.sorted() {
             #expect(Self.text(file, in: withFile).range(of: LidGuardStructureTests.cloudKitImport, options: .regularExpression) != nil,
                     "vacuity: \(file) is in Sources/NapCat and imports CloudKit")
         }
+        #expect(Set(Self.operationFiles.keys) == Self.cloudKitFiles.subtracting(["CloudKitMessageSender.swift"]),
+                "every CloudKit file but the container's is held to its own list")
+        let reply = Self.replyRecordsFile
+        #expect(Self.text(reply, in: withFile).contains("        database.submit(CloudKitReplyRecords.makeCreateOperation(record, completion: completion))\n"),
+                "vacuity: the reply records' file hands its operations to its seam")
+        // #365: the reply records' file, held as the record path is.
+        let replyMutants: [(String, Sources)] = [
+            ("a container in the reply records' file", Self.mutate(withFile, reply) {
+                $0 + "\nlet c = CKContainer(identifier: ApprovalWire.containerIdentifier)" }),
+            ("a database in the reply records' file", Self.mutate(withFile, reply) { $0 + "\nlet d: CKDatabase? = nil" }),
+            ("the private database named in the reply records' file", Self.mutate(withFile, reply) {
+                $0 + "\nfunc f(c: Box) { _ = c.privateCloudDatabase }" }),
+            ("an operation added directly in the reply records' file", Self.mutate(withFile, reply) { $0 + "\nfunc f() { d.add(o) }" }),
+            ("the reply operation started", Self.mutate(withFile, reply) {
+                $0 + "\nfunc f(r: CKRecord) { CloudKitReplyRecords.makeCreateOperation(r) { _ in }.start() }" }),
+            ("the reply operation queued", Self.mutate(withFile, reply) {
+                $0 + "\nfunc f(o: CKModifyRecordsOperation) { OperationQueue().addOperation(o) }" }),
+            ("the reply operation pointed at a database", Self.mutate(withFile, reply) {
+                $0 + "\nfunc f(o: CKModifyRecordsOperation, d: Db) { o.database = d }" }),
+            ("a fetch door in the reply records' file", Self.mutate(withFile, reply) {
+                $0 + "\nlet f = CKFetchRecordsOperation(recordIDs: [])" }),
+            ("a query in the reply records' file", Self.mutate(withFile, reply) { $0 + "\nlet q = CKQueryOperation(query: q)" }),
+            ("a zone operation in the reply records' file", Self.mutate(withFile, reply) {
+                $0 + "\nlet z = CKModifyRecordZonesOperation(recordZonesToSave: [], recordZoneIDsToDelete: nil)" }),
+            ("a name dropped from the reply records' list", Self.mutate(withFile, reply) {
+                $0.replacingOccurrences(of: "ownerName: CKCurrentUserDefaultName", with: "ownerName: \"__defaultOwner__\"") }),
+            ("the reply seam adopted in the app", Self.mutate(withFile, "NapCatApp.swift") {
+                $0 + "\nfinal class SpareReplies: ReplyRecordDatabase { func submit(_ o: Op) {} }" }),
+            ("the reply seam adopted in the container's file", Self.mutate(withFile, "CloudKitMessageSender.swift") {
+                $0 + "\nprivate final class SpareReplies:\n    ReplyRecordDatabase, @unchecked Sendable {}" }),
+            ("the reply seam adopted in its own file", Self.mutate(withFile, reply) {
+                $0 + "\nextension CreateResult: ReplyRecordDatabase {}" }),
+            ("an alias of the reply seam", Self.mutate(withFile, "MenuStateModel.swift") { $0 + "\ntypealias SpareSeam = ReplyRecordDatabase" }),
+            ("a protocol refining the reply seam", Self.mutate(withFile, "Sources/NapCatSeam/SeamSocket.swift") {
+                $0 + "\nprotocol SpareSeam: ReplyRecordDatabase {}" }),
+            ("the reply seam renamed", Self.mutate(withFile, reply) {
+                $0.replacingOccurrences(of: "protocol ReplyRecordDatabase: AnyObject, Sendable {", with: "protocol ReplyRecordDatabase: AnyObject {") }),
+        ]
+        for (name, mutant) in replyMutants {
+            #expect(mutant.map { $0.text } != withFile.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.iCloudFailures(mutant).isEmpty, "canary '\(name)' must fail the lock")
+        }
+        // Over-match controls for the reply seam: a protocol extension of
+        // it, a held value of its type, a parameter, and a whole-line
+        // comment adopt nothing.
+        #expect(Self.iCloudFailures(Self.mutate(withFile, "MenuStateModel.swift") {
+            $0 + "\nextension ReplyRecordDatabase where Self: AnyObject {}\nlet zzReplySeams: [any ReplyRecordDatabase] = []"
+                + "\nfunc zz(_ d: any ReplyRecordDatabase) {}"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never class X: ReplyRecordDatabase")
+        }).isEmpty)
         let record = Self.recordPathFile
         let mutants: [(String, Sources)] = [
             ("a container", Self.mutate(withFile, record) {
@@ -2069,7 +2169,7 @@ struct ApprovalRecordPathStructureTests {
         let sanctionedNames: [(String, Sources)] = Self.cloudKitFiles.sorted().flatMap { file -> [(String, Sources)] in
             LidGuardStructureTests.networkingOtherTargets.map { added($0 + "/" + file, "import CloudKit\n") }
         }
-        #expect(sanctionedNames.count == 6, "vacuity: two sanctioned names, in each of three other targets")
+        #expect(sanctionedNames.count == 9, "vacuity: three sanctioned names, in each of three other targets")
         for (path, mutant) in forms + sanctionedNames {
             #expect(mutant.map { $0.text } != withFile.map { $0.text }, "canary at \(path) did not apply")
             #expect(Self.iCloudFailures(mutant).contains { $0.hasPrefix(path + " imports CloudKit") },
@@ -3167,10 +3267,12 @@ struct ApprovalRecordPathStructureTests {
     /// entitlement probe, the live database, the real defaults; the real
     /// keychain items no test file names at all, KeychainTopicStoreTests).
     /// #316 adds the read deadline's: it runs the deadline, the slot and the
-    /// verifier over an item whose reads it holds.
+    /// verifier over an item whose reads it holds. #365 adds the reply
+    /// records' suite: it builds and reads records, plays CloudKit's part on
+    /// real operations and verifies through a slot over fakes.
     static let s3TestFiles = ["ApprovalRecordFakes.swift", "ApprovalRecordWriterTests.swift", "DecisionRecordReaderTests.swift",
                               "ApprovalRecordRoutingTests.swift", "ApprovalSaveOutcomeTests.swift", "ApprovalRecordGuardTests.swift",
-                              "ApprovalArmingGateTests.swift", "KeychainReadDeadlineTests.swift"]
+                              "ApprovalArmingGateTests.swift", "KeychainReadDeadlineTests.swift", "CloudKitReplyRecordTests.swift"]
 
     /// S2's list (defaults, keychain, the real home, processes, the probe,
     /// the toggle's production factory), plus CloudKit's live doors and

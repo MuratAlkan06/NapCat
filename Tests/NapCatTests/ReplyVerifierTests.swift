@@ -532,20 +532,72 @@ struct ReplyVerifierTests {
     /// The wire's own target, as `uncutPathSources` names its files: exempt
     /// by its path.
     static let wireTarget = "Sources/NapCatWire/"
-    /// The one site: the verifier's four lines, each naming the wire as
-    /// often as written. The offer's and the status's builders are named by
-    /// no app source.
-    static let wireSites: [String: Int] = [kindRead: 1, versionCheck: 1, textRule: 1, messageBuilt: 2]
 
-    /// In Sources/NapCat, NapCatSeam and NapCatChannel, the reply wire is
-    /// named on the verifier's pinned lines alone.
+    /// AMENDED (#365, deliberate): one rule per name, for the reply records'
+    /// file. Each name is held at its own sites, as often as written.
+    static let recordFile = "CloudKitReplyRecords.swift"
+    /// The record file's one line naming the text rules: the reply text's
+    /// byte bound, read before anything is hashed.
+    static let textBound: String = "text.count <= ReplyTextPolicy.maxByteCount else { return .malformed(.malformedText) }"
+    /// The reply messages: on the verifier's message line alone.
+    static let signingSites: [String: [String: Int]] = [verifierFile: [messageBuilt: 1]]
+    /// The text rules: on the verifier's text line and the record file's
+    /// byte bound alone.
+    static let textPolicySites: [String: [String: Int]] = [verifierFile: [textRule: 1], recordFile: [textBound: 1]]
+    /// The wire's records and tokens: on the verifier's three lines; in the
+    /// record file, by member (`recordFileWireMembers`).
+    static let wireSites: [String: [String: Int]] = [verifierFile: [kindRead: 1, versionCheck: 1, messageBuilt: 1]]
+    /// What the record file may name of `ReplyWire`, each as
+    /// `ReplyWire.<member>`, and nothing else of it: the record types, the
+    /// zone, the version, the field tables and their encrypted lists, the
+    /// tokens, the names and the stop's name.
+    static let recordFileWireMembers: Set<String> = [
+        "RecordType", "zoneName", "wireVersion", "OfferField", "ReplyField", "StatusField",
+        "encryptedOfferFields", "encryptedReplyFields", "encryptedStatusFields",
+        "OfferKind", "ReplyKind", "ContextState", "StatusCode", "name", "readName", "remoteStopName",
+    ]
+    /// The offer's and the status's message builders: named by no app source.
+    static let unsignedBuilders = #"\b(?:offerMessage|statusMessage)\b"#
+
+    /// Each `ReplyWire` in `copy` with the member it names (empty: none).
+    static func wireMembers(in copy: String) -> [String] {
+        RecordPath.matches(#"\bReplyWire\b(?:\s*\.\s*\w+)?"#, in: copy).map { match in
+            match.split(separator: ".", maxSplits: 1).dropFirst().first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        }
+    }
+
+    /// In Sources/NapCat, NapCatSeam and NapCatChannel, one rule per name:
+    /// `ReplySigning` on the verifier's message line alone; `ReplyTextPolicy`
+    /// on the verifier's text line and the record file's byte bound alone;
+    /// `ReplyWire` on the verifier's three lines and, in the record file, as
+    /// a member on its list alone; the offer's and the status's builders
+    /// nowhere.
     static func wireNameFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
         for (name, uncut) in sources where !name.hasPrefix(wireTarget) {
             for copy in LidGuardStructureTests.constructorScanCopies(uncut) {
-                failures += RecordPath.siteFailures(wireNames, in: copy, file: name, allowed: name == verifierFile ? wireSites : [:],
-                                                    rule: "the app names the reply wire on the reply verifier's pinned lines alone")
+                failures += RecordPath.siteFailures(#"\bReplySigning\b"#, in: copy, file: name, allowed: signingSites[name] ?? [:],
+                                                    rule: "the app names the reply messages on the reply verifier's message line alone")
+                failures += RecordPath.siteFailures(#"\bReplyTextPolicy\b"#, in: copy, file: name, allowed: textPolicySites[name] ?? [:],
+                                                    rule: "the app names the reply text rules on the verifier's text line and the record file's bound alone")
+                failures += RecordPath.siteFailures(unsignedBuilders, in: copy, file: name, allowed: [:],
+                                                    rule: "no app source names the offer's or the status's message")
+                guard name == recordFile else {
+                    failures += RecordPath.siteFailures(#"\bReplyWire\b"#, in: copy, file: name, allowed: wireSites[name] ?? [:],
+                                                        rule: "the app names the reply wire on the verifier's pinned lines and in the record file alone")
+                    continue
+                }
+                let members: [String] = wireMembers(in: copy)
+                for member in Set(members).subtracting(recordFileWireMembers).sorted() {
+                    failures.append("'ReplyWire\(member.isEmpty ? "" : "." + member)' in \(name) — the record file names the reply wire's listed members alone")
+                }
+                for member in recordFileWireMembers.subtracting(members).sorted() {
+                    failures.append("'ReplyWire.\(member)' is listed but unused in \(name) — the list stays exact")
+                }
             }
+        }
+        for file in [verifierFile, recordFile] where !sources.contains(where: { $0.name == file }) {
+            failures.append("\(file) is not where the reply wire's sites are — the rules would be vacuous")
         }
         return RecordPath.unique(failures)
     }
@@ -644,22 +696,32 @@ struct ReplyVerifierTests {
     }
 
     /// The verifier reads the reply wire itself: no source names a set of
-    /// rules handed to it, and the app names the wire's types on the
-    /// verifier's four pinned lines alone, the offer's and the status's
-    /// builders nowhere.
-    @Test func theAppNamesTheReplyWireOnTheVerifiersPinnedLinesAlone() throws {
+    /// rules handed to it. The app names the wire's types at their own
+    /// sites, one rule per name (#365): the reply messages on the verifier's
+    /// message line, the text rules on its text line and the record file's
+    /// byte bound, the wire on the verifier's three lines and, in the record
+    /// file, by listed member; the offer's and the status's builders nowhere.
+    @Test func theAppNamesTheReplyWireAtItsPinnedSitesAlone() throws {
         let sources = try RecordPath.uncutPathSources()
         #expect(Self.handedRuleFailures(sources).isEmpty, "\(Self.handedRuleFailures(sources))")
         #expect(Self.wireNameFailures(sources).isEmpty, "\(Self.wireNameFailures(sources))")
         // Vacuity: the wire's files and the channel's are read by path, and
-        // the wire's own files name the types; the verifier holds each line.
+        // the wire's own files name the types; the verifier and the record
+        // file hold each pinned line, and the record file names the wire.
         let wireFiles: Sources = sources.filter { $0.name.hasPrefix(Self.wireTarget) }
         #expect(wireFiles.contains { RecordPath.hits(Self.wireNames, in: $0.text) }, "vacuity: the wire's files are read, by path")
         #expect(sources.contains { $0.name == ApprovalChannelStructureTests.serverPath }, "vacuity: the channel's files are read, by path")
         let verifier: String = RecordPath.text(Self.verifierFile, in: sources)
-        for line in Self.wireSites.keys {
-            #expect(verifier.contains(line), "vacuity: '\(line.prefix(50))' is in \(Self.verifierFile)")
+        let pinned: [[String: [String: Int]]] = [Self.signingSites, Self.textPolicySites, Self.wireSites]
+        for sites in pinned {
+            for (file, lines) in sites {
+                for line in lines.keys {
+                    #expect(RecordPath.text(file, in: sources).contains(line), "vacuity: '\(line.prefix(50))' is in \(file)")
+                }
+            }
         }
+        let recordFile: String = RecordPath.text(Self.recordFile, in: sources)
+        #expect(Set(Self.wireMembers(in: recordFile)) == Self.recordFileWireMembers, "vacuity: the record file names each listed member")
         let messageLine: String = "        " + Self.messageBuilt
         #expect(verifier.contains(messageLine), "vacuity: the message line is in \(Self.verifierFile)")
         let handed: [(String, Sources)] = [
@@ -692,16 +754,64 @@ struct ReplyVerifierTests {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.wireNameFailures(mutant).isEmpty, "canary '\(name)' must fail the rule")
         }
+        // #365: one rule per name, in the record file and around it.
+        let record = Self.recordFile
+        let boundLine: String = "              " + Self.textBound + "\n"
+        #expect(recordFile.contains(boundLine), "vacuity: the byte bound's line is in \(record)")
+        let perName: [(String, Sources)] = [
+            ("a wire member off the record file's list", Self.mutate(sources, record) {
+                $0 + "\nenum ZZ { static let zz = ReplyWire.isOfferLifetimeValid(minted: 0, expires: 1) }" }),
+            ("a name suffix spelled from the wire in the record file", Self.mutate(sources, record) {
+                $0 + "\nenum ZZ { static let zz = ReplyWire.replyNameSuffix }" }),
+            ("the wire itself aliased in the record file", Self.mutate(sources, record) { $0 + "\ntypealias ZZ = ReplyWire" }),
+            ("the wire's metatype in the record file", Self.mutate(sources, record) { $0 + "\nlet zz = ReplyWire.self" }),
+            ("a listed member left unused", Self.mutate(sources, record) {
+                $0.replacingOccurrences(of: "ReplyWire.remoteStopName", with: "\"remote-stop\"") }),
+            ("the reply messages named in the record file", Self.mutate(sources, record) {
+                $0 + "\nenum ZZ { static let zz = ReplySigning.replyDomain }" }),
+            ("a second text-rule line in the record file", Self.mutate(sources, record) {
+                $0 + "\nenum ZZ { static let zz = ReplyTextPolicy.maxShownContextByteCount }" }),
+            ("the text rule run in the record file", Self.mutate(sources, record) {
+                $0.replacingOccurrences(of: boundLine, with: boundLine
+                    + "        guard ReplyTextPolicy.replyRefusal(Array(text)) == nil else { return .malformed(.malformedText) }\n") }),
+            ("the byte bound changed", Self.mutate(sources, record) {
+                $0.replacingOccurrences(of: "<= ReplyTextPolicy.maxByteCount else", with: "<= ReplyTextPolicy.maxByteCount + 1 else") }),
+            ("the record file's bound in another file", Self.mutate(sources, "ReplySlots.swift") { $0 + "\n" + Self.textBound }),
+            ("the wire member list used in another file", Self.mutate(sources, "ReplySlots.swift") {
+                $0 + "\nenum ZZ { static let zz = ReplyWire.zoneName }" }),
+            ("a file of the record file's name in the channel's target",
+             sources + [(name: "Sources/NapCatChannel/" + record, text: "enum ZZ { static let zz = ReplyWire.zoneName }\n")]),
+            ("the offer message named in the app", Self.mutate(sources, "MenuStateModel.swift") { $0 + "\nfunc offerMessage() {}" }),
+            ("the status message named in the record file", Self.mutate(sources, record) { $0 + "\nlet statusMessage = 0" }),
+            ("the offer message reached as a member in the record file", Self.mutate(sources, record) {
+                $0 + "\nlet zz: Any = (\\Box.offerMessage)" }),
+            ("the status message named in a seam source", Self.mutate(sources, "Sources/NapCatSeam/SeamSocket.swift") {
+                $0 + "\nlet zz = \"x\".statusMessage" }),
+        ]
+        for (name, mutant) in perName {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.wireNameFailures(mutant).isEmpty, "canary '\(name)' must fail the rule")
+        }
         // Over-match controls: identifiers that only contain a name, and a
         // whole-line comment naming them all.
         let controls: Sources = Self.mutate(sources, "MenuStateModel.swift") {
             $0 + "\nlet zzReplyWire = 0, replySigningCount = 1, ReplyTextPolicyRows = 2, ReplyWireTermsCount = 3, replySignedFieldsNote = 4"
+                + "\nlet offerMessages = 5, statusMessageCount = 6, zzofferMessage = 7"
                 + LidGuardStructureTests.wholeLineCommentsRemoved(
-                    "\n/// ReplySigning.replyMessage, ReplyWire.wireVersion, ReplyTextPolicy, ReplyWireTerms, ReplySignedFields")
+                    "\n/// ReplySigning.replyMessage, ReplyWire.wireVersion, ReplyTextPolicy, ReplyWireTerms, ReplySignedFields"
+                    + "\n/// never offerMessage, never statusMessage")
         }
         #expect(controls.map { $0.text } != sources.map { $0.text }, "the controls applied")
         #expect(Self.handedRuleFailures(controls).isEmpty, "over-match: \(Self.handedRuleFailures(controls))")
         #expect(Self.wireNameFailures(controls).isEmpty, "over-match: \(Self.wireNameFailures(controls))")
+        // … and in the record file: a listed member named again, an
+        // identifier that only contains a name, and a whole-line comment.
+        let recordControls: Sources = Self.mutate(sources, record) {
+            $0 + "\nenum ZZ { static let zz = ReplyWire.zoneName, zzReplyWireMembers = 0, replyTextPolicyNote = 1 }"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never ReplySigning, never ReplyWire.isSlot, never ReplyTextPolicy.decoded")
+        }
+        #expect(recordControls.map { $0.text } != sources.map { $0.text }, "the record file's controls applied")
+        #expect(Self.wireNameFailures(recordControls).isEmpty, "over-match: \(Self.wireNameFailures(recordControls))")
     }
 
     static func mutate(_ sources: Sources, _ name: String, _ transform: (String) -> String) -> Sources {

@@ -1,0 +1,412 @@
+import CloudKit
+import Foundation
+import NapCatWire
+
+// F4 replies: the Mac's reply records (#365). Unwired: nothing in the app
+// names this file's types, so no reply record is written or read in this
+// build. Design: design/remote-approvals.md, "Replies: the Mac's records".
+//
+// THIRD FILE THAT MAY NAME CLOUDKIT (lint-locked by path, with its own exact
+// list of CloudKit names): records, record IDs and zones, the modify
+// operation and its configuration, and CloudKit's error codes. It holds no
+// container, names no database and runs nothing: each operation built here
+// goes to the reply records' own seam, `ReplyRecordDatabase`, which no app
+// type conforms to.
+//
+// - It BUILDS the offer record and the status record: the wire's fields
+//   (`ReplyWire`), each stored encrypted exactly when the wire lists it,
+//   under the slot's name in the approvals zone. An empty label, context or
+//   reply digest is spelled by leaving the field out; no other value is
+//   ever stored empty, and every time is whole seconds from 0 to 2^53.
+// - Each SAVE is create-only: one record, none deleted, never an overwrite.
+// - It READS a reply record strictly into the verifier's evidence: record
+//   type, zone and name together, the slot from the name alone, the exact
+//   field set with each field stored as the wire says, the version an Int,
+//   the time whole seconds, the kind read byte for byte by the wire, the
+//   text 1 to 8,192 bytes and the signature 64, both from the encrypted
+//   values only. Any other key, kind, type, zone or name form is a closed
+//   fault, never a repair. A reading is a claim: the verifier judges it.
+// - It reads the STOP's presence from the stop record's own fetch result, by
+//   its one name: any record there reads as stopped, whatever it holds.
+//
+// UNPRIVILEGED — no sudo, no privileged command, no subprocess.
+
+/// THE seam over CloudKit I/O for the reply records: run this operation
+/// against the owner's private database. Nothing in this file runs, queues
+/// or adds an operation itself, and no app type conforms to the seam in
+/// this build (lint-locked).
+protocol ReplyRecordDatabase: AnyObject, Sendable {
+    func submit(_ operation: CKModifyRecordsOperation)
+}
+
+/// An offer as the Mac writes its record: the values the Mac signed for it.
+/// The slot names the record; nothing here is checked against a key.
+struct ReplyOfferFields: Sendable {
+    let slot: ReplySlotID
+    let kind: ReplyWire.OfferKind
+    /// Whole seconds since 1970 on the Mac's clock.
+    let minted: Int
+    /// Whole seconds since 1970 on the Mac's clock.
+    let expires: Int
+    /// The pairing digest of both keys.
+    let pairing: [UInt8]
+    /// The project label's bytes; empty: none.
+    let label: [UInt8]
+    /// The context's bytes; empty: none.
+    let context: [UInt8]
+    let contextState: ReplyWire.ContextState
+    let signature: Data
+}
+
+/// A status as the Mac writes its record: the values the Mac signed for it.
+/// The slot names the record; nothing here is checked against a key.
+struct ReplyStatusFields: Sendable {
+    let slot: ReplySlotID
+    /// Whole seconds since 1970 on the Mac's clock.
+    let time: Int
+    /// The pairing digest of both keys.
+    let pairing: [UInt8]
+    let code: ReplyWire.StatusCode
+    /// The SHA-256 of the reply the offer took; empty: none.
+    let reply: [UInt8]
+    let signature: Data
+}
+
+/// A reply record as the Mac read it: the verifier's evidence, a CLAIM every
+/// field of which the verifier checks again, or why the record is not even
+/// that.
+enum ReplyRecordReading: Sendable {
+    case evidence(ReplyEvidence)
+    case malformed(ReplyRecordFault)
+}
+
+/// Why a reply record is not even a claim: a closed vocabulary, in the
+/// reading's order (the first failure wins).
+enum ReplyRecordFault: String, CaseIterable, Sendable {
+    case wrongRecordType
+    case wrongZone
+    /// Not a reply's name: 32 lowercase hex digits of a slot that is not
+    /// zero, then `-reply`, and nothing else.
+    case wrongRecordName
+    /// A key outside the wire's reply fields.
+    case unknownField
+    /// A field the wire encrypts, stored in the clear.
+    case unencryptedField
+    /// A field the wire keeps in the clear, stored encrypted.
+    case misplacedField
+    /// A field is absent: every reply field is required.
+    case missingField
+    /// The version is not an Int.
+    case malformedWireVersion
+    /// The time is not a Date of whole seconds from 0 to 2^53.
+    case malformedDecided
+    /// The kind is not a String spelling one of the wire's kinds.
+    case unknownKind
+    /// The text is not bytes, or not 1 to 8,192 of them.
+    case malformedText
+    /// The signature is not 64 bytes.
+    case malformedSignature
+}
+
+/// What one create-only save of a reply record came to.
+enum ReplyRecordSave: String, Equatable, Sendable {
+    /// iCloud saved it.
+    case saved
+    /// A record is there already under its name: nothing was written over
+    /// it.
+    case taken
+    /// Nothing was saved.
+    case failed
+    /// It may or may not have been saved.
+    case unconfirmed
+}
+
+/// What the stop record's own fetch result says.
+enum StopPresence: String, Equatable, Sendable {
+    /// A record is there under the stop's name.
+    case stopped
+    /// CloudKit reported no record by that ID.
+    case absent
+    /// Anything else: another error, or no result of its own. Never read as
+    /// absent.
+    case unreached
+}
+
+enum CloudKitReplyRecords {
+    // MARK: Names
+
+    /// The approvals zone of the owner's private database.
+    static var zoneID: CKRecordZone.ID {
+        CKRecordZone.ID(zoneName: ReplyWire.zoneName, ownerName: CKCurrentUserDefaultName)
+    }
+
+    /// The stop record's one ID: its one name, in the approvals zone.
+    static var stopRecordID: CKRecord.ID {
+        CKRecord.ID(recordName: ReplyWire.remoteStopName, zoneID: zoneID)
+    }
+
+    // MARK: Building
+
+    /// THE one place an offer record is built: every wire field, each
+    /// stored encrypted exactly when the wire lists it, under the slot's
+    /// name in the approvals zone; an empty label or context left out. nil,
+    /// and nothing built, for an empty pairing or signature, a time outside
+    /// whole seconds from 0 to 2^53, or a suppressed context that is not
+    /// empty.
+    static func makeOfferRecord(_ offer: ReplyOfferFields) -> CKRecord? {
+        guard let name = ReplyWire.name(of: .offer(slot: offer.slot.bytes)), !offer.pairing.isEmpty, !offer.signature.isEmpty,
+              isWireTime(offer.minted), isWireTime(offer.expires),
+              offer.contextState != .suppressed || offer.context.isEmpty else { return nil }
+        let record = CKRecord(recordType: ReplyWire.RecordType.offer.rawValue, recordID: CKRecord.ID(recordName: name, zoneID: zoneID))
+        for field in ReplyWire.OfferField.allCases {
+            store(offerValue(field, of: offer), as: field.rawValue, encrypted: ReplyWire.encryptedOfferFields.contains(field), in: record)
+        }
+        return record
+    }
+
+    /// One field's value, the offer's own; nil for an empty label or
+    /// context. Exhaustive on purpose: a new wire field does not compile
+    /// until it is decided here.
+    static func offerValue(_ field: ReplyWire.OfferField, of offer: ReplyOfferFields) -> CKRecordValue? {
+        switch field {
+        case .wireVersion: return ReplyWire.wireVersion as NSNumber
+        case .kind: return offer.kind.token as NSString
+        case .minted: return date(offer.minted)
+        case .expires: return date(offer.expires)
+        case .pairing: return Data(offer.pairing) as NSData
+        case .label: return leftOutIfEmpty(offer.label)
+        case .context: return leftOutIfEmpty(offer.context)
+        case .contextState: return offer.contextState.token as NSString
+        case .signature: return offer.signature as NSData
+        }
+    }
+
+    /// THE one place a status record is built: every wire field, each
+    /// stored encrypted exactly when the wire lists it, under the slot's
+    /// status name in the approvals zone; an empty reply digest left out.
+    /// nil, and nothing built, for an empty pairing or signature, or a time
+    /// outside whole seconds from 0 to 2^53.
+    static func makeStatusRecord(_ status: ReplyStatusFields) -> CKRecord? {
+        guard let name = ReplyWire.name(of: .status(slot: status.slot.bytes)), !status.pairing.isEmpty, !status.signature.isEmpty,
+              isWireTime(status.time) else { return nil }
+        let record = CKRecord(recordType: ReplyWire.RecordType.status.rawValue, recordID: CKRecord.ID(recordName: name, zoneID: zoneID))
+        for field in ReplyWire.StatusField.allCases {
+            store(statusValue(field, of: status), as: field.rawValue, encrypted: ReplyWire.encryptedStatusFields.contains(field), in: record)
+        }
+        return record
+    }
+
+    /// One field's value, the status's own; nil for an empty reply digest.
+    /// Exhaustive on purpose: a new wire field does not compile until it is
+    /// decided here.
+    static func statusValue(_ field: ReplyWire.StatusField, of status: ReplyStatusFields) -> CKRecordValue? {
+        switch field {
+        case .wireVersion: return ReplyWire.wireVersion as NSNumber
+        case .time: return date(status.time)
+        case .pairing: return Data(status.pairing) as NSData
+        case .code: return status.code.token as NSString
+        case .reply: return leftOutIfEmpty(status.reply)
+        case .signature: return status.signature as NSData
+        }
+    }
+
+    /// Stores `value` under `key`, encrypted or in the clear as the wire
+    /// says; nil leaves the field out.
+    private static func store(_ value: CKRecordValue?, as key: String, encrypted: Bool, in record: CKRecord) {
+        guard let value else { return }
+        if encrypted {
+            record.encryptedValues[key] = value
+        } else {
+            record[key] = value
+        }
+    }
+
+    /// Bytes whose empty value is spelled by leaving the field out.
+    private static func leftOutIfEmpty(_ bytes: [UInt8]) -> CKRecordValue? {
+        bytes.isEmpty ? nil : Data(bytes) as NSData
+    }
+
+    /// A time of whole seconds as the Date a record holds.
+    private static func date(_ seconds: Int) -> CKRecordValue {
+        Date(timeIntervalSince1970: TimeInterval(seconds)) as NSDate
+    }
+
+    /// Whether `seconds` is a time a reply record may hold: 0 to 2^53.
+    static func isWireTime(_ seconds: Int) -> Bool {
+        seconds >= 0 && seconds <= ReplyClock.latestWall
+    }
+
+    /// Whether `date` is a time a reply record may hold: whole seconds from
+    /// 0 to 2^53.
+    static func isWireTime(_ date: Date) -> Bool {
+        let seconds = date.timeIntervalSince1970
+        return seconds.isFinite && seconds >= 0 && seconds <= TimeInterval(ReplyClock.latestWall)
+            && seconds == seconds.rounded(.towardZero)
+    }
+
+    // MARK: Reading
+
+    /// A reply record, read strictly: the record type, the zone and the name
+    /// together (a reply only from a `Reply` under a reply's name, the slot
+    /// from that name alone); then the exact field set, each field stored as
+    /// the wire says, all of them present; then each value, the encrypted
+    /// ones from the encrypted values only. The first failure wins.
+    static func reading(of record: CKRecord) -> ReplyRecordReading {
+        typealias Field = ReplyWire.ReplyField
+        guard record.recordType == ReplyWire.RecordType.reply.rawValue else { return .malformed(.wrongRecordType) }
+        guard record.recordID.zoneID.zoneName == ReplyWire.zoneName else { return .malformed(.wrongZone) }
+        guard case .reply(let slot)? = ReplyWire.readName(record.recordID.recordName) else { return .malformed(.wrongRecordName) }
+        let encrypted = Set(record.encryptedValues.allKeys())
+        let clear = Set(record.allKeys()).subtracting(encrypted)
+        let known = Set(Field.allCases.map(\.rawValue))
+        let secret = Set(ReplyWire.encryptedReplyFields.map(\.rawValue))
+        guard encrypted.union(clear).isSubset(of: known) else { return .malformed(.unknownField) }
+        guard clear.isDisjoint(with: secret) else { return .malformed(.unencryptedField) }
+        guard encrypted.isSubset(of: secret) else { return .malformed(.misplacedField) }
+        guard encrypted.union(clear) == known else { return .malformed(.missingField) }
+        guard let wireVersion = record[Field.wireVersion.rawValue] as? Int else { return .malformed(.malformedWireVersion) }
+        guard let decided = record[Field.decided.rawValue] as? Date, isWireTime(decided) else { return .malformed(.malformedDecided) }
+        guard let token = record.encryptedValues[Field.kind.rawValue] as? String,
+              let kind = ReplyWire.ReplyKind.read(token) else { return .malformed(.unknownKind) }
+        guard let text = record.encryptedValues[Field.text.rawValue] as? Data, !text.isEmpty,
+              text.count <= ReplyTextPolicy.maxByteCount else { return .malformed(.malformedText) }
+        guard let signature = record.encryptedValues[Field.signature.rawValue] as? Data,
+              signature.count == ApprovalSigning.signatureByteCount else { return .malformed(.malformedSignature) }
+        return .evidence(ReplyEvidence(wireVersion: wireVersion, slot: ApprovalSigning.lowercaseHex(slot), kind: kind.token,
+                                       text: Array(text), decided: decided, signature: signature))
+    }
+
+    // MARK: The stop
+
+    /// The stop's presence from its record's own fetch result (fetched by
+    /// `stopRecordID`), judged by that name alone, as the phone's stop
+    /// writer judges it: any record CloudKit hands back reads as stopped,
+    /// and nothing of it is read, neither its type nor its fields. Only
+    /// CloudKit's `unknownItem` for that record reads as absent; any other
+    /// error, or no result of its own, is unreached, never absent.
+    static func stopPresence(_ result: Result<CKRecord, any Error>?) -> StopPresence {
+        switch result {
+        case .success?: return .stopped
+        case .failure(let error)?: return isMissing(error) ? .absent : .unreached
+        case nil: return .unreached
+        }
+    }
+
+    /// No record by that ID: CloudKit's `unknownItem`, as the record's own
+    /// error.
+    static func isMissing(_ error: any Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == CKErrorDomain && nsError.code == CKError.Code.unknownItem.rawValue
+    }
+
+    // MARK: The save
+
+    /// THE save of one new record, built here so a test can play CloudKit's
+    /// part on the real thing. CREATE-ONLY: one record to save and none to
+    /// delete, under `.ifServerRecordUnchanged`, so a record already saved
+    /// under its name is refused, never overwritten; the record path's
+    /// request ceiling, user-initiated. `completion` receives `saveOutcome`
+    /// once.
+    static func makeCreateOperation(_ record: CKRecord, completion: @escaping @Sendable (ReplyRecordSave) -> Void)
+        -> CKModifyRecordsOperation {
+        let operation = CKModifyRecordsOperation(recordsToSave: [record], recordIDsToDelete: nil)
+        operation.savePolicy = .ifServerRecordUnchanged
+        operation.isAtomic = true
+        let configuration = CKOperation.Configuration()
+        configuration.qualityOfService = .userInitiated
+        configuration.isLongLived = false
+        configuration.timeoutIntervalForRequest = LidGuardTuning.requestTimeout
+        configuration.timeoutIntervalForResource = LidGuardTuning.requestTimeout
+        operation.configuration = configuration
+        let saved = CreateResult()
+        operation.perRecordSaveBlock = { _, result in saved.note(result.map { _ in () }) }
+        operation.modifyRecordsResultBlock = { batch in
+            guard let outcome = saved.finish(batch: batch) else { return }
+            completion(outcome)
+        }
+        return operation
+    }
+
+    /// What a save came to, the record's own result first:
+    /// - the record's own failure → `taken` for `serverRecordChanged` (a
+    ///   record is there under its name), else `failed`;
+    /// - the batch succeeded → `saved`, or `unconfirmed` with no result of
+    ///   the record's own;
+    /// - the batch failed → `taken` for `serverRecordChanged`; `unconfirmed`
+    ///   for a timeout-class transport error underneath; `failed` for a
+    ///   code in the alert lane's definitive table or `invalidArguments`;
+    ///   anything else `unconfirmed`.
+    static func saveOutcome(record: Result<Void, any Error>?, batch: Result<Void, any Error>) -> ReplyRecordSave {
+        if case .failure(let error)? = record { return isTaken(error) ? .taken : .failed }
+        switch batch {
+        case .success:
+            return record == nil ? .unconfirmed : .saved
+        case .failure(let error):
+            let nsError = CloudKitMessageSender.recordLevelError(error as NSError)
+            if isTaken(nsError) { return .taken }
+            if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError, underlying.domain == NSURLErrorDomain,
+               LidGuardPolicy.unconfirmedTransportErrorCodes.contains(underlying.code) {
+                return .unconfirmed
+            }
+            guard nsError.domain == CKErrorDomain, let code = CKError.Code(rawValue: nsError.code),
+                  code == .invalidArguments || CloudKitMessageSender.definitiveFailureText(code) != nil else { return .unconfirmed }
+            return .failed
+        }
+    }
+
+    /// A record is there already under the name: `serverRecordChanged`.
+    static func isTaken(_ error: any Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == CKErrorDomain && nsError.code == CKError.Code.serverRecordChanged.rawValue
+    }
+}
+
+/// The Mac's writer of offer and status records: each built here and saved
+/// create-only through the reply seam. Built by no app source in this build
+/// (lint-locked).
+struct ReplyRecordWriter: Sendable {
+    let database: any ReplyRecordDatabase
+
+    /// Saves the offer's record once. An offer not fit to build is not
+    /// submitted, and fails.
+    func save(_ offer: ReplyOfferFields, completion: @escaping @Sendable (ReplyRecordSave) -> Void) {
+        guard let record = CloudKitReplyRecords.makeOfferRecord(offer) else { return completion(.failed) }
+        database.submit(CloudKitReplyRecords.makeCreateOperation(record, completion: completion))
+    }
+
+    /// Saves the status's record once. A status not fit to build is not
+    /// submitted, and fails.
+    func save(_ status: ReplyStatusFields, completion: @escaping @Sendable (ReplyRecordSave) -> Void) {
+        guard let record = CloudKitReplyRecords.makeStatusRecord(status) else { return completion(.failed) }
+        database.submit(CloudKitReplyRecords.makeCreateOperation(record, completion: completion))
+    }
+}
+
+/// Holds the record's own result until the batch result arrives, then says
+/// what the save came to, once (`CloudKitReplyRecords.saveOutcome`). It
+/// keeps only whether the record saved or why it did not: a record handed
+/// back is never read.
+private final class CreateResult: @unchecked Sendable {
+    private let lock = NSLock()
+    private var record: Result<Void, any Error>?
+    private var finished = false
+
+    /// A failure is kept over a success: the record's own refusal decides.
+    func note(_ result: Result<Void, any Error>) {
+        lock.lock()
+        defer { lock.unlock() }
+        if case .failure = result {
+            record = result
+        } else if record == nil {
+            record = result
+        }
+    }
+
+    func finish(batch: Result<Void, any Error>) -> ReplyRecordSave? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else { return nil }
+        finished = true
+        return CloudKitReplyRecords.saveOutcome(record: record, batch: batch)
+    }
+}
