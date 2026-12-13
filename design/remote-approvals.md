@@ -886,6 +886,19 @@ arms anything.
   | `pairProofDomain` | `napcat-pair-proof-v1` | the proof message (signed by the new key): `nonce` and `publicKey`, length-prefixed the same way |
   | `pairNameLabel` | `napcat-pair-name-v1` | the pairing record's name: SHA-256 of the label followed by the nonce, as 64 lowercase hex digits |
 
+  Pairing v2 (`PairingV2`, in NapCatWire) binds the phone's new key and
+  the Mac's own per-pairing key; neither app reads it yet.
+
+  | `PairingV2` constant | Value | Opens |
+  | :- | :- | :- |
+  | `payloadDomain` | `napcat-pair-v2` | the QR payload, before its `:` |
+  | `nameLabel` | `napcat-pair-name-v2` | the record name's input |
+  | `confirmDomain` | `napcat-pair-confirm-v2` | the confirmation (HMAC) |
+  | `proofDomain` | `napcat-pair-proof-v2` | the proof (phone-signed) |
+  | `keysDomain` | `napcat-pair-keys-v2` | the pairing code's digest input |
+  | `phoneItemDomain` | `napcat-pair-phone-v2` | the phone's key item |
+  | `selfTestDomain` | `napcat-pair-selftest-v2` | the Mac's self-test |
+
 - **S-PAIR-A.** The pure core, run on CI. The builders above
   live in `NapCatWire/ApprovalSigning.swift` (byte assembly only; the
   hashing, the MACs and the signatures stay in the apps, with CryptoKit),
