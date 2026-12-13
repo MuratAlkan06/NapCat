@@ -2,13 +2,15 @@
 // Testing` triggers the _Testing_Foundation cross-import overlay, which the
 // CLT frameworks dir does not ship.
 import AppKit
+import NapCatWire
 import Testing
 @testable import NapCat
 
 /// The Mac's reply slots: every cell of the slot table, the caps and rates,
-/// the three clocks, and the locks that keep the commit at one site and the
-/// slots out of every file and preference. Clocks are injected readings;
-/// replies are the verifier's own, over a software key.
+/// the three clocks, the reply wire's numbers and codes, and the locks that
+/// keep the commit at one site and the slots out of every file and
+/// preference. Clocks are injected readings; replies are the verifier's
+/// own, over a software key.
 struct ReplySlotTableTests {
     typealias Fixtures = ReplyFixtures
 
@@ -93,6 +95,32 @@ struct ReplySlotTableTests {
         step.effects.compactMap { if case .status(_, let code, let reply) = $0 { return (code, reply.count) } else { return nil } }
     }
 
+    /// Every status `step` asks for, as the wire takes it: its code reads
+    /// as one of the wire's, carries a reply digest that code allows, and
+    /// the status builder builds it (over a stand-in pairing and time).
+    static func wireStatusFailures(_ step: ReplySlotStep) -> [String] {
+        var failures: [String] = []
+        for effect in step.effects {
+            guard case .status(let id, let code, let reply) = effect else { continue }
+            guard let wire = ReplyWire.StatusCode.read(code.rawValue) else {
+                failures.append("'\(code.rawValue)' is not a wire code")
+                continue
+            }
+            if !wire.allowsReply(byteCount: reply.count) {
+                failures.append("'\(code.rawValue)' with a \(reply.count)-byte reply digest is not one the wire allows")
+            }
+            let message = ReplySigning.statusMessage(wireVersion: ReplyWire.wireVersion, pairing: Self.statusPairing, slot: id.bytes, code: wire,
+                                                     time: Fixtures.baseWall, replyDigest: reply)
+            if message == nil { failures.append("'\(code.rawValue)' with a \(reply.count)-byte reply digest: no status message") }
+        }
+        return failures
+    }
+
+    static let statusPairing: [UInt8] = [UInt8](repeating: 0x65, count: 32)
+
+    /// How many statuses `step` asks for.
+    static func statusCount(_ step: ReplySlotStep) -> Int { statuses(step).count }
+
     static func cancels(_ step: ReplySlotStep) -> Int {
         step.effects.filter { if case .cancel = $0 { return true } else { return false } }.count
     }
@@ -160,6 +188,42 @@ struct ReplySlotTableTests {
         let ended = table.apply(.tick, now: Fixtures.at(300))
         #expect(Self.statuses(ended).map(\.0) == [.expired] && table.slots.isEmpty)
         #expect(lifetime.reads == 1, "never read again after the mint")
+    }
+
+    // MARK: - The reply wire's numbers and codes
+
+    /// The table's lifetime floor, cap and ceiling are the wire's; for every
+    /// setting, a slot is minted only at or above the floor, and its signed
+    /// times give the offer a life the phone accepts and the offer's builder
+    /// takes.
+    @Test func theLifetimeNumbersAreTheWires() throws {
+        #expect(ReplySlotTable.lifetimeFloorSeconds == ReplyWire.minOfferLifetimeSeconds)
+        #expect(ReplySlotTable.lifetimeCapSeconds == ReplyWire.offerLifetimeCapSeconds)
+        #expect(ReplySlotTable.lifetimeCeilingSeconds == ReplyWire.maxOfferLifetimeSeconds)
+        var minted = 0
+        for setting in [-1, 0, 299, 300, 301, 599, 600, 601, 3_600, 3_601, Int.max] {
+            var table = Self.table(Latch(), Setting(setting))
+            let (mint, _) = table.mint(on: Self.link(1), sessionID: Self.session, shown: Fixtures.shown, now: Fixtures.at(0))
+            switch mint {
+            case .refused(let refusal):
+                #expect(setting < ReplyWire.minOfferLifetimeSeconds && refusal == .lifetime, "setting \(setting): \(refusal)")
+            case .minted(let id, let mintedAt, let expires):
+                minted += 1
+                #expect(setting >= ReplyWire.minOfferLifetimeSeconds, "setting \(setting) is below the floor")
+                #expect(ReplyWire.isOfferLifetimeValid(minted: mintedAt, expires: expires), "setting \(setting)")
+                let offer = ReplySigning.offerMessage(wireVersion: ReplyWire.wireVersion, pairing: Self.statusPairing, slot: id.bytes, kind: .idle,
+                                                      minted: mintedAt, expires: expires, shown: Fixtures.shown)
+                #expect(offer != nil, "setting \(setting): the offer's builder takes the signed times")
+            }
+        }
+        #expect(minted == 8, "vacuity: the eight settings at or above the floor mint (\(minted))")
+    }
+
+    /// The seven codes a slot ends with are the wire's seven, spelled as
+    /// its tokens, in order.
+    @Test func theStatusCodesAreTheWires() {
+        #expect(ReplyStatusCode.allCases.map(\.rawValue) == ReplyWire.StatusCode.allCases.map(\.token))
+        #expect(ReplyStatusCode.allCases.count == 7)
     }
 
     // MARK: - Caps and rates
@@ -317,6 +381,7 @@ struct ReplySlotTableTests {
         let rows = try Self.rows()
         #expect(rows.count == 31, "vacuity: \(rows.count) rows")
         let starts: [State: Double] = [.open: 0, .preparing: 1, .committed: 1.5]
+        var wireStatuses = 0
         for (name, event, after, cells) in rows {
             for state in State.allCases {
                 let (start, id) = try Self.holding(state)
@@ -324,6 +389,8 @@ struct ReplySlotTableTests {
                 let cell = try #require(cells[state])
                 let step = table.apply(event(id), now: Fixtures.at(try #require(starts[state]) + after))
                 let label = "\(name), \(state.rawValue)"
+                #expect(Self.wireStatusFailures(step).isEmpty, "\(label): \(Self.wireStatusFailures(step))")
+                wireStatuses += Self.statusCount(step)
                 if let status = cell.status {
                     let got = Self.statuses(step)
                     #expect(got.count == 1 && got.first?.0 == status.0 && got.first?.1 == status.1, "\(label): \(got)")
@@ -340,6 +407,7 @@ struct ReplySlotTableTests {
                 #expect(!delivered || (state == .committed && name.hasPrefix("result started inside")), "\(label): delivered")
             }
         }
+        #expect(wireStatuses > 60, "vacuity: every status of the table is read as the wire's (\(wireStatuses))")
     }
 
     /// The lifetime and the Mac having slept since the mint: an open or
@@ -381,6 +449,7 @@ struct ReplySlotTableTests {
         }
         let third = table.apply(.unverified(id), now: Fixtures.at(3))
         #expect(Self.statuses(third).map(\.0) == [.refused] && Self.statuses(third).map(\.1) == [0] && table.slots.isEmpty)
+        #expect(Self.wireStatusFailures(third).isEmpty, "\(Self.wireStatusFailures(third))")
         // Two, then the verified reply still prepares.
         var again = Self.table()
         let slot = try Self.mint(&again)
@@ -607,6 +676,7 @@ struct ReplySlotTableTests {
             // Far past every deadline: the kill row, never `expired`.
             let step = table.apply(.kill(cause), now: Fixtures.at(5_000, slept: 4_000))
             #expect(table.slots.isEmpty, "\(cause)")
+            #expect(Self.wireStatusFailures(step).isEmpty, "\(cause): \(Self.wireStatusFailures(step))")
             #expect(step.effects.filter { if case .cancel(preparing, _) = $0 { return true } else { return false } }.count == 1, "\(cause)")
             let statuses: [ReplySlotEffect] = step.effects.filter { if case .status = $0 { return true } else { return false } }
             if cause.asksForStatus {
@@ -632,6 +702,7 @@ struct ReplySlotTableTests {
         let id = held.1
         let step = held.0.apply(.trip(Self.link1), now: Fixtures.at(2))
         #expect(step.effects == [.closeLink(Self.link1), .status(id, .unconfirmed, reply: try Self.digest()), .killPath])
+        #expect(Self.wireStatusFailures(step).isEmpty, "\(Self.wireStatusFailures(step))")
     }
 
     // MARK: - The audit

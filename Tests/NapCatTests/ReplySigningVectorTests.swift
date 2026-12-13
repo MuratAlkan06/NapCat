@@ -541,109 +541,185 @@ struct ReplySigningVectorTwinTests {
 }
 
 /// The Mac's reply verifier over the reply wire itself (Mac only: the phone
-/// verifies no reply). The fixed reply above, signed by the rows' phone key,
-/// verifies under terms built from NapCatWire alone: the wire version, the
-/// reply kinds, the text rules, pairing v2's digest of both keys and the
-/// reply message. Another pairing, a changed text, kind, time or shown
-/// digest is refused, each with its own code.
+/// verifies no reply). The fixed reply above, signed by the rows' phone
+/// key, verifies through `ReplyVerifier.verify` over a slot that pairs the
+/// rows' two keys: the verifier takes the wire version, the reply kinds,
+/// the text rules, pairing v2's digest of both keys and the reply message
+/// from NapCatWire. Another Mac key, another phone key, a changed text,
+/// time or shown digest, another kind or version, a text the rules refuse
+/// and no pairing are each refused, with their own code.
 struct ReplySigningMacVerifierTests {
     typealias Vectors = ReplySigningVectorTests
 
-    /// Terms from NapCatWire alone, for a pairing whose Mac key is `macKey`.
-    static func terms(macKey: [UInt8]) -> ReplyWireTerms {
-        ReplyWireTerms(wireVersion: ReplyWire.wireVersion, kinds: ReplyWire.ReplyKind.allCases.map(\.token),
-                       textRefused: { ReplyTextPolicy.replyRefusal($0) != nil },
-                       pairing: { phone in
-                           PairingV2.pairingDigestInput(phoneKey: phone.publicKey, macKey: macKey).map { Array(SHA256.hash(data: $0)) } ?? []
-                       },
-                       message: { fields in
-                           ReplyWire.ReplyKind.read(fields.kind).flatMap { kind in
-                               ReplySigning.replyMessage(wireVersion: fields.wireVersion, pairing: fields.pairing, slot: fields.slot, kind: kind,
-                                                         textDigest: fields.textDigest, decided: fields.decided, shown: fields.shown)
-                           }
-                       })
+    static let phoneKey: [UInt8] = Vectors.bytes(Vectors.phoneKey)
+    static let macKey: [UInt8] = Vectors.bytes(Vectors.macKey)
+    static let basic: Vectors.ReplyRow = Vectors.replies[0]
+    static let pairedAt = Date(timeIntervalSince1970: 1_800_000_000)
+
+    /// A slot and its item over fakes (never the keychain, the approvals
+    /// folder or the preferences), made live by the slot's own commit of
+    /// the two keys named: any block within the bound, and a self-test that
+    /// passes (the rows keep no private half). No phone key: a slot never
+    /// paired.
+    static func slot(phoneKey: [UInt8]? = phoneKey, macKey: [UInt8] = macKey) throws -> (keys: PairedKeyStore, items: FakeTopicStore) {
+        let items = FakeTopicStore()
+        let keys = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: FakeTopicStore()),
+                                  liveMarker: PairingLiveMarker(medium: FakeTopicStore()))
+        if let phoneKey {
+            let phone: PairedPhone = try #require(PairedPhone(publicKey: phoneKey, macKey: macKey, pairedAt: Self.pairedAt))
+            let block = MacKeyBlock(enclaveBlock: [UInt8](repeating: 0x5a, count: 32), macKey: macKey)
+            #expect(keys.commit(phone, block: block, selfTest: { _ in true }), "vacuity: the pairing is committed")
+            #expect(keys.read() == .paired(phone), "vacuity: the slot reads the pairing")
+        }
+        return (keys, items)
     }
 
-    static func paired() throws -> PairedSignature.Paired {
-        let key = Vectors.bytes(Vectors.phoneKey)
-        let phone: PairedPhone = try #require(PairedPhone(publicKey: key, pairedAt: Date(timeIntervalSince1970: 1_800_000_000)))
-        return PairedSignature.Paired(phone: phone, key: try P256.Signing.PublicKey(x963Representation: key))
+    /// A row's claim as its record would carry it, with the fixed signature
+    /// unless another is given.
+    static func evidence(_ row: Vectors.ReplyRow = basic, wireVersion: Int = 1, kind: String = "text", text: [UInt8]? = nil,
+                         decided: Int? = nil, signature: [UInt8]? = nil) -> ReplyEvidence {
+        ReplyEvidence(wireVersion: wireVersion, slot: row.slot, kind: kind, text: text ?? Vectors.bytes(row.text),
+                      decided: Date(timeIntervalSince1970: TimeInterval(decided ?? row.decided)),
+                      signature: Data(signature ?? Vectors.bytes(Vectors.replySignature)))
     }
 
-    static func evidence(kind: String = "text", text: [UInt8]? = nil, decided: Int? = nil) -> ReplyEvidence {
-        let row = Vectors.replies[0]
-        return ReplyEvidence(wireVersion: 1, slot: row.slot, kind: kind, text: text ?? Vectors.bytes(row.text),
-                             decided: Date(timeIntervalSince1970: TimeInterval(decided ?? row.decided)),
-                             signature: Data(Vectors.bytes(Vectors.replySignature)))
+    /// The row's slot, open, with what its offer showed (or `shown`).
+    static func open(_ row: Vectors.ReplyRow = basic, shown: [UInt8]? = nil) throws -> ReplyOpenSlot {
+        ReplyOpenSlot(id: try #require(ReplySlotID(hex: row.slot)), shown: shown ?? Vectors.bytes(row.shown))
     }
 
-    static func open(shown: [UInt8]? = nil) throws -> ReplyOpenSlot {
-        let row = Vectors.replies[0]
-        return ReplyOpenSlot(id: try #require(ReplySlotID(hex: row.slot)), shown: shown ?? Vectors.bytes(row.shown))
+    /// One verification through `slot`: the result, the audit lines, and
+    /// how many times the slot's item was read.
+    static func verify(_ evidence: ReplyEvidence, _ open: ReplyOpenSlot,
+                       _ slot: (keys: PairedKeyStore, items: FakeTopicStore)) -> (result: ReplyVerification, lines: [String], reads: Int) {
+        var lines: [String] = []
+        let before = slot.items.readCount
+        let result = ReplyVerifier.verify(evidence, slot: open, keys: slot.keys) { lines.append($0.code) }
+        return (result, lines, slot.items.readCount - before)
     }
 
-    @Test func theFixedReplyVerifiesOverTheWire() throws {
-        let terms = Self.terms(macKey: Vectors.bytes(Vectors.macKey))
-        let result = ReplyVerifier.checks(of: Self.evidence(), slot: try Self.open(), paired: try Self.paired(), terms: terms)
-        guard case .accepted(let reply) = result else {
-            Issue.record("the fixed reply must verify: \(result)")
+    static let refusedLine = "slot=0123456789abcdeffedcba9876543210 reply.unverified."
+
+    /// The suite's own assembly of the pairing digest's input: the domain
+    /// line, the phone's key, then the Mac's.
+    static func keysInput(phone: [UInt8], mac: [UInt8]) -> [UInt8] {
+        Vectors.assembled("napcat-pair-keys-v2", [("phoneKey", phone), ("macKey", mac)])
+    }
+
+    /// The fixed reply, under the slot that pairs the rows' two keys: the
+    /// row's own bytes, its digest, no audit line, one read of the item.
+    @Test func theFixedReplyVerifiesThroughTheSlot() throws {
+        let outcome = Self.verify(Self.evidence(), try Self.open(), try Self.slot())
+        guard case .accepted(let reply) = outcome.result else {
+            Issue.record("the fixed reply must verify: \(outcome.result)")
             return
         }
-        let text = Vectors.bytes(Vectors.replies[0].text)
-        #expect(reply.text == text && reply.textDigest == Vectors.bytes(Vectors.replies[0].textDigest))
-        #expect(reply.slot == ReplySlotID(hex: Vectors.replies[0].slot))
+        #expect(reply.text == Vectors.bytes(Self.basic.text), "the row's text bytes")
+        #expect(Vectors.hex(reply.textDigest) == Self.basic.textDigest && Self.basic.textDigest.hasPrefix("7e4d"))
+        #expect(reply.slot == ReplySlotID(hex: Self.basic.slot))
+        #expect(outcome.lines.isEmpty, "an accepted reply audits nothing")
+        #expect(outcome.reads == 1, "the slot's item is read once")
     }
 
-    @Test func aChangedClaimIsRefusedWithItsOwnCode() throws {
-        let terms = Self.terms(macKey: Vectors.bytes(Vectors.macKey))
-        let paired = try Self.paired()
-        let open = try Self.open()
-        func reason(_ evidence: ReplyEvidence, _ slot: ReplyOpenSlot, _ terms: ReplyWireTerms) -> ReplyUnverifiedReason? {
-            if case .refused(let reason) = ReplyVerifier.checks(of: evidence, slot: slot, paired: paired, terms: terms) { return reason }
-            return nil
-        }
-        #expect(reason(Self.evidence(), open, terms) == nil, "vacuity: the fixed reply verifies")
-        var text = Vectors.bytes(Vectors.replies[0].text)
+    /// One changed field of the fixed reply: one text byte, the time, the
+    /// shown digest. Each is refused, with one audit line.
+    @Test func aChangedFieldOfTheFixedReplyIsRefused() throws {
+        var text = Vectors.bytes(Self.basic.text)
         text[0] ^= 0x01
-        #expect(reason(Self.evidence(text: text), open, terms) == .signatureInvalid, "one changed byte of the text")
-        #expect(reason(Self.evidence(decided: Vectors.replies[0].decided + 1), open, terms) == .signatureInvalid, "another time")
-        let otherShown = try Self.open(shown: [UInt8](repeating: 0x42, count: 32))
-        #expect(reason(Self.evidence(), otherShown, terms) == .signatureInvalid, "another shown digest")
-        let otherPairing = Self.terms(macKey: Vectors.bytes(PairingV2VectorTests.macKey))
-        #expect(reason(Self.evidence(), open, otherPairing) == .signatureInvalid, "another pairing")
-        let noPairing = Self.terms(macKey: Vectors.bytes(Vectors.phoneKey))
-        #expect(reason(Self.evidence(), open, noPairing) == .signatureInvalid, "no pairing: the two keys are one")
-        #expect(reason(Self.evidence(kind: "Text"), open, terms) == .unknownKind, "another kind")
-        #expect(reason(Self.evidence(text: Array("/clear".utf8)), open, terms) == .textRefused, "a text the rules refuse")
+        #expect(ReplyTextPolicy.replyRefusal(text) == nil, "vacuity: the rules take the changed text")
+        let cases: [(String, ReplyEvidence, ReplyOpenSlot)] = [
+            ("one changed byte of the text", Self.evidence(text: text), try Self.open()),
+            ("one second later", Self.evidence(decided: Self.basic.decided + 1), try Self.open()),
+            ("another shown digest", Self.evidence(), try Self.open(shown: [UInt8](repeating: 0x42, count: 32))),
+        ]
+        for (name, evidence, open) in cases {
+            let outcome = Self.verify(evidence, open, try Self.slot())
+            #expect(outcome.result == .refused(.signatureInvalid), "\(name)")
+            #expect(outcome.lines == [Self.refusedLine + "signatureInvalid"], "\(name): one audit line")
+        }
     }
 
-    /// A reply signed over the composed form of a text verifies for those
-    /// bytes, and the decomposed form, which Swift calls equal, does not:
-    /// the Mac hashes the bytes it received, never a normalised form.
-    @Test func theDecomposedFormOfASignedTextDoesNotVerify() throws {
-        let composed = try #require(Vectors.replies.first { $0.name == "composed" })
-        let decomposed = try #require(Vectors.replies.first { $0.name == "decomposed" })
+    /// The fixed reply under a slot that pairs the rows' phone key with
+    /// another Mac key, or another phone key with the rows' Mac key.
+    @Test func anotherMacKeyOrAnotherPhoneKeyRefusesTheFixedReply() throws {
+        let otherMac: [UInt8] = Vectors.bytes(PairingV2VectorTests.macKey)
+        let otherPhone: [UInt8] = Vectors.bytes(PairingV2VectorTests.phoneKey)
+        #expect(otherMac != Self.macKey && otherPhone != Self.phoneKey && otherMac != Self.phoneKey && otherPhone != Self.macKey)
+        let sameMac = Self.verify(Self.evidence(), try Self.open(), try Self.slot(macKey: otherMac))
+        #expect(sameMac.result == .refused(.signatureInvalid), "the same phone key, another Mac key")
+        let samePhone = Self.verify(Self.evidence(), try Self.open(), try Self.slot(phoneKey: otherPhone))
+        #expect(samePhone.result == .refused(.signatureInvalid), "another phone key, the same Mac key")
+        #expect(Self.verify(Self.evidence(), try Self.open(), try Self.slot()).result != .refused(.signatureInvalid),
+                "vacuity: the rows' own pairing verifies")
+    }
+
+    /// The fixed reply's claim outside the wire's rules: another spelling of
+    /// the kind, another version, a text the rules refuse.
+    @Test func aClaimOutsideTheWiresRulesIsRefusedWithItsOwnCode() throws {
+        let cases: [(String, ReplyEvidence, ReplyUnverifiedReason)] = [
+            ("another spelling of the kind", Self.evidence(kind: "Text"), .unknownKind),
+            ("another wire version", Self.evidence(wireVersion: 2), .wrongWireVersion),
+            ("a text the rules refuse", Self.evidence(text: Array("/clear".utf8)), .textRefused),
+        ]
+        for (name, evidence, reason) in cases {
+            let outcome = Self.verify(evidence, try Self.open(), try Self.slot())
+            #expect(outcome.result == .refused(reason), "\(name)")
+            #expect(outcome.lines == [Self.refusedLine + reason.rawValue], "\(name): one audit line")
+        }
+    }
+
+    /// No pairing: a slot never paired, and the rows' slot after Unpair.
+    @Test func withoutAPairingTheFixedReplyIsRefused() throws {
+        let never = Self.verify(Self.evidence(), try Self.open(), try Self.slot(phoneKey: nil))
+        #expect(never.result == .refused(.noPairedKey), "a slot never paired")
+        let slot = try Self.slot()
+        #expect(Self.verify(Self.evidence(), try Self.open(), slot).result != .refused(.noPairedKey), "vacuity: paired, it verifies")
+        #expect(slot.keys.unpair(), "vacuity: the Unpair went through")
+        let unpaired = Self.verify(Self.evidence(), try Self.open(), slot)
+        #expect(unpaired.result == .refused(.noPairedKey), "the slot after Unpair")
+        #expect(unpaired.lines == [Self.refusedLine + "noPairedKey"])
+    }
+
+    /// Rows signed here by a test key over the suite's own assembly of each
+    /// row's fields, under SHA-256 of its own assembly of the digest input
+    /// for the test key and the rows' Mac key: each verifies, for its own
+    /// bytes only. The composed and the decomposed text are other bytes.
+    @Test func repliesSignedOverTheSuitesOwnBytesVerify() throws {
         let key = P256.Signing.PrivateKey()
         let phoneKey: [UInt8] = Array(key.publicKey.x963Representation)
-        let macKey: [UInt8] = Vectors.bytes(Vectors.macKey)
-        let terms = Self.terms(macKey: macKey)
-        let pairingInput = try #require(PairingV2.pairingDigestInput(phoneKey: phoneKey, macKey: macKey))
-        let message = try #require(ReplySigning.replyMessage(wireVersion: 1, pairing: Array(SHA256.hash(data: pairingInput)),
-                                                             slot: Vectors.bytes(composed.slot), kind: .text,
-                                                             textDigest: Vectors.bytes(composed.textDigest), decided: composed.decided,
-                                                             shown: Vectors.bytes(composed.shown)))
-        let signature = Data(try key.signature(for: message).rawRepresentation)
-        let phone: PairedPhone = try #require(PairedPhone(publicKey: phoneKey, pairedAt: Date(timeIntervalSince1970: 1_800_000_000)))
-        let paired = PairedSignature.Paired(phone: phone, key: key.publicKey)
-        func result(_ text: String) throws -> ReplyVerification {
-            let evidence = ReplyEvidence(wireVersion: 1, slot: composed.slot, kind: "text", text: Vectors.bytes(text),
-                                         decided: Date(timeIntervalSince1970: TimeInterval(composed.decided)), signature: signature)
-            return ReplyVerifier.checks(of: evidence, slot: try Self.open(shown: Vectors.bytes(composed.shown)), paired: paired, terms: terms)
+        let pairing: [UInt8] = Vectors.sha256(Self.keysInput(phone: phoneKey, mac: Self.macKey))
+        var signatures: [String: [UInt8]] = [:]
+        for name in ["composed", "decomposed", "decidedZero"] {
+            let row = try #require(Vectors.replies.first { $0.name == name })
+            let fields: [(String, [UInt8])] = [("wire", Vectors.decimal(1)), ("pairing", pairing), ("slot", Vectors.bytes(row.slot)),
+                                               ("kind", Array("text".utf8)), ("text", Vectors.sha256(Vectors.bytes(row.text))),
+                                               ("decided", Vectors.decimal(row.decided)), ("shown", Vectors.bytes(row.shown))]
+            let message: [UInt8] = Vectors.assembled("napcat-reply-v1", fields)
+            let signature: [UInt8] = Array(try key.signature(for: message).rawRepresentation)
+            signatures[name] = signature
+            let outcome = Self.verify(Self.evidence(row, signature: signature), try Self.open(row),
+                                      try Self.slot(phoneKey: phoneKey))
+            guard case .accepted(let reply) = outcome.result else {
+                Issue.record("\(name) must verify: \(outcome.result)")
+                continue
+            }
+            #expect(reply.text == Vectors.bytes(row.text) && Vectors.hex(reply.textDigest) == row.textDigest, "\(name)")
         }
-        guard case .accepted = try result(composed.text) else {
-            Issue.record("the composed form must verify")
-            return
-        }
-        #expect(try result(decomposed.text) == .refused(.signatureInvalid), "the decomposed form is other bytes")
+        let composed = try #require(Vectors.replies.first { $0.name == "composed" })
+        let decomposed = try #require(Vectors.replies.first { $0.name == "decomposed" })
+        let swapped = Self.verify(Self.evidence(composed, text: Vectors.bytes(decomposed.text), signature: signatures["composed"]),
+                                  try Self.open(composed), try Self.slot(phoneKey: phoneKey))
+        #expect(swapped.result == .refused(.signatureInvalid), "the decomposed text under the composed text's signature")
+    }
+
+    /// The code both devices showed is cut from the pinned pairing digest:
+    /// its first 12 hex digits. One key twice is no pairing.
+    @Test func thePairingsCodeIsCutFromThePinnedDigest() throws {
+        let phone: PairedPhone = try #require(PairedPhone(publicKey: Self.phoneKey, macKey: Self.macKey, pairedAt: Self.pairedAt))
+        #expect(phone.fingerprint.lowercaseHex == String(Vectors.pairing.prefix(12)))
+        #expect(phone.fingerprint.lowercaseHex == "65cb70be2883")
+        #expect(PairedPhone(publicKey: Self.phoneKey, macKey: Self.phoneKey, pairedAt: Self.pairedAt) == nil, "the two keys are one")
+        #expect(Vectors.hex(Vectors.sha256(Self.keysInput(phone: Self.phoneKey, mac: Self.macKey))) == Vectors.pairing,
+                "the suite's own assembly of the digest input gives the pinned digest")
     }
 }

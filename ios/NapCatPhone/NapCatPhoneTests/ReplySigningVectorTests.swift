@@ -488,3 +488,27 @@ import Testing
     }
 }
 // MARK: - END REPLY SIGNING VECTORS
+
+// The phone's own pairing digest, below the twin region: the app's live
+// function needs the app module.
+@testable import NapCatPhone
+
+/// The pairing digest the phone takes of the rows' two keys, with its own
+/// live function (the pinned Mac key's `pairingDigest(phoneKey:)`), is the
+/// pinned pairing: the digest the fixed reply signature covers, so both
+/// devices take the same digest of the same two keys. The keys exchanged
+/// give another digest.
+struct ReplySigningPhoneDigestTests {
+    typealias Vectors = ReplySigningVectorTests
+
+    @Test func thePinnedMacKeyGivesThePinnedPairingDigest() throws {
+        let phoneKey: [UInt8] = Vectors.bytes(Vectors.phoneKey)
+        let macKey: [UInt8] = Vectors.bytes(Vectors.macKey)
+        let mac = try #require(PinnedMacKey(x963: macKey))
+        let digest = try #require(mac.pairingDigest(phoneKey: phoneKey))
+        #expect(Vectors.hex(digest) == Vectors.pairing)
+        let exchanged = try #require(PinnedMacKey(x963: phoneKey)?.pairingDigest(phoneKey: macKey))
+        #expect(exchanged.count == 32 && Vectors.hex(exchanged) != Vectors.pairing, "the two keys exchanged give another digest")
+        #expect(mac.pairingDigest(phoneKey: macKey) == nil, "the two keys are one")
+    }
+}

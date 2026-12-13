@@ -7,68 +7,65 @@ import NapCatWire
 import Testing
 @testable import NapCat
 
-/// What the reply tests share: the paired phone (a software key), stand-in
-/// reply-wire terms, signed evidence and clock readings. The stand-in
-/// message is a length-prefixed form like the wire's; the stand-in text
-/// policy refuses an empty text, ill-formed UTF-8, control characters but
-/// the line feed, and a leading `/`, `!`, `#` or `&`.
+/// What the reply tests share: the paired phone (a software key) and the
+/// Mac key it is paired with, signed evidence and clock readings. The
+/// phone's side is the suite's own: it assembles the pairing digest's input
+/// and the reply message itself, from the documented byte layouts, and
+/// calls no builder of the reply wire, so every reply the verifier accepts
+/// here cross-checks the wire's bytes.
 enum ReplyFixtures {
     /// The paired phone: the decision tests' software key, so a slot those
     /// tests pair holds it.
     static let phone = DecisionVerifierTests.phone
+    /// The Mac key the decision tests' slot pairs that phone with.
+    static let macKey: [UInt8] = PairingV2Fixture.macKey
     static let slotID = ReplySlotID(high: 0x0123_4567_89ab_cdef, low: 0xfedc_ba98_7654_3210)!
     static let otherSlotID = ReplySlotID(high: 0x8f14_e45f_ceea_167a, low: 0x5a36_dedd_4bea_2543)!
     static let shown: [UInt8] = Array(SHA256.hash(data: Array("the offer as shown".utf8)))
     static let decided = 1_763_942_400
     static let text: [UInt8] = Array("please run the tests again".utf8)
 
-    /// The stand-in message: a domain line, then each field as
-    /// `<name>:<byte count>`, a line feed, its bytes and a line feed. nil for
-    /// a field outside its form.
-    static func message(_ fields: ReplySignedFields) -> [UInt8]? {
-        guard fields.pairing.count == 32, fields.slot.count == 16, fields.textDigest.count == 32, fields.shown.count == 32,
-              fields.wireVersion >= 0, fields.decided >= 0 else { return nil }
-        var out = Array("napcat-reply-v1\n".utf8)
-        let parts: [(String, [UInt8])] = [("wire", Array(String(fields.wireVersion).utf8)), ("pairing", fields.pairing),
-                                          ("slot", fields.slot), ("kind", Array(fields.kind.utf8)), ("text", fields.textDigest),
-                                          ("decided", Array(String(fields.decided).utf8)), ("shown", fields.shown)]
-        for (name, bytes) in parts {
+    /// The suite's own assembler: a domain line, then each field as
+    /// `<name>:<byte count>`, a line feed, its bytes and a line feed.
+    static func assembled(_ domain: String, _ fields: [(String, [UInt8])]) -> [UInt8] {
+        var out = Array(domain.utf8) + [0x0a]
+        for (name, bytes) in fields {
             out += Array("\(name):\(bytes.count)\n".utf8) + bytes + [0x0a]
         }
         return out
     }
 
-    static func textRefused(_ bytes: [UInt8]) -> Bool {
-        guard !bytes.isEmpty, Array(String(decoding: bytes, as: UTF8.self).utf8) == bytes else { return true }
-        if bytes.contains(where: { ($0 < 0x20 && $0 != 0x0a) || $0 == 0x7f }) { return true }
-        guard let first = bytes.first(where: { $0 != 0x20 && $0 != 0x0a }) else { return true }
-        return [UInt8(ascii: "/"), UInt8(ascii: "!"), UInt8(ascii: "#"), UInt8(ascii: "&")].contains(first)
+    /// The pairing digest a phone holds: SHA-256 of the suite's own
+    /// assembly of the digest input, the phone's key first, then the Mac's.
+    static func pairingDigest(phone: [UInt8], mac: [UInt8]) -> [UInt8] {
+        Array(SHA256.hash(data: assembled("napcat-pair-keys-v2", [("phoneKey", phone), ("macKey", mac)])))
     }
 
-    static func pairing(_ phone: PairedPhone) -> [UInt8] {
-        Array(SHA256.hash(data: Array("stand-in pairing\n".utf8) + phone.publicKey))
+    /// The reply message, as the suite assembles it.
+    static func message(wireVersion: Int, pairing: [UInt8], slot: [UInt8], kind: String, textDigest: [UInt8], decided: Int,
+                        shown: [UInt8]) -> [UInt8] {
+        assembled("napcat-reply-v1", [("wire", Array(String(wireVersion).utf8)), ("pairing", pairing), ("slot", slot),
+                                      ("kind", Array(kind.utf8)), ("text", textDigest), ("decided", Array(String(decided).utf8)),
+                                      ("shown", shown)])
     }
 
-    static let terms = ReplyWireTerms(wireVersion: 1, kinds: ["text"], textRefused: { textRefused($0) }, pairing: { pairing($0) },
-                                      message: { message($0) })
-
-    /// The paired phone as one read of the slot gives it.
-    static func paired(_ key: P256.Signing.PrivateKey = phone) throws -> PairedSignature.Paired {
-        let paired: PairedPhone = try #require(PairedPhone(publicKey: Array(key.publicKey.x963Representation),
+    /// The paired phone as one read of the slot gives it: `key`'s public
+    /// half, paired with `macKey`.
+    static func paired(_ key: P256.Signing.PrivateKey = phone, macKey: [UInt8] = macKey) throws -> PairedSignature.Paired {
+        let paired: PairedPhone = try #require(PairedPhone(publicKey: Array(key.publicKey.x963Representation), macKey: macKey,
                                                            pairedAt: Date(timeIntervalSince1970: 1_800_000_000)))
         return PairedSignature.Paired(phone: paired, key: key.publicKey)
     }
 
     /// What the phone does for one reply: the fields it signs over the text
-    /// it sends, the offer it showed and the pairing it holds.
+    /// it sends, the offer it showed and the pairing it holds (`pairedAs`'s
+    /// key with `macKey`).
     static func signed(text: [UInt8] = text, slot: ReplySlotID = slotID, shown: [UInt8] = shown, kind: String = "text",
                        decided: Int = decided, wireVersion: Int = 1, signedText: [UInt8]? = nil, pairedAs: P256.Signing.PrivateKey = phone,
-                       by key: P256.Signing.PrivateKey = phone) throws -> ReplyEvidence {
-        let pairingPhone: PairedPhone = try #require(PairedPhone(publicKey: Array(pairedAs.publicKey.x963Representation),
-                                                                 pairedAt: Date(timeIntervalSince1970: 1_800_000_000)))
-        let fields = ReplySignedFields(wireVersion: wireVersion, pairing: pairing(pairingPhone), slot: slot.bytes, kind: kind,
-                                       textDigest: Array(SHA256.hash(data: signedText ?? text)), decided: decided, shown: shown)
-        let bytes = try #require(message(fields))
+                       macKey: [UInt8] = macKey, by key: P256.Signing.PrivateKey = phone) throws -> ReplyEvidence {
+        let pairing = pairingDigest(phone: Array(pairedAs.publicKey.x963Representation), mac: macKey)
+        let bytes = message(wireVersion: wireVersion, pairing: pairing, slot: slot.bytes, kind: kind,
+                            textDigest: Array(SHA256.hash(data: signedText ?? text)), decided: decided, shown: shown)
         return ReplyEvidence(wireVersion: wireVersion, slot: slot.hex, kind: kind, text: text,
                              decided: Date(timeIntervalSince1970: TimeInterval(decided)), signature: try key.signature(for: bytes).rawRepresentation)
     }
@@ -84,8 +81,7 @@ enum ReplyFixtures {
     /// A reply the verifier accepted, for `slot` (an open slot's ID and
     /// shown digest): the one way a test holds a `VerifiedReply`.
     static func accepted(_ slot: ReplyOpenSlot = open, text: [UInt8] = text) throws -> VerifiedReply {
-        let result = ReplyVerifier.checks(of: try signed(text: text, slot: slot.id, shown: slot.shown), slot: slot, paired: try paired(),
-                                          terms: terms)
+        let result = ReplyVerifier.checks(of: try signed(text: text, slot: slot.id, shown: slot.shown), slot: slot, paired: try paired())
         guard case .accepted(let reply) = result else { throw ReplyFixtureError.refused(result) }
         return reply
     }
@@ -109,7 +105,7 @@ enum ReplyFixtures {
     }
 }
 
-/// The Mac's reply verifier over SOFTWARE keys and stand-in wire terms: a
+/// The Mac's reply verifier over SOFTWARE keys and the reply wire itself: a
 /// reply counts only when the paired key signed exactly what the Mac
 /// rebuilds for an open slot; every other claim is refused with its own
 /// closed code, the first failure winning.
@@ -118,7 +114,7 @@ struct ReplyVerifierTests {
 
     static func checks(_ evidence: ReplyEvidence, slot: ReplyOpenSlot? = ReplyFixtures.open,
                        paired: PairedSignature.Paired?) -> ReplyVerification {
-        ReplyVerifier.checks(of: evidence, slot: slot, paired: paired, terms: ReplyFixtures.terms)
+        ReplyVerifier.checks(of: evidence, slot: slot, paired: paired)
     }
 
     static func reason(_ result: ReplyVerification) -> ReplyUnverifiedReason? {
@@ -258,19 +254,22 @@ struct ReplyVerifierTests {
 
     /// The Mac rebuilds every signed field itself: the text's digest from the
     /// bytes it received, the slot's shown digest from its own slot, the
-    /// pairing digest from the slot's pairing. Each changed field, and
-    /// another key, fails the signature.
+    /// pairing digest from both keys of the slot's pairing. Each changed
+    /// field, and another key, fails the signature.
     @Test func everyFieldTheMacRebuildsIsCovered() throws {
         let paired = try Fixtures.paired()
         #expect(Self.reason(Self.checks(try Fixtures.signed(), paired: paired)) == nil, "vacuity: it verifies")
         let otherText = Array("please run the tests twice".utf8)
         let otherShown = Array(SHA256.hash(data: Array("another offer".utf8)))
         let stranger = P256.Signing.PrivateKey()
+        let otherMac: [UInt8] = Array(P256.Signing.PrivateKey().publicKey.x963Representation)
         let cases: [(String, ReplyEvidence, ReplyOpenSlot?, PairedSignature.Paired)] = [
             ("the text received differs", Fixtures.evidence(try Fixtures.signed(), text: otherText), Fixtures.open, paired),
             ("the phone saw another offer", try Fixtures.signed(shown: otherShown), Fixtures.open, paired),
             ("the Mac's slot showed another offer", try Fixtures.signed(), ReplyOpenSlot(id: Fixtures.slotID, shown: otherShown), paired),
             ("signed under another pairing", try Fixtures.signed(pairedAs: stranger), Fixtures.open, paired),
+            ("the same phone key, another Mac key", try Fixtures.signed(), Fixtures.open, try Fixtures.paired(macKey: otherMac)),
+            ("signed under the same phone key with another Mac key", try Fixtures.signed(macKey: otherMac), Fixtures.open, paired),
             ("signed by a stranger", try Fixtures.signed(by: stranger), Fixtures.open, paired),
             ("the phone's signature, a stranger paired", try Fixtures.signed(), Fixtures.open, try Fixtures.paired(stranger)),
             ("another kind signed", Fixtures.evidence(try Fixtures.signed(kind: "chip"), kind: "text"), Fixtures.open, paired),
@@ -291,9 +290,9 @@ struct ReplyVerifierTests {
                                                                     decidedAt: Fixtures.decided, shownDigest: Array(digest)))
         let publicKey = Array(Fixtures.phone.publicKey.x963Representation)
         let nonce = [UInt8](repeating: 0x5a, count: ApprovalSigning.pairingNonceByteCount)
-        let reply = try #require(Fixtures.message(ReplySignedFields(
-            wireVersion: 1, pairing: Fixtures.pairing(try Fixtures.paired().phone), slot: Fixtures.slotID.bytes, kind: "text",
-            textDigest: Array(SHA256.hash(data: Fixtures.text)), decided: Fixtures.decided, shown: Fixtures.shown)))
+        let reply: [UInt8] = Fixtures.message(wireVersion: 1, pairing: Fixtures.pairingDigest(phone: publicKey, mac: Fixtures.macKey),
+                                              slot: Fixtures.slotID.bytes, kind: "text", textDigest: Array(SHA256.hash(data: Fixtures.text)),
+                                              decided: Fixtures.decided, shown: Fixtures.shown)
         let others: [(String, [UInt8])] = [
             ("a decision", decision),
             ("the pairing proof", try #require(ApprovalSigning.pairingProofMessage(nonce: nonce, publicKey: publicKey))),
@@ -335,12 +334,12 @@ struct ReplyVerifierTests {
             { evidence = Fixtures.evidence(evidence, signature: good.signature) },
         ]
         for fix in fixes {
-            if let reason = Self.reason(ReplyVerifier.checks(of: evidence, slot: slot, paired: paired, terms: Fixtures.terms)) { seen.append(reason) }
+            if let reason = Self.reason(ReplyVerifier.checks(of: evidence, slot: slot, paired: paired)) { seen.append(reason) }
             try fix()
         }
         #expect(seen == [.noPairedKey, .unknownKind, .fractionalDecided, .signatureLength, .wrongWireVersion, .malformedSlot, .noOpenSlot,
                          .textRefused, .signatureInvalid])
-        #expect(Self.reason(ReplyVerifier.checks(of: evidence, slot: slot, paired: paired, terms: Fixtures.terms)) == nil, "all fixed")
+        #expect(Self.reason(ReplyVerifier.checks(of: evidence, slot: slot, paired: paired)) == nil, "all fixed")
     }
 
     // MARK: - The audit (closed vocabulary)
@@ -364,10 +363,10 @@ struct ReplyVerifierTests {
         // Signed over another offer: a real signature the Mac refuses.
         let refused = try Fixtures.signed(text: secret, shown: Array(SHA256.hash(data: Array("another offer".utf8))))
         var lines: [String] = []
-        #expect(ReplyVerifier.verify(refused, slot: Fixtures.open, keys: keys, terms: Fixtures.terms) { lines.append($0.code) }
+        #expect(ReplyVerifier.verify(refused, slot: Fixtures.open, keys: keys) { lines.append($0.code) }
                 == .refused(.signatureInvalid))
-        #expect(ReplyVerifier.verify(Fixtures.evidence(refused, slot: "NOT-A-SLOT"), slot: Fixtures.open, keys: keys,
-                                     terms: Fixtures.terms) { lines.append($0.code) } == .refused(.malformedSlot))
+        #expect(ReplyVerifier.verify(Fixtures.evidence(refused, slot: "NOT-A-SLOT"), slot: Fixtures.open, keys: keys) { lines.append($0.code) }
+                == .refused(.malformedSlot))
         #expect(lines == ["slot=\(Fixtures.slotID.hex) reply.unverified.signatureInvalid", "reply.unverified.malformedSlot"])
         let signature = refused.signature.map { String(format: "%02x", $0) }.joined()
         for line in lines {
@@ -376,7 +375,7 @@ struct ReplyVerifierTests {
             }
         }
         lines.removeAll()
-        let result = ReplyVerifier.verify(try Fixtures.signed(text: secret), slot: Fixtures.open, keys: keys, terms: Fixtures.terms) {
+        let result = ReplyVerifier.verify(try Fixtures.signed(text: secret), slot: Fixtures.open, keys: keys) {
             lines.append($0.code)
         }
         guard case .accepted(let reply) = result else {
@@ -400,19 +399,19 @@ struct ReplyVerifierTests {
         let evidence = try Fixtures.signed()
         var lines: [String] = []
         let reads = items.readCount
-        #expect(Self.reason(ReplyVerifier.verify(evidence, slot: Fixtures.open, keys: keys, terms: Fixtures.terms) { lines.append($0.code) }) == nil)
+        #expect(Self.reason(ReplyVerifier.verify(evidence, slot: Fixtures.open, keys: keys) { lines.append($0.code) }) == nil)
         #expect(items.readCount == reads + 1, "the slot is read at the verification")
         #expect(keys.unpair())
         let unpaired = items.readCount
-        #expect(ReplyVerifier.verify(evidence, slot: Fixtures.open, keys: keys, terms: Fixtures.terms) { lines.append($0.code) }
+        #expect(ReplyVerifier.verify(evidence, slot: Fixtures.open, keys: keys) { lines.append($0.code) }
                 == .refused(.noPairedKey))
         #expect(items.readCount == unpaired + 1, "and read again at the next one")
         #expect(lines == ["slot=\(Fixtures.slotID.hex) reply.unverified.noPairedKey"])
         let newPhone = P256.Signing.PrivateKey()
         let repaired = try DecisionVerifierTests.slot(items, unpairs: unpairs, marker: marker, paired: newPhone)
-        #expect(ReplyVerifier.verify(evidence, slot: Fixtures.open, keys: repaired, terms: Fixtures.terms) { _ in } == .refused(.signatureInvalid))
+        #expect(ReplyVerifier.verify(evidence, slot: Fixtures.open, keys: repaired) { _ in } == .refused(.signatureInvalid))
         let newReply = try Fixtures.signed(pairedAs: newPhone, by: newPhone)
-        #expect(Self.reason(ReplyVerifier.verify(newReply, slot: Fixtures.open, keys: keys, terms: Fixtures.terms) { _ in }) == nil,
+        #expect(Self.reason(ReplyVerifier.verify(newReply, slot: Fixtures.open, keys: keys) { _ in }) == nil,
                 "every handle on the slot reads the slot")
     }
 
@@ -423,14 +422,14 @@ struct ReplyVerifierTests {
         let differential = try DecisionVerifierDifferentialTests.slots()
         let evidence = try Fixtures.signed()
         for slot in differential.dropFirst(2) {
-            #expect(ReplyVerifier.verify(evidence, slot: Fixtures.open, keys: slot.keys, terms: Fixtures.terms) { _ in } == .refused(.noPairedKey),
+            #expect(ReplyVerifier.verify(evidence, slot: Fixtures.open, keys: slot.keys) { _ in } == .refused(.noPairedKey),
                     "\(slot.name)")
         }
-        #expect(Self.reason(ReplyVerifier.verify(evidence, slot: Fixtures.open, keys: differential[0].keys, terms: Fixtures.terms) { _ in })
+        #expect(Self.reason(ReplyVerifier.verify(evidence, slot: Fixtures.open, keys: differential[0].keys) { _ in })
                 == nil, "vacuity: the paired slot verifies")
     }
 
-    // MARK: - Locks: one VerifiedReply site, the slot's readers, the terms unwired
+    // MARK: - Locks: one VerifiedReply site, the slot's readers, the reply wire's names at the verifier's lines
 
     typealias Sources = ApprovalChannelStructureTests.Sources
     typealias RecordPath = ApprovalRecordPathStructureTests
@@ -438,35 +437,48 @@ struct ReplyVerifierTests {
     static let verifierFile = "ReplyVerifier.swift"
     static let replyFiles = [verifierFile, "ReplySlots.swift", "ReplyClock.swift", RecordPath.signatureFile]
 
+    /// The verifier's four lines that name the reply wire, as written: the
+    /// kind read, the version check, the text rule and the message.
+    static let kindRead: String = "guard let kind = ReplyWire.ReplyKind.read(evidence.kind) else { return .refused(.unknownKind) }"
+    static let versionCheck: String = "guard evidence.wireVersion == ReplyWire.wireVersion else { return .refused(.wrongWireVersion) }"
+    static let textRule: String = "guard ReplyTextPolicy.replyRefusal(evidence.text) == nil else { return .refused(.textRefused) }"
+    static let messageBuilt: String = "guard let message = ReplySigning.replyMessage(wireVersion: ReplyWire.wireVersion, pairing: pairing, "
+        + "slot: id.bytes, kind: kind,"
+
     /// The reply verifier, whole, from the brace before it: every check in
     /// its order, the slot handed to the paired-key check on one line, the
-    /// signature checked by it, and the one construction right after.
+    /// pairing digest taken from both keys of that one reading, the kind
+    /// switched with no default, the message built from the Mac's own
+    /// values, the signature checked by it, and the one construction right
+    /// after.
     static let verifierWhole: String = [
         "} enum ReplyVerifier {",
         "static let latestDecided: TimeInterval = 9_007_199_254_740_992", "static let signatureByteCount = 64",
-        "static func verify(_ evidence: ReplyEvidence, slot: ReplyOpenSlot?, keys: PairedKeyStore, terms: ReplyWireTerms,",
+        "static func verify(_ evidence: ReplyEvidence, slot: ReplyOpenSlot?, keys: PairedKeyStore,",
         "audit: (ReplyVerifierAudit) -> Void) -> ReplyVerification {",
         "let paired = PairedSignature.paired(keys)",
-        "let result = checks(of: evidence, slot: slot, paired: paired, terms: terms)",
+        "let result = checks(of: evidence, slot: slot, paired: paired)",
         "if case .refused(let reason) = result {",
         "audit(ReplyVerifierAudit(slot: ReplySlotID(hex: evidence.slot), reason: reason))", "}",
         "return result", "}",
-        "static func checks(of evidence: ReplyEvidence, slot: ReplyOpenSlot?, paired: PairedSignature.Paired?,",
-        "terms: ReplyWireTerms) -> ReplyVerification {",
-        "guard let paired else { return .refused(.noPairedKey) }",
-        "guard terms.kinds.contains(where: { $0.utf8.elementsEqual(evidence.kind.utf8) }) else { return .refused(.unknownKind) }",
+        "static func checks(of evidence: ReplyEvidence, slot: ReplyOpenSlot?, paired: PairedSignature.Paired?) -> ReplyVerification {",
+        "guard let paired,",
+        "let pairingInput = PairingV2.pairingDigestInput(phoneKey: paired.phone.publicKey, macKey: paired.phone.macKey) else {",
+        "return .refused(.noPairedKey)", "}",
+        "let pairing = Array(SHA256.hash(data: pairingInput))",
+        kindRead,
+        "switch kind {", "case .text: break", "}",
         "let seconds = evidence.decided.timeIntervalSince1970",
         "guard seconds.isFinite, seconds >= 0, seconds <= latestDecided else { return .refused(.decidedOutOfRange) }",
         "guard seconds == seconds.rounded(.towardZero) else { return .refused(.fractionalDecided) }",
         "guard evidence.signature.count == signatureByteCount else { return .refused(.signatureLength) }",
-        "guard evidence.wireVersion == terms.wireVersion else { return .refused(.wrongWireVersion) }",
+        versionCheck,
         "guard let id = ReplySlotID(hex: evidence.slot) else { return .refused(.malformedSlot) }",
         "guard let slot, slot.id == id else { return .refused(.noOpenSlot) }",
-        "guard !terms.textRefused(evidence.text) else { return .refused(.textRefused) }",
+        textRule,
         "let textDigest = Array(SHA256.hash(data: evidence.text))",
-        "let fields = ReplySignedFields(wireVersion: evidence.wireVersion, pairing: terms.pairing(paired.phone), slot: id.bytes,",
-        "kind: evidence.kind, textDigest: textDigest, decided: Int(seconds), shown: slot.shown)",
-        "guard let message = terms.message(fields),",
+        messageBuilt,
+        "textDigest: textDigest, decided: Int(seconds), shown: slot.shown),",
         "let signature = try? P256.Signing.ECDSASignature(rawRepresentation: evidence.signature) else {",
         "return .refused(.signatureInvalid)", "}",
         "guard PairedSignature.isValid(signature, over: message, by: paired.key) else {",
@@ -492,12 +504,54 @@ struct ReplyVerifierTests {
         RecordPath.verifierFile: [RecordPath.slotRead: 1, "guard PairedSignature.isValid(signature, over: message, by: pairedKey) else {": 1,
                                   "if PairedSignature.isValid(signature, over: message, by: pairedKey) { return true }": 1],
         verifierFile: ["let paired = PairedSignature.paired(keys)": 1,
-                       "static func checks(of evidence: ReplyEvidence, slot: ReplyOpenSlot?, paired: PairedSignature.Paired?,": 1,
+                       "static func checks(of evidence: ReplyEvidence, slot: ReplyOpenSlot?, paired: PairedSignature.Paired?) -> ReplyVerification {": 1,
                        "guard PairedSignature.isValid(signature, over: message, by: paired.key) else {": 1],
         RecordPath.signatureFile: ["enum PairedSignature {": 1],
     ]
 
-    /// `sources`: `ApprovalRecordPathStructureTests.uncutSources()`.
+    /// A set of reply-wire rules handed to the verifier, and the signed
+    /// fields such a set builds a message from: the verifier reads the wire
+    /// itself, so no source of the four targets names either, as a whole
+    /// word.
+    static let handedRuleTypes = ["ReplyWireTerms", "ReplySignedFields"]
+
+    static func handedRuleFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = []
+        for (name, uncut) in sources {
+            for copy in LidGuardStructureTests.constructorScanCopies(uncut) {
+                for type in handedRuleTypes where RecordPath.hits(#"\b"# + type + #"\b"#, in: copy) {
+                    failures.append("'\(type)' in \(name) — the reply verifier reads the reply wire itself; no source hands it rules")
+                }
+            }
+        }
+        return RecordPath.unique(failures)
+    }
+
+    /// The reply wire's names, as whole words.
+    static let wireNames = #"\b(?:ReplyWire|ReplySigning|ReplyTextPolicy)\b"#
+    /// The wire's own target, as `uncutPathSources` names its files: exempt
+    /// by its path.
+    static let wireTarget = "Sources/NapCatWire/"
+    /// The one site: the verifier's four lines, each naming the wire as
+    /// often as written. The offer's and the status's builders are named by
+    /// no app source.
+    static let wireSites: [String: Int] = [kindRead: 1, versionCheck: 1, textRule: 1, messageBuilt: 2]
+
+    /// In Sources/NapCat, NapCatSeam and NapCatChannel, the reply wire is
+    /// named on the verifier's pinned lines alone.
+    static func wireNameFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = []
+        for (name, uncut) in sources where !name.hasPrefix(wireTarget) {
+            for copy in LidGuardStructureTests.constructorScanCopies(uncut) {
+                failures += RecordPath.siteFailures(wireNames, in: copy, file: name, allowed: name == verifierFile ? wireSites : [:],
+                                                    rule: "the app names the reply wire on the reply verifier's pinned lines alone")
+            }
+        }
+        return RecordPath.unique(failures)
+    }
+
+    /// `sources`: `ApprovalRecordPathStructureTests.uncutPathSources()`
+    /// (Sources/NapCat by file name, the other three targets by path).
     static func lockFailures(_ sources: Sources) -> [String] {
         guard RecordPath.text(verifierFile, in: sources).contains("enum ReplyVerifier {") else {
             return ["'enum ReplyVerifier {' not found in \(verifierFile) — the reply verifier's locks would be vacuous"]
@@ -510,13 +564,11 @@ struct ReplyVerifierTests {
                                                     rule: "a verified reply is built by the reply verifier alone, once, after its signature check")
                 failures += RecordPath.siteFailures(RecordPath.indirectConstructionPattern("VerifiedReply"), in: copy, file: name, allowed: [:],
                                                     rule: "no file reaches the verified reply's initializer unnamed")
-                failures += RecordPath.siteFailures(RecordPath.constructionPattern("ReplyWireTerms") + "|"
-                                                    + RecordPath.indirectConstructionPattern("ReplyWireTerms"), in: copy, file: name, allowed: [:],
-                                                    rule: "no source builds the reply wire's terms: the reply verifier is wired nowhere")
                 failures += RecordPath.siteFailures(#"\bPairedSignature\b"#, in: copy, file: name, allowed: signatureSites[name] ?? [:],
                                                     rule: "the paired key is read through the paired-key check by the two verifiers alone")
             }
         }
+        failures += handedRuleFailures(sources) + wireNameFailures(sources)
         for file in replyFiles {
             let code = LidGuardStructureTests.codeOnly(RecordPath.text(file, in: sources))
             for token in RecordPath.verifierBannedTokens + ["ApprovalDecision", "signatureVerified"] where code.contains(token) {
@@ -530,16 +582,18 @@ struct ReplyVerifierTests {
     }
 
     @Test func oneSiteBuildsAVerifiedReplyAndTheTwoVerifiersAloneReadThePairedKey() throws {
-        let sources = try RecordPath.uncutSources()
+        let sources = try RecordPath.uncutPathSources()
         #expect(Self.lockFailures(sources).isEmpty, "\(Self.lockFailures(sources))")
         let verifier = Self.verifierFile
         let built: String = "        " + Self.construction + "\n"
         let checked: String = "        guard PairedSignature.isValid(signature, over: message, by: paired.key) else {\n"
             + "            return .refused(.signatureInvalid)\n        }\n"
-        let textCheck: String = "        guard !terms.textRefused(evidence.text) else { return .refused(.textRefused) }\n"
+        let textCheck: String = "        " + Self.textRule + "\n"
         let slotCheck: String = "        guard let slot, slot.id == id else { return .refused(.noOpenSlot) }\n"
         let head: String = "enum ReplyVerifier {\n"
-        for anchor in [built, checked, textCheck, slotCheck, head] {
+        let kindArm: String = "        case .text: break\n"
+        let digest: String = "        let pairing = Array(SHA256.hash(data: pairingInput))\n"
+        for anchor in [built, checked, textCheck, slotCheck, head, kindArm, digest] {
             #expect(RecordPath.text(verifier, in: sources).contains(anchor), "vacuity: '\(anchor.prefix(50))' is in \(verifier)")
         }
         let mutants: [(String, Sources)] = [
@@ -562,6 +616,10 @@ struct ReplyVerifierTests {
                                         with: "    init(slot: ReplySlotID, text: [UInt8], textDigest: [UInt8]) {") }),
             ("a member added to the verifier", Self.mutate(sources, verifier) {
                 $0.replacingOccurrences(of: head, with: head + "    static func zz(_ e: ReplyEvidence) -> VerifiedReply? { nil }\n") }),
+            ("a default arm in the kind switch", Self.mutate(sources, verifier) {
+                $0.replacingOccurrences(of: kindArm, with: kindArm + "        default: break\n") }),
+            ("a digest that cannot be taken read as an empty one", Self.mutate(sources, verifier) {
+                $0.replacingOccurrences(of: digest, with: "        let pairing = [UInt8]()\n") }),
             ("the terms built in the app", Self.mutate(sources, "NapCatApp.swift") {
                 $0 + "\nlet zz = ReplyWireTerms(wireVersion: 1, kinds: [], textRefused: { _ in false }, pairing: { _ in [] }, message: { _ in nil })" }),
             ("the table reads the paired key", Self.mutate(sources, "ReplySlots.swift") {
@@ -583,6 +641,67 @@ struct ReplyVerifierTests {
             $0 + "\nfunc zz(_ r: VerifiedReply?, _ all: [VerifiedReply]) {}\nlet verifiedReplyCount = 0, pairedSignatures = 1"
                 + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never VerifiedReply(…), never PairedSignature.paired")
         }).isEmpty)
+    }
+
+    /// The verifier reads the reply wire itself: no source names a set of
+    /// rules handed to it, and the app names the wire's types on the
+    /// verifier's four pinned lines alone, the offer's and the status's
+    /// builders nowhere.
+    @Test func theAppNamesTheReplyWireOnTheVerifiersPinnedLinesAlone() throws {
+        let sources = try RecordPath.uncutPathSources()
+        #expect(Self.handedRuleFailures(sources).isEmpty, "\(Self.handedRuleFailures(sources))")
+        #expect(Self.wireNameFailures(sources).isEmpty, "\(Self.wireNameFailures(sources))")
+        // Vacuity: the wire's files and the channel's are read by path, and
+        // the wire's own files name the types; the verifier holds each line.
+        let wireFiles: Sources = sources.filter { $0.name.hasPrefix(Self.wireTarget) }
+        #expect(wireFiles.contains { RecordPath.hits(Self.wireNames, in: $0.text) }, "vacuity: the wire's files are read, by path")
+        #expect(sources.contains { $0.name == ApprovalChannelStructureTests.serverPath }, "vacuity: the channel's files are read, by path")
+        let verifier: String = RecordPath.text(Self.verifierFile, in: sources)
+        for line in Self.wireSites.keys {
+            #expect(verifier.contains(line), "vacuity: '\(line.prefix(50))' is in \(Self.verifierFile)")
+        }
+        let messageLine: String = "        " + Self.messageBuilt
+        #expect(verifier.contains(messageLine), "vacuity: the message line is in \(Self.verifierFile)")
+        let handed: [(String, Sources)] = [
+            ("the terms built in the app", Self.mutate(sources, "NapCatApp.swift") {
+                $0 + "\nlet zz = ReplyWireTerms(wireVersion: 1, kinds: [], textRefused: { _ in false }, pairing: { _ in [] }, message: { _ in nil })" }),
+            ("the signed fields declared again", Self.mutate(sources, "ReplySlots.swift") { $0 + "\nstruct ReplySignedFields {}" }),
+            ("the terms named in a channel source", Self.mutate(sources, ApprovalChannelStructureTests.serverPath) {
+                $0 + "\nlet zz: ReplyWireTerms? = nil" }),
+        ]
+        for (name, mutant) in handed {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.handedRuleFailures(mutant).isEmpty, "canary '\(name)' must fail the rule")
+        }
+        let named: [(String, Sources)] = [
+            ("the reply message named in the table", Self.mutate(sources, "ReplySlots.swift") {
+                $0 + "\nenum ZZ { static let zz = ReplySigning.replyMessage }" }),
+            ("the offer message named in the signer", Self.mutate(sources, "MacSigner.swift") {
+                $0 + "\nenum ZZ { static let zz = ReplySigning.offerMessage }" }),
+            ("the text rule named in the app", Self.mutate(sources, "NapCatApp.swift") { $0 + "\nlet zz = ReplyTextPolicy.replyRefusal([])" }),
+            ("the wire version named in a channel source", Self.mutate(sources, ApprovalChannelStructureTests.serverPath) {
+                $0 + "\nlet zz = ReplyWire.wireVersion" }),
+            ("a second reply message in the verifier", Self.mutate(sources, Self.verifierFile) {
+                $0.replacingOccurrences(of: messageLine, with: "        _ = ReplySigning.replyMessage(wireVersion: 1, pairing: [], slot: [], "
+                                        + "kind: .text, textDigest: [], decided: 0, shown: [])\n" + messageLine) }),
+            ("the version check naming the wire twice", Self.mutate(sources, Self.verifierFile) {
+                $0.replacingOccurrences(of: Self.versionCheck, with: Self.versionCheck.replacingOccurrences(
+                    of: "evidence.wireVersion ==", with: "evidence.wireVersion == ReplyWire.wireVersion, evidence.wireVersion ==")) }),
+        ]
+        for (name, mutant) in named {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.wireNameFailures(mutant).isEmpty, "canary '\(name)' must fail the rule")
+        }
+        // Over-match controls: identifiers that only contain a name, and a
+        // whole-line comment naming them all.
+        let controls: Sources = Self.mutate(sources, "MenuStateModel.swift") {
+            $0 + "\nlet zzReplyWire = 0, replySigningCount = 1, ReplyTextPolicyRows = 2, ReplyWireTermsCount = 3, replySignedFieldsNote = 4"
+                + LidGuardStructureTests.wholeLineCommentsRemoved(
+                    "\n/// ReplySigning.replyMessage, ReplyWire.wireVersion, ReplyTextPolicy, ReplyWireTerms, ReplySignedFields")
+        }
+        #expect(controls.map { $0.text } != sources.map { $0.text }, "the controls applied")
+        #expect(Self.handedRuleFailures(controls).isEmpty, "over-match: \(Self.handedRuleFailures(controls))")
+        #expect(Self.wireNameFailures(controls).isEmpty, "over-match: \(Self.wireNameFailures(controls))")
     }
 
     static func mutate(_ sources: Sources, _ name: String, _ transform: (String) -> String) -> Sources {

@@ -904,7 +904,8 @@ arms anything.
   | `selfTestDomain` | `napcat-pair-selftest-v2` | the Mac's self-test |
 
   Replies (`ReplySigning`, in NapCatWire; see "Replies: the wire core")
-  have four domains of their own; neither app reads them yet.
+  have four domains of their own. Only the Mac's reply verifier builds a
+  message under one of them (the reply's), and nothing calls it yet.
 
   | `ReplySigning` constant | Value | Opens |
   | :- | :- | :- |
@@ -2526,8 +2527,9 @@ which never leaves it.
 ## Replies: the wire core (#357)
 
 #357 adds the pure core of replies typed on the paired iPhone, in
-NapCatWire. Nothing in either app reads it yet: no record is written or
-read, no offer is made, and nothing is armed.
+NapCatWire. Since #361 the Mac's reply verifier takes the wire's rules
+from this core, and nothing calls the verifier yet: no record is written
+or read, no offer is made, and nothing is armed.
 
 - **Records** (`ReplyWire`). Four types in the approvals' zone:
   `ReplyOffer` (Mac to phone), `Reply` (phone to Mac), `ReplyStatus` (Mac
@@ -2535,8 +2537,8 @@ read, no offer is made, and nothing is armed.
   named by its slot, 128 random bits, as 32 lowercase hex digits; its
   reply and its status by that name and `-reply` or `-status`; the stop
   record is `remote-stop`. A name is read strictly: any other spelling,
-  and the zero slot, is refused. Each field set is exact; every field but
-  the version, the kind and the times is encrypted.
+  and the zero slot, is refused. Each field set is exact; every field is
+  encrypted but the version, the times and an offer's kind.
 - **Messages** (`ReplySigning`). Each under its own domain (the table
   under "Domains"), length-prefixed over the v1 core, and each names the
   wire version, the pairing (pairing v2's digest of both keys) and the
@@ -2579,6 +2581,18 @@ read, no offer is made, and nothing is armed.
   refuses and one it accepts, each cap at its number and one past it, and
   every code point's verdict; the iPhone runs byte-identical copies, and a
   Mac test keeps each pair alike. The signing vectors come from an
-  independent reference, with one fixed signature per signed message, and
-  the Mac's reply verifier accepts the fixed reply under the wire's own
-  rules and refuses it for another pairing, text, time or shown digest.
+  independent reference, with one fixed signature per signed message.
+- **The Mac's verifier** (#361). It takes the wire version, the closed
+  list of kinds (switched with no default), the text rules and the reply
+  message from NapCatWire, and builds the message from its own values
+  alone. Its pairing digest is SHA-256 of pairing v2's digest input over
+  both keys of the pairing its one read of the slot returns, all 32
+  bytes; a pairing whose digest input cannot be built counts as no paired
+  key. Through a slot that pairs the vectors' two keys it accepts the
+  fixed reply, and it refuses it for another Mac key, another phone key, a
+  changed text, time or shown digest, another kind or version, a text the
+  rules refuse, and no pairing. The iPhone takes the same pairing digest
+  of the same two keys. A test keeps the reply wire's names in the Mac's
+  app targets to the verifier's own lines, and the slot table's lifetime
+  numbers and status codes are tied to the wire's by tests. Nothing calls
+  the verifier.
