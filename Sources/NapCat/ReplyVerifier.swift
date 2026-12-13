@@ -1,8 +1,9 @@
 import CryptoKit
 import Foundation
+import NapCatWire
 
-// F4 replies: the Mac's reply verifier. Unwired: nothing in the app builds
-// its terms, reads a reply record or applies a result yet.
+// F4 replies: the Mac's reply verifier. Unwired: nothing in the app calls
+// it, reads a reply record or applies a result yet.
 //
 // THE ONE PLACE a reply record's reading becomes a reply the table may
 // prepare (lint-locked: this file builds `VerifiedReply` once, after the
@@ -22,9 +23,17 @@ import Foundation
 // and counts for nothing: the table counts it against its slot, never
 // prepares the slot for it, and ends an open slot as refused at the third.
 //
-// The reply wire's builders and tables (the wire version, the closed list of
-// kinds, the text policy, the pairing digest and the message) are handed in
-// as `ReplyWireTerms`; nothing in the app builds terms yet.
+// THE REPLY WIRE'S RULES come from NapCatWire itself, on the lines the lock
+// pins and nowhere else in the app: the wire version (`ReplyWire`); the
+// closed list of kinds, read byte for byte and switched with no default, so
+// a new kind is a reviewed change to this file; the reply text rules
+// (`ReplyTextPolicy`); and the reply message (`ReplySigning`), built from
+// the Mac's own values alone, its own wire version among them. The pairing
+// digest is SHA-256 of pairing v2's digest input over the two keys of the
+// pairing this verification's one slot read returned, the phone's key
+// first and then the Mac's own pairing key: all 32 bytes, never the code
+// cut from them. A pairing whose digest input cannot be built counts as no
+// paired key.
 //
 // SOFTWARE KEYS ONLY: the paired key comes from the slot through
 // `PairedSignature`, read at each verification and kept nowhere; this file
@@ -46,39 +55,11 @@ struct ReplyEvidence: Sendable {
     let signature: Data
 }
 
-/// The signed fields of one reply message, in their canonical order, as
-/// the Mac rebuilds them.
-struct ReplySignedFields: Equatable, Sendable {
-    let wireVersion: Int
-    /// The Mac's own pairing digest.
-    let pairing: [UInt8]
-    /// The slot's 16 raw bytes.
-    let slot: [UInt8]
-    let kind: String
-    /// SHA-256 of the exact bytes received.
-    let textDigest: [UInt8]
-    let decided: Int
-    /// The digest of what the offer showed, the Mac's own.
-    let shown: [UInt8]
-}
-
-/// What the reply wire fixes, handed to the verifier.
-struct ReplyWireTerms: Sendable {
-    let wireVersion: Int
-    /// The closed list of kinds, compared byte for byte.
-    let kinds: [String]
-    /// Whether the text policy refuses these bytes.
-    let textRefused: @Sendable ([UInt8]) -> Bool
-    /// The pairing digest of the pairing the slot holds.
-    let pairing: @Sendable (PairedPhone) -> [UInt8]
-    /// The canonical reply message; nil for a field outside its form.
-    let message: @Sendable (ReplySignedFields) -> [UInt8]?
-}
-
 /// Why a reply did not verify: the closed audit vocabulary,
 /// `reply.unverified.<rawValue>`.
 enum ReplyUnverifiedReason: String, CaseIterable, Sendable {
-    /// The slot reads no live pairing, so nothing can verify.
+    /// The slot reads no live pairing, or a pairing whose digest input
+    /// cannot be built, so nothing can verify.
     case noPairedKey
     /// The kind is not exactly one of the wire's.
     case unknownKind
@@ -137,12 +118,13 @@ enum ReplyVerifier {
     static let signatureByteCount = 64
 
     /// THE verification: the paired key is the one the slot holds NOW, read
-    /// at this verification and never kept. A refusal is audited by its code
-    /// and counts for nothing.
-    static func verify(_ evidence: ReplyEvidence, slot: ReplyOpenSlot?, keys: PairedKeyStore, terms: ReplyWireTerms,
+    /// at this verification and never kept, and the pairing digest is taken
+    /// from that same read. A refusal is audited by its code and counts for
+    /// nothing.
+    static func verify(_ evidence: ReplyEvidence, slot: ReplyOpenSlot?, keys: PairedKeyStore,
                        audit: (ReplyVerifierAudit) -> Void) -> ReplyVerification {
         let paired = PairedSignature.paired(keys)
-        let result = checks(of: evidence, slot: slot, paired: paired, terms: terms)
+        let result = checks(of: evidence, slot: slot, paired: paired)
         if case .refused(let reason) = result {
             audit(ReplyVerifierAudit(slot: ReplySlotID(hex: evidence.slot), reason: reason))
         }
@@ -150,22 +132,29 @@ enum ReplyVerifier {
     }
 
     /// The checks, in order: the first failure wins.
-    static func checks(of evidence: ReplyEvidence, slot: ReplyOpenSlot?, paired: PairedSignature.Paired?,
-                       terms: ReplyWireTerms) -> ReplyVerification {
-        guard let paired else { return .refused(.noPairedKey) }
-        guard terms.kinds.contains(where: { $0.utf8.elementsEqual(evidence.kind.utf8) }) else { return .refused(.unknownKind) }
+    static func checks(of evidence: ReplyEvidence, slot: ReplyOpenSlot?, paired: PairedSignature.Paired?) -> ReplyVerification {
+        guard let paired,
+              let pairingInput = PairingV2.pairingDigestInput(phoneKey: paired.phone.publicKey, macKey: paired.phone.macKey) else {
+            return .refused(.noPairedKey)
+        }
+        let pairing = Array(SHA256.hash(data: pairingInput))
+        guard let kind = ReplyWire.ReplyKind.read(evidence.kind) else { return .refused(.unknownKind) }
+        // One arm per kind of the wire, and no default: a new kind is a
+        // reviewed change here.
+        switch kind {
+        case .text: break
+        }
         let seconds = evidence.decided.timeIntervalSince1970
         guard seconds.isFinite, seconds >= 0, seconds <= latestDecided else { return .refused(.decidedOutOfRange) }
         guard seconds == seconds.rounded(.towardZero) else { return .refused(.fractionalDecided) }
         guard evidence.signature.count == signatureByteCount else { return .refused(.signatureLength) }
-        guard evidence.wireVersion == terms.wireVersion else { return .refused(.wrongWireVersion) }
+        guard evidence.wireVersion == ReplyWire.wireVersion else { return .refused(.wrongWireVersion) }
         guard let id = ReplySlotID(hex: evidence.slot) else { return .refused(.malformedSlot) }
         guard let slot, slot.id == id else { return .refused(.noOpenSlot) }
-        guard !terms.textRefused(evidence.text) else { return .refused(.textRefused) }
+        guard ReplyTextPolicy.replyRefusal(evidence.text) == nil else { return .refused(.textRefused) }
         let textDigest = Array(SHA256.hash(data: evidence.text))
-        let fields = ReplySignedFields(wireVersion: evidence.wireVersion, pairing: terms.pairing(paired.phone), slot: id.bytes,
-                                       kind: evidence.kind, textDigest: textDigest, decided: Int(seconds), shown: slot.shown)
-        guard let message = terms.message(fields),
+        guard let message = ReplySigning.replyMessage(wireVersion: ReplyWire.wireVersion, pairing: pairing, slot: id.bytes, kind: kind,
+                                                      textDigest: textDigest, decided: Int(seconds), shown: slot.shown),
               let signature = try? P256.Signing.ECDSASignature(rawRepresentation: evidence.signature) else {
             return .refused(.signatureInvalid)
         }
