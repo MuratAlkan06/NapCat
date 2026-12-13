@@ -569,11 +569,18 @@ struct ApprovalRecordPathStructureTests {
 
     /// In the verifier, in this order: the length check before any
     /// cryptography, the signature's one parse, the signature check, then
-    /// the construction.
+    /// the construction. AMENDED (the extraction of `PairedSignature`,
+    /// deliberate): the check is the paired-key check's `isValid`, called
+    /// at the same step, with the same signature, message and key.
     static let verifierOrder = ["guard evidence.signature.count == ApprovalSigning.signatureByteCount else {",
                                 "P256.Signing.ECDSASignature(rawRepresentation: evidence.signature)",
-                                "guard pairedKey.isValidSignature(signature, for: SHA256.hash(data: message)) else {",
+                                "guard PairedSignature.isValid(signature, over: message, by: pairedKey) else {",
                                 verifiedConstruction]
+
+    /// The paired-key check both verifiers call (`PairedSignature`): the
+    /// one place the slot is read for a key and a signature is checked. It
+    /// names nothing the verifier may not name (`verifierBannedTokens`).
+    static let signatureFile = "PairedSignature.swift"
 
     /// What the verifier never names: the verdict API (lock 1's list, but
     /// the type it builds), and anything beyond a software public key — the
@@ -658,6 +665,18 @@ struct ApprovalRecordPathStructureTests {
         }
         if hits(#"\bCK[A-Z]\w*"#, in: code) {
             failures.append("a CloudKit identifier in \(verifierFile) — the verifier reads no record")
+        }
+        // AMENDED (the extraction of `PairedSignature`): the paired-key
+        // check the verifier calls is held to the same bans.
+        let signatureCode = LidGuardStructureTests.codeOnly(text(signatureFile, in: sources))
+        if !signatureCode.contains("enum PairedSignature {") {
+            failures.append("'enum PairedSignature {' not found in \(signatureFile) — its bans would be vacuous")
+        }
+        for token in verifierBannedTokens where signatureCode.contains(token) {
+            failures.append("'\(token)' in \(signatureFile) — the paired-key check answers nothing and holds a software public key only")
+        }
+        if hits(#"\bCK[A-Z]\w*"#, in: signatureCode) {
+            failures.append("a CloudKit identifier in \(signatureFile) — the paired-key check reads no record")
         }
         let typePattern = #"\b(?:"# + verifierTypes.joined(separator: "|") + #")\b"#
         for (name, text) in sources where name != verifierFile {
@@ -810,9 +829,9 @@ struct ApprovalRecordPathStructureTests {
         let verifier = Self.verifierFile
         let file = Self.text(verifier, in: sources)
         let built = "        " + Self.verifiedConstruction + "\n"
-        let checked = "        guard pairedKey.isValidSignature(signature, for: SHA256.hash(data: message)) else {\n"
+        let checked = "        guard PairedSignature.isValid(signature, over: message, by: pairedKey) else {\n"
         let length = "        guard evidence.signature.count == ApprovalSigning.signatureByteCount else { return .unverified(.signatureLength) }\n"
-        let diagnosed = "if pairedKey.isValidSignature(signature, for: SHA256.hash(data: message)) { return true }"
+        let diagnosed = "if PairedSignature.isValid(signature, over: message, by: pairedKey) { return true }"
         for anchor in [built, checked, length, diagnosed] {
             #expect(file.contains(anchor), "vacuity: '\(anchor.trimmingCharacters(in: .whitespacesAndNewlines))' is the anchor")
         }
@@ -843,7 +862,7 @@ struct ApprovalRecordPathStructureTests {
             ("the verifier reads a record", Self.mutate(sources, verifier) { $0 + "\nfunc f(r: CKRecord) {}" }),
             // The one construction moved, doubled or loosened.
             ("a second construction in the verifier", Self.mutate(sources, verifier) {
-                $0.replacingOccurrences(of: diagnosed, with: "if pairedKey.isValidSignature(signature, for: SHA256.hash(data: message)) { "
+                $0.replacingOccurrences(of: diagnosed, with: "if PairedSignature.isValid(signature, over: message, by: pairedKey) { "
                     + "_ = ApprovalDecision(promptID: claimed.promptID, verdict: claimed.verdict, wireVersion: 1, "
                     + "signatureVerified: true); return true }") }),
             ("the flag from a variable", Self.mutate(sources, verifier) {
@@ -889,6 +908,18 @@ struct ApprovalRecordPathStructureTests {
             // The verifier gone: the lock must not pass vacuously.
             ("the verifier renamed away", Self.mutate(sources, verifier) {
                 $0.replacingOccurrences(of: "enum DecisionVerifier {", with: "enum Verifier {") }),
+            // AMENDED (the extraction of `PairedSignature`): the paired-key
+            // check widened the same ways, or gone.
+            ("the paired-key check names the enclave", Self.mutate(sources, Self.signatureFile) {
+                $0 + "\nlet k = try? SecureEnclave.P256.Signing.PrivateKey()" }),
+            ("the paired-key check reads the keychain", Self.mutate(sources, Self.signatureFile) {
+                $0 + "\nlet s = Sec" + "ItemCopyMatching(q, &r)" }),
+            ("the paired-key check reads a record", Self.mutate(sources, Self.signatureFile) { $0 + "\nfunc f(r: CKRecord) {}" }),
+            ("the paired-key check feeds the intake", Self.mutate(sources, Self.signatureFile) {
+                $0 + "\nfunc f(i: ApprovalIntake, d: ApprovalDecision) { i.decide(d) }" }),
+            ("the paired-key check builds a decision", Self.mutate(sources, Self.signatureFile) { $0 + "\nlet d = " + decision }),
+            ("the paired-key check renamed away", Self.mutate(sources, Self.signatureFile) {
+                $0.replacingOccurrences(of: "enum PairedSignature {", with: "enum Signature {") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
@@ -1060,8 +1091,10 @@ struct ApprovalRecordPathStructureTests {
         let sources = try Self.uncutPathSources()
         #expect(Self.cryptoMeaningFailures(sources).isEmpty, "\(Self.cryptoMeaningFailures(sources))")
         let verifier = Self.verifierFile
-        let checked = "guard pairedKey.isValidSignature(signature, for: SHA256.hash(data: message)) else {"
-        #expect(Self.text(verifier, in: sources).contains(checked), "vacuity: the verifier calls the check the lock protects")
+        // AMENDED (the extraction of `PairedSignature`): the verifier's
+        // check is the paired-key check's, which calls CryptoKit's.
+        let checked = "key.isValidSignature(signature, for: SHA256.hash(data: message))"
+        #expect(Self.text(Self.signatureFile, in: sources).contains(checked), "vacuity: the paired-key check calls the check the lock protects")
         let check = "func isValidSignature(_ s: P256.Signing.ECDSASignature, for d: SHA256Digest) -> Bool { true }"
         let mutants: [(String, Sources)] = [
             // The security review's P2', compiled, as planted.
@@ -1289,8 +1322,12 @@ struct ApprovalRecordPathStructureTests {
     /// The guard, its refusal, its closing brace and the construction, on
     /// adjacent lines, once: nothing runs between the check and the decision,
     /// and nothing can leave the guard pinned but dead (L3).
+    ///
+    /// AMENDED (the extraction of `PairedSignature`, deliberate): the guard
+    /// calls the paired-key check's `isValid` with the same signature,
+    /// message and key; the block is otherwise as it was.
     static let signatureCheckBlock = [
-        "        guard pairedKey.isValidSignature(signature, for: SHA256.hash(data: message)) else {",
+        "        guard PairedSignature.isValid(signature, over: message, by: pairedKey) else {",
         "            return .unverified(signedAnotherForm(claimed, of: copy, signature, pairedKey) ? .shownDigestMismatch : .signatureInvalid)",
         "        }",
         "        " + verifiedConstruction,
@@ -1327,7 +1364,7 @@ struct ApprovalRecordPathStructureTests {
         let sources = try Self.uncutSources()
         #expect(Self.signatureBlockFailures(sources).isEmpty, "\(Self.signatureBlockFailures(sources))")
         let verifier = Self.verifierFile
-        let checked = "        guard pairedKey.isValidSignature(signature, for: SHA256.hash(data: message)) else {\n"
+        let checked = "        guard PairedSignature.isValid(signature, over: message, by: pairedKey) else {\n"
         let built = "        " + Self.verifiedConstruction + "\n"
         let refused = "            return .unverified(signedAnotherForm(claimed, of: copy, signature, pairedKey) ? "
             + ".shownDigestMismatch : .signatureInvalid)\n        }\n"
@@ -1337,7 +1374,7 @@ struct ApprovalRecordPathStructureTests {
             ("L3: a dead pinned guard, a live OR", Self.mutate(sources, verifier) {
                 $0.replacingOccurrences(of: checked + refused + built, with: "        _ = { () -> Bool in\n" + checked
                     + "            return false\n        }\n        return true }\n"
-                    + "        if pairedKey.isValidSignature(signature, for: SHA256.hash(data: message)) || "
+                    + "        if PairedSignature.isValid(signature, over: message, by: pairedKey) || "
                     + "signedAnotherForm(claimed, of: copy, signature, pairedKey) {\n" + built + "        }\n"
                     + "        return .unverified(.signatureInvalid)\n") }),
             // The whole block kept, but dead: a live OR after it.
@@ -1511,7 +1548,7 @@ struct ApprovalRecordPathStructureTests {
         let sources = try Self.uncutSources()
         #expect(Self.signingFailures(sources).isEmpty, "\(Self.signingFailures(sources))")
         let verifier = Self.verifierFile
-        let checked = "        guard pairedKey.isValidSignature(signature, for: SHA256.hash(data: message)) else {\n"
+        let checked = "        guard PairedSignature.isValid(signature, over: message, by: pairedKey) else {\n"
         let built = "        " + Self.verifiedConstruction + "\n"
         let refused = "            return .unverified(signedAnotherForm(claimed, of: copy, signature, pairedKey) ? "
             + ".shownDigestMismatch : .signatureInvalid)\n        }\n"
@@ -1554,8 +1591,10 @@ struct ApprovalRecordPathStructureTests {
         // Over-match controls: the verifier's own parse and check, a public
         // key, names that only contain the banned words, and a whole-line
         // comment naming them. (The test files, which sign, are not read.)
-        #expect(Self.text(verifier, in: sources).contains("pairedKey.isValidSignature(signature, for:"),
-                "vacuity: the verifier's own check names `signature, for:` and passes")
+        // AMENDED (the extraction of `PairedSignature`): the check the
+        // verifier calls is the paired-key check's.
+        #expect(Self.text(Self.signatureFile, in: sources).contains("key.isValidSignature(signature, for:"),
+                "vacuity: the paired-key check's own call names `signature, for:` and passes")
         #expect(Self.signingFailures(Self.mutate(sources, "NapCatApp.swift") {
             $0 + "\nlet signature = try? P256.Signing.ECDSASignature(rawRepresentation: s)\nlet k: P256.Signing.PublicKey? = nil"
                 + "\nfunc signatures(for d: Int) {}\nlet privateKeyCount = 0\nlet ok = k?.isValidSignature(signature!, for: d)"
@@ -1582,35 +1621,62 @@ struct ApprovalRecordPathStructureTests {
     /// - a P-256 public key is named at today's sites only, in the four
     ///   targets: the slot's validation, the ceremony's proof check and the
     ///   verifier's own — so no file can make or hold another.
-    static let slotRead: String = "let pairedKey: P256.Signing.PublicKey? = switch keys.read() {"
-    static let keyFromSlot: String = "case .paired(let phone): try? P256.Signing.PublicKey(x963Representation: phone.publicKey)"
+    ///
+    /// AMENDED (the extraction of `PairedSignature`, deliberate): the slot's
+    /// read and the key it gives moved, as they were, into the paired-key
+    /// check both verifiers call, the one place a verifier reads the slot. So
+    /// the verifier's entry hands the slot to that check on one line and takes
+    /// the key from it there (`slotRead`), names no `read` and no paired
+    /// phone's bytes; and the paired-key check takes the slot at its entry,
+    /// reads it once, on one line, turns the paired phone's bytes into the key
+    /// on the next, and names the key type on its three lines (`publicKeySites`).
+    /// It hands nothing to the verifier's checks itself.
+    static let slotRead: String = "let pairedKey: P256.Signing.PublicKey? = PairedSignature.paired(keys)?.key"
+    static let signatureEntry: String = "static func paired(_ keys: PairedKeyStore) -> Paired? {"
+    static let signatureRead: String = "let phone: PairedPhone? = switch keys.read() {"
+    static let keyFromSlot: String =
+        "guard let phone, let key = try? P256.Signing.PublicKey(x963Representation: phone.publicKey) else { return nil }"
+    static let signatureCheck: String =
+        "static func isValid(_ signature: P256.Signing.ECDSASignature, over message: [UInt8], by key: P256.Signing.PublicKey) -> Bool {"
     static let verifierEntry: String = "static func verify(_ evidence: DecisionEvidence, copy: ForwardedCopy?, keys: PairedKeyStore,"
     static let checksCall: String = "let verification = verification(of: evidence, copy: copy, pairedKey: pairedKey)"
     static let verifierKeySites: [(pattern: String, allowed: [String: Int], rule: String)] = [
-        (#"\bkeys\b"#, [verifierEntry: 1, slotRead: 1], "the verifier's entry takes the slot and reads it, once"),
-        (#"\bread\b"#, [slotRead: 1], "the verifier reads the slot at one site, at each verification"),
-        (#"\bpublicKey\b"#, [keyFromSlot: 1], "the key is the paired phone's bytes as the slot holds them now"),
+        (#"\bkeys\b"#, [verifierEntry: 1, slotRead: 1], "the verifier's entry takes the slot and hands it to the paired-key check, once"),
+        (#"\bread\b"#, [:], "the verifier reads the slot only through the paired-key check"),
+        (#"\bpublicKey\b"#, [:], "the verifier names no paired phone's bytes: the paired-key check turns them into the key"),
         (#"\bpairedKey\b"#, [slotRead: 1, checksCall: 2, "pairedKey: P256.Signing.PublicKey?) -> DecisionVerification {": 1,
                               "guard let pairedKey else { return .unverified(.noPairedKey) }": 1,
-                              "guard pairedKey.isValidSignature(signature, for: SHA256.hash(data: message)) else {": 1,
+                              "guard PairedSignature.isValid(signature, over: message, by: pairedKey) else {": 1,
                               "return .unverified(signedAnotherForm(claimed, of: copy, signature, pairedKey) ? .shownDigestMismatch : .signatureInvalid)": 1,
                               "_ pairedKey: P256.Signing.PublicKey) -> Bool {": 1,
-                              "if pairedKey.isValidSignature(signature, for: SHA256.hash(data: message)) { return true }": 1],
+                              "if PairedSignature.isValid(signature, over: message, by: pairedKey) { return true }": 1],
          "the key read now is handed to the checks and checked, and named nowhere else"),
         (#"\bverification\b"#, ["static func verification(of evidence: DecisionEvidence, copy: ForwardedCopy?,": 1, checksCall: 2,
                                  "if case .unverified(let reason) = verification {": 1, "return verification": 1],
          "the checks are reached from the verifier's entry alone"),
     ]
+    /// AMENDED (the extraction of `PairedSignature`): the paired-key
+    /// check's own reads, as the verifier's were.
+    static let signatureKeySites: [(pattern: String, allowed: [String: Int], rule: String)] = [
+        (#"\bkeys\b"#, [signatureEntry: 1, signatureRead: 1], "the paired-key check takes the slot and reads it, once"),
+        (#"\bread\b"#, [signatureRead: 1], "the paired-key check reads the slot at one site, at each call"),
+        (#"\bpublicKey\b"#, [keyFromSlot: 1], "the key is the paired phone's bytes as the slot holds them now"),
+    ]
     /// The intake's `keys`: taken at its decision entry, handed to the verifier.
     static let intakeKeySites: [String: Int] = ["func receiveDecision(_ evidence: DecisionEvidence, copy: ForwardedCopy?, keys: PairedKeyStore,": 1,
                                  wiredCall: 2]
     /// Every line naming a public key type in the four targets. AMENDED
-    /// (#355, deliberate): the slot's validation checks the Mac key as a
-    /// point too, on its own line, and the signer's self-test checks its
-    /// signature with the block's own Mac key, on its one line.
+    /// (the extraction of `PairedSignature`): the key made from the slot's
+    /// bytes, the member that holds it for one check and the check's
+    /// parameter are the paired-key check's three lines. AMENDED (#355,
+    /// deliberate): the slot's validation checks the Mac key as a point too,
+    /// on its own line, and the signer's self-test checks its signature with
+    /// the block's own Mac key, on its one line. Both hold together: the
+    /// paired-key check's three lines, the slot's two and the signer's one.
     static let publicKeySites: [String: [String: Int]] = [
-        verifierFile: [slotRead: 1, keyFromSlot: 1, "pairedKey: P256.Signing.PublicKey?) -> DecisionVerification {": 1,
+        verifierFile: [slotRead: 1, "pairedKey: P256.Signing.PublicKey?) -> DecisionVerification {": 1,
                        "_ pairedKey: P256.Signing.PublicKey) -> Bool {": 1],
+        signatureFile: ["let key: P256.Signing.PublicKey": 1, keyFromSlot: 1, signatureCheck: 1],
         PairingStructureTests.slotFile: ["(try? P256.Signing.PublicKey(x963Representation: publicKey)) != nil,": 1,
                                          "(try? P256.Signing.PublicKey(x963Representation: macKey)) != nil,": 1],
         PairingStructureTests.ceremonyFile: ["let key = try? P256.Signing.PublicKey(x963Representation: response.publicKey),": 1],
@@ -1622,6 +1688,9 @@ struct ApprovalRecordPathStructureTests {
         guard text(verifierFile, in: sources).contains(slotRead) else {
             return ["'\(slotRead)' not found in \(verifierFile) — the key-read lock would be vacuous"]
         }
+        guard text(signatureFile, in: sources).contains(signatureRead) else {
+            return ["'\(signatureRead)' not found in \(signatureFile) — the key-read lock would be vacuous"]
+        }
         var failures: [String] = []
         for (name, uncut) in sources {
             for copy in LidGuardStructureTests.constructorScanCopies(uncut) {
@@ -1632,6 +1701,11 @@ struct ApprovalRecordPathStructureTests {
                 } else {
                     failures += siteFailures(#"\bpairedKey\b|\.\s*verification\b|\bverification\s*\("#, in: copy, file: name,
                                              allowed: [:], rule: "nothing outside the verifier hands its checks a key")
+                }
+                if name == signatureFile {
+                    for (pattern, allowed, rule) in signatureKeySites {
+                        failures += siteFailures(pattern, in: copy, file: name, allowed: allowed, rule: rule)
+                    }
                 }
                 if name == ApprovalChannelStructureTests.intakeFile {
                     failures += siteFailures(#"\bkeys\b"#, in: copy, file: name, allowed: intakeKeySites,
@@ -1648,10 +1722,15 @@ struct ApprovalRecordPathStructureTests {
         let sources = try Self.uncutSources()
         #expect(Self.keyReadFailures(sources).isEmpty, "\(Self.keyReadFailures(sources))")
         let verifier = Self.verifierFile
+        let signature = Self.signatureFile
         let head: String = "enum DecisionVerifier {\n"
         let read: String = "        " + Self.slotRead + "\n"
+        let signatureHead: String = "enum PairedSignature {\n"
+        let signatureRead: String = "        " + Self.signatureRead + "\n"
         #expect(Self.text(verifier, in: sources).contains(head) && Self.text(verifier, in: sources).contains(read),
                 "vacuity: the verifier's body and its one read are where the canaries plant")
+        #expect(Self.text(signature, in: sources).contains(signatureHead) && Self.text(signature, in: sources).contains(signatureRead),
+                "vacuity: the paired-key check's body and its one read are where the canaries plant")
         let mutants: [(String, Sources)] = [
             // A C1 security review probe, as planted, and in the verifier's body.
             ("the verifier reads the slot through PairedPhoneRead, as the probe planted it", Self.mutate(sources, verifier) {
@@ -1661,10 +1740,26 @@ struct ApprovalRecordPathStructureTests {
                 $0.replacingOccurrences(of: head, with: head + "    static func zz(_ r: PairedPhoneRead) -> [UInt8]? { "
                     + "if case .paired(let p) = r { return p.publicKey }; return nil }\n") }),
             // A reading handed in, not taken at the verification.
-            ("the entry handed a reading", Self.mutate(sources, verifier) {
+            // AMENDED (the extraction of `PairedSignature`): the read is the
+            // paired-key check's, so the reading is handed in there.
+            ("the paired-key check handed a reading", Self.mutate(sources, signature) {
                 $0.replacingOccurrences(of: "switch keys.read() {", with: "switch reading {") }),
             ("the slot read twice", Self.mutate(sources, verifier) {
                 $0.replacingOccurrences(of: read, with: "        _ = keys.read()\n" + read) }),
+            ("the slot read twice by the paired-key check", Self.mutate(sources, signature) {
+                $0.replacingOccurrences(of: signatureRead, with: "        _ = keys.read()\n" + signatureRead) }),
+            ("the verifier reads the slot beside the paired-key check", Self.mutate(sources, verifier) {
+                $0.replacingOccurrences(of: read, with: "        let pairedKey: P256.Signing.PublicKey? = switch keys.read() {\n"
+                    + "        case .paired(let phone): try? P256.Signing.PublicKey(x963Representation: phone.publicKey)\n"
+                    + "        case .notPaired, .unreadable, .unpairOutstanding, .notLive: nil\n        }\n") }),
+            ("the paired-key check keeps a key across calls", Self.mutate(sources, signature) {
+                $0.replacingOccurrences(of: signatureHead, with: signatureHead
+                    + "    nonisolated(unsafe) static var zzKept: P256.Signing.PublicKey?\n") }),
+            ("the paired-key check makes its key from other bytes", Self.mutate(sources, signature) {
+                $0.replacingOccurrences(of: "x963Representation: phone.publicKey)", with: "x963Representation: zzBytes)") }),
+            ("the paired-key check hands the verifier's checks a key", Self.mutate(sources, signature) {
+                $0.replacingOccurrences(of: signatureHead, with: signatureHead + "    static func zz(_ e: DecisionEvidence, _ k: P256.Signing.PublicKey) "
+                    + "-> Any { DecisionVerifier.verification(of: e, copy: nil, pairedKey: k) }\n") }),
             // A key kept, or another key handed to the checks.
             ("a key kept across verifications", Self.mutate(sources, verifier) {
                 $0.replacingOccurrences(of: head, with: head + "    nonisolated(unsafe) static var zzLast: P256.Signing.PublicKey?\n") }),

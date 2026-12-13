@@ -84,22 +84,19 @@ import Testing
 ///    `start` takes the read over. The server's `main`, which hands the
 ///    reader's lines to the relay, is pinned whole too (#221's pin, in
 ///    `ApprovalChannelStructureTests`, read here among the whole pins, so m.
-///    reads its names). Not read: a read of standard input anywhere else the
-///    server's code reaches (elsewhere in the channel target, or in seam code
-///    it calls, a new seam file among them), and the wire's line reader's own
-///    body. A line of the seam file that reaches the socket by none of those
-///    names (the connection handed on whole, or the descriptor through the peer
-///    reader the listener is given) is not read itself, nor is one that changes
-///    the frames read from the socket without naming any of them (the handler
-///    the connection's `start` stores, the connection's line reader's
-///    declaration; a type named like the wire's line reader is m.'s to read);
-///    and k. and n. read the writers they list by their spelled names only: a
-///    write to that socket, there or in code it is handed to, in a spelling
-///    neither reads (n. says which) or through a file API and a path, is not
-///    caught by them;
+///    reads its names). Beside them, `SeamChannelStructureTests` (#224, #225)
+///    reads the seam's and the channel server's folders: each holds exactly
+///    today's files, each file imports exactly today's modules, the standard
+///    streams are named nowhere in the seam's folder and in the channel's
+///    only on the server's pinned lines, and the seam connection's `start`,
+///    the seam listener, the wire's line reader and the relay are each
+///    pinned whole; k. and n. read the writers they list by their spelled
+///    names, as each says;
 /// g. the road, whole: the verifier (`enum DecisionVerifier`: every check,
-///    the message, the diagnostic) and the slot's `read()` are pinned as
-///    they are, flattened by scalars on the compiler's whitespace alone, so
+///    the message, the diagnostic), the paired-key check it calls (`enum
+///    PairedSignature`: the slot's one read for a key, and the signature
+///    check) and the slot's `read()` are pinned as they are, flattened by
+///    scalars on the compiler's whitespace alone, so
 ///    a line added on the road changes the pinned text unless the stripper
 ///    reads it as whitespace or a `//` comment — a forged result behind a
 ///    trigger, an event rebound before the lifecycle reads it, a reading
@@ -606,11 +603,11 @@ struct DecisionSinkStructureTests {
         "static let latestDecidedAt: TimeInterval = 9_007_199_254_740_992",
         "static func verify(_ evidence: DecisionEvidence, copy: ForwardedCopy?, keys: PairedKeyStore,",
         "audit: (DecisionVerifierAudit) -> Void = DecisionVerifierLog.record) -> DecisionVerification {",
-        "let pairedKey: P256.Signing.PublicKey? = switch keys.read() {",
-        "case .paired(let phone): try? P256.Signing.PublicKey(x963Representation: phone.publicKey)",
-        // AMENDED (#247): a key under an outstanding Unpair is no key.
-        // AMENDED (#339): nor is a stored key no live marker names.
-        "case .notPaired, .unreadable, .unpairOutstanding, .notLive: nil", "}",
+        // AMENDED (the extraction of `PairedSignature`, deliberate): the
+        // slot's read and the key it gives moved, as they were, into the
+        // paired-key check (`signatureWhole`: #247's outstanding Unpair and
+        // #339's live marker still read as no key there).
+        "let pairedKey: P256.Signing.PublicKey? = PairedSignature.paired(keys)?.key",
         "let verification = verification(of: evidence, copy: copy, pairedKey: pairedKey)",
         "if case .unverified(let reason) = verification {",
         "audit(DecisionVerifierAudit(promptID: PromptID(hex: evidence.promptID), reason: reason))", "}",
@@ -630,7 +627,9 @@ struct DecisionSinkStructureTests {
         "guard let message = message(claimed, shown: copy),",
         "let signature = try? P256.Signing.ECDSASignature(rawRepresentation: evidence.signature) else {",
         "return .unverified(.signatureInvalid)", "}",
-        "guard pairedKey.isValidSignature(signature, for: SHA256.hash(data: message)) else {",
+        // AMENDED (the extraction of `PairedSignature`): the check is the
+        // paired-key check's, over the same signature, message and key.
+        "guard PairedSignature.isValid(signature, over: message, by: pairedKey) else {",
         "return .unverified(signedAnotherForm(claimed, of: copy, signature, pairedKey) ? .shownDigestMismatch : .signatureInvalid)", "}",
         "return .verified(ApprovalDecision(promptID: promptID, verdict: verdict, wireVersion: evidence.wireVersion, signatureVerified: true))",
         "}",
@@ -651,7 +650,7 @@ struct DecisionSinkStructureTests {
         "guard ApprovalSigning.shownDigestInput(toolName: other.toolName, inputPreview: other.inputPreview,",
         "projectLabel: other.projectLabel) != stored,",
         "let message = message(claimed, shown: other) else { continue }",
-        "if pairedKey.isValidSignature(signature, for: SHA256.hash(data: message)) { return true }", "}",
+        "if PairedSignature.isValid(signature, over: message, by: pairedKey) { return true }", "}",
         "return false", "}", "}",
     ].joined(separator: " ")
     /// The intake's `apply` and `perform`, whole.
@@ -693,6 +692,24 @@ struct DecisionSinkStructureTests {
         "return PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive",
         "case .notFound: return .notPaired", "case .failed: return .unreadable", "}", "}",
     ].joined(separator: " ")
+    /// The paired-key check both verifiers call, whole (the extraction of
+    /// `PairedSignature`): the slot read once, at the call, a key made from
+    /// the paired phone's bytes alone, and the one signature check — with no
+    /// member that could keep a key or a reading between calls.
+    static let signatureFile: String = RecordPath.signatureFile
+    static let signatureWhole: String = [
+        "import Foundation enum PairedSignature {",
+        "struct Paired {", "let phone: PairedPhone", "let key: P256.Signing.PublicKey", "}",
+        "static func paired(_ keys: PairedKeyStore) -> Paired? {",
+        "let phone: PairedPhone? = switch keys.read() {",
+        "case .paired(let phone): phone",
+        "case .notPaired, .unreadable, .unpairOutstanding, .notLive: nil", "}",
+        "guard let phone, let key = try? P256.Signing.PublicKey(x963Representation: phone.publicKey) else { return nil }",
+        "return Paired(phone: phone, key: key)", "}",
+        "static func isValid(_ signature: P256.Signing.ECDSASignature, over message: [UInt8], by key: P256.Signing.PublicKey) -> Bool {",
+        "key.isValidSignature(signature, for: SHA256.hash(data: message))", "}", "}",
+    ].joined(separator: " ")
+    static let signaturePin: WholePin = (signatureFile, #"\benum\s+PairedSignature\b"#, signatureWhole)
     static let roadPins: [WholePin] = [
         (verifierFile, #"\benum\s+DecisionVerifier\b"#, verifierWhole),
         (ApprovalChannelStructureTests.intakeFile, #"\bfunc\s+apply\b"#, applyWhole),
@@ -864,6 +881,51 @@ struct DecisionSinkStructureTests {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.wholeFailures(mutant, pins).isEmpty, "canary '\(name)' was NOT caught")
         }
+        // The paired-key check, whole (the extraction of `PairedSignature`):
+        // a reading kept between calls, the slot read twice, an outstanding
+        // Unpair read as a pairing, a key made from other bytes, a check
+        // that answers yes or reads part of the message, and the pinned text
+        // kept in an inactive block beside a changed check. Each is caught
+        // by its pin; whitespace and comments inside it pass.
+        let signature: String = Self.signatureFile
+        let signaturePins: [WholePin] = [Self.signaturePin]
+        #expect(Self.wholeFailures(sources, signaturePins).isEmpty, "\(Self.wholeFailures(sources, signaturePins))")
+        let signatureHead: String = "enum PairedSignature {\n"
+        let signatureRead: String = "        let phone: PairedPhone? = switch keys.read() {\n"
+        let signatureReturn: String = "        return Paired(phone: phone, key: key)\n"
+        let signatureCheck: String = "        key.isValidSignature(signature, for: SHA256.hash(data: message))\n"
+        for anchor in [signatureHead, signatureRead, signatureReturn, signatureCheck] {
+            #expect(Self.text(signature, in: sources).contains(anchor), "vacuity: '\(anchor.prefix(40))' is in \(signature)")
+        }
+        let signatureMutants: [(String, Sources)] = [
+            ("a reading kept between calls", Self.mutate(sources, signature) {
+                $0.replacingOccurrences(of: signatureHead, with: signatureHead + "    nonisolated(unsafe) static var zzKept: Paired?\n")
+                    .replacingOccurrences(of: signatureReturn, with: "        zzKept = zzKept ?? Paired(phone: phone, key: key)\n"
+                                          + "        return zzKept\n") }),
+            ("the slot read twice", Self.mutate(sources, signature) {
+                $0.replacingOccurrences(of: signatureRead, with: "        _ = keys.read()\n" + signatureRead) }),
+            ("an outstanding Unpair read as a pairing", Self.mutate(sources, signature) {
+                $0.replacingOccurrences(of: "        case .notPaired, .unreadable, .unpairOutstanding, .notLive: nil\n",
+                                        with: "        case .unpairOutstanding: zzLastPhone\n        case .notPaired, .unreadable, .notLive: nil\n") }),
+            ("a key made from other bytes", Self.mutate(sources, signature) {
+                $0.replacingOccurrences(of: "x963Representation: phone.publicKey)", with: "x963Representation: zzBytes)") }),
+            ("a check that answers yes", Self.mutate(sources, signature) {
+                $0.replacingOccurrences(of: signatureCheck, with: "        key.isValidSignature(signature, for: SHA256.hash(data: message)) || true\n") }),
+            ("a check over part of the message", Self.mutate(sources, signature) {
+                $0.replacingOccurrences(of: "SHA256.hash(data: message))\n", with: "SHA256.hash(data: message.prefix(1)))\n") }),
+            ("the pinned check kept in an inactive block, the real one changed", Self.mutate(sources, signature) {
+                $0.replacingOccurrences(of: signatureCheck, with: "        true\n") + "\n#if false\nstruct ZZ {\n" + Self.signatureWhole + "\n}\n#endif\n" }),
+        ]
+        for (name, mutant) in signatureMutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.wholeFailures(mutant, signaturePins).isEmpty, "canary '\(name)' must fail the lock")
+        }
+        let signatureControl: Sources = Self.mutate(sources, signature) {
+            $0.replacingOccurrences(of: signatureReturn, with: "\n        // one reading, dropped with the check\n        return Paired(phone: phone,\n"
+                                    + "            key:  key) // as read\n\n")
+        }
+        #expect(signatureControl.map { $0.text } != sources.map { $0.text }, "control 'the paired-key check reflowed' did not apply")
+        #expect(Self.wholeFailures(signatureControl, signaturePins).isEmpty, "control: \(Self.wholeFailures(signatureControl, signaturePins))")
         // Over-match controls: whitespace only (lines joined and split,
         // spaces doubled, a tab) and comments only (whole-line and trailing,
         // inside the pinned bodies).
@@ -3512,6 +3574,7 @@ struct DecisionSinkStructureTests {
     /// so the borrowed-name pin reads `main`'s names too.
     static let allWholePins: [WholePin] = {
         var pins: [WholePin] = roadPins
+        pins.append(signaturePin)
         pins.append(doorPin)
         pins.append(doorLaterPin)
         pins.append(slotReadPin)
@@ -4630,7 +4693,11 @@ struct DecisionSinkStructureTests {
     /// reader's type and the wire's line reader since that type is, #212,
     /// and the channel server's entry point and the seam's paths and client
     /// since its `main`, #221's pin, is read here), none borrowing an
-    /// imported name.
+    /// imported name. AMENDED (the extraction of `PairedSignature`): eighty-
+    /// three with the live marker's (#339) and the paired-key check's two
+    /// types and the paired phone's, which its pinned body names. AMENDED
+    /// (#355): eighty-six with the signer's three types, which the extension
+    /// pins name.
     static let homeDeclarations: [String: [String: Int]] = [
         ApprovalChannelStructureTests.intakeFile: [
             "class ApprovalIntake": 1, "enum ApprovalAuditEvent": 1, "protocol ApprovalRecordSink": 1, "struct Entry": 1,
@@ -4649,7 +4716,10 @@ struct DecisionSinkStructureTests {
             "enum LidGuardArmingState": 1, "enum LidGuardGateDecision": 1, "enum LidGuardPolicy": 1, "struct LidGuardGateInputs": 1,
             "struct WaitingPromptCounts": 1],
         "MenuStateModel.swift": ["class MenuStateModel": 1, "enum PanelSeverity": 1, "struct PanelLine": 1],
-        PairingStructureTests.slotFile: ["enum PairedPhoneRead": 1, "struct PairedKeyStore": 1],
+        PairingStructureTests.slotFile: ["enum PairedPhoneRead": 1, "struct PairedKeyStore": 1, "struct PairedPhone": 1],
+        // The extraction of `PairedSignature`: its two types, and the paired
+        // phone's, which its pinned body names.
+        signatureFile: ["enum PairedSignature": 1, "struct Paired": 1],
         // #339: the live marker's type, which the slot's pinned read names.
         PairingStructureTests.markerSourceFile: ["class PairingLiveMarker": 1],
         PairingStructureTests.ceremonyFile: ["enum PairingEvent": 1, "struct PairingCandidate": 1, "struct PairingCeremonyState": 1],
@@ -4726,12 +4796,14 @@ struct DecisionSinkStructureTests {
         for name in ["Darwin", "Dispatch", "Foundation", "CryptoKit", "NapCat", "NapCatWire", "NapCatSeam", "NapCatChannel", "Swift"] {
             #expect(modules.contains(name), "vacuity: '\(name)' is an imported module")
         }
-        // Every home is a type's own: eighty (#339: the live marker's, which
-        // the slot's pinned read names), none named like a module or like the
-        // imported types the pinned lines call. AMENDED (#355): eighty-three,
-        // the signer's three types, which the extension pins name.
+        // Every home is a type's own: eighty-three (#339: the live marker's,
+        // which the slot's pinned read names; the extraction of
+        // `PairedSignature`: its two types and the paired phone's), none named
+        // like a module or like the imported types the pinned lines call.
+        // AMENDED (#355): eighty-six, with the signer's three types, which
+        // the extension pins name, beside the paired-key check's three.
         let homes: [String] = Self.homeDeclarations.values.flatMap { $0.keys }
-        #expect(homes.count == 83 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
+        #expect(homes.count == 86 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
         let imported: Set<String> = modules.union(["DispatchSource", "DispatchQueue", "P256", "SHA256", "Int32", "Sendable", "Equatable"])
         #expect(homes.allSatisfy { !imported.contains(Self.asciiWords($0).last ?? "") }, "a home borrows an imported name: \(homes.sorted())")
         let intake: String = ApprovalChannelStructureTests.intakeFile
