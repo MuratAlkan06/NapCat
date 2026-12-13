@@ -1506,20 +1506,38 @@ struct ApprovalRecordPathStructureTests {
         }).isEmpty)
     }
 
-    // MARK: 9e. No Mac source signs
+    // MARK: 9e. No Mac source signs, but the enclave's one file
 
     /// A private key of any kind (CryptoKit's or the enclave's), and a
     /// signing call, however the gap before its label is spelled. The Mac
     /// verifies with the paired phone's public key only; the tests sign.
+    /// AMENDED (#355, deliberate): under pairing v2 the Mac has a signing
+    /// key of its own, in the Secure Enclave: the enclave's one file
+    /// (`MacEnclaveSigner.swift`) names a private key on exactly its two
+    /// lines — one made in the enclave, one restored from its block — and
+    /// makes a signature on exactly its one line. Every other file holds no
+    /// private key and signs nothing, as before; a software key, a third
+    /// key line or a second signing call in the enclave's file fails too.
     static let signingPatterns = ["PrivateKey", #"\bsignature"# + gap + #"*\("# + gap + #"*for\b"#]
+    static let enclaveFile: String = "MacEnclaveSigner.swift"
+    static let enclaveSigningSites: [[String: Int]] = [
+        ["let key = try? SecureEnclave.P256.Signing.PrivateKey(accessControl: access) else { return nil }": 1,
+         "guard let key = try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: Data(block.enclaveBlock)) else { return nil }": 1],
+        ["(try? key.signature(for: SHA256.hash(data: message))).map { Array($0.rawRepresentation) }": 1],
+    ]
 
     /// `sources`: `uncutSources()`.
     static func signingFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
         for (name, uncut) in sources {
             for copy in LidGuardStructureTests.constructorScanCopies(uncut) {
-                for pattern in signingPatterns where hits(pattern, in: copy) {
-                    failures.append("'\(pattern)' in \(name) — the Mac verifies only: it holds no private key and signs nothing")
+                for (pattern, allowed) in zip(signingPatterns, enclaveSigningSites) {
+                    if name == enclaveFile {
+                        failures += siteFailures(pattern, in: copy, file: name, allowed: allowed,
+                                                 rule: "the enclave's file makes one key, restores it, and signs at its one line alone")
+                    } else if hits(pattern, in: copy) {
+                        failures.append("'\(pattern)' in \(name) — the Mac signs only in the enclave's file: no other holds a private key or signs")
+                    }
                 }
             }
         }
@@ -1553,7 +1571,20 @@ struct ApprovalRecordPathStructureTests {
                 $0 + "\nlet s = try k.signature( // x\n    for: d)" }),
             ("an unapplied signing call", Self.mutate(sources, "NapCatApp.swift") { $0 + "\nlet sign = k.signature(for:)" }),
         ]
-        for (name, mutant) in mutants {
+        // #355: the enclave's file — a software key, a third key line or a
+        // second signing call there — and its signing line in another file.
+        let enclave: String = Self.enclaveFile
+        #expect(Self.text(enclave, in: sources).contains("SecureEnclave.P256.Signing.PrivateKey(accessControl: access)"),
+                "vacuity: the enclave's file is in the scan")
+        let enclaveMutants: [(String, Sources)] = [
+            ("a software key in the enclave's file", Self.mutate(sources, enclave) { $0 + "\nlet zz = P256.Signing.PrivateKey()" }),
+            ("a third enclave key", Self.mutate(sources, enclave) { $0 + "\nlet zz = try? SecureEnclave.P256.Signing.PrivateKey()" }),
+            ("a second signing call in the enclave's file", Self.mutate(sources, enclave) {
+                $0 + "\nfunc zz(_ k: SecureEnclave.P256.Signing.PrivateKey, _ d: SHA256Digest) -> Any? { try? k.signature(for: d) }" }),
+            ("the enclave's signing line in the signer", Self.mutate(sources, "MacSigner.swift") {
+                $0 + "\nlet zz = { (key: Any, message: [UInt8]) in (try? key.signature(for: SHA256.hash(data: message))) }" }),
+        ]
+        for (name, mutant) in mutants + enclaveMutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.signingFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
         }
@@ -1637,13 +1668,19 @@ struct ApprovalRecordPathStructureTests {
     /// Every line naming a public key type in the four targets. AMENDED
     /// (the extraction of `PairedSignature`): the key made from the slot's
     /// bytes, the member that holds it for one check and the check's
-    /// parameter are the paired-key check's three lines.
+    /// parameter are the paired-key check's three lines. AMENDED (#355,
+    /// deliberate): the slot's validation checks the Mac key as a point too,
+    /// on its own line, and the signer's self-test checks its signature with
+    /// the block's own Mac key, on its one line. Both hold together: the
+    /// paired-key check's three lines, the slot's two and the signer's one.
     static let publicKeySites: [String: [String: Int]] = [
         verifierFile: [slotRead: 1, "pairedKey: P256.Signing.PublicKey?) -> DecisionVerification {": 1,
                        "_ pairedKey: P256.Signing.PublicKey) -> Bool {": 1],
         signatureFile: ["let key: P256.Signing.PublicKey": 1, keyFromSlot: 1, signatureCheck: 1],
-        PairingStructureTests.slotFile: ["(try? P256.Signing.PublicKey(x963Representation: publicKey)) != nil,": 1],
+        PairingStructureTests.slotFile: ["(try? P256.Signing.PublicKey(x963Representation: publicKey)) != nil,": 1,
+                                         "(try? P256.Signing.PublicKey(x963Representation: macKey)) != nil,": 1],
         PairingStructureTests.ceremonyFile: ["let key = try? P256.Signing.PublicKey(x963Representation: response.publicKey),": 1],
+        "MacSigner.swift": ["let key = try? P256.Signing.PublicKey(x963Representation: block.macKey),": 1],
     ]
 
     /// `sources`: `uncutSources()`.

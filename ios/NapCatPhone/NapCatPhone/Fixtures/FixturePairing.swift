@@ -38,7 +38,8 @@ struct FixturePairing {
     /// fixtures).
     let scan: ScannedCode?
 
-    /// A fixed nonce: the fixture code is the same on every launch.
+    /// A fixed nonce. The fixture code's Mac key is a software key's public
+    /// half, made at launch, so no two launches show the same code.
     nonisolated static let nonce = Array(0..<UInt8(ApprovalSigning.pairingNonceByteCount))
     nonisolated static let strayCode = "https://example.com/not-a-pairing-code"
 
@@ -58,10 +59,15 @@ struct FixturePairing {
         let camera = FixtureCamera(answer: state == .camera ? .notAsked : state == .cameraOff ? .off : .ready)
         let scan: ScannedCode? = switch state {
         case .scan, .camera, .cameraOff, .noCamera: nil
-        case .code, .taken: ApprovalSigning.pairingPayload(nonce: nonce).map { ScannedCode(payload: $0) }
+        case .code, .taken: fixtureMac()?.payload(nonce: nonce).map { ScannedCode(payload: $0) }
         case .stray: ScannedCode(payload: strayCode)
         }
         return FixturePairing(ceremony: ceremony, camera: camera, scan: scan)
+    }
+
+    /// The fixture's Mac key: a software key's public half, in memory.
+    static func fixtureMac() -> PinnedMacKey? {
+        SoftwareEnclave().makeKey().flatMap { PinnedMacKey(x963: $0.publicKey) }
     }
 }
 

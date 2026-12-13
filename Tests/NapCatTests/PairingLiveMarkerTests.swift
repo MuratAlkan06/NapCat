@@ -23,15 +23,16 @@ enum LiveMarkerSeed {
 /// finds no marker — over fakes and over a real file in the test's own
 /// scratch folder (never the approvals folder).
 struct PairingLiveMarkerTests {
-    static let item: [UInt8] = Array(SHA256.hash(data: Data("napcat-paired-v1\nkey:00\n".utf8)))
-    static let otherItem: [UInt8] = Array(SHA256.hash(data: Data("napcat-paired-v1\nkey:11\n".utf8)))
-    static let held: TopicStoreRead = .found("napcat-paired-v1\nkey:00\n")
+    static let item: [UInt8] = Array(SHA256.hash(data: Data("napcat-paired-v2\nphone:00\n".utf8)))
+    static let otherItem: [UInt8] = Array(SHA256.hash(data: Data("napcat-paired-v2\nphone:11\n".utf8)))
+    static let held: TopicStoreRead = .found("napcat-paired-v2\nphone:00\n")
 
     // MARK: - The text
 
     @Test func theMarkerIsTwoFixedLines() {
         let text = PairingLiveMarker.text(naming: Self.item)
-        #expect(text == "napcat-pairing-live-v1\nitem:" + ApprovalSigning.lowercaseHex(Self.item) + "\n")
+        #expect(text == "napcat-pairing-live-v2\nitem:" + ApprovalSigning.lowercaseHex(Self.item) + "\n")
+        #expect(PairingLiveMarker.header == "napcat-pairing-live-v2" && PairingLiveMarker.earlierHeader == "napcat-pairing-live-v1")
         #expect(PairingLiveMarker.item(from: text) == Self.item)
         #expect(UnpairRecordFile.liveMarkerName == "napcat-pairing-live")
     }
@@ -47,15 +48,17 @@ struct PairingLiveMarkerTests {
             ("an extra line", good + "note:x\n"),
             ("no final line feed", String(good.dropLast())),
             ("CRLF", good.replacingOccurrences(of: "\n", with: "\r\n")),
-            ("another header", good.replacingOccurrences(of: "napcat-pairing-live-v1", with: "napcat-pairing-live-v2")),
-            ("the record's header", good.replacingOccurrences(of: "napcat-pairing-live-v1", with: "napcat-unpair-v1")),
+            // #355: a marker of the earlier form names nothing.
+            ("the earlier header", good.replacingOccurrences(of: "napcat-pairing-live-v2", with: "napcat-pairing-live-v1")),
+            ("another header", good.replacingOccurrences(of: "napcat-pairing-live-v2", with: "napcat-pairing-live-v3")),
+            ("the record's header", good.replacingOccurrences(of: "napcat-pairing-live-v2", with: "napcat-unpair-v1")),
             ("uppercase hex", good.replacingOccurrences(of: hex, with: hex.uppercased())),
             ("63 digits", good.replacingOccurrences(of: hex, with: String(hex.dropLast()))),
             ("65 digits", good.replacingOccurrences(of: hex, with: hex + "0")),
             ("62 digits", good.replacingOccurrences(of: hex, with: String(hex.dropLast(2)))),
             ("66 digits", good.replacingOccurrences(of: hex, with: hex + "00")),
-            ("item:unknown", "napcat-pairing-live-v1\nitem:unknown\n"),
-            ("no digits", "napcat-pairing-live-v1\nitem:\n"),
+            ("item:unknown", "napcat-pairing-live-v2\nitem:unknown\n"),
+            ("no digits", "napcat-pairing-live-v2\nitem:\n"),
             ("a space before the digits", good.replacingOccurrences(of: "item:", with: "item: ")),
             ("another label", good.replacingOccurrences(of: "item:", with: "key:")),
         ]
@@ -193,6 +196,35 @@ struct PairingLiveMarkerTests {
         }
     }
 
+    // MARK: - The earlier form: display only (#355)
+
+    /// A marker of the earlier form is told apart by its first line alone,
+    /// for the pane's "pair again": it names no item, the reading is none,
+    /// and only the marker's own medium is read for it.
+    @Test func aMarkerOfTheEarlierFormIsToldApartAndNamesNothing() {
+        let earlier = "napcat-pairing-live-v1\nitem:" + ApprovalSigning.lowercaseHex(Self.item) + "\n"
+        let rows: [(String, String?, Bool)] = [
+            ("the earlier form", earlier, true),
+            ("the earlier header alone", "napcat-pairing-live-v1\n", true),
+            ("this build's form", PairingLiveMarker.text(naming: Self.item), false),
+            ("the earlier header with no line feed", "napcat-pairing-live-v1", false),
+            ("a longer header", "napcat-pairing-live-v10\n", false),
+            ("junk", "junk", false),
+            ("no marker", nil, false),
+        ]
+        for (name, text, earlierForm) in rows {
+            let medium = FakeTopicStore(text)
+            let marker = PairingLiveMarker(medium: medium)
+            #expect(marker.holdsEarlierForm() == earlierForm, "\(name)")
+            #expect(medium.readCount == 1 && medium.writeCount == 0 && medium.deleteCount == 0, "\(name): one read, nothing else")
+            #expect(PairingLiveMarker.names(marker.reading(), Self.held) == (text == PairingLiveMarker.text(naming: Self.item)),
+                    "\(name): the earlier form names no item")
+        }
+        let refused = FakeTopicStore(earlier)
+        refused.setReadAnswer(.failed(status: 13))
+        #expect(!PairingLiveMarker(medium: refused).holdsEarlierForm(), "a refused read is no earlier marker")
+    }
+
     // MARK: - The floor keeps a prompt that names the marker's file
 
     /// A prompt that names the marker's file, bare, or holds its first line
@@ -204,6 +236,7 @@ struct PairingLiveMarkerTests {
             #expect(ApprovalFloorTests.groups([.naming(command)]) == [.ownNames], "\(command)")
         }
         #expect(ApprovalFloorTests.groups([.freeText(PairingLiveMarker.header + "\n")]) == [.ownNames])
+        #expect(ApprovalFloorTests.groups([.freeText(PairingLiveMarker.earlierHeader + "\n")]) == [.ownNames])
     }
 
     // MARK: - The marker over a real file (a scratch folder)

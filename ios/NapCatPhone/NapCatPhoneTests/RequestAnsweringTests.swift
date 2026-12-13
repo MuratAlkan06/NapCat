@@ -131,8 +131,8 @@ final class WatchingDecisionWriter: DecisionWriter {
         init(confirms: Bool = true, outcome: DecisionWriteOutcome = .saved, paired: Bool = true) {
             gate = ScriptedBiometricGate(confirms: confirms)
             writer = RecordingDecisionWriter(outcome)
-            publicKey = paired ? keys.keyring.makeProvisional() ?? [] : []
-            if paired { _ = keys.keyring.commitProvisional() }
+            publicKey = paired ? keys.keyring.makeProvisional(pinning: keys.mac) ?? [] : []
+            if paired { _ = keys.keyring.commitProvisional(pinning: keys.mac) }
             inbox = RequestInbox(writer: writer, biometrics: gate, keyring: keys.keyring, clock: { [clock] in clock.now })
             request = F.request(1, createdAt: clock.now)
             inbox.receive([request])
@@ -215,7 +215,7 @@ final class WatchingDecisionWriter: DecisionWriter {
     /// asks for nothing more.
     @Test func aDeadKeyAfterAChangedEnrollmentUnpairsThePhone() async throws {
         let world = World()
-        world.keys.enclave.killed = [try #require(world.keys.committed()).keyData]
+        world.keys.enclave.killed = [try #require(world.keys.committedBlock())]
         world.keys.enrolled = PhoneKeyringTests.after
         await world.inbox.allow(world.request.id)
         #expect(world.gate.requests.count == 1)
@@ -232,7 +232,7 @@ final class WatchingDecisionWriter: DecisionWriter {
     @Test func aKeyThatDidNotSignLeavesANoteAndStays() async throws {
         let world = World()
         let key = try #require(world.keys.committed())
-        world.keys.enclave.killed = [key.keyData]
+        world.keys.enclave.killed = [try #require(world.keys.committedBlock())]
         await world.inbox.deny(world.request.id)
         #expect(await world.writer.written.isEmpty)
         #expect(world.inbox.status(of: world.request.id) == .pending(until: world.request.expiresAt, note: .unsigned))

@@ -8,18 +8,24 @@ import NapCatWire
 // returns), table-tested headlessly. Design: design/remote-approvals.md,
 // "Slice S-PAIR"; the sheet's states S1a–S1e are the ratified UX spec's.
 //
-// 1. Begin: a fresh 256-bit nonce N (made by the shell), shown as the QR
-//    payload `napcat-pair-v1:<base64url N>`; the response's record name is
-//    derived from it, SHA-256("napcat-pair-name-v1" || N), and that NAME —
-//    never N — is persisted first, so a crash can still delete the record at
-//    the next launch. Starting a ceremony burns any live one.
+// 1. Begin: a fresh 256-bit nonce N (made by the shell) and, #355, the
+//    public half M of the Mac's new pairing key (made by the shell in the
+//    Secure Enclave, and self-tested, before the ceremony begins: the key's
+//    block never enters this state machine). The QR payload is
+//    `napcat-pair-v2:<base64url N>.<base64url M>`; the response's record
+//    name is derived from N, SHA-256("napcat-pair-name-v2" || N), and that
+//    NAME — never N — is persisted first, so the next launch deletes the
+//    record even after a crash. Starting a ceremony burns any live one.
 // 2. While the code shows, the shell polls the name every few seconds (the
 //    sheet's life only). The FIRST response read is checked at once: the
-//    confirmation MAC keyed by N, then the proof signed by the delivered key.
-//    Any failure refuses, and burns the nonce.
+//    confirmation MAC keyed by N over both keys, then the proof the
+//    delivered key signed over N and both keys (#355: pairing v2 alone; a
+//    response of the earlier form fails both). Any failure refuses, and
+//    burns the nonce.
 // 3. The first verified response is FROZEN: the QR never returns, the code
-//    to compare is the frozen key's, and any later poll that reads anything
-//    else (another response, or none) refuses — never a swapped code.
+//    to compare is the frozen key's (#355: taken over both keys), and any
+//    later poll that reads anything else (another response, or none)
+//    refuses — never a swapped code.
 // 4. Only the owner's Codes Match commits the key (one effect, from one
 //    event: PairingStructureTests); They Don't Match stops. The keychain
 //    write comes before the record's deletion; a refused key write ends as
@@ -61,7 +67,11 @@ protocol PairingRecordSource: AnyObject, Sendable {
 /// A response that passed both checks, frozen as read.
 struct PairingCandidate: Equatable, Sendable {
     let response: PairingResponseClaim
-    /// The code of the delivered key, computed here from its bytes.
+    /// #355: the Mac key the response was checked against (the public half
+    /// of this ceremony's Mac key).
+    let macKey: [UInt8]
+    /// The code of the delivered key and the Mac key, computed here from
+    /// their bytes.
     let fingerprint: PairingFingerprint
 }
 
@@ -96,32 +106,36 @@ enum PairingResponseCheck {
     }
 
     /// The ceremony's two checks, in order: the confirmation must be the
-    /// HMAC-SHA256 keyed by `nonce` over the confirmation message (only a
-    /// holder of the code on this screen can make it), and the delivered key
-    /// must have signed the proof message over `nonce` and itself (the key
-    /// the record names can sign). The MAC is compared in constant time.
-    static func check(_ response: PairingResponseClaim, nonce: [UInt8]) -> Outcome {
+    /// HMAC-SHA256 keyed by `nonce` over the confirmation message, which
+    /// holds the delivered key and `macKey` (only a holder of the code on
+    /// this screen can make it), and the delivered key must have signed the
+    /// proof message over `nonce`, itself and `macKey` (the key the record
+    /// names can sign). The MAC is compared in constant time. #355: pairing
+    /// v2's messages alone.
+    static func check(_ response: PairingResponseClaim, nonce: [UInt8], macKey: [UInt8]) -> Outcome {
         guard nonce.count == ApprovalSigning.pairingNonceByteCount,
-              let confirmationMessage = ApprovalSigning.pairingConfirmationMessage(wireVersion: ApprovalWire.wireVersion,
-                                                                                    publicKey: response.publicKey),
+              let confirmationMessage = PairingV2.confirmationMessage(wireVersion: ApprovalWire.wireVersion,
+                                                                      phoneKey: response.publicKey, macKey: macKey),
               HMAC<SHA256>.isValidAuthenticationCode(response.confirmation, authenticating: confirmationMessage,
                                                       using: SymmetricKey(data: nonce)) else {
             return .refused(.confirmationInvalid)
         }
-        guard let proofMessage = ApprovalSigning.pairingProofMessage(nonce: nonce, publicKey: response.publicKey),
+        guard let proofMessage = PairingV2.proofMessage(nonce: nonce, phoneKey: response.publicKey, macKey: macKey),
               let key = try? P256.Signing.PublicKey(x963Representation: response.publicKey),
               let proof = try? P256.Signing.ECDSASignature(rawRepresentation: response.proof),
               key.isValidSignature(proof, for: SHA256.hash(data: proofMessage)),
-              let fingerprint = PairingFingerprint(digest: Array(SHA256.hash(data: response.publicKey))) else {
+              let digestInput = PairingV2.pairingDigestInput(phoneKey: response.publicKey, macKey: macKey),
+              let fingerprint = PairingFingerprint(digest: Array(SHA256.hash(data: digestInput))) else {
             return .refused(.proofInvalid)
         }
-        return .verified(PairingCandidate(response: response, fingerprint: fingerprint))
+        return .verified(PairingCandidate(response: response, macKey: macKey, fingerprint: fingerprint))
     }
 
-    /// The record name a nonce derives: SHA-256 of the label and the nonce,
-    /// as 64 lowercase hex digits. nil unless the nonce is 32 bytes.
+    /// The record name a nonce derives: SHA-256 of pairing v2's label and
+    /// the nonce, as 64 lowercase hex digits. nil unless the nonce is 32
+    /// bytes.
     static func recordName(nonce: [UInt8]) -> String? {
-        ApprovalSigning.pairingRecordNameInput(nonce: nonce)
+        PairingV2.recordNameInput(nonce: nonce)
             .flatMap { ApprovalSigning.pairingRecordName(digest: Array(SHA256.hash(data: $0))) }
     }
 
@@ -175,9 +189,10 @@ enum PairingPhase: Equatable, Sendable {
 
 enum PairingEvent: Equatable, Sendable {
     /// Pair iPhone… or Start Over. `nonce`: 32 fresh random bytes.
+    /// `macKey` (#355): the public half of the Mac's new pairing key.
     /// `rotating`: a phone is already paired (its key keeps working until
     /// the new one is committed).
-    case begin(nonce: [UInt8], rotating: Bool, now: TimeInterval)
+    case begin(nonce: [UInt8], macKey: [UInt8], rotating: Bool, now: TimeInterval)
     /// The sheet is key and unoccluded (S1a) or not (S1b).
     case visible(Bool)
     /// The shell's one-second tick: the window, and the poll schedule.
@@ -212,6 +227,12 @@ enum PairingAudit: Equatable, Sendable {
     case cancelled
     case committed
     case nonceUnavailable
+    /// #355: no ceremony began: this Mac's Secure Enclave made no key (or
+    /// there is none), the key's block is outside its bound, or the key
+    /// failed its self-test. Nothing was stored.
+    case macKeyUnavailable
+    case macKeyOutOfBound
+    case macKeySelfTestFailed
     case unpaired
     case unpairFailed
     /// A record remembered from a ceremony that never ended, at launch.
@@ -238,6 +259,9 @@ enum PairingAudit: Equatable, Sendable {
         case .cancelled: return "pairing.cancelled"
         case .committed: return "pairing.committed"
         case .nonceUnavailable: return "pairing.nonceUnavailable"
+        case .macKeyUnavailable: return "pairing.macKey.unavailable"
+        case .macKeyOutOfBound: return "pairing.macKey.outOfBound"
+        case .macKeySelfTestFailed: return "pairing.macKey.selfTestFailed"
         case .unpaired: return "pairing.unpaired"
         case .unpairFailed: return "pairing.unpairFailed"
         case .leftoverDeleted: return "pairing.leftover.deleted"
@@ -264,6 +288,9 @@ struct PairingCeremonyState: Equatable, Sendable {
     private(set) var deadline: TimeInterval = 0
     /// The nonce, while a ceremony is live; nil after every end (burned).
     private var nonce: [UInt8]?
+    /// #355: the Mac key the QR carries and every response is checked
+    /// against, while a ceremony is live; nil after every end.
+    private var macKey: [UInt8]?
     private var recordName: String?
     private var nextPoll: TimeInterval = 0
     private var fetchInFlight = false
@@ -271,12 +298,16 @@ struct PairingCeremonyState: Equatable, Sendable {
     /// Whether a nonce is held (for the tests: a burned ceremony holds none).
     var holdsNonce: Bool { nonce != nil }
 
+    /// #355: whether `bytes` is this ceremony's nonce (a self-test's nonce
+    /// never is).
+    func isNonce(_ bytes: [UInt8]) -> Bool { nonce == bytes }
+
     /// The QR payload, while S1a draws it: a live, unfrozen ceremony whose
     /// sheet is key and unoccluded. nil otherwise — the QR never returns
     /// once a response is frozen.
     var qrPayload: String? {
-        guard case .showing = phase, visible, let nonce else { return nil }
-        return ApprovalSigning.pairingPayload(nonce: nonce)
+        guard case .showing = phase, visible, let nonce, let macKey else { return nil }
+        return PairingV2.payload(nonce: nonce, macKey: macKey)
     }
 
     /// Whole seconds left in the window (never negative).
@@ -286,7 +317,7 @@ struct PairingCeremonyState: Equatable, Sendable {
 
     mutating func apply(_ event: PairingEvent) -> [PairingEffect] {
         switch event {
-        case let .begin(nonce, rotating, now): return begin(nonce: nonce, rotating: rotating, now: now)
+        case let .begin(nonce, macKey, rotating, now): return begin(nonce: nonce, macKey: macKey, rotating: rotating, now: now)
         case .visible(let visible):
             self.visible = visible
             return []
@@ -301,13 +332,14 @@ struct PairingCeremonyState: Equatable, Sendable {
 
     // MARK: Events
 
-    private mutating func begin(nonce: [UInt8], rotating: Bool, now: TimeInterval) -> [PairingEffect] {
+    private mutating func begin(nonce: [UInt8], macKey: [UInt8], rotating: Bool, now: TimeInterval) -> [PairingEffect] {
         var effects = phase.isLive ? burn() : []
-        guard ApprovalSigning.pairingPayload(nonce: nonce) != nil, let name = PairingResponseCheck.recordName(nonce: nonce) else {
+        guard PairingV2.payload(nonce: nonce, macKey: macKey) != nil, let name = PairingResponseCheck.recordName(nonce: nonce) else {
             phase = .idle
             return effects + [.audit(.nonceUnavailable)]
         }
         self.nonce = nonce
+        self.macKey = macKey
         recordName = name
         self.rotating = rotating
         visible = true
@@ -342,8 +374,8 @@ struct PairingCeremonyState: Equatable, Sendable {
         case (.showing, .found(.malformed(let fault))):
             return refuse(.malformed(fault))
         case (.showing, .found(.response(let response))):
-            guard let nonce else { return refuse(.confirmationInvalid) }
-            switch PairingResponseCheck.check(response, nonce: nonce) {
+            guard let nonce, let macKey else { return refuse(.confirmationInvalid) }
+            switch PairingResponseCheck.check(response, nonce: nonce, macKey: macKey) {
             case .refused(let refusal):
                 return refuse(refusal)
             case .verified(let candidate):
@@ -411,9 +443,10 @@ struct PairingCeremonyState: Equatable, Sendable {
         return effects + [.audit(audit)]
     }
 
-    /// The nonce dies, and the record goes.
+    /// The nonce dies (#355: and the Mac key goes), and the record goes.
     private mutating func burn() -> [PairingEffect] {
         nonce = nil
+        macKey = nil
         fetchInFlight = false
         defer { recordName = nil }
         return recordName.map { [.delete(recordName: $0)] } ?? []

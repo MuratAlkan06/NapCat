@@ -594,6 +594,7 @@ import Testing
             ("count 01", Self.assembled(domain, [("key", "01", one), Self.field("mac", mac)])),
             ("count 4097 over one byte", Self.assembled(domain, [("key", "4097", one), Self.field("mac", mac)])),
             ("count 40960", Self.assembled(domain, [("key", "40960", one), Self.field("mac", mac)])),
+            ("a 20-digit count", Self.assembled(domain, [("key", "99999999999999999999", one), Self.field("mac", mac)])),
             ("count +1", Self.assembled(domain, [("key", "+1", one), Self.field("mac", mac)])),
             ("count -1", Self.assembled(domain, [("key", "-1", one), Self.field("mac", mac)])),
             ("an empty count", Self.assembled(domain, [("key", "", one), Self.field("mac", mac)])),
@@ -605,6 +606,7 @@ import Testing
             ("count 0 over one byte", Self.assembled(domain, [("key", "0", one), Self.field("mac", mac)])),
             ("mac count 065", Self.assembled(domain, [Self.field("key", block), ("mac", "065", mac)])),
             ("mac count 65 over 64 bytes", Self.assembled(domain, [Self.field("key", block), ("mac", "65", Array(mac.dropLast()))])),
+            ("a 20-digit mac count", Self.assembled(domain, [Self.field("key", block), ("mac", "99999999999999999999", mac)])),
         ]
         let keys: [(name: String, item: [UInt8])] = [
             ("mac of 64 bytes", Self.assembled(domain, [Self.field("key", block), Self.field("mac", Array(mac.dropLast()))])),
@@ -639,7 +641,7 @@ import Testing
         for (name, item) in counts + keys + shape {
             #expect(!Self.reads(item), "\(name) must be refused")
         }
-        #expect(counts.count + keys.count + shape.count == 43, "vacuity: every refusal row runs")
+        #expect(counts.count + keys.count + shape.count == 45, "vacuity: every refusal row runs")
     }
 
     /// The item reader never traps, and whatever it reads rebuilds to the
@@ -711,18 +713,19 @@ struct PairingV2VectorTwinTests {
 
 /// The Mac's own names beside the registry (Mac only: the phone has none of
 /// these records). The registry test's list of stored records' first lines
-/// holds the outstanding-Unpair record's header; with the app's two v1
-/// headers added, every name is still distinct and none begins another; and
+/// is the app's own three headers — the pairing item's, the live marker's
+/// and the outstanding-Unpair record's; with the live marker's earlier
+/// header added, every name is still distinct and none begins another; and
 /// the `napcat-` strings of `PairingV2.swift` are exactly the seven domains
 /// it builds.
 struct PairingV2MacNameTests {
     @Test func theRegistryMeetsTheMacsOwnNames() throws {
-        #expect(ApprovalSigningVectorTests.storedHeaders.contains(UnpairRecord.header))
+        #expect(ApprovalSigningVectorTests.storedHeaders == [PairedKeyStore.header, PairingLiveMarker.header, UnpairRecord.header])
         let v1: [String] = [ApprovalSigning.decisionDomain, ApprovalSigning.shownDomain, ApprovalSigning.pairDomain,
                             ApprovalSigning.pairConfirmDomain, ApprovalSigning.pairProofDomain, ApprovalSigning.pairNameLabel]
         let registry: [String] = v1 + PairingV2.domains + ApprovalSigningVectorTests.reservedNames + ApprovalSigningVectorTests.storedHeaders
-        let names: [String] = registry + [PairedKeyStore.header, PairingLiveMarker.header]
-        #expect(registry.count == 22 && names.count == 24 && Set(names).count == names.count, "\(names)")
+        let names: [String] = registry + [PairingLiveMarker.earlierHeader]
+        #expect(registry.count == 22 && names.count == 23 && Set(names).count == names.count, "\(names)")
         let opening: [String] = names.flatMap { first in names.filter { $0 != first && $0.hasPrefix(first) }.map { first + " opens " + $0 } }
         #expect(opening.isEmpty, "\(opening): a record of one could start like the other")
         let code = try WireContractTests.wireCode("PairingV2.swift")

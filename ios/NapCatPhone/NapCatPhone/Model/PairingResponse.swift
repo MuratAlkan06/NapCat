@@ -6,16 +6,17 @@ import NapCatWire
 /// before it stores anything. Design: design/remote-approvals.md, "Slice
 /// S-PAIR".
 ///
-/// - `recordName`: SHA-256 of `napcat-pair-name-v1` and the nonce, as 64
-///   lowercase hex digits (`ApprovalSigning.pairingRecordName`), so the Mac
-///   finds it without a query.
+/// - `recordName`: SHA-256 of `napcat-pair-name-v2` and the nonce, as 64
+///   lowercase hex digits (`PairingV2.recordNameInput`, then
+///   `ApprovalSigning.pairingRecordName`), so the Mac finds it without a
+///   query.
 /// - `publicKey`: the phone's new key, x9.63 (65 bytes).
 /// - `confirmation`: HMAC-SHA256 keyed by the nonce over the confirmation
-///   message (`ApprovalSigning.pairingConfirmationMessage`): only a holder
-///   of the code on the Mac's screen can make it.
+///   message (`PairingV2.confirmationMessage`, over both keys): only a
+///   holder of the code on the Mac's screen can make it.
 /// - `proof`: the new key's ECDSA signature over the proof message
-///   (`ApprovalSigning.pairingProofMessage`), raw 64 bytes: the key the
-///   record names can sign.
+///   (`PairingV2.proofMessage`: the nonce and both keys), raw 64 bytes: the
+///   key the record names can sign.
 ///
 /// No fingerprint travels: each device computes its own from the key.
 /// The nonce itself is never written.

@@ -6,9 +6,8 @@ import NapCatWire
 // design/remote-approvals.md, "Slice S-PAIR".
 //
 // One small file in the approvals folder, beside the outstanding-Unpair
-// record: two lines, `napcat-pairing-live-v1` and `item:` followed by the
-// SHA-256 of the stored item's text (the item holds a public key, so its
-// digest is no secret).
+// record: two lines, `napcat-pairing-live-v2` (#355: pairing v2) and `item:`
+// followed by the SHA-256 of the stored item's text.
 //
 // FAIL-CLOSED: the slot reads the marker at every read, before the item; no
 // marker, a marker that cannot be read or reads in any other form, and a
@@ -21,6 +20,11 @@ import NapCatWire
 // removed from before the removal is asked for, whatever the Mac answers,
 // until a new key's marker is written. A removal the Mac refused stays owed
 // for the run and is tried again. No launch writes one.
+//
+// #355: a marker of the earlier form (its first line
+// `napcat-pairing-live-v1`) names nothing: it reads as no marker. Its first
+// line alone is read for display (`holdsEarlierForm`), so the pane can say
+// to pair again; that reading never names an item.
 // UNPRIVILEGED — no sudo, no subprocess.
 
 /// The pairing's live marker over one text item (`medium`: the app's file,
@@ -32,7 +36,9 @@ final class PairingLiveMarker: @unchecked Sendable {
     static let markerFile = PairingLiveMarker(medium: UnpairRecordFile.pairingLive)
 
     /// The marker's first line.
-    static let header = "napcat-pairing-live-v1"
+    static let header = "napcat-pairing-live-v2"
+    /// #355: the first line of the earlier form, for display alone.
+    static let earlierHeader = "napcat-pairing-live-v1"
 
     private let medium: any TopicStore
     /// Guards the memory below alone; no I/O runs under it.
@@ -109,6 +115,14 @@ final class PairingLiveMarker: @unchecked Sendable {
     /// Whether a removal is owed (no I/O).
     var removalOwed: Bool { locked { owed } }
 
+    /// #355: whether the file holds a marker of the earlier form — its first
+    /// line the earlier header. Display only (the pane's "pair again"): it
+    /// names no item.
+    func holdsEarlierForm() -> Bool {
+        guard case .found(let text) = medium.read() else { return false }
+        return text.hasPrefix(Self.earlierHeader + "\n")
+    }
+
     /// A removal counts only when the Mac took it and a read then finds no
     /// marker.
     private func removeStored() {
@@ -132,7 +146,7 @@ final class PairingLiveMarker: @unchecked Sendable {
 
     /// Two lines, each ending in a line feed:
     ///
-    ///     napcat-pairing-live-v1
+    ///     napcat-pairing-live-v2
     ///     item:<64 lowercase hex digits>
     static func text(naming item: [UInt8]) -> String {
         header + "\n" + "item:" + ApprovalSigning.lowercaseHex(item) + "\n"

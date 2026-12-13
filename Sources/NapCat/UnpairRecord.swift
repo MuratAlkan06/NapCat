@@ -13,9 +13,8 @@ import NapCatWire
 // pairing, so no decision signed by that key verifies — during this run and
 // after a relaunch.
 //
-// FAIL-CLOSED. The record names the stored item by the SHA-256 of its text
-// (the item holds a public key, so its digest is no secret), or names none
-// when the keychain refused the read as Unpair ran. A copy that cannot be
+// FAIL-CLOSED. The record names the stored item by the SHA-256 of its text,
+// or names none when the keychain refused the read as Unpair ran. A copy that cannot be
 // read, or reads in any other form, names none. A record that names none
 // holds whatever the slot holds. It is written BEFORE the keychain is asked
 // to delete the key, and removed only once a deletion went through, a new
