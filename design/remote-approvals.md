@@ -1400,18 +1400,20 @@ arms anything.
     and the prompt stays open. A signed claim's reading is logged
     `decision.signed` (it was `decision.unverifiable` while no key existed).
   - *The key, read at each verification.* The verifier reads the paired key
-    from the slot (`PairedKeyStore.read()`) at each verification, on one
-    line, and keeps nothing: a verification after an Unpair finds no key
+    at each verification, on one line, through the paired-key check
+    (`PairedSignature`), which reads the slot (`PairedKeyStore.read()`)
+    once per call, holds the one signature check, and keeps nothing: a
+    verification after an Unpair finds no key
     and refuses (`noPairedKey`) — after one whose deletion went through,
     and (#247) after one still outstanding, whose record makes the slot
     read its key as no pairing, across relaunches — and after a new
     pairing only the new key's
     signatures verify. Since #339 a stored key whose live marker is gone,
     cannot be read or names another item reads as no pairing too, and the
-    verifier refuses (`noPairedKey`). Lint-locked: the slot is read at
-    that one site, the
-    checks that take a key are reached from that entry alone, no approval
-    file or the verifier names a pairing type anywhere else, and a P-256
+    verifier refuses (`noPairedKey`). Lint-locked: the slot is read for a
+    key at that one site, the checks that take a key are reached from the
+    verifier's entry alone, no approval file, the verifier or the
+    paired-key check names a pairing type anywhere else, and a P-256
     public key is named only at today's sites.
   - *The sinks, pinned (#163).* A decision value could be forged from raw
     bytes with no name the earlier locks pin: bytes copied into a generic
@@ -1490,7 +1492,8 @@ arms anything.
   - *The road, whole.* The decision's road is pinned as it is, flattened
     by scalars on the compiler's whitespace alone, in every scan copy: the
     verifier (`enum DecisionVerifier`: every check, the message, the
-    diagnostic), the intake's `apply` and `perform`, and the slot's
+    diagnostic), the paired-key check it calls (`enum PairedSignature`),
+    the intake's `apply` and `perform`, and the slot's
     `read()`; and so are the bodies around it that fix a prompt's window and
     carry the last writes (#197–#199): the intake's `receive`, from the
     strict read to the entry a verdict goes back through (the gate's answer,

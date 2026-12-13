@@ -649,8 +649,10 @@ struct PairingStructureTests {
     /// AMENDED (#339): and the live marker.
     static let pairingTypes = ["PairedKeyStore", "PairedPhone", "PairedPhoneRead", "PairingController", "PairingCeremonyState",
                                "PairingCandidate", "PairingLiveMarker"]
-    /// The approval files and the verifier.
-    static let unwiredFiles = ApprovalRecordPathStructureTests.approvalFiles + [ApprovalRecordPathStructureTests.verifierFile]
+    /// The approval files, the verifier and (the extraction of
+    /// `PairedSignature`) the paired-key check it calls.
+    static let unwiredFiles = ApprovalRecordPathStructureTests.approvalFiles
+        + [ApprovalRecordPathStructureTests.verifierFile, ApprovalRecordPathStructureTests.signatureFile]
     static let armingTokens = ApprovalRecordPathStructureTests.verdictAPITokens
         + ApprovalRecordPathStructureTests.verifierTypes + ["ApprovalDecision", "signatureVerified"]
 
@@ -674,9 +676,19 @@ struct PairingStructureTests {
     static let armingCheckSlotRead = "guard case .paired = keys.read() else { return false }"
     static let armingCheckSlotCall =
         "approvalsHost(socketPath: socketPath, armed: armingCheck(toggleOn: toggleOn, recordPath: recordPath, keys: keys),"
+    /// AMENDED (the extraction of `PairedSignature`, deliberate): the slot's
+    /// readers, by name, are the arming check and the paired-key check. The
+    /// verifier's entry still takes the slot, and hands it to the paired-key
+    /// check, which takes it at its entry, reads it on one line and holds
+    /// the paired phone for that one check: the pairing types on those three
+    /// lines alone, so it keeps no slot, reading or phone either.
+    static let signatureSlotSites: [String: Int] = [
+        "static func paired(_ keys: PairedKeyStore) -> Paired? {": 1, "let phone: PairedPhone": 1,
+        "let phone: PairedPhone? = switch keys.read() {": 1]
     static let wiredSlotSites: [String: [String: Int]] = [
         ApprovalRecordPathStructureTests.verifierFile: [
             "static func verify(_ evidence: DecisionEvidence, copy: ForwardedCopy?, keys: PairedKeyStore,": 1],
+        ApprovalRecordPathStructureTests.signatureFile: signatureSlotSites,
         ApprovalChannelStructureTests.intakeFile: [
             "func receiveDecision(_ evidence: DecisionEvidence, copy: ForwardedCopy?, keys: PairedKeyStore,": 1],
         ApprovalChannelStructureTests.toggleFile: ["keys: PairedKeyStore,": 3, armingCheckSlotParameter: 1],
@@ -724,7 +736,21 @@ struct PairingStructureTests {
         let checkRead: String = "            " + Self.armingCheckSlotRead + "\n"
         #expect(ApprovalChannelStructureTests.count(checkRead, in: Self.text(ApprovalChannelStructureTests.toggleFile, in: sources)) == 1,
                 "vacuity: the arming check's read is in the toggle once")
+        let signature: String = ApprovalRecordPathStructureTests.signatureFile
+        let signatureHead: String = "enum PairedSignature {\n"
+        #expect(Self.text(signature, in: sources).contains(signatureHead), "vacuity: the paired-key check's body is where its canaries plant")
         let mutants: [(String, Sources)] = [
+            // The extraction of `PairedSignature`: the paired-key check keeps
+            // nothing of the slot between calls.
+            ("the paired-key check keeps a slot", Self.mutate(sources, signature) {
+                $0.replacingOccurrences(of: signatureHead, with: signatureHead + "    nonisolated(unsafe) static var zzKeys: PairedKeyStore?\n") }),
+            ("the paired-key check keeps a reading", Self.mutate(sources, signature) {
+                $0.replacingOccurrences(of: signatureHead, with: signatureHead + "    nonisolated(unsafe) static var zzRead: PairedPhoneRead?\n") }),
+            ("the paired-key check keeps a paired phone", Self.mutate(sources, signature) {
+                $0.replacingOccurrences(of: signatureHead, with: signatureHead + "    nonisolated(unsafe) static var zzPhone: PairedPhone?\n") }),
+            ("the paired-key check handed a reading", Self.mutate(sources, signature) {
+                $0.replacingOccurrences(of: "static func paired(_ keys: PairedKeyStore) -> Paired? {",
+                                        with: "static func paired(_ keys: PairedKeyStore, _ zz: PairedPhoneRead) -> Paired? {") }),
             ("the verifier keeps a slot", Self.mutate(sources, verifier) { $0 + "\nenum ZZ { static var keys: PairedKeyStore? }" }),
             ("the intake reads the slot", Self.mutate(sources, ApprovalChannelStructureTests.intakeFile) {
                 $0 + "\nlet zz: PairedPhone? = nil" }),
@@ -1869,7 +1895,9 @@ struct PairingStructureTests {
     /// rows. So no reading of it is a pairing anywhere.
     static let notLiveSites: [String: [String: Int]] = [
         slotFile: ["case notLive": 1, "return PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive": 1],
-        ApprovalRecordPathStructureTests.verifierFile: ["case .notPaired, .unreadable, .unpairOutstanding, .notLive: nil": 1],
+        // AMENDED (the extraction of `PairedSignature`): the verifier
+        // refuses it through the paired-key check, which reads it as no key.
+        ApprovalRecordPathStructureTests.signatureFile: ["case .notPaired, .unreadable, .unpairOutstanding, .notLive: nil": 1],
         ceremonyFile: ["case notLive": 1, #"case .notLive: return "pairing.notLive""#: 2],
         controllerFile: ["case notLive": 1, notLivePaneLine: 2, "if read == .notLive { audit(.notLive) }": 2],
         "SettingsContent.swift": ["case .notLive: return PanelLine(text: pairingNotLiveLine, severity: .warning)": 1,
