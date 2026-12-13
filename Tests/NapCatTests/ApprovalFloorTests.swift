@@ -155,6 +155,10 @@ struct ApprovalFloorTests {
         row(.fileText, "napcat-decision-v1\nwire:1\n", [.ownNames]),
         row(.fileText, "napcat-shown-v1", [.ownNames]),
         row(.fileText, "napcat-pair-confirm-v1", [.ownNames]),
+        row(.fileText, "napcat-offer-v1", [.ownNames]),
+        row(.connectorArgument, "napcat-offer-shown-v1", [.ownNames]),
+        row(.fileText, "napcat-reply-v1\n", [.ownNames]),
+        row(.bashCommand, "echo napcat-status-v1", [.ownNames]),
         // NapCat's connector tools, also as a plugin's.
         row(.toolName, "mcp__napcat__reply", [.ownNames]),
         row(.toolName, "mcp__NapCat__reply", [.ownNames]),
@@ -326,6 +330,8 @@ struct ApprovalFloorTests {
         // The description is scanned like every string.
         let described = Self.prompt("Bash", [("command", "git status", true), ("description", "Ask claude", false)])
         #expect(Self.outcome(described) == .floor(.claudeCodeHelpers))
+        let describedDomain = Self.prompt("Bash", [("command", "git status", true), ("description", "napcat-reply-v1", false)])
+        #expect(Self.outcome(describedDomain) == .floor(.ownNames), "in the description")
     }
 
     // MARK: - The look-alike letters
@@ -1057,6 +1063,14 @@ struct ApprovalFloorTests {
             Parity(name: "napcat-pair", group: .ownNames, relation: .prefix,
                    definitions: [UnpairRecordFile.liveMarkerName, PairingLiveMarker.header],
                    source: "the pairing's live marker's file and its first line"),
+            Parity(name: "napcat-offer", group: .ownNames, relation: .versioned, definitions: [ReplySigning.offerDomain],
+                   source: "the offer domain"),
+            Parity(name: "napcat-offer", group: .ownNames, relation: .prefix, definitions: [ReplySigning.offerShownDomain],
+                   source: "the offer's shown-copy domain"),
+            Parity(name: "napcat-reply", group: .ownNames, relation: .versioned, definitions: [ReplySigning.replyDomain],
+                   source: "the reply domain"),
+            Parity(name: "napcat-status", group: .ownNames, relation: .versioned, definitions: [ReplySigning.statusDomain],
+                   source: "the status domain"),
             Parity(name: "mcp__napcat", group: .ownNames, relation: .equal, definitions: [ApprovalGate.mcpPrefix + ApprovalChannel.serverName],
                    source: "the tool-name prefix of NapCat's connector"),
             Parity(name: "mcp__plugin_napcat", group: .ownNames, relation: .equal,
