@@ -103,6 +103,17 @@ import Testing
 /// closed: the live inbox writes through the unsent writer again, read
 /// only.
 ///
+/// AMENDED (#362, replies on the phone, fixtures only): lock 3's list
+/// takes in the reply suites, which touch nothing live; lock 4 pins the
+/// reply board's one confirmation beside the inbox's and the ceremony's,
+/// and the childless redaction of each reply value that holds a text, a
+/// context or a label; lock 8 guards the verified offer and status, the
+/// signed reply, the board and the two CloudKit reply writers, so none is
+/// extended, aliased or reached unnamed. The reply records live in a file
+/// of their own (`CloudKitStructureTests` rule 2); the live approvals
+/// database's admit list (lock 6c) is unchanged, so no reply operation
+/// runs.
+///
 /// Each lock is a pure function over comment-stripped sources, and each
 /// catches planted canaries, so none can pass vacuously. Lock 6 strips
 /// whole-line comments only (trailing comments stay in, so it can only
@@ -451,10 +462,14 @@ import Testing
     static let testsDir = CloudKitStructureTests.testsDir
     /// The S3 test files that run anything (this file only reads sources).
     /// AMENDED (#194): and the prompt path's (fakes and real operations only).
+    /// AMENDED (#362): and the reply suites (fakes, software keys and real
+    /// operations only).
     static let s3TestFiles = ["ApprovalRecordFakes.swift", "RequestInboxTests.swift", "CloudKitRequestRecordTests.swift",
                               "RequestAnsweringTests.swift", "PendingRequestScreenTests.swift",
                               "CloudKitDecisionWriterTests.swift", "VisibleWhitespaceTests.swift",
-                              "CloudKitPairingWriterTests.swift", "CloudKitPromptSourceTests.swift"]
+                              "CloudKitPairingWriterTests.swift", "CloudKitPromptSourceTests.swift",
+                              "CloudKitReplyRecordTests.swift", "ReplyOfferTests.swift", "ReplySignerTests.swift", "ReplyComposerTests.swift",
+                              "ReplyScreenTests.swift", "FixtureRepliesTests.swift"]
 
     /// A container, a live database or source, the real defaults, the
     /// notification center and the real biometric prompt. AMENDED (#166):
@@ -640,11 +655,13 @@ import Testing
     /// Every `confirmed` in the app (#168, (b)): the result's case, the
     /// gate's one hand-on, and the two places a match is taken from it —
     /// the inbox's answer and the ceremony's proof. Literals emptied.
+    /// AMENDED (#362): and a third, the reply board's one send.
     static let confirmedSites = CloudKitStructureTests.appSites([
         "Model/BiometricGate.swift": ["case confirmed(any BiometricMatch)": 1],
         "Live/LocalAuthenticationGate.swift": ["return .confirmed(LocalAuthenticationMatch(context))": 1],
         "Model/RequestInbox.swift": ["guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason(for: verdict)) else {": 1],
         "Model/PairingCeremony.swift": ["guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason) else {": 1],
+        "Model/ReplyComposer.swift": ["guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason) else {": 1],
     ])
 
     /// A match taken from a confirmation anywhere new, or reflection (which
@@ -657,12 +674,20 @@ import Testing
     /// exact line, for each value that holds a Mac key, the nonce or a key
     /// block (the pinned Mac key, the scanned pairing, the read key item):
     /// each hides its bytes from `dump` and reads nothing itself.
+    /// AMENDED (#362): and the same childless mirror for each reply value
+    /// that holds a text, a context or a label (the offer's claim, the
+    /// verified offer, the signed reply, the draft, the card, the board's
+    /// holding), and the board's own, a class's, on its exact line.
     static let redactionLine = "var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }"
+    static let boardRedactionLine = "nonisolated var customMirror: Mirror { Mirror(self, children: [], displayStyle: .class) }"
     static let redactionMirror = CloudKitStructureTests.appSites([
         "Live/QRScanner.swift": [redactionLine: 2],
         "Model/MacSignature.swift": [redactionLine: 2],
         "Model/PairingCeremony.swift": [redactionLine: 2],
         "Model/PhoneKeyring.swift": [redactionLine: 2],
+        "Model/ReplyOffer.swift": [redactionLine: 4],
+        "Model/ReplySigner.swift": [redactionLine: 2],
+        "Model/ReplyComposer.swift": [redactionLine: 6, boardRedactionLine: 2],
     ])
 
     static func confirmationFailures(_ app: [Source]) -> [String] {
@@ -703,6 +728,18 @@ import Testing
             ("the scanned pairing's mirror given its nonce", Self.mutate(app, "\(Self.appDir)/Model/PairingCeremony.swift") {
                 $0.replacingOccurrences(of: "Mirror(self, children: [], displayStyle: .struct)",
                                         with: "Mirror(self, children: [\"nonce\": nonce], displayStyle: .struct)") }),
+            // #362: a reply value that prints its bytes, and a second
+            // confirmation on the reply path.
+            ("a reply type that prints its bytes", Self.mutate(app, "\(Self.appDir)/Model/ReplyOffer.swift") {
+                $0.replacingOccurrences(of: "    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }\n}\n\n/// A status as its record",
+                                        with: "    var customMirror: Mirror { Mirror(self, children: [\"bytes\": contextBytes], displayStyle: .struct) }\n}\n\n"
+                                            + "/// A status as its record") }),
+            ("the board's mirror given its holdings", Self.mutate(app, "\(Self.appDir)/Model/ReplyComposer.swift") {
+                $0.replacingOccurrences(of: Self.boardRedactionLine,
+                                        with: "nonisolated var customMirror: Mirror { Mirror(reflecting: Self.self) }") }),
+            ("a second reply confirmation", Self.mutate(app, "\(Self.appDir)/Model/ReplyComposer.swift") {
+                $0 + "\nextension ReplyBoard { func spare(g: any BiometricGate) async -> Bool { "
+                    + "if case .confirmed = await g.confirm(reason: \"x\") { return true }; return false } }" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != app.map { $0.text }, "canary '\(name)' did not apply")
@@ -2067,9 +2104,12 @@ import Testing
     /// AMENDED (S-PAIR-C1.6, #172): and the live approvals database and the
     /// live pairing, so neither is extended, aliased or reached unnamed.
     /// AMENDED (#194): and the live prompt source.
+    /// AMENDED (#362): and the reply path's: the verified offer and status,
+    /// the signed reply, the board and the two CloudKit reply writers.
     static let guardedTypes = ["PhoneDecision", "PendingRequest", "PairingCeremony", "PhoneKeyring", "KeyFingerprint",
                                "LocalAuthenticationMatch", "CloudKitPairingResponseWriter", "LiveCloudKitApprovalDatabase",
-                               "LivePairing", "LivePromptSource"]
+                               "LivePairing", "LivePromptSource", "VerifiedOffer", "VerifiedStatus", "SignedReply", "ReplyBoard",
+                               "CloudKitReplyWriter", "CloudKitStopWriter"]
     static let selfInit = #"\bSelf\s*(?:\(|\.\s*init\b)"#
     static let operatorDeclaration = #"\boperator\b"#
     /// AMENDED (the S-PAIR-C1 security review's R1): a value's dynamic type,
@@ -2135,6 +2175,11 @@ import Testing
             ("a backticked dynamic type", Self.mutate(app, keyring) { $0 + "\nfunc spare(_ f: KeyFingerprint) -> Any { `type`(of: f) }" }),
             ("a module-qualified dynamic type", Self.mutate(app, keyring) { $0 + "\nfunc spare(_ f: KeyFingerprint) -> Any { Swift.type(of: f) }" }),
             ("an unapplied type(of:)", Self.mutate(app, keyring) { $0 + "\nlet spare: (Int) -> Int.Type = type(of:)" }),
+            // #362: a verified type built by `Self(` or by an implicit init.
+            ("a verified offer by Self( in an extension", Self.mutate(app, keyring) {
+                $0 + "\nextension VerifiedOffer { static func spare(v: MacVerified, c: ReplyOfferClaim) -> Self? { Self(v, c) } }" }),
+            ("a verified status by an implicit init", Self.mutate(app, keyring) {
+                $0 + "\nfunc spare(v: MacVerified, c: ReplyStatusClaim) -> VerifiedStatus? { .init(v, c) }" }),
         ]
         for type in Self.guardedTypes {
             mutants += [

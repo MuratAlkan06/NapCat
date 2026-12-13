@@ -22,7 +22,8 @@ import Testing
 ///    store and the fixed enrollment are named only under Fixtures/ (and by
 ///    tests), in any form: built, typed, or as a generic argument.
 /// 5. The signing tests touch nothing live: no enclave, no keychain, no
-///    context, no live binding.
+///    context, no live binding. AMENDED (#362): the reply signer's tests
+///    among them.
 /// 6. The live key wiring: the live keyring (the keychain, the Secure
 ///    Enclave, the live enrollment) is built once, in `RequestInbox.make`,
 ///    and handed to the live inbox there (and, since S-PAIR-C1.6, to the
@@ -469,7 +470,7 @@ import Testing
     // MARK: 5. The signing tests touch nothing live
 
     static let testsDir = CloudKitStructureTests.testsDir
-    static let signingTestFiles = ["PhoneKeyringTests.swift", "KeychainSigningKeyStoreTests.swift"]
+    static let signingTestFiles = ["PhoneKeyringTests.swift", "KeychainSigningKeyStoreTests.swift", "ReplySignerTests.swift"]
 
     /// The enclave, the keychain functions, a context, and the live
     /// bindings and conformers.

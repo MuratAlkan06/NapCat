@@ -222,7 +222,17 @@ enum MacCheck {
         "Model/RequestInbox.swift": [inboxSigning: 1],
         "Model/RequestStatus.swift": ["return PhoneLine(text: \"Unsigned — this iPhone couldn't sign your answer, so nothing was sent; try again\",": 1],
         "Screen/PairingScreen.swift": ["case .notSigned: \"Unsigned — this iPhone couldn't sign with its new key, so nothing was saved\"": 1],
+        // AMENDED (#362): the reply signer, the one other signer of the
+        // committed key (a reply is signed by the paired key, after one
+        // match), declared once and called once, by the reply board's one
+        // send.
+        "Model/ReplySigner.swift": ["static func sign(_ text: [UInt8], for offer: VerifiedOffer, at now: Date, with keyring: PhoneKeyring,": 1,
+                                    "switch keyring.sign(message, match: match) {": 1],
+        "Model/ReplyComposer.swift": ["let signing = ReplySigner.sign(draft, for: offer, at: clock(), with: keyring, match: match)": 1],
     ])
+    /// #362: the reply signer's file, the one other file where the committed
+    /// key signs, once.
+    static let replySignerFile = "\(appDir)/Model/ReplySigner.swift"
 
     /// The decision message, the shown digest and the decision value are
     /// built in the signer only; the digest is over the request's three
@@ -237,15 +247,22 @@ enum MacCheck {
     /// unapplied reference, an alias or an implicit self is a new site. And
     /// no app source has an implicit `.init(` (B6 built an unsigned decision
     /// with `let d: PhoneDecision? = .init(…)`).
+    ///
+    /// AMENDED (#362): the reply signer (`ReplySigner.sign`) is the one other
+    /// site where the committed key signs: once, in its own file, and called
+    /// once, by the reply board's send. The decision's message, digest and
+    /// value stay the decision signer's alone.
     static func signerFailures(_ app: [Source]) -> [String] {
         var failures: [String] = []
         for (path, text) in app {
             let code = RecordPathStructureTests.constructionSpelling(CloudKitStructureTests.codeOnly(text))
             let here = path == signerFile
             for (token, count) in [("ApprovalSigning.decisionMessage(", 1), ("ApprovalSigning.shownDigestInput(", 1),
-                                   ("PhoneDecision(", 1), ("keyring.sign(", 1)]
-            where CloudKitStructureTests.occurrences(of: token, in: code) != (here ? count : 0) {
-                failures.append("'\(token)' in \(path) — only the decision signer, once")
+                                   ("PhoneDecision(", 1), ("keyring.sign(", 1)] {
+                let allowed: Int = here || (token == "keyring.sign(" && path == replySignerFile) ? count : 0
+                if CloudKitStructureTests.occurrences(of: token, in: code) != allowed {
+                    failures.append("'\(token)' in \(path) — only the decision signer (and, for a reply, the reply signer), once")
+                }
             }
         }
         failures += CloudKitStructureTests.appSiteFailures(#"\bsign\b"#, in: app.map { ($0.path, CloudKitStructureTests.codeOnly($0.text)) },
@@ -316,6 +333,16 @@ enum MacCheck {
             ("a decision handed to the writer by implicit init", mutate(Self.inboxFile) {
                 $0 + "\nfunc spare(w: any DecisionWriter, p: PromptID, d: Date, s: Data) async { _ = await w.write(.init(promptID: p, "
                     + "verdict: .allow, decidedAt: d, signature: s)!) }" }),
+            // #362: a second signature in the reply signer, the key used by the
+            // reply board itself, and the reply signer called a second time.
+            ("a second signature in the reply signer", mutate(Self.replySignerFile) {
+                $0 + "\nextension ReplySigner { static func spare(k: PhoneKeyring, m: any BiometricMatch) { _ = k.sign([1], match: m) } }" }),
+            ("the key used by the reply board", mutate("\(Self.appDir)/Model/ReplyComposer.swift") {
+                $0 + "\nextension ReplyBoard { func spare(k: PhoneKeyring, m: any BiometricMatch) { _ = keyring.sign([1], match: m) } }" }),
+            ("the reply signer called a second time", mutate("\(Self.appDir)/Model/ReplyComposer.swift") {
+                $0 + "\nfunc spare(o: VerifiedOffer, k: PhoneKeyring, m: any BiometricMatch) { _ = ReplySigner.sign([1], for: o, at: Date(), with: k, match: m) }" }),
+            ("a decision message in the reply signer", mutate(Self.replySignerFile) {
+                $0 + "\nlet spare = ApprovalSigning.decisionMessage(wireVersion: 1, promptID: p, verdict: .allow, decidedAt: 0, shownDigest: d)" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != app.map { $0.text }, "canary '\(name)' did not apply")

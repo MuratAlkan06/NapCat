@@ -198,6 +198,8 @@ import Testing
             Array(SHA256.hash(data: paired.phoneKey)),
             Array(SHA256.hash(data: try #require(PairingV2.pairingDigestInput(phoneKey: macBytes, macKey: paired.phoneKey)))),
             Array(paired.pairing.dropLast()), [], Array(repeating: 0, count: 32),
+            // #362: the phone's own digest with one byte appended.
+            paired.pairing + [0],
         ]
         for other in others {
             #expect(paired.check.check(message, signature: good, pairing: other) == nil)
@@ -293,6 +295,12 @@ import Testing
     ///    only; a reader's raw `macKey` goes straight into the pinned key's
     ///    initializer, at the two wrap sites; and CryptoKit's public key,
     ///    signature type and check are named in this one file only.
+    ///    AMENDED (#362): the pinned key's own check (`verifies`) is named
+    ///    at its declaration and its one call, in `MacSignature.check`, so no
+    ///    second road reaches it with no pairing compared and no
+    ///    `MacVerified`; and the `PairingV2` builders that take a Mac key
+    ///    are named, as words, on the pinned key's own lines alone, so a
+    ///    builder taken as a value (no `macKey:` label) is a site too.
     static let builderSites = CloudKitStructureTests.appSites([
         "Model/MacSignature.swift": [
             "PairingV2.pairingDigestInput(phoneKey: phoneKey, macKey: x963).map { Array(SHA256.hash(data: $0)) }": 1,
@@ -315,6 +323,13 @@ import Testing
             "return key.isValidSignature(parsed, for: SHA256.hash(data: message))": 1],
     ])
     static let checkAPI = #"\bP256\s*\.\s*Signing\s*\.\s*(?:PublicKey|ECDSASignature)\b|\bisValidSignature\b"#
+    /// #362: the pinned key's own check, at its declaration and its one call.
+    static let verifiesSites = CloudKitStructureTests.appSites([
+        "Model/MacSignature.swift": ["fileprivate func verifies(_ signature: Data, over message: [UInt8]) -> Bool {": 1,
+                                     "pinned.mac.verifies(signature, over: message) else { return nil }": 1],
+    ])
+    /// #362: the `PairingV2` builders that take a Mac key, as words.
+    static let macKeyBuilders = #"\bPairingV2\s*\.\s*(?:pairingDigestInput|confirmationMessage|proofMessage|phoneItem|payload)\b"#
 
     static func rawKeyFailures(_ app: [Source]) -> [String] {
         let all = code(app)
@@ -325,6 +340,10 @@ import Testing
                                                            rule: "a reader's Mac key goes straight into the pinned key's initializer")
         failures += CloudKitStructureTests.appSiteFailures(checkAPI, in: all, allowed: checkSites,
                                                            rule: "a Mac key is read and a signature checked in the pinned key alone")
+        failures += CloudKitStructureTests.appSiteFailures(#"\bverifies\b"#, in: all, allowed: verifiesSites,
+                                                           rule: "the pinned key's check is reached by MacSignature.check alone")
+        failures += CloudKitStructureTests.appSiteFailures(macKeyBuilders, in: all, allowed: builderSites,
+                                                           rule: "a builder that takes a Mac key is named inside the pinned key alone")
         return failures
     }
 
@@ -350,6 +369,18 @@ import Testing
             ("the pinned key's check without its curve read", Self.mutate(app, Self.signatureFile) {
                 $0.replacingOccurrences(of: "              (try? P256.Signing.PublicKey(x963Representation: x963)) != nil else { return nil }",
                                         with: "              true else { return nil }") }),
+            // #362: a second road to the pinned key's check, in its own file
+            // and elsewhere, and a builder that takes a Mac key held as a
+            // value (no label to read).
+            ("a second caller of the pinned key's check", Self.mutate(app, Self.signatureFile) {
+                $0 + "\n/// spare\nfunc spareSignatureCheck(_ mac: PinnedMacKey, _ signature: Data, _ message: [UInt8]) -> Bool {\n"
+                    + "    mac.verifies(signature, over: message)\n}\n" }),
+            ("the pinned key's check unapplied", Self.mutate(app, Self.signatureFile) {
+                $0 + "\nfunc spare(_ mac: PinnedMacKey) -> Bool { let v = mac.verifies; return v(Data(), []) }" }),
+            ("a builder taken as a value", Self.mutate(app, Self.keyringFile) {
+                $0 + "\nfunc spare(b: [UInt8], m: [UInt8]) -> [UInt8]? { let make = PairingV2.phoneItem; return make(b, m) }" }),
+            ("a builder taken as a value, spaced", Self.mutate(app, "\(Self.appDir)/Model/KeyFingerprint.swift") {
+                $0 + "\nlet spare = PairingV2 . pairingDigestInput" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != app.map { $0.text }, "canary '\(name)' did not apply")
@@ -365,6 +396,9 @@ import Testing
     ///    two readers alone; a verified message by the check alone, once; a
     ///    scanned pairing by the ceremony's scan alone, from the camera's
     ///    code. None of them unnamed (the app has no implicit `.init(`).
+    ///    AMENDED (#362): the verified message's one initializer is
+    ///    `fileprivate`, on its pinned line; and the check is built at one
+    ///    site, the fixture board's, over its software keyring.
     static let pinnedBuilt = CloudKitStructureTests.appSites([
         "Model/MacSignature.swift": ["var description: String { \"PinnedMacKey(redacted)\" }": 1],
         "Model/PairingCeremony.swift": [
@@ -383,6 +417,12 @@ import Testing
             "var description: String { \"ScannedPairing(redacted)\" }": 1],
     ])
     static let scanInit = "init?(_ code: ScannedCode) {"
+    /// #362: the verified message's one initializer, private to the check's
+    /// file; and the check itself built at one site, the fixture board's.
+    static let verifiedInit = "fileprivate init(message: [UInt8], pairing: [UInt8]) {"
+    static let signatureBuilt = CloudKitStructureTests.appSites([
+        "Fixtures/FixtureReplies.swift": ["return ReplyBoard(mac: MacSignature(keyring: keyring), keyring: keyring, biometrics: biometrics,": 1],
+    ])
 
     static func constructionFailures(_ app: [Source]) -> [String] {
         var failures: [String] = []
@@ -393,6 +433,18 @@ import Testing
         for copy in CloudKitStructureTests.constructorScanCopies(code(app)) {
             failures += CloudKitStructureTests.appSiteFailures(#"\bMacVerified\s*(?:\.\s*init\s*)?\("#, in: copy, allowed: verifiedBuilt,
                                                                rule: "a verified message is made by the check alone")
+            failures += CloudKitStructureTests.appSiteFailures(#"\bMacSignature\s*(?:\.\s*init\s*)?\("#, in: copy,
+                                                               allowed: signatureBuilt,
+                                                               rule: "the check is built once, by the fixture board, over its software keyring")
+        }
+        let signature = CloudKitStructureTests.codeOnly(app.first { $0.path == signatureFile }?.text ?? "")
+        if let verified = CloudKitStructureTests.body(after: "struct MacVerified: Sendable {", in: signature) {
+            if CloudKitStructureTests.occurrences(of: verifiedInit, in: verified) != 1
+                || CloudKitStructureTests.matchCount(#"\binit\s*[?!]?\s*\("#, in: verified) != 1 {
+                failures.append("a verified message has one initializer, private to the check's file")
+            }
+        } else {
+            failures.append("MacVerified moved (the lock would be vacuous)")
         }
         failures += CloudKitStructureTests.appSiteFailures(#"\bScannedPairing\b"#, in: code(app), allowed: scanSites,
                                                            rule: "a scanned pairing is made by the ceremony's scan alone")
@@ -430,6 +482,18 @@ import Testing
                                         with: "    init?(text: String) { return nil }\n\n    init?(_ code: ScannedCode) {") }),
             ("a scanned pairing held elsewhere", Self.mutate(app, inbox) { $0 + "\nfunc spare(s: ScannedPairing) {}" }),
             ("a key item read unnamed", Self.mutate(app, inbox) { $0 + "\nlet spare = PhoneKeyItem.self" }),
+            // #362: the verified message's initializer opened to the app, a
+            // second one, and the check built a second time or outside
+            // Fixtures/.
+            ("the verified message's initializer not fileprivate", Self.mutate(app, Self.signatureFile) {
+                $0.replacingOccurrences(of: "    fileprivate init(message: [UInt8], pairing: [UInt8]) {", with: "    init(message: [UInt8], pairing: [UInt8]) {") }),
+            ("a second initializer for the verified message", Self.mutate(app, Self.signatureFile) {
+                $0.replacingOccurrences(of: "    fileprivate init(message: [UInt8], pairing: [UInt8]) {",
+                                        with: "    init(spare: Int) { message = []; pairing = [] }\n\n    fileprivate init(message: [UInt8], pairing: [UInt8]) {") }),
+            ("a second check built in the fixtures", Self.mutate(app, "\(Self.fixturesDir)FixtureReplies.swift") {
+                $0 + "\nfunc spare(k: PhoneKeyring) -> MacSignature { MacSignature(keyring: k) }" }),
+            ("a check built outside the fixtures", Self.mutate(app, inbox) {
+                $0 + "\nfunc spare(k: PhoneKeyring) -> MacSignature { MacSignature.init(keyring: k) }" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != app.map { $0.text }, "canary '\(name)' did not apply")
@@ -446,6 +510,8 @@ import Testing
     ///    provisional item; the committed item is written at two, the
     ///    confirm's copy of the provisional item's bytes and the enrollment
     ///    refresh's same bytes; and the keyring keeps no pinned key.
+    ///    AMENDED (#362): and the keyring writes its store on those three
+    ///    lines alone, so a write to a slot handed in as a value is a site.
     static let itemBuilt = CloudKitStructureTests.appSites([
         "Model/MacSignature.swift": ["func phoneItem(keyBlock: Data) -> [UInt8]? {": 1,
                                      "PairingV2.phoneItem(keyBlock: Array(keyBlock), macKey: x963)": 1],
@@ -457,6 +523,14 @@ import Testing
             "guard case .found(let key) = item(.provisional), key.mac == mac, store.write(key.stored, to: .committed) else { return false }": 1],
     ])
     static let provisionalWrite = "store.write(StoredSigningKey(itemData: Data(data), enrollment: enrollment.current()), to: .provisional) else {"
+    /// #362: every write the keyring makes to its store, on its three
+    /// lines: the refresh's same bytes, the scan's provisional item and the
+    /// confirm's copy. A write to a slot handed in as a value is a new site.
+    static let storeWrites: [String: Int] = [
+        "_ = store.write(StoredSigningKey(itemData: key.stored.itemData, enrollment: now), to: .committed)": 1,
+        provisionalWrite: 1,
+        "guard case .found(let key) = item(.provisional), key.mac == mac, store.write(key.stored, to: .committed) else { return false }": 1,
+    ]
     static let keyringStored: [String: Int] = ["private let store: any SigningKeyStore": 1, "private let enclave: any SigningEnclave": 1,
                                                "private let enrollment: any EnrollmentState": 1, "private var unpairedItself = false": 1]
 
@@ -472,6 +546,8 @@ import Testing
         if CloudKitStructureTests.occurrences(of: provisionalWrite, in: keyring) != 1 {
             failures.append("the built item is written to the provisional slot")
         }
+        failures += CloudKitStructureTests.siteFailures(#"\bstore\s*\.\s*write\s*\("#, in: keyring, file: keyringFile, allowed: storeWrites,
+                                                       rule: "the keyring writes its store on its three lines alone")
         if let body = CloudKitStructureTests.body(after: "final class PhoneKeyring {", in: keyring) {
             let stored = CloudKitStructureTests.siteTally(#"(?m)^    (?:\w+ |\w+\(\w+\) )*(?:var|let) "#, in: "\n" + body)
             if stored != keyringStored {
@@ -512,6 +588,12 @@ import Testing
                                         with: "    private var unpairedItself = false\n    private var pinned: PinnedMacKey?\n") }),
             ("the check keeps a pairing", Self.mutate(app, Self.signatureFile) {
                 $0.replacingOccurrences(of: "    let keyring: PhoneKeyring\n", with: "    let keyring: PhoneKeyring\n    var last: PinnedPairing?\n") }),
+            // #362: a write to a slot handed in as a value, inside the
+            // keyring's own body (no `.committed` literal to read).
+            ("a write to a slot value", Self.mutate(app, keyring) {
+                $0.replacingOccurrences(of: "    /// `slot`'s item, read strictly.\n    private func item(_ slot: KeySlot) -> ItemRead {\n",
+                                        with: "    /// spare\n    func spareWrite(_ key: StoredSigningKey, _ slot: KeySlot) -> Bool { store.write(key, to: slot) }\n\n"
+                                            + "    /// `slot`'s item, read strictly.\n    private func item(_ slot: KeySlot) -> ItemRead {\n") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != app.map { $0.text }, "canary '\(name)' did not apply")
@@ -526,7 +608,11 @@ import Testing
     /// 4. No source of the phone app names the earlier version's pairing
     ///    builders, its payload reader or its pairing domains: a pairing is v2
     ///    or nothing.
-    static let earlierPairing = [#"\bpairingPayload\b"#, #"\bpairingNonce\s*\("#, #"\bpairingConfirmationMessage\b"#,
+    /// AMENDED (#362): `pairingNonce` as a word, so the reader named with no
+    /// call after it (held as a value) is caught; the two size constants
+    /// (`pairingNonceByteCount`, `pairingNonceCharacterCount`) are other
+    /// words.
+    static let earlierPairing = [#"\bpairingPayload\b"#, #"\bpairingNonce\b"#, #"\bpairingConfirmationMessage\b"#,
                                  #"\bpairingProofMessage\b"#, #"\bpairingRecordNameInput\b"#, #"\bpairDomain\b"#,
                                  #"\bpairConfirmDomain\b"#, #"\bpairProofDomain\b"#, #"\bpairNameLabel\b"#,
                                  #"napcat-pair-(?:name-|confirm-|proof-)?v1\b"#]
@@ -545,7 +631,9 @@ import Testing
                       "ApprovalSigning.pairingConfirmationMessage(wireVersion: 1, publicKey: k)",
                       "ApprovalSigning.pairingProofMessage(nonce: n, publicKey: k)", "ApprovalSigning.pairingRecordNameInput(nonce: n)",
                       "ApprovalSigning.pairDomain", "ApprovalSigning.pairConfirmDomain", "ApprovalSigning.pairProofDomain",
-                      "ApprovalSigning.pairNameLabel", "\"napcat-pair-v1\"", "\"napcat-pair-name-v1\""]
+                      "ApprovalSigning.pairNameLabel", "\"napcat-pair-v1\"", "\"napcat-pair-name-v1\"",
+                      // #362: the reader named as a value, held in a local.
+                      "{ (t: String) -> [UInt8]? in let read = ApprovalSigning.pairingNonce; return read(t) }"]
         for plant in plants {
             for file in [Self.ceremonyFile, "\(Self.fixturesDir)FixturePairing.swift"] {
                 let mutant = Self.mutate(app, file) { $0 + "\nlet spare = \(plant)" }
@@ -561,16 +649,32 @@ import Testing
     }
 
     /// 5. Nothing of a pairing is logged by the files that hold the Mac key,
-    ///    the nonce or the block: no logger, no print, no dump.
+    ///    the nonce or the block: no logger, no print, no dump. AMENDED
+    ///    (#362): and the key store's own logger, on its pinned lines alone.
     static let quietFiles = ["Model/MacSignature.swift", "Model/PhoneKeyring.swift", "Model/KeyFingerprint.swift", "Model/PairingCeremony.swift"]
     static let logging = [#"\bLogger\b"#, #"\blogger\b"#, #"\bos_log\b"#, #"\bNSLog\b"#, #"\b(?:print|debugPrint|dump)\s*\("#, #"\bOSLog\b"#]
+    /// AMENDED (#362): the key store's file has a logger of its own and
+    /// handles the item's bytes; its logger is named on its declaration and
+    /// its five lines alone, each a slot's name or a status, nothing else.
+    static let keyStoreFile = "\(appDir)/Live/KeychainSigningKeyStore.swift"
+    static let keyStoreLoggerSites: [String: Int] = [
+        "private static let logger = Logger(subsystem: \"com.muratalkan.napcat.phone\", category: \"signing\")": 1,
+        "Self.logger.error(\"keychain: the \\(slot.rawValue, privacy: .public) item holds no key\")": 1,
+        "Self.logger.error(\"keychain: read failed (OSStatus \\(answer.status, privacy: .public))\")": 1,
+        "Self.logger.error(\"keychain: update failed (OSStatus \\(updated, privacy: .public))\")": 1,
+        "Self.logger.error(\"keychain: add failed (OSStatus \\(added, privacy: .public))\")": 1,
+        "Self.logger.error(\"keychain: delete failed (OSStatus \\(status, privacy: .public))\")": 1,
+    ]
 
     static func loggingFailures(_ app: [Source]) -> [String] {
-        quietFiles.flatMap { file in
+        let quiet: [String] = quietFiles.flatMap { file in
             let path = "\(appDir)/\(file)"
             let text = CloudKitStructureTests.codeOnly(app.first { $0.path == path }?.text ?? "")
             return logging.filter { CloudKitStructureTests.hits($0, in: text) }.map { "'\($0)' in \(path) — nothing of a pairing is logged" }
         }
+        let store: String = CloudKitStructureTests.codeOnly(app.first { $0.path == keyStoreFile }?.text ?? "")
+        return quiet + CloudKitStructureTests.siteFailures(#"\blogger\b"#, in: store, file: keyStoreFile, allowed: keyStoreLoggerSites,
+                                                           rule: "the key store logs a slot's name or a status alone")
     }
 
     @Test func nothingOfAPairingIsLogged() throws {
@@ -582,6 +686,20 @@ import Testing
                 let mutant = Self.mutate(app, "\(Self.appDir)/\(file)") { $0 + "\nfunc spare() { \(plant) }" }
                 #expect(!Self.loggingFailures(mutant).isEmpty, "canary '\(plant)' in \(file) did not bite")
             }
+        }
+        // #362: the key store's file logging the item it writes, and its
+        // logger reached on another line.
+        let store: String = try #require(app.first { $0.path == Self.keyStoreFile }).text
+        #expect(store.contains("        let updated = calls.update(baseQuery(slot), changes(key))\n"), "vacuity: the plant's anchor")
+        for (name, mutant) in [
+            ("a line holding the item", Self.mutate(app, Self.keyStoreFile) {
+                $0.replacingOccurrences(of: "        let updated = calls.update(baseQuery(slot), changes(key))\n",
+                                        with: "        Self.logger.error(\"keychain: writing \\(String(describing: key), privacy: .public)\")\n"
+                                            + "        let updated = calls.update(baseQuery(slot), changes(key))\n") }),
+            ("the logger held elsewhere", Self.mutate(app, Self.keyStoreFile) { $0 + "\nlet spareLog = KeychainSigningKeyStore.logger" }),
+        ] {
+            #expect(mutant.map { $0.text } != app.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.loggingFailures(mutant).isEmpty, "canary '\(name)' did not bite")
         }
     }
 }
