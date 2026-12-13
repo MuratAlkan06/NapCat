@@ -16,9 +16,10 @@ import Testing
 /// table of refused code points, each row with texts it refuses and texts
 /// it accepts; every code point's verdict against the suite's own copy of
 /// the table; the leading code points a reply may not open with; the three
-/// caps at their number and one past it; strict UTF-8; and the context
-/// variant, which accepts TAB. Nothing is repaired: a text is accepted as
-/// it is, or refused.
+/// caps at their number and one past it; strict UTF-8; the context
+/// variant, which accepts TAB and has no cap; and the rule a context the
+/// phone draws meets, with its three caps at their number and one past it
+/// (#362). Nothing is repaired: a text is accepted as it is, or refused.
 @Suite struct ReplyTextPolicyTests {
     // MARK: The table, the suite's own copy
 
@@ -203,6 +204,59 @@ import Testing
         #expect(ReplyTextPolicy.contextRefusal([0x61, 0xC0, 0xAF]) == .notUTF8)
     }
 
+    /// The context rule itself has no cap: past each of the drawn context's
+    /// caps and each of the reply's, it still accepts a text that the drawn
+    /// context's rule refuses.
+    @Test func theContextRuleItselfHasNoCap() {
+        let long: [[UInt8]] = [[UInt8](repeating: 0x61, count: 8_193), Self.bytes(String(repeating: "a", count: 2_001)),
+                               Self.bytes(String(repeating: "a\n", count: 41))]
+        for text in long {
+            #expect(ReplyTextPolicy.contextRefusal(text) == nil, "\(text.count) bytes")
+            #expect(ReplyTextPolicy.shownContextRefusal(text) != nil, "\(text.count) bytes")
+        }
+    }
+
+    // MARK: The context the phone draws
+
+    @Test func theShownContextCapsArePinned() {
+        #expect(ReplyTextPolicy.maxShownContextByteCount == 4_096)
+        #expect(ReplyTextPolicy.maxShownContextScalarCount == 1_500)
+        #expect(ReplyTextPolicy.maxShownContextLineCount == 30)
+    }
+
+    /// Each cap at its number and one past it: 4,096 bytes are drawn and
+    /// 4,097 are not (1,024 four-byte code points, so the code point cap is
+    /// not met first); 1,500 code points and 1,501; 30 lines and 31.
+    @Test func theShownContextRuleHoldsEachCap() {
+        let mostBytes: [UInt8] = Array(repeating: Self.utf8(0x1F44D), count: 1_024).flatMap { $0 }
+        #expect(mostBytes.count == 4_096 && ReplyTextPolicy.shownContextRefusal(mostBytes) == nil, "4,096 bytes")
+        #expect(ReplyTextPolicy.shownContextRefusal(mostBytes + [0x61]) == .tooManyBytes, "4,097 bytes")
+        #expect(ReplyTextPolicy.shownContextRefusal(Self.bytes(String(repeating: "a", count: 1_500))) == nil, "1,500 code points")
+        #expect(ReplyTextPolicy.shownContextRefusal(Self.bytes(String(repeating: "a", count: 1_501))) == .tooManyScalars, "1,501 code points")
+        #expect(ReplyTextPolicy.shownContextRefusal(Self.bytes(String(repeating: "a\n", count: 29) + "a")) == nil, "30 lines")
+        #expect(ReplyTextPolicy.shownContextRefusal(Self.bytes(String(repeating: "a\n", count: 30) + "a")) == .tooManyLines, "31 lines")
+        #expect(ReplyTextPolicy.shownContextRefusal(Self.bytes(String(repeating: "\n", count: 29))) == nil, "29 line feeds")
+        #expect(ReplyTextPolicy.shownContextRefusal(Self.bytes(String(repeating: "\n", count: 30))) == .tooManyLines, "30 line feeds")
+        #expect(ReplyTextPolicy.shownContextRefusal([]) == nil, "no context")
+    }
+
+    /// The drawn context's rule, in its order: the byte cap before the UTF-8
+    /// is read, the context rule before the counts, the code points before
+    /// the lines. It keeps TAB, and has no empty rule and no leading rule.
+    @Test func theShownContextRuleChecksInOrder() {
+        #expect(ReplyTextPolicy.shownContextRefusal([UInt8](repeating: 0xFF, count: 4_097)) == .tooManyBytes, "before the UTF-8 is read")
+        #expect(ReplyTextPolicy.shownContextRefusal([0x61, 0xFF]) == .notUTF8)
+        #expect(ReplyTextPolicy.shownContextRefusal(Self.bytes("\u{0}" + String(repeating: "a", count: 1_501))) == .refusedScalar(row: 1),
+                "the table before the code point cap")
+        #expect(ReplyTextPolicy.shownContextRefusal(Self.bytes(String(repeating: "a\n", count: 30) + "\u{200B}")) == .refusedScalar(row: 12),
+                "the table before the line cap")
+        #expect(ReplyTextPolicy.shownContextRefusal(Self.bytes(String(repeating: "a\n", count: 800))) == .tooManyScalars,
+                "the code point cap before the line cap")
+        for text in ["a\tb", "", " ", "\n", "/x", "!x", "#x", "&x", "All 12 tests pass.\n\tDone."] {
+            #expect(ReplyTextPolicy.shownContextRefusal(Self.bytes(text)) == nil, "\(text.debugDescription)")
+        }
+    }
+
     // MARK: The leading rule
 
     struct LeadRow: Sendable, CustomTestStringConvertible {
@@ -314,6 +368,9 @@ import Testing
             ("a 3-byte form with a lead as its third byte", [0xE2, 0x82, 0xC2]), ("a 3-byte form ending FF", [0xE2, 0x82, 0xFF]),
             ("a 4-byte form with a lead as its third byte", [0xF0, 0x9F, 0xC2, 0x80]),
             ("a 4-byte form with a lead as its fourth byte", [0xF0, 0x9F, 0x98, 0xC2]),
+            ("a 3-byte form with C0 as its third byte", [0xE2, 0x82, 0xC0]), ("a 3-byte form with 7F as its third byte", [0xE2, 0x82, 0x7F]),
+            ("a 4-byte form with C0 as its third byte", [0xF0, 0x9F, 0xC0, 0x80]), ("a 4-byte form with 7F as its third byte", [0xF0, 0x9F, 0x7F, 0x80]),
+            ("a 4-byte form with C0 as its fourth byte", [0xF0, 0x9F, 0x98, 0xC0]), ("a 4-byte form with 7F as its fourth byte", [0xF0, 0x9F, 0x98, 0x7F]),
         ]
         for (name, bytes) in rows {
             for text in [bytes, [0x61] + bytes, bytes + [0x62], Array("ok ".utf8) + bytes + Array(" ok".utf8)] {
@@ -321,7 +378,7 @@ import Testing
                 #expect(ReplyTextPolicy.contextRefusal(text) == .notUTF8, "\(name) in a context")
             }
         }
-        #expect(rows.count == 36, "vacuity: every row runs")
+        #expect(rows.count == 42, "vacuity: every row runs")
     }
 
     /// Well-formed text at every edge of the encoding decodes to its code

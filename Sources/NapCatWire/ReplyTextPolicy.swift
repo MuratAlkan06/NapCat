@@ -26,6 +26,11 @@
 //    and the first code point that is neither is not `/`, `!`, `#` or `&`.
 // An offer's context is accepted when it meets rules 2 and 3, with U+0009
 // (TAB) accepted as well.
+//
+// The phone draws an offer's context only when, checked in this order, it
+// is at most 4,096 bytes, the context rule accepts it, and it holds at most
+// 1,500 code points and at most 30 lines (issue #362). The context rule
+// itself has no cap.
 
 /// The reply text rules and the context variant, shared by the phone and
 /// the Mac.
@@ -38,6 +43,14 @@ public enum ReplyTextPolicy {
     public static let maxScalarCount = 2_000
     /// The most lines a reply holds: its line feeds, plus one.
     public static let maxLineCount = 40
+
+    /// The most bytes of an offer's context the phone draws.
+    public static let maxShownContextByteCount = 4_096
+    /// The most code points of an offer's context the phone draws.
+    public static let maxShownContextScalarCount = 1_500
+    /// The most lines of an offer's context the phone draws: its line
+    /// feeds, plus one.
+    public static let maxShownContextLineCount = 30
 
     // MARK: - Verdicts
 
@@ -172,6 +185,19 @@ public enum ReplyTextPolicy {
     public static func contextRefusal(_ text: [UInt8]) -> Refusal? {
         guard let scalars = decoded(text) else { return .notUTF8 }
         if let row = firstRefusedRow(scalars, acceptingTab: true) { return .refusedScalar(row: row) }
+        return nil
+    }
+
+    /// Why the phone may not draw `text` as an offer's context, or nil when
+    /// it may: at most `maxShownContextByteCount` bytes, then the context
+    /// rule (`contextRefusal`), then at most `maxShownContextScalarCount`
+    /// code points and at most `maxShownContextLineCount` lines.
+    public static func shownContextRefusal(_ text: [UInt8]) -> Refusal? {
+        guard text.count <= maxShownContextByteCount else { return .tooManyBytes }
+        if let refusal = contextRefusal(text) { return refusal }
+        guard let scalars = decoded(text) else { return .notUTF8 }
+        guard scalars.count <= maxShownContextScalarCount else { return .tooManyScalars }
+        guard scalars.filter({ $0 == lineFeed }).count + 1 <= maxShownContextLineCount else { return .tooManyLines }
         return nil
     }
 
