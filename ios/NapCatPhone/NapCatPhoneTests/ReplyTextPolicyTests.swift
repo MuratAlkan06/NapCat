@@ -308,6 +308,9 @@ import Testing
             ("a 3-byte form with an ASCII third byte", [0xE2, 0x82, 0x28]), ("a 4-byte form with an ASCII second byte", [0xF0, 0x28, 0x8C, 0xBC]),
             ("a 4-byte form with an ASCII third byte", [0xF0, 0x90, 0x28, 0xBC]), ("a 4-byte form with an ASCII fourth byte", [0xF0, 0x9F, 0x98, 0x28]),
             ("two leads", [0xC2, 0xC2, 0x80]),
+            ("a 3-byte form with a lead as its third byte", [0xE2, 0x82, 0xC2]), ("a 3-byte form ending FF", [0xE2, 0x82, 0xFF]),
+            ("a 4-byte form with a lead as its third byte", [0xF0, 0x9F, 0xC2, 0x80]),
+            ("a 4-byte form with a lead as its fourth byte", [0xF0, 0x9F, 0x98, 0xC2]),
         ]
         for (name, bytes) in rows {
             for text in [bytes, [0x61] + bytes, bytes + [0x62], Array("ok ".utf8) + bytes + Array(" ok".utf8)] {
@@ -315,7 +318,7 @@ import Testing
                 #expect(ReplyTextPolicy.contextRefusal(text) == .notUTF8, "\(name) in a context")
             }
         }
-        #expect(rows.count == 32, "vacuity: every row runs")
+        #expect(rows.count == 36, "vacuity: every row runs")
     }
 
     /// Well-formed text at every edge of the encoding decodes to its code
