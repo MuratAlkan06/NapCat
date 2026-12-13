@@ -76,6 +76,7 @@ A recognised `-NapCatFixture` value also forces fixtures on a device build;
 | `-NapCatScreen` | `receiver`, `settings` | `receiver` |
 | `-NapCatRequest` | `pending`, `expired`, `withdrawn`, `unpaired`, `changed` | none |
 | `-NapCatPairing` | `scan`, `camera`, `cameraOff`, `code`, `stray`, `taken`, `noCamera` | none |
+| `-NapCatReply` | `shown`, `cut`, `suppressed`, `otherVersion`, `longLife`, `badSignature`, `badLabel`, `badContext`, `pastExpiry`, `delivered`, `unconfirmed`, `notDelivered`, `answeredAtMac`, `expired`, `refused`, `withdrawn`, `saveUnconfirmed` | none |
 
 The chosen palette is kept in the app's defaults under the key `palette`.
 Passing `-palette` picks one for that launch only and leaves the stored
@@ -102,6 +103,19 @@ on the ending a camera that couldn't scan leaves (the scanner wouldn't
 start, or stopped mid-scan): its line and **Scan Again**. Outside the
 fixtures, the pairing screen opens from Settings › Pairing › **Pair with
 Mac** (slice S-PAIR-C1.6), and its code comes from the camera alone.
+
+`-NapCatReply` opens the launch on the reply screen (replies, #362) and
+nothing else, over a fixture board: one offer signed by a software Mac key
+made at launch, a software key in memory, a fixture writer and the real
+Face ID; nothing leaves the phone. `shown`, `cut` and `suppressed` show an
+offer that takes a reply; `otherVersion`, `longLife`, `badSignature`,
+`badLabel`, `badContext` and `pastExpiry` an offer the phone does not draw
+(the screen stays empty); `answeredAtMac`, `expired`, `refused` and
+`withdrawn` an offer with that status; `delivered`, `unconfirmed` and
+`notDelivered` an offer whose status, naming the reply sent, arrives on a
+pull once a reply is sent; `saveUnconfirmed` an offer whose saves iCloud
+never confirms. It is the reply screen's only way in, and is not combined
+with `-NapCatRequest` or `-NapCatPairing`. Its words are stand-ins.
 
 A live launch's first pill, **Checking…**, is not a launch value (no
 probe answers it). The SwiftUI preview "Checking" shows it. Nor is a failed
