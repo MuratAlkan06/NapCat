@@ -248,7 +248,9 @@ struct DecisionSinkStructureTests {
         verifierFile: ["case verified(ApprovalDecision)": 1, verifiedConstruction: 1],
         ApprovalChannelStructureTests.intakeFile: ["guard case .verified(let decision) = verification else { return }": 1],
         PairingStructureTests.ceremonyFile: [
-            "case verified(PairingCandidate)": 1, "return .verified(PairingCandidate(response: response, fingerprint: fingerprint))": 1,
+            // AMENDED (#355): the candidate carries the Mac key it was checked against.
+            "case verified(PairingCandidate)": 1,
+            "return .verified(PairingCandidate(response: response, macKey: macKey, fingerprint: fingerprint))": 1,
             "case verified": 1, "case .verified: return \"pairing.verified\"": 2, "case .verified(let candidate):": 1,
             "return [.audit(.verified)]": 1],
     ]
@@ -682,9 +684,10 @@ struct DecisionSinkStructureTests {
     /// read before the item, and that one reading decides. AMENDED (#339):
     /// the live marker is read next, before the item, kept nowhere either;
     /// an item that reads as a pairing is paired only while that marker
-    /// reading names it, and not live otherwise.
+    /// reading names it, and not live otherwise. AMENDED (#355, deliberate):
+    /// the header literal alone, the pairing v2 item's; the body is as it was.
     static let slotReadWhole: String = [
-        #"static let header = "napcat-paired-v1" func read() -> PairedPhoneRead {"#, "let outstanding = unpairs.reading()",
+        #"static let header = "napcat-paired-v2" func read() -> PairedPhoneRead {"#, "let outstanding = unpairs.reading()",
         "let marker = liveMarker.reading()", "let held = items.read()", "if outstanding.holds(held) { return .unpairOutstanding }",
         "switch held {", "case .found(let text):", "guard let phone = Self.phone(from: text) else { return .unreadable }",
         "return PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive",
@@ -3295,11 +3298,15 @@ struct DecisionSinkStructureTests {
             }
 
         """
+    /// AMENDED (#355): today's commit, which writes the item with the Mac
+    /// key block and self-tests it as read back before the marker.
     static let slotCommit: String = """
-            func commit(_ phone: PairedPhone) -> Bool {
-                guard items.write(Self.text(of: phone)) else { return false }
+            func commit(_ phone: PairedPhone, block: MacKeyBlock, selfTest: (MacKeyBlock) -> Bool) -> Bool {
+                guard let text = Self.text(of: phone, block: block), items.write(text) else { return false }
                 let stored = items.read()
-                guard stored == .found(Self.text(of: phone)) else { return false }
+                guard case .found(let readBack) = stored, readBack == text, let kept = Self.pairing(from: readBack)?.block, selfTest(kept) else {
+                    return false
+                }
                 guard liveMarker.mark(naming: stored) else {
                     liveMarker.remove()
                     return false
@@ -3310,15 +3317,17 @@ struct DecisionSinkStructureTests {
 
         """
     static let slotCommitForgetting: String = """
-            func commit(_ phone: PairedPhone) -> Bool {
+            func commit(_ phone: PairedPhone, block: MacKeyBlock, selfTest: (MacKeyBlock) -> Bool) -> Bool {
                 zzKept.value = nil
-                return zzWrite(phone)
+                return zzWrite(phone, block: block, selfTest: selfTest)
             }
 
-            private func zzWrite(_ phone: PairedPhone) -> Bool {
-                guard items.write(Self.text(of: phone)) else { return false }
+            private func zzWrite(_ phone: PairedPhone, block: MacKeyBlock, selfTest: (MacKeyBlock) -> Bool) -> Bool {
+                guard let text = Self.text(of: phone, block: block), items.write(text) else { return false }
                 let stored = items.read()
-                guard stored == .found(Self.text(of: phone)) else { return false }
+                guard case .found(let readBack) = stored, readBack == text, let kept = Self.pairing(from: readBack)?.block, selfTest(kept) else {
+                    return false
+                }
                 guard liveMarker.mark(naming: stored) else {
                     liveMarker.remove()
                     return false
@@ -3440,8 +3449,12 @@ struct DecisionSinkStructureTests {
     // MARK: - i. No new extension, no new operator implementation
 
     /// Every line of the four targets holding the word `extension`: today's
-    /// thirteen headers.
+    /// thirteen headers. AMENDED (#355, deliberate): and the signer's three
+    /// redactions — the Mac key block, the signer's read that holds it and a
+    /// key restored from it each print, dump and reflect as a fixed word —
+    /// sixteen.
     static let extensionSites: [String: [String: Int]] = [
+        signerFile: [macKeyBlockRedaction: 1, macKeyReadRedaction: 1, restoredKeyRedaction: 1],
         ApprovalChannelStructureTests.intakeFile: ["extension ApprovalClassification {": 1],
         "FinishAlertController.swift": ["extension LidGuardController: FinishAlertConfigSource {": 1],
         "KeychainTopicStore.swift": [
@@ -3460,6 +3473,15 @@ struct DecisionSinkStructureTests {
         "ApprovalChannel.swift": ["extension ApprovalChannel {": 1],
         declaringFile: ["extension ApprovalWire {": 1],
     ]
+    /// #355: the signer's file and its three redactions' headers.
+    static let signerFile: String = "MacSigner.swift"
+    static let macKeyBlockRedaction: String =
+        "extension MacKeyBlock: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {"
+    static let macKeyReadRedaction: String =
+        "extension MacKeyRead: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {"
+    static let restoredKeyRedaction: String =
+        "extension RestoredMacKey: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {"
+
     /// A `func` named by anything but an ASCII identifier: an operator's
     /// implementation (custom operators are banned outright, by
     /// `LidGuardStructureTests.noSourceDeclaresAnOperator`). A comment or a
@@ -3714,6 +3736,13 @@ struct DecisionSinkStructureTests {
         // panel twin.
         "nonisolated static let pairingNotLiveLine =": 1,
         #"nonisolated static let pairingNotLivePanelLine = "Pairing not live — pair again in Settings › Claude""#: 1,
+        // #355: the line for a pairing of the earlier version's form, and
+        // for a Pair iPhone… that began nothing for want of the Mac's
+        // pairing key, each with its panel twin.
+        "nonisolated static let pairingPairAgainLine =": 1,
+        #"nonisolated static let pairingPairAgainPanelLine = "Pair again — pair your iPhone in Settings › Claude""#: 1,
+        "nonisolated static let pairingMacKeyUnavailableLine =": 1,
+        #"nonisolated static let pairingMacKeyUnavailablePanelLine = "Can't pair — see Settings › Claude""#: 1,
         "nonisolated static func pairingPairedLine(since: Date) -> String {": 1,
         "nonisolated static func pairingStatusLine(_ pane: PairingPaneState) -> PanelLine {": 1,
         "nonisolated static func pairingPanelLine(_ pane: PairingPaneState) -> PanelLine {": 1,
@@ -3749,8 +3778,18 @@ struct DecisionSinkStructureTests {
         "static func quoted(_ text: String) -> String {": 1,
     ]
     /// Today's thirteen extensions (each header pinned by `extensionSites`),
-    /// and their members.
+    /// and their members. AMENDED (#355): and the signer's three
+    /// redactions, each its three fixed members.
     static let extensionMembers: [MemberPin] = [
+        (signerFile, macKeyBlockRedaction, [
+            #"var description: String { "mac key block (redacted)" }"#: 1, "var debugDescription: String { description }": 1,
+            "var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }": 1]),
+        (signerFile, macKeyReadRedaction, [
+            #"var description: String { "mac key read (redacted)" }"#: 1, "var debugDescription: String { description }": 1,
+            "var customMirror: Mirror { Mirror(self, children: [], displayStyle: .enum) }": 1]),
+        (signerFile, restoredKeyRedaction, [
+            #"var description: String { "restored mac key (redacted)" }"#: 1, "var debugDescription: String { description }": 1,
+            "var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }": 1]),
         (ApprovalChannelStructureTests.intakeFile, "extension ApprovalClassification {", [
             "func failingClosed(secretsKnown: Bool) -> ApprovalClassification {": 1, "var forwardedTool: ApprovalTool? {": 1,
             "func requiringCopy(_ copy: String?) -> ApprovalClassification {": 1]),
@@ -4615,6 +4654,8 @@ struct DecisionSinkStructureTests {
         PairingStructureTests.markerSourceFile: ["class PairingLiveMarker": 1],
         PairingStructureTests.ceremonyFile: ["enum PairingEvent": 1, "struct PairingCandidate": 1, "struct PairingCeremonyState": 1],
         PairingStructureTests.controllerFile: ["enum PairingPaneState": 1],
+        // #355: the signer's three types, which the extension pins name.
+        "MacSigner.swift": ["enum MacKeyRead": 1, "struct MacKeyBlock": 1, "struct RestoredMacKey": 1],
         PairingStructureTests.sheetFile: ["struct PairingSheetContent": 1, "struct QRCodeView": 1],
         "SettingsContent.swift": ["enum SettingsPane": 1, "enum SettingsRow": 1, "struct SettingsPaneContent": 1],
         "UpdateVersion.swift": ["struct ReleaseVersion": 1],
@@ -4687,9 +4728,10 @@ struct DecisionSinkStructureTests {
         }
         // Every home is a type's own: eighty (#339: the live marker's, which
         // the slot's pinned read names), none named like a module or like the
-        // imported types the pinned lines call.
+        // imported types the pinned lines call. AMENDED (#355): eighty-three,
+        // the signer's three types, which the extension pins name.
         let homes: [String] = Self.homeDeclarations.values.flatMap { $0.keys }
-        #expect(homes.count == 80 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
+        #expect(homes.count == 83 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
         let imported: Set<String> = modules.union(["DispatchSource", "DispatchQueue", "P256", "SHA256", "Int32", "Sendable", "Equatable"])
         #expect(homes.allSatisfy { !imported.contains(Self.asciiWords($0).last ?? "") }, "a home borrows an imported name: \(homes.sorted())")
         let intake: String = ApprovalChannelStructureTests.intakeFile

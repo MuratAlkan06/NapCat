@@ -145,6 +145,26 @@ import Testing
 /// write of the record's file; locks 8 and 11 pin the slot's standing at its
 /// new lines, and lock 12 lets the slot's standing alone read whether the
 /// marker's removal is owed (no I/O).
+///
+/// AMENDED (#355, pairing v2): lock 1 pins the pairing v2 item (its real
+/// store, its account, its data-protection line) and the one write that
+/// takes the Mac key block and its self-test; lock 2 pins the nonce's v2
+/// sites; lock 3 keeps the signer's types off the decision path; lock 4
+/// keeps the tests off the real item and the enclave; lock 6 pins the
+/// enclave seam in the init and the wiring, and the self-tests' nonces;
+/// lock 7 counts the signer's three redactions; locks 8, 11 and 12 pin the
+/// signer's read, the commit's self-test and the display-only check of the
+/// earlier marker; and lock 13 is new —
+///
+/// 13. The Mac key block and the enclave: one file names the enclave, its
+///     access control is pinned whole, and its live conformer is built by
+///     the wiring alone; the block's type is a stored member of the
+///     controller once and of nothing else outside the slot and the signer,
+///     and none of the ceremony's values gains one; the controller holds it
+///     at its pinned sites and hands it to the slot's one write at one site;
+///     the signer alone reads the slot's block, through one read pinned
+///     whole; and no app source names the earlier pairing's builders, its
+///     payload reader or its domains.
 struct PairingStructureTests {
     typealias Sources = ApprovalChannelStructureTests.Sources
 
@@ -186,11 +206,16 @@ struct PairingStructureTests {
         + " guard now < deadline else { return end(.expired) }"
         + " phase = .committing(candidate) return [.commit(candidate)] }"
 
+    /// AMENDED (#355, deliberate): the shell hands the slot's one write the
+    /// phone and the ceremony's Mac key block, with the self-test it runs
+    /// over the block as stored (`controllerCommitCase`, pinned whole in lock
+    /// 13); the slot's one write takes the block and the self-test.
     static let commitSites: [String: [String: Int]] = [
         ceremonyFile: ["case commit(PairingCandidate)": 1, "return [.commit(candidate)]": 1],
-        controllerFile: ["case .commit(let candidate):": 1, "return .committed(phone.map { keys.commit($0) } ?? false)": 1],
-        slotFile: ["func commit(_ phone: PairedPhone) -> Bool {": 1],
+        controllerFile: ["case .commit(let candidate):": 1, "return .committed(keys.commit(phone, block: block, selfTest: { kept in": 1],
+        slotFile: [slotCommitHead: 1],
     ]
+    static let slotCommitHead = "func commit(_ phone: PairedPhone, block: MacKeyBlock, selfTest: (MacKeyBlock) -> Bool) -> Bool {"
 
     static let codesMatchSites: [String: [String: Int]] = [
         ceremonyFile: ["case codesMatch(now: TimeInterval)": 1, "case .codesMatch(let now): return codesMatch(now: now)": 2,
@@ -205,7 +230,9 @@ struct PairingStructureTests {
 
     /// The real item's binding and the real calls, spelled split so no test
     /// file names them (KeychainTopicStoreTests.noTestFileCanReachTheRealKeychain).
-    static let realItem = "pairedPhone" + "Keychain"
+    /// AMENDED (#355, deliberate): the real item is the pairing v2 item; no
+    /// store is built over the earlier pairing's item any more.
+    static let realItem = "pairingV2" + "Keychain"
     static let realCalls = "security" + "Framework"
     /// AMENDED (#247): the slot is handed the real outstanding-Unpair record
     /// on the same line (`realRecord`, lock 9). AMENDED (#308): the app binds
@@ -217,7 +244,7 @@ struct PairingStructureTests {
     /// handed the real live marker on the same line (`realMarker`, lock 9).
     static let wiringLine = "let keys = PairedKeyStore(items: KeychainReadDeadline(KeychainTopicStore." + realItem
         + "), unpairs: UnpairRecord." + realRecord + ", liveMarker: PairingLiveMarker." + realMarker + ")"
-    static let itemLine = "static let " + realItem + " = KeychainTopicStore(item: .pairedPhone, calls: ." + realCalls + ")"
+    static let itemLine = "static let " + realItem + " = KeychainTopicStore(item: .pairingV2, calls: ." + realCalls + ")"
 
     /// The slot and its item: built by the app's wiring alone; written by
     /// its `commit` alone.
@@ -228,11 +255,17 @@ struct PairingStructureTests {
         (#"\b"# + realItem + #"\b"#,
          ["KeychainTopicStore.swift": [itemLine: 1], "NapCatApp.swift": [wiringLine: 1]],
          "the real paired-key item is handed to the slot once, by the app's wiring"),
-        (#"\.\s*pairedPhone\b"#,
+        // AMENDED (#355, deliberate): the pairing v2 item's name is used by
+        // the keychain store alone — its real store, its label and its
+        // data-protection configuration — and the earlier item's name by no
+        // source at all (`scripts/uninstall.sh` removes that item by its
+        // literals, parity-locked in KeychainTopicStoreTests).
+        (#"\.\s*pairingV2\b"#,
          ["KeychainTopicStore.swift": [
-            itemLine: 1,
-            "var label: String { item == .pairedPhone ? Self.pairedPhoneItemLabel : Self.itemLabel }": 1]],
-         "the paired-key item's name is used by the keychain store only"),
+            itemLine: 1, "var label: String { item == .pairingV2 ? Self.pairingV2ItemLabel : Self.itemLabel }": 1,
+            "var usesDataProtection: Bool { item == .pairingV2 }": 1]],
+         "the pairing item's name is used by the keychain store only"),
+        (#"\.\s*pairedPhone\b"#, [:], "no store is built over the earlier pairing's item"),
         // AMENDED (#247): every call on the slot's item is pinned
         // (`slotItemCalls`): its reads, its one write (commit) and its one
         // deletion (the slot's removal).
@@ -254,9 +287,13 @@ struct PairingStructureTests {
         (NSRegularExpression.escapedPattern(for: pairedAccount),
          ["KeychainTopicStore.swift": [pairedNameLine: 1]],
          "the paired item's account is spelled once, in its name"),
+        // AMENDED (#355): and the pairing v2 item's account, once, in its name.
+        (NSRegularExpression.escapedPattern(for: pairingAccount),
+         ["KeychainTopicStore.swift": [pairingNameLine: 1]],
+         "the pairing item's account is spelled once, in its name"),
         (#"\bKeychainItemName\b"#,
          ["KeychainTopicStore.swift": ["struct KeychainItemName: Equatable, Sendable {": 1, topicNameLine: 1, pairedNameLine: 1,
-                                       "let item: KeychainItemName": 1]],
+                                       pairingNameLine: 1, "let item: KeychainItemName": 1]],
          "the keychain's item names are built at their two sites only"),
         (#"\bKeychainTopicStore\b"#,
          ["KeychainTopicStore.swift": ["struct KeychainTopicStore: TopicStore {": 1, topicStoreLine: 1, itemLine: 1,
@@ -277,6 +314,9 @@ struct PairingStructureTests {
     static let topicItem = "login" + "Keychain"
     static let topicNameLine = "static let ntfyTopic = KeychainItemName(service: \"com.muratalkan.napcat\", account: \"ntfy-topic\")"
     static let pairedNameLine = "static let pairedPhone = KeychainItemName(service: \"com.muratalkan.napcat\", account: \"" + pairedAccount + "\")"
+    /// #355: the pairing v2 item's account and name.
+    static let pairingAccount = "paired-iphone-v2"
+    static let pairingNameLine = "static let pairingV2 = KeychainItemName(service: \"com.muratalkan.napcat\", account: \"" + pairingAccount + "\")"
     static let topicStoreLine = "static let " + topicItem + " = KeychainTopicStore(item: .ntfyTopic, calls: ." + realCalls + ")"
 
     /// R3: every `items` in the slot's own file — the item is private (so
@@ -289,11 +329,13 @@ struct PairingStructureTests {
     static let slotInitLine = "init(items: any TopicStore, unpairs: UnpairRecord, liveMarker: PairingLiveMarker) {"
     /// #247: every call on the slot's item — its reads, its one write and
     /// its one deletion. AMENDED (#339): and the commit's read-back of the
-    /// key it wrote.
+    /// key it wrote. AMENDED (#355, deliberate): the signer's read reads the
+    /// item once, as `read()` does (pinned whole in lock 13), and the one
+    /// write writes the item text built with the block.
     static let slotItemCalls: [String: Int] = [
-        "let held = items.read()": 1, "unpairs.record(items.read())": 1, "guard unpairs.holds(items.read()) else {": 1,
-        "guard items.write(Self.text(of: phone)) else { return false }": 1, "guard items.delete() else { return false }": 1,
-        "let stored = items.read()": 1]
+        "let held = items.read()": 2, "unpairs.record(items.read())": 1, "guard unpairs.holds(items.read()) else {": 1,
+        "guard let text = Self.text(of: phone, block: block), items.write(text) else { return false }": 1,
+        "guard items.delete() else { return false }": 1, "let stored = items.read()": 1]
 
     static func compareFailures(_ sources: Sources) -> [String] {
         let ceremony = text(ceremonyFile, in: sources)
@@ -350,8 +392,16 @@ struct PairingStructureTests {
     static let keychainConstantSites = ["kSecClass as String: kSecClassGenericPassword,": 2, "kSecAttrService as String: item.service,": 1,
                                         accountLine: 1, "kSecReturnData as String: true,": 1, "kSecMatchLimit as String: kSecMatchLimitOne,": 2,
                                         "kSecValueData as String: data,": 1, "kSecAttrLabel as String: label,": 1,
-                                        "kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,": 2,
+                                        accessibleLine: 3, dataProtectionLine: 1,
                                         "let updated = calls.update(baseQuery, [kSecValueData as String: data])": 1]
+    /// AMENDED (#355, deliberate): the item's class of availability is
+    /// this-device-only after the first unlock for the pairing v2 item and
+    /// unchanged for the topic's; and the base query asks for the
+    /// data-protection keychain for the pairing v2 item alone (every call on
+    /// it starts there).
+    static let accessibleLine = "kSecAttrAccessible as String: usesDataProtection ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly"
+        + " : kSecAttrAccessibleAfterFirstUnlock,"
+    static let dataProtectionLine = "if usesDataProtection { query[kSecUseDataProtectionKeychain as String] = true }"
     /// Every `calls` in the store's file: its stored calls, the two real
     /// stores handed the real ones, and its four uses.
     static let callsSites = ["let calls: KeychainItemCalls": 1, topicStoreLine: 1, itemLine: 1,
@@ -492,30 +542,42 @@ struct PairingStructureTests {
 
     // MARK: - 2. The nonce stays on the screen
 
+    /// AMENDED (#355, deliberate): pairing v2's builders take the nonce
+    /// with the ceremony's Mac key (the begin event, the payload, the checks,
+    /// the record name); the state answers whether a value is its nonce (the
+    /// shell's self-test nonce must never be); and the shell hands the nonce
+    /// to the Mac key's making only to keep the self-test's nonce from it.
     static let nonceSites: [String: [String: Int]] = [
         ceremonyFile: [
-            "case begin(nonce: [UInt8], rotating: Bool, now: TimeInterval)": 1,
+            "case begin(nonce: [UInt8], macKey: [UInt8], rotating: Bool, now: TimeInterval)": 1,
             "private var nonce: [UInt8]?": 1,
             "var holdsNonce: Bool { nonce != nil }": 1,
-            "guard case .showing = phase, visible, let nonce else { return nil }": 1,
-            "return ApprovalSigning.pairingPayload(nonce: nonce)": 2,
-            "case let .begin(nonce, rotating, now): return begin(nonce: nonce, rotating: rotating, now: now)": 3,
-            "private mutating func begin(nonce: [UInt8], rotating: Bool, now: TimeInterval) -> [PairingEffect] {": 1,
-            "guard ApprovalSigning.pairingPayload(nonce: nonce) != nil, let name = PairingResponseCheck.recordName(nonce: nonce) else {": 4,
+            "func isNonce(_ bytes: [UInt8]) -> Bool { nonce == bytes }": 1,
+            "guard case .showing = phase, visible, let nonce, let macKey else { return nil }": 1,
+            "return PairingV2.payload(nonce: nonce, macKey: macKey)": 2,
+            "case let .begin(nonce, macKey, rotating, now): return begin(nonce: nonce, macKey: macKey, rotating: rotating, now: now)": 3,
+            "private mutating func begin(nonce: [UInt8], macKey: [UInt8], rotating: Bool, now: TimeInterval) -> [PairingEffect] {": 1,
+            "guard PairingV2.payload(nonce: nonce, macKey: macKey) != nil, let name = PairingResponseCheck.recordName(nonce: nonce) else {": 4,
             "self.nonce = nonce": 2,
-            "guard let nonce else { return refuse(.confirmationInvalid) }": 1,
-            "switch PairingResponseCheck.check(response, nonce: nonce) {": 2,
+            "guard let nonce, let macKey else { return refuse(.confirmationInvalid) }": 1,
+            "switch PairingResponseCheck.check(response, nonce: nonce, macKey: macKey) {": 2,
             "nonce = nil": 1,
-            "static func check(_ response: PairingResponseClaim, nonce: [UInt8]) -> Outcome {": 1,
+            "static func check(_ response: PairingResponseClaim, nonce: [UInt8], macKey: [UInt8]) -> Outcome {": 1,
             "guard nonce.count == ApprovalSigning.pairingNonceByteCount,": 1,
             "using: SymmetricKey(data: nonce)) else {": 1,
-            "guard let proofMessage = ApprovalSigning.pairingProofMessage(nonce: nonce, publicKey: response.publicKey),": 2,
+            "guard let proofMessage = PairingV2.proofMessage(nonce: nonce, phoneKey: response.publicKey, macKey: macKey),": 2,
             "static func recordName(nonce: [UInt8]) -> String? {": 1,
-            "ApprovalSigning.pairingRecordNameInput(nonce: nonce)": 2,
+            "PairingV2.recordNameInput(nonce: nonce)": 2,
         ],
         controllerFile: [
             "guard let nonce = makeNonce() else {": 1,
-            "run(.begin(nonce: nonce, rotating: rotating, now: clock().timeIntervalSince1970))": 2,
+            "guard let block = makeMacKey(avoiding: nonce) else { return }": 1,
+            "run(.begin(nonce: nonce, macKey: block.macKey, rotating: rotating, now: clock().timeIntervalSince1970))": 2,
+            "private func makeMacKey(avoiding nonce: [UInt8]) -> MacKeyBlock? {": 1,
+            "guard let testNonce = Self.secureNonce(), testNonce != nonce,": 1,
+            // The self-test's own nonce, by its label, at Begin and at the commit.
+            "MacSigner.selfTest(block, nonce: testNonce, enclave: enclave) else { return refuseMacKey(.macKeySelfTestFailed) }": 1,
+            "return MacSigner.selfTest(kept, nonce: testNonce, enclave: enclave)": 1,
         ],
     ]
 
@@ -647,8 +709,10 @@ struct PairingStructureTests {
     /// slot's reading (a C1 security review probe's shape) named no pinned
     /// type.
     /// AMENDED (#339): and the live marker.
+    /// AMENDED (#355): and the signer's: the decision path names no Mac
+    /// key block, no signer read and no signer.
     static let pairingTypes = ["PairedKeyStore", "PairedPhone", "PairedPhoneRead", "PairingController", "PairingCeremonyState",
-                               "PairingCandidate", "PairingLiveMarker"]
+                               "PairingCandidate", "PairingLiveMarker", "MacSigner", "MacKeyBlock", "MacKeyRead", "MacEnclave"]
     /// The approval files and the verifier.
     static let unwiredFiles = ApprovalRecordPathStructureTests.approvalFiles + [ApprovalRecordPathStructureTests.verifierFile]
     static let armingTokens = ApprovalRecordPathStructureTests.verdictAPITokens
@@ -786,9 +850,11 @@ struct PairingStructureTests {
     /// database — never the live one or its factory. AMENDED (#316): and
     /// the slot's read deadline's, over an item whose reads they hold.
     /// AMENDED (#339): and the live marker's.
+    /// AMENDED (#355): and the signer's and the pairing v2 fixtures'.
     static let testFiles = ["PairingCeremonyTests.swift", "PairingControllerTests.swift", "PairingPresentationTests.swift",
                             "PairingResponseReaderTests.swift", "PairedKeyStoreTests.swift", "PairingFingerprintVectorTests.swift",
-                            "CloudKitPairingRecordsTests.swift", "KeychainReadDeadlineTests.swift", "PairingLiveMarkerTests.swift"]
+                            "CloudKitPairingRecordsTests.swift", "KeychainReadDeadlineTests.swift", "PairingLiveMarkerTests.swift",
+                            "MacSignerTests.swift", "PairingV2Fixtures.swift"]
     /// The live parts: the real keychain items and bindings (split so no
     /// test file spells them), the real defaults, the app's factories, the
     /// live tick, the system random source, the announcer, and CloudKit's
@@ -801,7 +867,10 @@ struct PairingStructureTests {
                              // #247: the real outstanding-Unpair record (lock 9).
                              realRecord,
                              // #339: the real live marker and its file (lock 9).
-                             realMarker, realLiveFile]
+                             realMarker, realLiveFile,
+                             // #355: the real pairing item, the Secure Enclave and the
+                             // live enclave seam's construction (lock 13).
+                             "pairingV2" + "Keychain", "Secure" + "Enclave", "MacEnclaveSigner(", "MacEnclaveSigner.init"]
 
     static func liveFailures(_ tests: Sources) -> [String] {
         tests.flatMap { name, text in
@@ -819,7 +888,8 @@ struct PairingStructureTests {
         for planted in ["let k = KeychainTopicStore." + "pairedPhone" + "Keychain", "let d = UserDefaults.standard",
                         "let p = PairingController.makeIfEnabled(remoteApprovals: r, keys: k, defaults: d)",
                         "let t = TimerPairingTicker { }", "let n = PairingController.secureNonce()",
-                        "Pairing" + "Announcer.post(\"x\")"] {
+                        "Pairing" + "Announcer.post(\"x\")", "let e = MacEnclaveSigner()", "let e: MacEnclave = MacEnclaveSigner.init()",
+                        "let k = try? Secure" + "Enclave.P256.Signing.PrivateKey()"] {
             let mutant = tests.map { $0.name == "PairingControllerTests.swift" ? ($0.name, $0.text + "\n" + planted) : $0 }
             #expect(!Self.liveFailures(mutant).isEmpty, "canary '\(planted)' was NOT caught")
         }
@@ -920,11 +990,17 @@ struct PairingStructureTests {
     /// extension or bound generic; and no `type(of:)` anywhere, whose
     /// dynamic type would reach the init with neither name nor label.
     static let secureNonceHead = "nonisolated static func secureNonce() -> [UInt8]? {"
+    /// #355: the commit's self-test nonce: the system's, never the
+    /// ceremony's.
+    static let commitSelfTestLine = "guard let testNonce = Self.secureNonce(), !state.isNonce(testNonce) else { return false }"
     static let secureNonceBody = secureNonceHead
         + " var bytes = [UInt8](repeating: 0, count: \(ApprovalSigning.pairingNonceByteCount))"
         + " return SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess ? bytes : nil }"
     static let nonceDefaultLine = "makeNonce: @escaping () -> [UInt8]? = PairingController.secureNonce,"
-    static let initHead = "init(source: any PairingRecordSource, keys: PairedKeyStore,"
+    /// AMENDED (#355, deliberate): the init takes the enclave seam, with no
+    /// default, so no caller reaches the Secure Enclave unless it hands the
+    /// live one in (`makeIfEnabled` alone does).
+    static let initHead = "init(source: any PairingRecordSource, keys: PairedKeyStore, enclave: any MacEnclave,"
         + " readRemembered: @escaping () -> String?, writeRemembered: @escaping (String?) -> Void,"
         + " " + nonceDefaultLine
         + " clock: @escaping () -> Date = Date.init, killSwitch: @escaping () -> Void,"
@@ -940,6 +1016,7 @@ struct PairingStructureTests {
         + " guard let remoteApprovals else { return nil }"
         + " let domain = Bundle.main.bundleIdentifier ?? \"\""
         + " return PairingController( " + PhoneTransportStructureTests.pairingWiring
+        + " enclave: MacEnclaveSigner(),"
         + " " + readRememberedLine
         + " writeRemembered: { name in"
         + " if let name { defaults.set(name, forKey: DefaultsKey.pairingRecordToDelete) }"
@@ -985,8 +1062,13 @@ struct PairingStructureTests {
         "guard let stored = defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsUnpairOutstanding] else {"
 
     static let freshSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
-        (#"\bsecureNonce\b"#, [controllerFile: [secureNonceHead: 1, nonceDefaultLine: 1]],
-         "the system nonce is defined once and is the init's default, nothing else"),
+        // AMENDED (#355, deliberate): and the self-tests' nonces, from the
+        // system's source itself at the Mac key's making and at the commit,
+        // never from the init's seam, never the ceremony's.
+        (#"\bsecureNonce\b"#, [controllerFile: [secureNonceHead: 1, nonceDefaultLine: 1,
+                                                 "guard let testNonce = Self.secureNonce(), testNonce != nonce,": 1,
+                                                 commitSelfTestLine: 1]],
+         "the system nonce is defined once and is the init's default and the self-tests' source, nothing else"),
         (#"\bmakeNonce\b"#, [controllerFile: ["private let makeNonce: () -> [UInt8]?": 1, nonceDefaultLine: 1,
                                               "self.makeNonce = makeNonce": 2, "guard let nonce = makeNonce() else {": 1]],
          "the nonce source is the init's, kept as handed, called by begin alone"),
@@ -1244,7 +1326,10 @@ struct PairingStructureTests {
     static let deadlineFile = "KeychainReadDeadline.swift"
     /// Each line holds two matches (the type and its construction).
     /// AMENDED (#316, deliberate): the read deadline's one redaction line.
+    /// AMENDED (#355, deliberate): the signer's three redaction lines — the
+    /// Mac key block, the signer's read and a restored key.
     static let mirrorSites: [String: [String: Int]] = [
+        signerFile: [structMirror: 4, enumMirror: 2],
         ceremonyFile: [structMirror: 2, enumMirror: 2],
         sheetFile: [structMirror: 2, "nonisolated " + structMirror: 2],
         controllerFile: ["nonisolated " + classMirror: 2],
@@ -1254,8 +1339,12 @@ struct PairingStructureTests {
         deadlineFile: [classMirror: 2],
     ]
     /// R1: `customMirror` is named once on each of those lines — its
-    /// declaration — and nowhere else.
-    static let customMirrorSites = mirrorSites.mapValues { lines in lines.mapValues { _ in 1 } }
+    /// declaration — and nowhere else. AMENDED (#355): a line's text may
+    /// stand twice in a file (the signer's two struct redactions): once per
+    /// line, half its two matches a line.
+    static let customMirrorSites = mirrorSites.mapValues { lines in lines.mapValues { $0 / 2 } }
+    /// #355: the signer's file.
+    static let signerFile = "MacSigner.swift"
     static let redactionConformances = "CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable"
     static let conformance = ": " + redactionConformances + " {"
     static func members(_ text: String, _ mirror: String, nonisolated: Bool = false) -> String {
@@ -1291,13 +1380,18 @@ struct PairingStructureTests {
             + topicMirror),
         (deadlineFile, deadlineDeclaration),
         (deadlineFile, members("keychain read deadline (redacted)", classMirror)),
+        // #355: the Mac key block, the signer's read that holds it, and a key
+        // restored from it.
+        (signerFile, redaction("MacKeyBlock", "mac key block (redacted)", structMirror)),
+        (signerFile, redaction("MacKeyRead", "mac key read (redacted)", enumMirror)),
+        (signerFile, redaction("RestoredMacKey", "restored mac key (redacted)", structMirror)),
     ]
     /// The types that redact themselves, file by file, and the members that
     /// do it: each declared once per type, in its redaction (no other
     /// `description` and the like in their files). AMENDED (#316): and the
     /// read deadline.
     static let redactingTypes = [ceremonyFile: 2, sheetFile: 2, controllerFile: 1, slotFile: 1, storeFile: 1, floorFile: 1,
-                                 deadlineFile: 1]
+                                 deadlineFile: 1, signerFile: 3]
     static let redactionMembers = [#"\bvar\s+description\b"#, #"\bvar\s+debugDescription\b"#, #"\bvar\s+customMirror\b"#]
     static let qrViewSites: [String: [String: Int]] = [
         sheetFile: ["QRCodeView(payload: payload)": 1, "struct QRCodeView: View {": 1, "extension QRCodeView" + conformance: 1],
@@ -1826,10 +1920,11 @@ struct PairingStructureTests {
     /// try again spans its lines (its body is pinned whole, lock 12).
     /// AMENDED (#343): the slot's standing spans its lines, its one read of
     /// the record's standing on a line of its own (its body is pinned
-    /// whole, lock 11).
+    /// whole, lock 11). AMENDED (#355, deliberate): the signer's read takes
+    /// the record's reading first, as `read()` does (pinned whole, lock 13).
     static let recordSites: [String: [String: Int]] = [
         slotFile: ["private let unpairs: UnpairRecord": 1, slotInitLine: 1,
-                   "self.unpairs = unpairs": 2, "let outstanding = unpairs.reading()": 1,
+                   "self.unpairs = unpairs": 2, "let outstanding = unpairs.reading()": 2,
                    "unpairs.record(items.read())": 1, "guard unpairs.holds(items.read()) else {": 1, "unpairs.clear()": 3,
                    "let standing = unpairs.standing": 1,
                    "unpairs.writeOwed()": 1],
@@ -1857,8 +1952,16 @@ struct PairingStructureTests {
         + " liveMarker.remove() return removeRecorded() }"
     static let slotRemovalBody = "private func removeRecorded() -> Bool { guard items.delete() else { return false } unpairs.clear()"
         + " return true }"
-    static let slotCommitBody = "func commit(_ phone: PairedPhone) -> Bool { guard items.write(Self.text(of: phone)) else { return false }"
-        + " let stored = items.read() guard stored == .found(Self.text(of: phone)) else { return false }"
+    /// AMENDED (#355, deliberate): the commit writes the item text built
+    /// with the block (refused for a block not made with the phone's Mac key
+    /// or outside its bound), reads it back, must find the text written,
+    /// and runs the self-test over the block as read back BEFORE the marker
+    /// is written; a failed self-test writes no marker. The rest is as it was.
+    static let slotCommitBody = slotCommitHead
+        + " guard let text = Self.text(of: phone, block: block), items.write(text) else { return false }"
+        + " let stored = items.read()"
+        + " guard case .found(let readBack) = stored, readBack == text, let kept = Self.pairing(from: readBack)?.block, selfTest(kept) else {"
+        + " return false }"
         + " guard liveMarker.mark(naming: stored) else { liveMarker.remove() return false } unpairs.clear() return true }"
     /// #339: every `notLive` not behind a dot is a case's declaration (the
     /// slot's reading, the pane's state, the audit's); behind a dot, the
@@ -1867,8 +1970,13 @@ struct PairingStructureTests {
     /// pairing), the refresh logs it, the audit spells its code and
     /// Settings shows its line, its panel twin and the unreadable item's
     /// rows. So no reading of it is a pairing anywhere.
+    /// AMENDED (#355, deliberate): the signer's read produces it too, as a
+    /// reading that signs nothing, and the signer names it as its closed
+    /// code — no block is handed out for it.
     static let notLiveSites: [String: [String: Int]] = [
-        slotFile: ["case notLive": 1, "return PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive": 1],
+        slotFile: ["case notLive": 1, "return PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive": 1,
+                   signerReadLine: 1],
+        signerFile: ["case notLive": 1, "case .notLive: return .notLive": 2],
         ApprovalRecordPathStructureTests.verifierFile: ["case .notPaired, .unreadable, .unpairOutstanding, .notLive: nil": 1],
         ceremonyFile: ["case notLive": 1, #"case .notLive: return "pairing.notLive""#: 2],
         controllerFile: ["case notLive": 1, notLivePaneLine: 2, "if read == .notLive { audit(.notLive) }": 2],
@@ -1878,6 +1986,8 @@ struct PairingStructureTests {
     ]
     /// #339: the pane's arm for a stored key no live marker names.
     static let notLivePaneLine = "case .notLive: return running ? .pairing : .notLive"
+    /// #355: the signer's read's arm: the block on `.paired` alone.
+    static let signerReadLine = "return PairingLiveMarker.names(marker, held) ? .paired(pairing.block) : .unsigned(.notLive)"
 
     static func unpairFailures(_ sources: Sources) -> [String] {
         let controller = text(controllerFile, in: sources)
@@ -1925,7 +2035,9 @@ struct PairingStructureTests {
         let controller = Self.controllerFile
         let slot = Self.slotFile
         let model = "MenuStateModel.swift"
-        let heldLine = "        let held = items.read()\n"
+        // AMENDED (#355): read()'s own item read (the signer's read reads the
+        // item on a line of the same text).
+        let heldLine = "        let held = items.read()\n        if outstanding.holds(held) { return .unpairOutstanding }\n"
         let killFirst = "        killSwitch()\n        let gone = keys.unpair()\n"
         let retryKillFirst = "        killSwitch()\n        let gone = keys.retryUnpair()\n"
         let recordFirst = "        unpairs.record(items.read())\n        return removeRecorded()\n"
@@ -2566,12 +2678,17 @@ struct PairingStructureTests {
                 if (before == .unrecorded) != (after == .unrecorded) { onPaneChange?() }
             }
             """)),
+        // AMENDED (#355, deliberate): with no pairing stored, the refresh
+        // reads the slot's display-only check for a marker of the earlier
+        // form (no keychain read), and stores it beside the reading.
         ("the refresh", MenuPanelStructureTests.flat("""
             func refreshPaired() {
                 keepUnpairRecord()
                 let read = keys.read()
-                guard read != paired else { return }
+                let earlier = read == .notPaired && keys.holdsEarlierPairing
+                guard read != paired || earlier != earlierPairing else { return }
                 paired = read
+                earlierPairing = earlier
                 if read == .notLive { audit(.notLive) }
                 onPaneChange?()
             }
@@ -2714,8 +2831,13 @@ struct PairingStructureTests {
              "        keys.keepUnpairRecord()\n        _ = keys.read()\n"),
             // #339: the not-live line logged at every read, not as it changes.
             ("the refresh logs every not-live read", Self.controllerPath,
-             "        guard read != paired else { return }\n        paired = read\n        if read == .notLive { audit(.notLive) }\n",
-             "        if read == .notLive { audit(.notLive) }\n        guard read != paired else { return }\n        paired = read\n"),
+             "        guard read != paired || earlier != earlierPairing else { return }\n        paired = read\n        earlierPairing = earlier\n"
+                + "        if read == .notLive { audit(.notLive) }\n",
+             "        if read == .notLive { audit(.notLive) }\n        guard read != paired || earlier != earlierPairing else { return }\n"
+                + "        paired = read\n        earlierPairing = earlier\n"),
+            // #355: the earlier form read for a pairing that reads otherwise.
+            ("the earlier form read whatever the slot reads", Self.controllerPath,
+             "let earlier = read == .notPaired && keys.holdsEarlierPairing", "let earlier = keys.holdsEarlierPairing"),
             ("the quit's try again removed", Self.appWiringPath, "        pairing?.keepUnpairRecord()\n", ""),
             ("the quit's try again before the kill switch", Self.appWiringPath,
              "        remoteApprovals?.shutdown()\n        pairing?.keepUnpairRecord()\n",
@@ -2772,7 +2894,8 @@ struct PairingStructureTests {
         import NapCatWire
         final class PairingLiveMarker: @unchecked Sendable {
         """ + "\n" + realMarkerLine + "\n" + #"""
-            static let header = "napcat-pairing-live-v1"
+            static let header = "napcat-pairing-live-v2"
+            static let earlierHeader = "napcat-pairing-live-v1"
             private let medium: any TopicStore
             private let lock = NSLock()
             private let mutation = NSLock()
@@ -2818,6 +2941,10 @@ struct PairingStructureTests {
                 }
             }
             var removalOwed: Bool { locked { owed } }
+            func holdsEarlierForm() -> Bool {
+                guard case .found(let text) = medium.read() else { return false }
+                return text.hasPrefix(Self.earlierHeader + "\n")
+            }
             private func removeStored() {
                 guard medium.delete(), medium.read() == .notFound else { return }
                 locked { owed = false }
@@ -2852,14 +2979,18 @@ struct PairingStructureTests {
         realMarkerLine: 1, "private let medium: any TopicStore": 1, "init(medium: any TopicStore) {": 1, "self.medium = medium": 2,
         "guard case .found(let text) = medium.read(), !locked({ removed }) else { return nil }": 1,
         "guard medium.write(text), medium.read() == .found(text) else { return false }": 2,
-        "guard medium.delete(), medium.read() == .notFound else { return }": 2]]
+        "guard medium.delete(), medium.read() == .notFound else { return }": 2,
+        // AMENDED (#355): the display-only read of the earlier form.
+        "guard case .found(let text) = medium.read() else { return false }": 1]]
     /// The marker's type: its declaration and its real binding, the slot's
     /// member, init and read, and the app's wiring — no alias, extension,
     /// subclass or second holder anywhere.
     static let markerTypeSites: [String: [String: Int]] = [
         markerPath: ["final class PairingLiveMarker: @unchecked Sendable {": 1, realMarkerLine: 1],
         slotPath: ["private let liveMarker: PairingLiveMarker": 1, slotInitLine: 1,
-                   "return PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive": 1],
+                   "return PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive": 1,
+                   // AMENDED (#355, deliberate): the signer's read's one decision.
+                   signerReadLine: 1],
         appWiringPath: [wiringLine: 1]]
     /// The slot's marker: its member, its init, the read's one reading, the
     /// commit's one write, three removals (Unpair, Try Again, a write that
@@ -2867,10 +2998,13 @@ struct PairingStructureTests {
     /// AMENDED (#343): and the slot's standing's one read of whether the
     /// marker's removal is owed (no I/O).
     static let slotStandingLine = "return standing == .unrecorded && !liveMarker.removalOwed ? .kept : standing"
+    /// AMENDED (#355): the signer's read takes the marker's reading once, as
+    /// `read()` does; and the slot's display-only check of the earlier form.
+    static let earlierPairingLine = "var holdsEarlierPairing: Bool { liveMarker.holdsEarlierForm() }"
     static let liveMarkerSites: [String: [String: Int]] = [
         slotPath: ["private let liveMarker: PairingLiveMarker": 1, slotInitLine: 1, "self.liveMarker = liveMarker": 2,
-                   "let marker = liveMarker.reading()": 1, "guard liveMarker.mark(naming: stored) else {": 1,
-                   "liveMarker.remove()": 3, "liveMarker.removeOwed()": 1, slotStandingLine: 1],
+                   "let marker = liveMarker.reading()": 2, "guard liveMarker.mark(naming: stored) else {": 1,
+                   "liveMarker.remove()": 3, "liveMarker.removeOwed()": 1, slotStandingLine: 1, earlierPairingLine: 1],
         appWiringPath: [wiringLine: 1]]
     /// The marker's try again and its owing, by name: declared by the
     /// marker, the try again called by the slot's try again alone.
@@ -2878,6 +3012,13 @@ struct PairingStructureTests {
     static let markerRetrySites: [(pattern: String, allowed: [String: [String: Int]])] = [
         (#"\bremoveOwed\b"#, [markerPath: ["func removeOwed() {": 1], slotPath: ["liveMarker.removeOwed()": 1]]),
         (#"\bremovalOwed\b"#, [markerPath: ["var removalOwed: Bool { locked { owed } }": 1], slotPath: [slotStandingLine: 1]]),
+        // AMENDED (#355): the earlier form is read by the slot's one
+        // display-only check, which the controller's refresh alone reads.
+        (#"\bholdsEarlierForm\b"#, [markerPath: ["func holdsEarlierForm() -> Bool {": 1], slotPath: [earlierPairingLine: 1]]),
+        (#"\bholdsEarlierPairing\b"#, [slotPath: [earlierPairingLine: 1],
+                                         controllerPath: ["let earlier = read == .notPaired && keys.holdsEarlierPairing": 1]]),
+        (#"\bearlierHeader\b"#, [markerPath: [#"static let earlierHeader = "napcat-pairing-live-v1""#: 1,
+                                                 #"return text.hasPrefix(Self.earlierHeader + "\n")"#: 1]]),
     ]
     /// The slot's try again, whole: the marker's owed removal first, then
     /// the record's owed writes.
@@ -2991,5 +3132,246 @@ struct PairingStructureTests {
         #expect(near.map { $0.text } != sources.map { $0.text } && Self.markerFailures(near).isEmpty, "over-match: \(Self.markerFailures(near))")
         let commented: Sources = appended(marker, LidGuardStructureTests.codeOnly("/// never medium.write(x) here, never removed = false"))
         #expect(Self.markerFailures(commented).isEmpty, "over-match: \(Self.markerFailures(commented))")
+    }
+
+    // MARK: - 13. The Mac key block and the enclave (#355)
+
+    static let enclavePath = "Sources/NapCat/MacEnclaveSigner.swift"
+    static let signerPath = "Sources/NapCat/MacSigner.swift"
+    static let ceremonyPath = "Sources/NapCat/PairingCeremony.swift"
+
+    /// The enclave's file, its access control: signing alone, after the
+    /// first unlock, this Mac only — every line naming the enclave or an
+    /// access control, in the four targets.
+    static let accessibilityLine = "static var accessibility: CFString { kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }"
+    static let flagsLine = "static var flags: SecAccessControlCreateFlags { [.privateKeyUsage] }"
+    static let accessControlCall = "SecAccessControlCreateWithFlags(nil, accessibility, flags, nil)"
+    static let enclaveSites: [String: [String: Int]] = [enclavePath: [
+        flagsLine: 1, "static func accessControl() -> SecAccessControl? {": 1, accessControlCall: 1,
+        "guard SecureEnclave.isAvailable, let access = Self.accessControl(),": 1,
+        "let key = try? SecureEnclave.P256.Signing.PrivateKey(accessControl: access) else { return nil }": 1,
+        "guard let key = try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: Data(block.enclaveBlock)) else { return nil }": 1]]
+
+    /// The live enclave seam: declared, and built by the pairing wiring.
+    static let liveEnclaveSites: [String: [String: Int]] = [
+        enclavePath: ["struct MacEnclaveSigner: MacEnclave {": 1],
+        controllerPath: ["enclave: MacEnclaveSigner(),": 1]]
+
+    /// Every line naming the block's type in the four targets: the signer's
+    /// declarations, the enclave's make and restore, the slot's one write and
+    /// its private text and parse, and the controller's one member and the
+    /// two functions that make it. No ceremony value names it.
+    static let blockTypeSites: [String: [String: Int]] = [
+        signerPath: ["struct MacKeyBlock: Sendable {": 1, "case paired(MacKeyBlock)": 1, "func makeKey() -> MacKeyBlock?": 1,
+                     "func restore(_ block: MacKeyBlock) -> RestoredMacKey?": 1,
+                     "static func signature(of signable: MacSignable, with block: MacKeyBlock, enclave: any MacEnclave) -> MacSigning {": 1,
+                     "static func selfTest(_ block: MacKeyBlock, nonce: [UInt8], enclave: any MacEnclave) -> Bool {": 1,
+                     "extension MacKeyBlock: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {": 1],
+        enclavePath: ["func makeKey() -> MacKeyBlock? {": 1, "func restore(_ block: MacKeyBlock) -> RestoredMacKey? {": 1,
+                      "return MacKeyBlock(enclaveBlock: Array(key.dataRepresentation), macKey: Array(key.publicKey.x963Representation))": 1],
+        slotPath: [slotCommitHead: 2, "private static func text(of phone: PairedPhone, block: MacKeyBlock) -> String? {": 1,
+                   "private static func pairing(from text: String) -> (phone: PairedPhone, block: MacKeyBlock)? {": 1,
+                   "return (phone, MacKeyBlock(enclaveBlock: block, macKey: macKey))": 1],
+        controllerPath: [blockMemberLine: 1, "private func makeMacKey(avoiding nonce: [UInt8]) -> MacKeyBlock? {": 1,
+                         "private func refuseMacKey(_ line: PairingAudit) -> MacKeyBlock? {": 1]]
+    static let blockMemberLine = "private var macKeyBlock: MacKeyBlock?"
+
+    /// The block's bytes: declared, bounded, written into the item and read
+    /// out of it by the slot, made and restored by the enclave.
+    static let enclaveBlockSites: [String: [String: Int]] = [
+        signerPath: ["let enclaveBlock: [UInt8]": 1,
+                     "var isWithinBound: Bool { (1...PairedKeyStore.maxMacKeyBlockByteCount).contains(enclaveBlock.count) }": 1],
+        slotPath: ["macKeyLabel + ApprovalSigning.lowercaseHex(block.enclaveBlock), codeLabel + phone.fingerprint.lowercaseHex,": 1,
+                   "return (phone, MacKeyBlock(enclaveBlock: block, macKey: macKey))": 1],
+        enclavePath: ["return MacKeyBlock(enclaveBlock: Array(key.dataRepresentation), macKey: Array(key.publicKey.x963Representation))": 1,
+                      "guard let key = try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: Data(block.enclaveBlock)) else { return nil }": 1]]
+
+    /// The controller's block: held, asked about, set by Begin, dropped
+    /// with the nonce after every event, taken and dropped by the commit.
+    static let blockMemberSites: [String: [String: Int]] = [controllerPath: [
+        blockMemberLine: 1, "var holdsMacKeyBlock: Bool { macKeyBlock != nil }": 1, "macKeyBlock = block": 1,
+        "if !state.holdsNonce { macKeyBlock = nil }": 1, "let block = macKeyBlock": 1, "macKeyBlock = nil": 1]]
+
+    /// The commit effect, whole: the block taken and dropped first, then
+    /// handed to the slot's one write with the phone of the candidate's two
+    /// keys, the self-test over a fresh system nonce that is not the
+    /// ceremony's.
+    static let controllerCommitCase = "case .commit(let candidate): let block = macKeyBlock macKeyBlock = nil"
+        + " guard let block, let phone = PairedPhone(publicKey: candidate.response.publicKey, macKey: candidate.macKey,"
+        + " pairedAt: clock()) else { return .committed(false) }"
+        + " return .committed(keys.commit(phone, block: block, selfTest: { kept in"
+        + " " + commitSelfTestLine
+        + " return MacSigner.selfTest(kept, nonce: testNonce, enclave: enclave) }))"
+
+    /// The signer's read, whole: the slot read as `read()` reads it, the
+    /// block on `.paired` alone.
+    static let signerReadWhole = "func macKeyRead() -> MacKeyRead { let outstanding = unpairs.reading() let marker = liveMarker.reading()"
+        + " let held = items.read() if outstanding.holds(held) { return .unsigned(.unpairOutstanding) } switch held {"
+        + " case .found(let text): guard let pairing = Self.pairing(from: text) else { return .unsigned(.unreadable) }"
+        + " " + signerReadLine
+        + " case .notFound: return .unsigned(.notPaired) case .failed: return .unsigned(.unreadable) } }"
+
+    /// The signer, whole: the slot read at each signature, `.paired` alone
+    /// signing, through the one path; and the one path: the typed message,
+    /// the restored key's public half equal to the block's Mac key, then
+    /// the signature.
+    static let signerSignWhole = "func sign(_ signable: MacSignable) -> MacSigning { let outcome: MacSigning = switch keys.macKeyRead() {"
+        + " case .paired(let block): Self.signature(of: signable, with: block, enclave: enclave)"
+        + " case .unsigned(let reading): .refused(Self.refusal(reading)) }"
+        + " if case .refused(let refusal) = outcome { audit(refusal) } return outcome }"
+    static let signingPathWhole = "static func signature(of signable: MacSignable, with block: MacKeyBlock, enclave: any MacEnclave) -> MacSigning {"
+        + " guard let message = signable.message else { return .refused(.messageRefused) }"
+        + " guard let key = enclave.restore(block) else { return .refused(.restoreRefused) }"
+        + " guard key.publicKey == block.macKey else { return .refused(.keyMismatch) }"
+        + " guard let signature = key.sign(message), signature.count == ApprovalSigning.signatureByteCount else {"
+        + " return .refused(.signatureRefused) } return .signed(signature) }"
+
+    /// The calls into the seam and the signer's read, by name, in the four
+    /// targets.
+    static let seamCallSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
+        (#"\bmacKeyRead\b"#, [slotPath: ["func macKeyRead() -> MacKeyRead {": 1],
+                               signerPath: ["let outcome: MacSigning = switch keys.macKeyRead() {": 1]],
+         "the slot's block is read by the signer alone"),
+        (#"\.\s*restore\s*\(|\bfunc\s+restore\b"#, [signerPath: ["func restore(_ block: MacKeyBlock) -> RestoredMacKey?": 1,
+                                                                 "guard let key = enclave.restore(block) else { return .refused(.restoreRefused) }": 1],
+                                                    enclavePath: ["func restore(_ block: MacKeyBlock) -> RestoredMacKey? {": 1]],
+         "a key is restored on the one signing path alone"),
+        (#"\bmakeKey\b"#, [signerPath: ["func makeKey() -> MacKeyBlock?": 1], enclavePath: ["func makeKey() -> MacKeyBlock? {": 1],
+                           controllerPath: ["guard let block = enclave.makeKey() else { return refuseMacKey(.macKeyUnavailable) }": 1]],
+         "a key is made by Begin alone"),
+        (#"\.\s*sign\s*\("#, [signerPath: ["guard let signature = key.sign(message), signature.count == ApprovalSigning.signatureByteCount else {": 1]],
+         "a restored key signs on the one signing path alone"),
+        (#"\bMacSigner\s*\.\s*selfTest\b"#, [controllerPath: ["MacSigner.selfTest(block, nonce: testNonce, enclave: enclave) else { return refuseMacKey(.macKeySelfTestFailed) }": 1,
+                                                              "return MacSigner.selfTest(kept, nonce: testNonce, enclave: enclave)": 1]],
+         "the self-test runs at Begin and at the commit alone"),
+        (#"\bisNonce\b"#, [ceremonyPath: ["func isNonce(_ bytes: [UInt8]) -> Bool { nonce == bytes }": 1],
+                           controllerPath: [commitSelfTestLine: 1]],
+         "the ceremony's nonce is compared with the commit's self-test nonce alone"),
+        (#""mackey:""#, [slotPath: [#"static let macKeyLabel = "mackey:""#: 1]],
+         "the item's block line is spelled by the slot alone"),
+    ]
+
+    /// The earlier pairing's builders, payload reader and domains: no app
+    /// source names one.
+    static let earlierPairingTokens = [#"\bpairingPayload\b"#, #"\bpairingNonce\b"#, #"\bpairingConfirmationMessage\b"#,
+                                       #"\bpairingProofMessage\b"#, #"\bpairingRecordNameInput\b"#, #"\bpairDomain\b"#,
+                                       #"\bpairConfirmDomain\b"#, #"\bpairProofDomain\b"#, #"\bpairNameLabel\b"#]
+
+    /// `sources`: the four targets, comment-stripped, by path.
+    static func macKeyFailures(_ sources: Sources) -> [String] {
+        let controller = text(controllerPath, in: sources)
+        let slot = text(slotPath, in: sources)
+        let signer = text(signerPath, in: sources)
+        guard !text(enclavePath, in: sources).isEmpty, !signer.isEmpty, controller.contains("final class PairingController"),
+              slot.contains("struct PairedKeyStore"), !text(ceremonyPath, in: sources).isEmpty else {
+            return ["the enclave's, the signer's, the slot's, the ceremony's or the controller's file is missing — the Mac key lock would be vacuous"]
+        }
+        var failures = appSiteFailures(#"\bSecureEnclave\b|\bSecAccessControl\w*"#, in: sources, allowed: enclaveSites,
+                                       rule: "one file names the enclave and its access control, at its pinned lines")
+        for line in [accessibilityLine, flagsLine, accessControlCall]
+        where ApprovalChannelStructureTests.count(line, in: MenuPanelStructureTests.flat(text(enclavePath, in: sources))) != 1 {
+            failures.append("the key's access control is signing alone, after the first unlock, this Mac only — exactly as pinned: \(line)")
+        }
+        failures += appSiteFailures(#"\bMacEnclaveSigner\b"#, in: sources, allowed: liveEnclaveSites,
+                                    rule: "the live enclave is declared once and built by the pairing wiring alone")
+        failures += appSiteFailures(#"\bMacKeyBlock\b"#, in: sources, allowed: blockTypeSites,
+                                    rule: "the block's type is held by the controller once, and by nothing outside the slot and the signer")
+        failures += appSiteFailures(#"\benclaveBlock\b"#, in: sources, allowed: enclaveBlockSites,
+                                    rule: "the block's bytes are bounded, stored and read back by the slot, made and restored by the enclave")
+        failures += appSiteFailures(#"\bmacKeyBlock\b"#, in: sources, allowed: blockMemberSites,
+                                    rule: "the controller holds the block at its pinned sites alone")
+        if MenuPanelStructureTests.flat(controller).contains("@Published private var macKeyBlock") {
+            failures.append("the controller's block is published")
+        }
+        for (body, file, what) in [
+            (controllerCommitCase, controller, "the commit hands the block to the slot's one write and drops its copy — exactly as pinned"),
+            (signerReadWhole, slot, "the signer's read reads the slot as read() does — exactly as pinned"),
+            (signerSignWhole, signer, "the signer reads the slot at each signature and signs on .paired alone — exactly as pinned"),
+            (signingPathWhole, signer, "the one signing path compares the restored public half before it signs — exactly as pinned"),
+        ] where ApprovalChannelStructureTests.count(body, in: MenuPanelStructureTests.flat(file)) != 1 {
+            failures.append(what)
+        }
+        for (pattern, allowed, rule) in seamCallSites {
+            failures += appSiteFailures(pattern, in: sources, allowed: allowed, rule: rule)
+        }
+        for token in earlierPairingTokens {
+            failures += appSiteFailures(token, in: sources.filter { $0.name.hasPrefix("Sources/NapCat/") }, allowed: [:],
+                                        rule: "the app speaks pairing v2 alone: no earlier builder, payload reader or domain")
+        }
+        return ApprovalRecordPathStructureTests.unique(failures)
+    }
+
+    @Test func theMacKeyBlockAndTheEnclaveStayAtTheirSites() throws {
+        let sources = try Self.filesByPath(ApprovalChannelStructureTests.directories, strip: LidGuardStructureTests.codeOnly)
+        #expect(Self.macKeyFailures(sources).isEmpty, "\(Self.macKeyFailures(sources))")
+        let edited: (String, String, String) -> Sources = { path, old, new in
+            sources.map { $0.name == path ? ($0.name, $0.text.replacingOccurrences(of: old, with: new)) : $0 }
+        }
+        let appended: (String, String) -> Sources = { path, line in
+            sources.map { $0.name == path ? ($0.name, $0.text + "\n" + line) : $0 }
+        }
+        let model = "Sources/NapCat/MenuStateModel.swift"
+        let bent: [(String, String, String, String)] = [
+            ("a presence flag on the key", Self.enclavePath, "[.privateKeyUsage]", "[.privateKeyUsage, .userPresence]"),
+            ("a class that is not this Mac's only", Self.enclavePath, "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly",
+             "kSecAttrAccessibleAfterFirstUnlock"),
+            ("the access control made from other values", Self.enclavePath, Self.accessControlCall,
+             "SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAlways, [], nil)"),
+            ("the public-half comparison skipped", Self.signerPath,
+             "        guard key.publicKey == block.macKey else { return .refused(.keyMismatch) }\n", ""),
+            ("the signer signs on any reading", Self.signerPath, "case .unsigned(let reading): .refused(Self.refusal(reading))",
+             "case .unsigned: Self.signature(of: signable, with: PairingV2Fixture.macBlock, enclave: enclave)"),
+            ("the block handed out on a reading that is not live", Self.slotPath, Self.signerReadLine, "return .paired(pairing.block)"),
+            ("the signer's read reads the item twice", Self.slotPath,
+             "            guard let pairing = Self.pairing(from: text) else { return .unsigned(.unreadable) }\n",
+             "            _ = items.read()\n            guard let pairing = Self.pairing(from: text) else { return .unsigned(.unreadable) }\n"),
+            ("the controller keeps its copy through the commit", Self.controllerPath,
+             "            let block = macKeyBlock\n            macKeyBlock = nil\n", "            let block = macKeyBlock\n"),
+            ("the block outlives the nonce", Self.controllerPath, "        if !state.holdsNonce { macKeyBlock = nil }\n", ""),
+            ("the block published", Self.controllerPath, "    private var macKeyBlock: MacKeyBlock?\n",
+             "    @Published private var macKeyBlock: MacKeyBlock?\n"),
+            ("the commit's self-test over the ceremony's own nonce", Self.controllerPath, Self.commitSelfTestLine,
+             "guard let testNonce = Self.secureNonce() else { return false }"),
+        ]
+        for (name, path, old, new) in bent {
+            #expect(ApprovalChannelStructureTests.count(old, in: Self.text(path, in: sources)) >= 1, "vacuity: '\(name)' applies")
+            let mutant: Sources = edited(path, old, new)
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.macKeyFailures(mutant).isEmpty, "the lock must fail on '\(name)'")
+        }
+        let elsewhere: [(String, Sources)] = [
+            ("the enclave named in the model", appended(model, "let zz = SecureEnclave.isAvailable")),
+            ("an access control made in the slot", appended(Self.slotPath, "let zz = SecAccessControlCreateWithFlags(nil, a, [], nil)")),
+            ("a second live enclave", appended(model, "let zz = MacEnclaveSigner()")),
+            ("the block in the ceremony's state", edited(Self.ceremonyPath, "    private var nonce: [UInt8]?\n",
+                                                          "    private var nonce: [UInt8]?\n    private var zz: MacKeyBlock?\n")),
+            ("the block in the begin event", edited(Self.ceremonyPath,
+                                                    "case begin(nonce: [UInt8], macKey: [UInt8], rotating: Bool, now: TimeInterval)",
+                                                    "case begin(nonce: [UInt8], macKey: MacKeyBlock, rotating: Bool, now: TimeInterval)")),
+            ("the block in the candidate", edited(Self.ceremonyPath, "    let macKey: [UInt8]\n", "    let macKey: [UInt8]\n    let zz: MacKeyBlock\n")),
+            ("the block in the paired phone", edited(Self.slotPath, "    let macKey: [UInt8]\n    let fingerprint: PairingFingerprint\n",
+                                                     "    let macKey: [UInt8]\n    let zz: MacKeyBlock?\n    let fingerprint: PairingFingerprint\n")),
+            ("a second block in the controller", edited(Self.controllerPath, "    private var macKeyBlock: MacKeyBlock?\n",
+                                                        "    private var macKeyBlock: MacKeyBlock?\n    private var spareBlock: MacKeyBlock?\n")),
+            ("the block's bytes read by the model", appended(model, "func zz(_ b: MacKeyBlock) -> Int { b.enclaveBlock.count }")),
+            ("the slot's block read by the model", appended(model, "func zz(_ k: PairedKeyStore) { _ = k.macKeyRead() }")),
+            ("a second restore", appended(Self.slotPath, "func zz(_ e: any MacEnclave, _ b: MacKeyBlock) { _ = e.restore(b) }")),
+            ("a key made outside Begin", appended(Self.controllerPath, "func zz(_ e: any MacEnclave) { _ = e.makeKey() }")),
+            ("a restored key signing raw bytes elsewhere", appended(Self.signerPath, "func zz(_ k: RestoredMacKey) { _ = k.sign([1]) }")),
+            ("the item's block line spelled elsewhere", appended(model, "let zz = \"mackey:\"")),
+            ("an earlier builder in the controller", appended(Self.controllerPath, "let zz = ApprovalSigning.pairingPayload(nonce: n)")),
+            ("an earlier domain in the ceremony", appended(Self.ceremonyPath, "let zz = ApprovalSigning.pairConfirmDomain")),
+            ("the earlier payload reader in the model", appended(model, "let zz = ApprovalSigning.pairingNonce(fromPayload: p)")),
+        ]
+        for (name, mutant) in elsewhere {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.macKeyFailures(mutant).isEmpty, "the lock must fail on '\(name)'")
+        }
+        // Over-match controls: words that only contain the pinned names, the
+        // shared nonce size, and a whole-line comment naming the shapes.
+        let near: Sources = appended(model, "let zzMacKeyBlocks = 1, macKeyBlockCount = 2, enclaveBlocks = 3, signed = 4, isSecureEnclaveName = 5,"
+                                        + " restoreRefusedCount = 6, makeKeys = 7, n = ApprovalSigning.pairingNonceByteCount"
+                                        + LidGuardStructureTests.codeOnly("\n/// never SecureEnclave here, never k.macKeyRead(), never pairingPayload"))
+        #expect(near.map { $0.text } != sources.map { $0.text } && Self.macKeyFailures(near).isEmpty, "over-match: \(Self.macKeyFailures(near))")
     }
 }

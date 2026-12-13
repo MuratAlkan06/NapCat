@@ -125,8 +125,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // (#339) the pairing's live marker, a file in that folder.
         // The item is read under a deadline (`KeychainReadDeadline`: a read
         // the keychain has not answered within two seconds counts as
-        // unreadable). Construction does no I/O.
-        let keys = PairedKeyStore(items: KeychainReadDeadline(KeychainTopicStore.pairedPhoneKeychain), unpairs: UnpairRecord.approvalsFolder, liveMarker: PairingLiveMarker.markerFile)
+        // unreadable). #355: the item is the pairing v2 item, in the
+        // data-protection keychain. Construction does no I/O.
+        let keys = PairedKeyStore(items: KeychainReadDeadline(KeychainTopicStore.pairingV2Keychain), unpairs: UnpairRecord.approvalsFolder, liveMarker: PairingLiveMarker.markerFile)
         // F4 slice S2 (remote approvals). Same wiring-predicate gate, and it
         // needs the lid guard (which holds the alert topic, a secret the
         // category gate keeps on the Mac). Construction does no I/O: the seam

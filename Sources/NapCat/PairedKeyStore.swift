@@ -3,24 +3,28 @@ import Foundation
 import NapCatWire
 
 // F4 slice S-PAIR-C1 (#168, Refs #161): the Mac's ONE paired-phone slot.
-// Design: design/remote-approvals.md, "Slice S-PAIR".
+// Design: design/remote-approvals.md, "Slice S-PAIR" and (#355) "Pairing v2".
 //
-// What the Mac keeps of a pairing is the phone's PUBLIC key, its code and
-// when it was paired: one keychain item (`KeychainItemName.pairedPhone`),
-// through the same store the ntfy topic uses — the login keychain, this Mac
-// only, never synchronized (the item asks for no synchronization, and the
-// file-based login keychain does not sync through iCloud at all), so no
-// other device on the account can write a key into it. The frozen design
-// named the data-protection keychain "consistent with the topic store"; the
-// topic store is the login keychain because an ad-hoc `make` build carries
-// no keychain entitlement, and the never-synchronized property the design
-// needed holds there (KeychainTopicStoreTests lint-locks both).
+// #355, PAIRING V2: what the Mac keeps of a pairing is ONE keychain item
+// (`KeychainItemName.pairingV2`) in the data-protection keychain, this Mac
+// only, never synchronized: the phone's PUBLIC key, the Mac's own pairing key
+// (its public half, and the Secure Enclave's block of it, which only this
+// Mac's enclave can use), the code taken over both public keys, and when they
+// were paired. The two keys are stored and swapped together. The earlier
+// pairing's login-keychain item is never read: a pairing made before pairing
+// v2 reads as no pairing, and the owner pairs again.
 //
 // ONE SLOT, swapped whole: a pairing replaces the item in place (one keychain
-// update, or one add when there is none), so the Mac holds the old key or the
-// new one, never a mix and never two. Unpair asks the keychain to delete
+// update, or one add when there is none), so the Mac holds the old pairing or
+// the new one, never a mix and never two. Unpair asks the keychain to delete
 // it. `commit` is reached from the ceremony's Codes Match alone
 // (PairingStructureTests).
+//
+// THE BLOCK is no member of `PairedPhone` or `PairedPhoneRead`: the slot's
+// readings carry public data only. The signer alone gets the block, through
+// one signer-only read (`macKeyRead()`) that reads the slot as `read()` does,
+// in one item read; and the item text that holds it is built and parsed here
+// alone, privately.
 //
 // AN UNPAIR THAT HAS NOT GONE THROUGH (#247): Unpair records the item it is
 // asked to remove (`UnpairRecord`) before the keychain is asked to delete it,
@@ -40,22 +44,29 @@ import NapCatWire
 // check reads it too, as each prompt opens, and arms only on `.paired`.
 // UNPRIVILEGED — no sudo, no PLAN §4 command, no subprocess.
 
-/// The paired phone as the Mac keeps it: its public key, its code (the
-/// first 48 bits of SHA-256 over that key, computed here) and when it was
-/// paired, in whole seconds.
+/// The paired phone as the Mac keeps it: its public key, the Mac's own
+/// pairing key's public half, their code (#355: the first 48 bits of the
+/// pairing digest over both keys, computed here) and when they were paired,
+/// in whole seconds.
 struct PairedPhone: Equatable, Sendable {
-    /// x9.63, 65 bytes.
+    /// The phone's key, x9.63, 65 bytes.
     let publicKey: [UInt8]
+    /// #355: the Mac's own pairing key's public half, x9.63, 65 bytes.
+    let macKey: [UInt8]
     let fingerprint: PairingFingerprint
     let pairedAt: Date
 
-    /// nil unless `publicKey` is a P-256 public key in its x9.63 form.
-    init?(publicKey: [UInt8], pairedAt: Date) {
+    /// nil unless both keys are P-256 public keys in their x9.63 form, and
+    /// two different keys.
+    init?(publicKey: [UInt8], macKey: [UInt8], pairedAt: Date) {
         guard publicKey.count == ApprovalSigning.publicKeyByteCount, publicKey.first == 0x04,
               (try? P256.Signing.PublicKey(x963Representation: publicKey)) != nil,
-              let fingerprint = PairingFingerprint(digest: Array(SHA256.hash(data: publicKey))),
+              (try? P256.Signing.PublicKey(x963Representation: macKey)) != nil,
+              let input = PairingV2.pairingDigestInput(phoneKey: publicKey, macKey: macKey),
+              let fingerprint = PairingFingerprint(digest: Array(SHA256.hash(data: input))),
               pairedAt.timeIntervalSince1970.isFinite, pairedAt.timeIntervalSince1970 >= 0 else { return nil }
         self.publicKey = publicKey
+        self.macKey = macKey
         self.fingerprint = fingerprint
         self.pairedAt = Date(timeIntervalSince1970: pairedAt.timeIntervalSince1970.rounded(.down))
     }
@@ -78,7 +89,7 @@ enum PairedPhoneRead: Equatable, Sendable {
 }
 
 /// The paired-phone slot over a keychain text item (`TopicStore`: the app
-/// hands it `KeychainTopicStore.pairedPhoneKeychain`; tests a fake), the
+/// hands it `KeychainTopicStore.pairingV2Keychain`; tests a fake), the
 /// outstanding-Unpair record (#247: the app hands it
 /// `UnpairRecord.approvalsFolder`; tests a record over a fake) and the
 /// pairing's live marker (#339: the app hands it
@@ -100,7 +111,7 @@ struct PairedKeyStore: Sendable {
     }
 
     /// The stored text's first line.
-    static let header = "napcat-paired-v1"
+    static let header = "napcat-paired-v2"
 
     /// The slot as it reads now. #247: an item an outstanding Unpair holds
     /// reads as `.unpairOutstanding`, whatever it holds. The record is read
@@ -123,19 +134,43 @@ struct PairedKeyStore: Sendable {
         }
     }
 
-    /// THE one write: `phone` becomes the paired phone, replacing any
-    /// earlier pairing in one step. False when the keychain refused the
-    /// write; then the slot is as it was. #247: a key written replaces
-    /// whatever an outstanding Unpair named, so the record goes after it.
-    /// #339: the key is read back and must be the text written; then the
-    /// live marker is written, naming the item as read back. True only once
-    /// that marker write counted. A marker write that did not count is
-    /// followed by the marker's removal: the new key is stored and counts as
-    /// no pairing.
-    func commit(_ phone: PairedPhone) -> Bool {
-        guard items.write(Self.text(of: phone)) else { return false }
+    /// #355: the signer's read, and its alone (`MacSigner`): the slot read
+    /// as `read()` reads it — the record, then the marker, then the item,
+    /// once — and, on `.paired` alone, the Mac key block that same item
+    /// read holds. Any other reading hands out no block.
+    func macKeyRead() -> MacKeyRead {
+        let outstanding = unpairs.reading()
+        let marker = liveMarker.reading()
+        let held = items.read()
+        if outstanding.holds(held) { return .unsigned(.unpairOutstanding) }
+        switch held {
+        case .found(let text):
+            guard let pairing = Self.pairing(from: text) else { return .unsigned(.unreadable) }
+            return PairingLiveMarker.names(marker, held) ? .paired(pairing.block) : .unsigned(.notLive)
+        case .notFound: return .unsigned(.notPaired)
+        case .failed: return .unsigned(.unreadable)
+        }
+    }
+
+    /// THE one write: `phone` becomes the paired phone, with `block` the
+    /// Mac's key for it, replacing any earlier pairing in one step. False
+    /// when the block was not made with the phone's Mac key or is outside
+    /// its bound, or the keychain refused the write; then the slot is as it
+    /// was. #247: a key written replaces whatever an outstanding Unpair
+    /// named, so the record goes after it. #339: the item is read back and
+    /// must be the text written; then the live marker is written, naming
+    /// the item as read back. True only once that marker write counted. A
+    /// marker write that did not count is followed by the marker's removal:
+    /// the new item is stored and counts as no pairing. #355: between the
+    /// read-back and the marker, `selfTest` must pass over the block as the
+    /// item read back holds it (the signer's own path); otherwise no marker
+    /// is written and the item counts as no pairing.
+    func commit(_ phone: PairedPhone, block: MacKeyBlock, selfTest: (MacKeyBlock) -> Bool) -> Bool {
+        guard let text = Self.text(of: phone, block: block), items.write(text) else { return false }
         let stored = items.read()
-        guard stored == .found(Self.text(of: phone)) else { return false }
+        guard case .found(let readBack) = stored, readBack == text, let kept = Self.pairing(from: readBack)?.block, selfTest(kept) else {
+            return false
+        }
         guard liveMarker.mark(naming: stored) else {
             liveMarker.remove()
             return false
@@ -143,6 +178,11 @@ struct PairedKeyStore: Sendable {
         unpairs.clear()
         return true
     }
+
+    /// #355: whether the live marker's file holds a marker of the earlier
+    /// pairing's form (`PairingLiveMarker.holdsEarlierForm`). Display only
+    /// — the pane's "pair again" — and no keychain read is made for it.
+    var holdsEarlierPairing: Bool { liveMarker.holdsEarlierForm() }
 
     /// Unpair, once the owner confirmed it: #339: the live marker is
     /// removed first; then the item the slot holds now is recorded as the
@@ -193,29 +233,77 @@ struct PairedKeyStore: Sendable {
 
     // MARK: - The stored text (pure, read strictly)
 
-    /// Four lines, each ending in a line feed:
+    /// #355: the largest Mac key block the item holds.
+    static let maxMacKeyBlockByteCount = 4_096
+
+    /// The longest legal item text: its six lines at their longest (the
+    /// two keys, the largest block, the code, the largest whole second). A
+    /// longer text is refused before it is split.
+    static let maxItemByteCount = [header, phoneLabel + hexOf(ApprovalSigning.publicKeyByteCount),
+                                   macLabel + hexOf(ApprovalSigning.publicKeyByteCount), macKeyLabel + hexOf(maxMacKeyBlockByteCount),
+                                   codeLabel + hexOf(6), pairedLabel + String(Int.max)].reduce(0) { $0 + $1.utf8.count + 1 }
+
+    static let phoneLabel = "phone:"
+    static let macLabel = "mac:"
+    static let macKeyLabel = "mackey:"
+    static let codeLabel = "fingerprint:"
+    static let pairedLabel = "paired:"
+
+    /// Six lines, each ending in a line feed:
     ///
-    ///     napcat-paired-v1
-    ///     key:<130 lowercase hex digits>
+    ///     napcat-paired-v2
+    ///     phone:<130 lowercase hex digits>
+    ///     mac:<130 lowercase hex digits>
+    ///     mackey:<2 to 8,192 lowercase hex digits, an even count>
     ///     fingerprint:<12 lowercase hex digits>
     ///     paired:<unix seconds, base 10, no leading zeros>
-    static func text(of phone: PairedPhone) -> String {
-        [header, "key:" + ApprovalSigning.lowercaseHex(phone.publicKey), "fingerprint:" + phone.fingerprint.lowercaseHex,
-         "paired:" + String(Int(phone.pairedAt.timeIntervalSince1970))].map { $0 + "\n" }.joined()
+    ///
+    /// nil when `block` was not made with the phone's Mac key, or is outside
+    /// its bound.
+    private static func text(of phone: PairedPhone, block: MacKeyBlock) -> String? {
+        guard block.macKey == phone.macKey, block.isWithinBound else { return nil }
+        return [header, phoneLabel + ApprovalSigning.lowercaseHex(phone.publicKey), macLabel + ApprovalSigning.lowercaseHex(phone.macKey),
+                macKeyLabel + ApprovalSigning.lowercaseHex(block.enclaveBlock), codeLabel + phone.fingerprint.lowercaseHex,
+                pairedLabel + String(Int(phone.pairedAt.timeIntervalSince1970))].map { $0 + "\n" }.joined()
     }
 
     /// The phone `text` holds, or nil for anything but exactly that form —
-    /// and for a stored code that is not the key's own.
+    /// and for a stored code that is not the two keys' own.
     static func phone(from text: String) -> PairedPhone? {
+        pairing(from: text)?.phone
+    }
+
+    /// The phone and the Mac key block `text` holds, read strictly: no
+    /// longer than the longest legal text, checked first; the exact first
+    /// line; each line's label; both keys P-256 points and two keys; the
+    /// block's digits counted and checked before they are decoded; the code
+    /// recomputed from both keys; nothing after the last line feed.
+    private static func pairing(from text: String) -> (phone: PairedPhone, block: MacKeyBlock)? {
+        guard text.utf8.count <= maxItemByteCount else { return nil }
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard lines.count == 5, lines[0] == header, lines[4].isEmpty,
-              let keyHex = value(lines[1], "key:"), let key = bytes(fromLowercaseHex: keyHex),
-              let codeHex = value(lines[2], "fingerprint:"), let code = PairingFingerprint(lowercaseHex: codeHex),
-              let secondsText = value(lines[3], "paired:"), let seconds = Int(secondsText), seconds >= 0,
+        guard lines.count == 7, lines[0] == header, lines[6].isEmpty,
+              let phoneHex = value(lines[1], phoneLabel), let phoneKey = bytes(fromLowercaseHex: phoneHex),
+              let macHex = value(lines[2], macLabel), let macKey = bytes(fromLowercaseHex: macHex),
+              let blockHex = value(lines[3], macKeyLabel), isMacKeyBlockHex(blockHex), let block = bytes(fromLowercaseHex: blockHex),
+              let codeHex = value(lines[4], codeLabel), let code = PairingFingerprint(lowercaseHex: codeHex),
+              let secondsText = value(lines[5], pairedLabel), let seconds = Int(secondsText), seconds >= 0,
               String(seconds) == secondsText,
-              let phone = PairedPhone(publicKey: key, pairedAt: Date(timeIntervalSince1970: TimeInterval(seconds))),
+              let phone = PairedPhone(publicKey: phoneKey, macKey: macKey, pairedAt: Date(timeIntervalSince1970: TimeInterval(seconds))),
               phone.fingerprint == code else { return nil }
-        return phone
+        return (phone, MacKeyBlock(enclaveBlock: block, macKey: macKey))
+    }
+
+    /// The `mackey` digits: an even count of 2 to twice the largest block,
+    /// each a lowercase hex digit.
+    private static func isMacKeyBlockHex(_ digits: String) -> Bool {
+        let count = digits.utf8.count
+        return count.isMultiple(of: 2) && (2...hexOf(maxMacKeyBlockByteCount).utf8.count).contains(count)
+            && digits.utf8.allSatisfy { nibble($0) != nil }
+    }
+
+    /// `count` bytes' worth of hex digits (a length, for the bounds).
+    private static func hexOf(_ count: Int) -> String {
+        String(repeating: "00", count: count)
     }
 
     private static func value(_ line: String, _ label: String) -> String? {

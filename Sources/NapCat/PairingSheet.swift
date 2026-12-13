@@ -213,8 +213,9 @@ enum PairingSheetMetrics {
     /// The sheet's fixed content width.
     static let width: CGFloat = 380
     /// The QR's largest side; the drawn side is the largest whole number
-    /// of points per module that fits.
-    static let qrSide: CGFloat = 220
+    /// of points per module that fits. #355: the pairing v2 payload (146
+    /// bytes) draws 59 modules with its quiet zone, at four points each.
+    static let qrSide: CGFloat = 236
     /// The quiet zone around the code, in modules (the QR standard's four).
     static let quietModules = 4
     /// The extra width of each gap between the code's groups (the S1c

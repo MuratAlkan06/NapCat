@@ -107,6 +107,8 @@ final class PairingWorld {
     /// and the marker over it (fresh for every world, as the record).
     let markerMedium: FakeTopicStore
     let liveMarker: PairingLiveMarker
+    /// #355: the enclave, played with software keys.
+    let enclave: SoftwareMacEnclave
     var remembered: String?
     var clock = Date(timeIntervalSince1970: 1_800_000_000)
     var killSwitches = 0
@@ -126,8 +128,9 @@ final class PairingWorld {
 
     init(records: ScriptedPairingRecords = ScriptedPairingRecords(), items: FakeTopicStore = FakeTopicStore(),
          unpairMedium: FakeTopicStore = FakeTopicStore(), unpairCopy: FakeTopicStore = FakeTopicStore(),
-         markerMedium: FakeTopicStore = FakeTopicStore()) {
+         markerMedium: FakeTopicStore = FakeTopicStore(), enclave: SoftwareMacEnclave = SoftwareMacEnclave()) {
         self.records = records
+        self.enclave = enclave
         self.items = items
         self.unpairMedium = unpairMedium
         self.unpairCopy = unpairCopy
@@ -136,7 +139,7 @@ final class PairingWorld {
         liveMarker = PairingLiveMarker(medium: markerMedium)
         let order = self.order
         controller = PairingController(
-            source: records, keys: PairedKeyStore(items: items, unpairs: unpairs, liveMarker: liveMarker),
+            source: records, keys: PairedKeyStore(items: items, unpairs: unpairs, liveMarker: liveMarker), enclave: enclave,
             readRemembered: { [unowned self] in remembered }, writeRemembered: { [unowned self] in remembered = $0 },
             makeNonce: { [unowned self] in nonce }, clock: { [unowned self] in clock },
             killSwitch: { [unowned self] in
@@ -184,7 +187,7 @@ struct PairingControllerTests {
         #expect(world.sheets == [true], "the sheet shows")
         #expect(world.remembered == PhoneHalf.recordName(), "the NAME is remembered before anything else happens")
         #expect(world.liveTickers == 1, "a live ceremony ticks")
-        #expect(world.controller.sheetContent.qrPayload == ApprovalSigning.pairingPayload(nonce: PhoneHalf.nonce))
+        #expect(world.controller.sheetContent.qrPayload == PhoneHalf.payload())
         await world.advance(to: 2.5)
         #expect(world.records.fetches == [PhoneHalf.recordName()], "fetched by name only")
         #expect(world.controller.state.phase == .showing(offline: false))
@@ -330,7 +333,7 @@ struct PairingControllerTests {
         world.controller.begin()
         await world.controller.settle()
         #expect(world.controller.state.phase == .showing(offline: false), "the old ceremony's response is not the new one's")
-        #expect(world.controller.sheetContent.qrPayload == ApprovalSigning.pairingPayload(nonce: PhoneHalf.otherNonce))
+        #expect(world.controller.sheetContent.qrPayload == PhoneHalf.payload(PhoneHalf.otherNonce))
     }
 
     @Test func noNonceNoCeremony() {
@@ -1092,5 +1095,229 @@ struct PairingControllerTests {
         #expect(world.controller.state.holdsNonce, "hiding burns nothing")
         world.controller.setVisible(true)
         #expect(world.controller.sheetContent.screen == .code)
+    }
+}
+
+/// #355: the shell's Mac key, over the enclave played with software keys:
+/// made, bounded and self-tested before a ceremony begins; held in one
+/// member exactly while the ceremony holds a nonce; handed to the slot's one
+/// write by Codes Match; and a pairing of the earlier form reads "pair
+/// again", for display alone.
+@MainActor
+struct PairingControllerMacKeyTests {
+    /// The controller holds a block exactly while the ceremony holds a nonce.
+    static func invariant(_ world: PairingWorld, _ step: String) {
+        #expect(world.controller.holdsMacKeyBlock == world.controller.state.holdsNonce, "\(step): a block without a nonce, or none with one")
+    }
+
+    @Test func beginMakesTheMacKeyAndTheQRCarriesItsPublicHalf() {
+        let world = PairingWorld()
+        world.controller.begin()
+        #expect(world.enclave.makeCount == 1 && world.enclave.signCount == 1, "made, then self-tested once")
+        #expect(world.controller.holdsMacKeyBlock)
+        #expect(world.controller.sheetContent.qrPayload == PhoneHalf.payload())
+        #expect(world.items.writeCount == 0 && world.markerMedium.writeCount == 0, "nothing is stored at Begin")
+        #expect(world.audits == [.begun(rotating: false)])
+        Self.invariant(world, "begun")
+    }
+
+    struct Refusal: Sendable {
+        let name: String
+        let setUp: @Sendable (SoftwareMacEnclave) -> Void
+        let audit: PairingAudit
+    }
+
+    nonisolated static let refusals: [Refusal] = [
+        Refusal(name: "no enclave, or it made no key", setUp: { $0.setMakeFails(true) }, audit: .macKeyUnavailable),
+        Refusal(name: "a block of 4,097 bytes", setUp: { $0.setPadding(4_097 - 32) }, audit: .macKeyOutOfBound),
+        Refusal(name: "a key whose self-test fails", setUp: { $0.setRestoresAs(P256.Signing.PrivateKey()) }, audit: .macKeySelfTestFailed),
+        Refusal(name: "a key the enclave will not sign with", setUp: { $0.setSignFails(true) }, audit: .macKeySelfTestFailed),
+    ]
+
+    /// No Mac key: no ceremony — no sheet, no remembered name, no fetch, no
+    /// tick, nothing stored, no block held — a closed code, and the pane
+    /// says this Mac cannot pair. A Begin that then passes clears it.
+    @Test(arguments: refusals.indices)
+    func noMacKeyBeginsNothing(_ index: Int) async {
+        let row = Self.refusals[index]
+        let world = PairingWorld()
+        row.setUp(world.enclave)
+        var paneChanges = 0
+        world.controller.onPaneChange = { paneChanges += 1 }
+        world.controller.begin()
+        await world.controller.settle()
+        #expect(world.controller.state.phase == .idle && !world.controller.state.holdsNonce, "\(row.name)")
+        #expect(!world.controller.holdsMacKeyBlock, "\(row.name)")
+        #expect(world.sheets.isEmpty && world.remembered == nil && world.liveTickers == 0 && world.records.fetches.isEmpty, "\(row.name)")
+        #expect(world.items.writeCount == 0 && world.markerMedium.writeCount == 0, "\(row.name): nothing stored")
+        #expect(world.audits == [row.audit], "\(row.name)")
+        #expect(world.controller.paneState == .macKeyUnavailable && paneChanges == 1, "\(row.name)")
+        #expect(MenuStateModel.pairingStatusLine(world.controller.paneState).text == MenuStateModel.pairingMacKeyUnavailableLine)
+
+        let fixed = PairingWorld(items: world.items, unpairMedium: world.unpairMedium, unpairCopy: world.unpairCopy,
+                                 markerMedium: world.markerMedium)
+        fixed.controller.begin()
+        #expect(fixed.controller.paneState == .pairing && fixed.controller.holdsMacKeyBlock, "\(row.name): a good Begin pairs")
+    }
+
+    /// The bound's edge: a block of exactly 4,096 bytes begins a ceremony.
+    @Test func aBlockOf4096BytesBegins() {
+        let world = PairingWorld()
+        world.enclave.setPadding(4_096 - 32)
+        world.controller.begin()
+        #expect(world.controller.holdsMacKeyBlock && world.controller.state.holdsNonce)
+        #expect(world.audits == [.begun(rotating: false)])
+    }
+
+    /// A Begin refused for want of a key over a live ceremony leaves it as
+    /// it was: its nonce, its code and its block.
+    @Test func aRefusedBeginLeavesALiveCeremonyAsItWas() {
+        let world = PairingWorld()
+        world.controller.begin()
+        let payload = world.controller.sheetContent.qrPayload
+        world.enclave.setMakeFails(true)
+        world.nonce = PhoneHalf.otherNonce
+        world.controller.begin()
+        #expect(world.controller.sheetContent.qrPayload == payload && payload != nil)
+        #expect(world.controller.holdsMacKeyBlock && world.records.deletions.isEmpty)
+        #expect(world.audits == [.begun(rotating: false), .macKeyUnavailable])
+        Self.invariant(world, "refused over a live ceremony")
+    }
+
+    /// A new Begin over a live ceremony replaces the block: the QR carries
+    /// the new key's public half, and the old one is checked no more.
+    @Test func aNewBeginReplacesTheBlock() async throws {
+        let second = P256.Signing.PrivateKey()
+        let world = PairingWorld(enclave: SoftwareMacEnclave(keys: [PairingV2Fixture.macPrivateKey, second]))
+        world.controller.begin()
+        world.nonce = PhoneHalf.otherNonce
+        world.controller.begin()
+        let secondMac = Array(second.publicKey.x963Representation)
+        #expect(world.controller.sheetContent.qrPayload == PairingV2.payload(nonce: PhoneHalf.otherNonce, macKey: secondMac))
+        #expect(world.controller.holdsMacKeyBlock)
+        Self.invariant(world, "begun again")
+        world.records.answer(.found(.response(try PhoneHalf.response(nonce: PhoneHalf.otherNonce))))
+        await world.advance(to: 2.5)
+        #expect(world.controller.state.phase == .ended(.refused), "a response for the first key is refused")
+        Self.invariant(world, "refused")
+    }
+
+    /// Every end drops the block: expired, each refusal, codes differ,
+    /// cancel while showing or comparing, a failed save, a commit.
+    @Test func everyEndDropsTheBlock() async throws {
+        let ends: [(String, (PairingWorld) async throws -> Void)] = [
+            ("expired", { await $0.advance(to: 300) }),
+            ("a refusal", { world in
+                world.records.answer(.found(.response(try PhoneHalf.response(macNonce: PhoneHalf.otherNonce))))
+                await world.advance(to: 2.5)
+            }),
+            ("an earlier-form response", { world in
+                world.records.answer(.found(.response(try PhoneHalf.earlierResponse())))
+                await world.advance(to: 2.5)
+            }),
+            ("codes differ", { world in
+                world.records.answer(.found(.response(try PhoneHalf.response())))
+                await world.advance(to: 2.5)
+                Self.invariant(world, "comparing")
+                world.controller.codesDiffer()
+            }),
+            ("cancel while showing", { $0.controller.cancel() }),
+            ("cancel while comparing", { world in
+                world.records.answer(.found(.response(try PhoneHalf.response())))
+                await world.advance(to: 2.5)
+                world.controller.cancel()
+            }),
+            ("a failed save", { world in
+                world.records.answer(.found(.response(try PhoneHalf.response())))
+                await world.advance(to: 2.5)
+                world.items.setFailWrites(true)
+                world.controller.codesMatch()
+            }),
+            ("a commit", { world in
+                world.records.answer(.found(.response(try PhoneHalf.response())))
+                await world.advance(to: 2.5)
+                world.controller.codesMatch()
+            }),
+        ]
+        for (name, end) in ends {
+            let world = PairingWorld()
+            world.controller.begin()
+            #expect(world.controller.holdsMacKeyBlock, "\(name): vacuity")
+            try await end(world)
+            await world.controller.settle()
+            #expect(!world.controller.holdsMacKeyBlock && !world.controller.state.holdsNonce, "\(name): the block survived")
+        }
+    }
+
+    /// Codes Match stores the block the enclave made, in the one item, and
+    /// the signer then signs with it; nothing was written before.
+    @Test func codesMatchStoresTheEnclavesBlockAndTheSignerSignsWithIt() async throws {
+        let response = try PhoneHalf.response()
+        let world = PairingWorld(records: ScriptedPairingRecords([.found(.response(response))]))
+        world.controller.begin()
+        await world.advance(to: 2.5)
+        #expect(world.items.writeCount == 0, "nothing is written before Codes Match")
+        world.controller.codesMatch()
+        let phone = try #require(PairedPhone(publicKey: response.publicKey, macKey: PairingV2Fixture.macKey, pairedAt: world.clock))
+        #expect(world.items.storedValue == PairingV2Fixture.itemText(phone, block: PairingV2Fixture.macBlock))
+        #expect(world.controller.paired == .paired(phone))
+        #expect(world.markerMedium.storedValue?.hasPrefix(PairingLiveMarker.header + "\n") == true)
+        let nonce = [UInt8](repeating: 3, count: 32)
+        guard case .signed(let signature) = MacSigner(keys: world.keys, enclave: world.enclave).sign(.selfTest(nonce: nonce)) else {
+            Issue.record("the stored block does not sign")
+            return
+        }
+        let message = try #require(PairingV2.selfTestMessage(nonce: nonce))
+        #expect(PairingV2Fixture.macPrivateKey.publicKey.isValidSignature(try P256.Signing.ECDSASignature(rawRepresentation: signature),
+                                                                          for: SHA256.hash(data: message)))
+    }
+
+    /// The commit's self-test over the stored block fails (the enclave
+    /// restores another key): not saved, the stored item counts as no
+    /// pairing, no block held.
+    @Test func aFailedSelfTestAtTheCommitEndsNotSaved() async throws {
+        let world = PairingWorld(records: ScriptedPairingRecords([.found(.response(try PhoneHalf.response()))]))
+        world.controller.begin()
+        await world.advance(to: 2.5)
+        world.enclave.setRestoresAs(P256.Signing.PrivateKey())
+        world.controller.codesMatch()
+        #expect(world.controller.state.phase == .ended(.saveFailed))
+        #expect(world.items.storedValue != nil && world.markerMedium.storedValue == nil)
+        #expect(world.controller.paired == .notLive && !world.controller.holdsMacKeyBlock)
+    }
+
+    /// With a marker of the earlier form and the earlier pairing's item in
+    /// the login keychain, this build reads no pairing: the pane says to
+    /// pair again (its line and rows), the verifier answers no paired key,
+    /// the arming check does not arm, and no query reaches the earlier
+    /// item's configuration.
+    @Test func anEarlierPairingReadsPairAgainAndNothingElse() async throws {
+        let keychain = TwoItemKeychain()
+        keychain.seedEarlierItem("napcat-paired-v1\nkey:04\nfingerprint:000000000000\npaired:1800000000\n")
+        let markerMedium = FakeTopicStore("napcat-pairing-live-v1\nitem:" + String(repeating: "ab", count: 32) + "\n")
+        let keys = PairedKeyStore(items: KeychainTopicStore(item: .pairingV2, calls: keychain.api),
+                                  unpairs: UnpairRecord(medium: FakeTopicStore(), preference: FakeTopicStore()),
+                                  liveMarker: PairingLiveMarker(medium: markerMedium))
+        let controller = PairingController(source: ScriptedPairingRecords(), keys: keys, enclave: SoftwareMacEnclave(),
+                                           readRemembered: { nil }, writeRemembered: { _ in }, makeNonce: { nil }, killSwitch: {},
+                                           audit: { _ in }, makeTicker: { fire in ManualPairingTicker(fire) {} })
+        controller.refreshPaired()
+        #expect(controller.paired == .notPaired)
+        #expect(controller.paneState == .pairAgain)
+        #expect(MenuStateModel.pairingStatusLine(.pairAgain).text == MenuStateModel.pairingPairAgainLine)
+        #expect(MenuStateModel.pairingRows(.pairAgain).count == 2)
+        #expect(DecisionVerifier.verify(try DecisionVerifierTests.signed(), copy: DecisionVerifierTests.copy, keys: keys) { _ in }
+                == .unverified(.noPairedKey))
+        #expect(!RemoteApprovalsController.armingCheck(toggleOn: { true }, recordPath: { true }, keys: keys)())
+        #expect(!keychain.queries.isEmpty, "vacuity: the slot was read")
+        for query in keychain.queries {
+            #expect(query[kSecUseDataProtectionKeychain as String] as? Bool == true, "a query outside the data-protection keychain")
+            #expect(query[kSecAttrAccount as String] as? String == KeychainItemName.pairingV2.account, "a query for another item")
+        }
+        // The earlier marker is read for display alone: with no marker of the
+        // earlier form the pane says not paired; a pairing made now ends it.
+        markerMedium.replaceValue(nil)
+        controller.refreshPaired()
+        #expect(controller.paneState == .notPaired)
     }
 }
