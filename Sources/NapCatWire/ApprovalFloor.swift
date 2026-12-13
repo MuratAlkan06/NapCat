@@ -198,7 +198,8 @@ public enum ApprovalFloor {
                      "napcat paired iphone key", "forwarding-policy", "napcat-channel", "napcat.app", "support/napcat",
                      "seam.sock", "channel-registration", "remoteapprovals", "pairingrecordtodelete", "napcat-watchdog",
                      "napcat-approvals", "napcat-prompt-created", "napcat-alert-created", "napcat-forwarding",
-                     "napcat-decision", "napcat-shown", "napcat-pair", "mcp__napcat", "mcp__plugin_napcat"])
+                     "napcat-decision", "napcat-shown", "napcat-pair", "napcat-offer", "napcat-reply", "napcat-status",
+                     "mcp__napcat", "mcp__plugin_napcat"])
 
     /// NapCat's privileged footprint, all substrings: the root helper's
     /// folder (written without its leading `/`, so a relative spelling

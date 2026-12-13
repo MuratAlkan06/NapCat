@@ -734,6 +734,21 @@ struct ApprovalClassificationTests {
         #expect(Self.gate("Bash", preview) == .forward(.bash))
     }
 
+    /// A listed command whose description names a reply domain stays on the
+    /// Mac, as does a command that names one.
+    @Test func aPromptThatNamesAReplyDomainIsKept() {
+        #expect(ReplySigning.domains.count == 4, "vacuity: the four domains are read")
+        for domain in ReplySigning.domains {
+            for command in ApprovalGate.bashCommands {
+                let described = Self.object([("command", Self.quote(command)), ("description", Self.quote(domain))])
+                #expect(Self.gate("Bash", described) == Self.floor(.ownNames), "\(command), \(domain)")
+            }
+            #expect(Self.gate("Bash", Self.bashPreview("echo " + domain)) == Self.floor(.ownNames), "\(domain)")
+        }
+        let control = Self.object([("command", Self.quote("git status")), ("description", Self.quote("x"))])
+        #expect(Self.gate("Bash", control) == Self.forwardBash, "control")
+    }
+
     /// The Reads that forwarded until #231: each passes every check, and each
     /// now stays on the Mac as `localOnly.read`.
     static let ordinaryReads: [Row] = [

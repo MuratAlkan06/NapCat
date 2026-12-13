@@ -903,6 +903,16 @@ arms anything.
   | `phoneItemDomain` | `napcat-pair-phone-v2` | the phone's key item |
   | `selfTestDomain` | `napcat-pair-selftest-v2` | the Mac's self-test |
 
+  Replies (`ReplySigning`, in NapCatWire; see "Replies: the wire core")
+  have four domains of their own; neither app reads them yet.
+
+  | `ReplySigning` constant | Value | Opens |
+  | :- | :- | :- |
+  | `offerDomain` | `napcat-offer-v1` | the offer (Mac-signed) |
+  | `offerShownDomain` | `napcat-offer-shown-v1` | the offer as shown |
+  | `replyDomain` | `napcat-reply-v1` | the reply (phone-signed) |
+  | `statusDomain` | `napcat-status-v1` | the status (Mac-signed) |
+
 - **S-PAIR-A.** The pure core, run on CI. The builders above
   live in `NapCatWire/ApprovalSigning.swift` (byte assembly only; the
   hashing, the MACs and the signatures stay in the apps, with CryptoKit),
@@ -2512,3 +2522,63 @@ which never leaves it.
   the earlier pairing's builders, payload reader or domains. The tests
   play the enclave with software keys and reach neither the enclave nor
   the keychain.
+
+## Replies: the wire core (#357)
+
+#357 adds the pure core of replies typed on the paired iPhone, in
+NapCatWire. Nothing in either app reads it yet: no record is written or
+read, no offer is made, and nothing is armed.
+
+- **Records** (`ReplyWire`). Four types in the approvals' zone:
+  `ReplyOffer` (Mac to phone), `Reply` (phone to Mac), `ReplyStatus` (Mac
+  to phone) and `RemoteStop` (phone to Mac, presence only). An offer is
+  named by its slot, 128 random bits, as 32 lowercase hex digits; its
+  reply and its status by that name and `-reply` or `-status`; the stop
+  record is `remote-stop`. A name is read strictly: any other spelling,
+  and the zero slot, is refused. Each field set is exact; every field but
+  the version, the kind and the times is encrypted.
+- **Messages** (`ReplySigning`). Each under its own domain (the table
+  under "Domains"), length-prefixed over the v1 core, and each names the
+  wire version, the pairing (pairing v2's digest of both keys) and the
+  slot. The offer also signs its kind, when it was minted, when it ends
+  and the digest of what the phone shows (the label, the context and the
+  context's state); the reply signs the SHA-256 of its exact bytes, when
+  it was sent and that shown digest; the status signs one of seven codes,
+  its time and the SHA-256 of the reply the offer took, or no bytes. The
+  hashing and the signatures stay in the apps.
+- **Builders refuse.** A builder refuses any value outside its form. An
+  offer's life must be more than none and at most the cap, ten minutes
+  (`ReplyWire.offerLifetimeCapSeconds`, under a ceiling of one hour; both
+  are constants of their own). A status carries the reply's digest
+  exactly as its code allows: `delivered`, `unconfirmed` and
+  `notDelivered` always, `refused` never, the other three only when the
+  offer had taken a verified reply.
+- **Tokens.** Kinds, context states and status codes are closed lists,
+  each read byte for byte against its one spelling.
+- **Text rules** (`ReplyTextPolicy`). A reply is at most 8,192 bytes of
+  well-formed UTF-8 (no overlong form, no encoded surrogate), at most
+  2,000 code points and at most 40 lines. A compiled-in table refuses the
+  control characters (TAB, CR and ESC among them), the invisible spaces,
+  fillers and joiners, the direction controls, private use,
+  noncharacters, the variation selectors (U+FE0F only directly after an
+  accepted code point at or above U+0080) and everything above U+FFFF
+  outside U+1F000 to U+1FAFF. A reply that holds only spaces and line
+  feeds, or whose first other code point is `/`, `!`, `#` or `&`, is
+  refused. No character property of the system is read and nothing is
+  normalised, so the Mac and the iPhone give every text the same verdict.
+  An offer's context meets the same table, with TAB accepted.
+- **Fail closed.** Text, kinds, codes, names or records outside these
+  tables are refused, never repaired.
+- **Never-sent floor.** NapCat's own names gain `napcat-offer`,
+  `napcat-reply` and `napcat-status`: the stems of the four reply domains,
+  version suffix left off, so a later version matches too. A prompt that
+  holds one of them is never sent (`floor.ownNames`, under every setting).
+  No name is removed or changed, and the floor can only keep a prompt.
+- **Tests.** `ReplyWireContractTests`, `ReplySigningVectorTests` and
+  `ReplyTextPolicyTests` pin every value, every table row with a text it
+  refuses and one it accepts, each cap at its number and one past it, and
+  every code point's verdict; the iPhone runs byte-identical copies, and a
+  Mac test keeps each pair alike. The signing vectors come from an
+  independent reference, with one fixed signature per signed message, and
+  the Mac's reply verifier accepts the fixed reply under the wire's own
+  rules and refuses it for another pairing, text, time or shown digest.
