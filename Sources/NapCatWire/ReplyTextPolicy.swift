@@ -24,13 +24,16 @@
 // 5. it holds at most 40 lines: its line feeds, plus one;
 // 6. it holds something besides spaces (U+0020) and line feeds (U+000A),
 //    and the first code point that is neither is not `/`, `!`, `#` or `&`.
-// An offer's context is accepted when it meets rules 2 and 3, with U+0009
-// (TAB) accepted as well.
+// An offer's context is accepted when it meets rule 2: it is well-formed
+// UTF-8 (issue #369).
 //
 // The phone draws an offer's context only when, checked in this order, it
 // is at most 4,096 bytes, the context rule accepts it, and it holds at most
-// 1,500 code points and at most 30 lines (issue #362). The context rule
-// itself has no cap.
+// 1,500 code points and at most 30 lines (issue #362): its line breaks,
+// plus one. A line break is any one of U+000A to U+000D, U+0085, U+2028
+// and U+2029, so a carriage return and a line feed are two. The context
+// rule itself has no cap. A context the phone draws is shown exactly as
+// received.
 
 /// The reply text rules and the context variant, shared by the phone and
 /// the Mac.
@@ -49,8 +52,13 @@ public enum ReplyTextPolicy {
     /// The most code points of an offer's context the phone draws.
     public static let maxShownContextScalarCount = 1_500
     /// The most lines of an offer's context the phone draws: its line
-    /// feeds, plus one.
+    /// breaks (`shownContextLineBreaks`), plus one.
     public static let maxShownContextLineCount = 30
+    /// The code points that each end a line of an offer's context the
+    /// phone draws, in code point order: line feed, line tabulation, form
+    /// feed, carriage return, next line, line separator and paragraph
+    /// separator. A carriage return and the line feed after it are two.
+    public static let shownContextLineBreaks: [UInt32] = [0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029]
 
     // MARK: - Verdicts
 
@@ -180,24 +188,24 @@ public enum ReplyTextPolicy {
     }
 
     /// Why an offer may not show `text` as its context, or nil when it may:
-    /// well-formed UTF-8 that holds no code point the table refuses, TAB
-    /// accepted.
+    /// well-formed UTF-8, every code point kept as it is.
     public static func contextRefusal(_ text: [UInt8]) -> Refusal? {
-        guard let scalars = decoded(text) else { return .notUTF8 }
-        if let row = firstRefusedRow(scalars, acceptingTab: true) { return .refusedScalar(row: row) }
+        guard decoded(text) != nil else { return .notUTF8 }
         return nil
     }
 
     /// Why the phone may not draw `text` as an offer's context, or nil when
     /// it may: at most `maxShownContextByteCount` bytes, then the context
     /// rule (`contextRefusal`), then at most `maxShownContextScalarCount`
-    /// code points and at most `maxShownContextLineCount` lines.
+    /// code points and at most `maxShownContextLineCount` lines, a line
+    /// ended by each code point of `shownContextLineBreaks`.
     public static func shownContextRefusal(_ text: [UInt8]) -> Refusal? {
         guard text.count <= maxShownContextByteCount else { return .tooManyBytes }
         if let refusal = contextRefusal(text) { return refusal }
         guard let scalars = decoded(text) else { return .notUTF8 }
         guard scalars.count <= maxShownContextScalarCount else { return .tooManyScalars }
-        guard scalars.filter({ $0 == lineFeed }).count + 1 <= maxShownContextLineCount else { return .tooManyLines }
+        let lineBreaks = scalars.filter { shownContextLineBreaks.contains($0) }.count
+        guard lineBreaks + 1 <= maxShownContextLineCount else { return .tooManyLines }
         return nil
     }
 

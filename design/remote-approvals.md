@@ -2568,7 +2568,8 @@ or read, no offer is made, and nothing is armed.
   feeds, or whose first other code point is `/`, `!`, `#` or `&`, is
   refused. No character property of the system is read and nothing is
   normalised, so the Mac and the iPhone give every text the same verdict.
-  An offer's context meets the same table, with TAB accepted.
+  An offer's context is well-formed UTF-8 (#369), within the three caps
+  under "What is drawn", and is shown exactly as received.
 - **Fail closed.** Text, kinds, codes, names or records outside these
   tables are refused, never repaired.
 - **Never-sent floor.** NapCat's own names gain `napcat-offer`,
@@ -2637,9 +2638,12 @@ admit list is unchanged, so it runs no reply operation.
   the wire version; its kind; a life the phone accepts; the Mac's
   signature; a label of ASCII the label rule admits; a context the drawn
   context's rule accepts (`ReplyTextPolicy.shownContextRefusal`: at most
-  4,096 bytes, the context rule, then at most 1,500 code points and 30
-  lines); and this phone's clock before the offer's end. The first
-  failure shows nothing, offers no composer and logs one closed code.
+  4,096 bytes, well-formed UTF-8, then at most 1,500 code points and 30
+  lines, each of U+000A to U+000D, U+0085, U+2028 and U+2029 ending a
+  line, so CR LF is two; #369); and this phone's clock before the
+  offer's end. The first failure shows nothing, offers no composer and
+  logs one closed code. A context the rule accepts is drawn exactly as
+  received.
   The offer's age is read from its signed mint time. Label, context,
   preview and status words are drawn as plain text (`Text(verbatim:)`,
   or the request screen's whitespace marks): nothing is read as markup,

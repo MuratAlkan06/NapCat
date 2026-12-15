@@ -272,8 +272,6 @@ final class VectorEnclave: SigningEnclave {
             ("a label not normalised", try world.offer(label: Array(" notes".utf8)), .label),
             ("a label that is not ASCII", try world.offer(label: Array("caf\u{E9}".utf8)), .label),
             ("a label of punctuation alone", try world.offer(label: Array("..".utf8)), .label),
-            ("a context with a refused character", try world.offer(context: Array("All tests pass.\u{200B}".utf8)), .shownContext),
-            ("a context with a direction override", try world.offer(context: Array("a\u{202E}b".utf8)), .shownContext),
             ("a context of 1,501 code points", try world.offer(context: Array(String(repeating: "a", count: 1_501).utf8)), .shownContext),
             ("a context of 31 lines", try world.offer(context: Array((String(repeating: "a\n", count: 30) + "a").utf8)), .shownContext),
             ("a context that is not UTF-8", try world.offer(context: [0x61, 0xC0, 0xAF]), .shownContext),
@@ -297,6 +295,52 @@ final class VectorEnclave: SigningEnclave {
         for (name, claim) in accepted {
             #expect((try? ReplyOfferCheck.drawable(claim, with: world.mac).get()) != nil, "\(name)")
         }
+    }
+
+    /// A context is drawn exactly as received: the drawn offer holds the
+    /// claim's own context bytes, its text is those bytes, and its shown
+    /// digest is over them. The drawn context's three caps and well-formed
+    /// UTF-8 still hold, and a claim past the byte cap, or suppressed with
+    /// a context, is not made.
+    @Test func aContextIsDrawnAsReceived() throws {
+        let world = try ReplyWorld()
+        let drawn: [(String, [UInt8])] = [
+            ("a context with a zero-width space", Array("All tests pass.\u{200B}".utf8)),
+            ("a context with a direction override", Array("a\u{202E}b".utf8)),
+            ("a context with an escape sequence", Array("a\u{1B}[2Jb".utf8)),
+            ("a context with CR LF", Array("one\r\ntwo".utf8)),
+            ("a context with NUL", Array("a\u{0}b".utf8)),
+            ("a context with a byte order mark", Array("\u{FEFF}a".utf8)),
+            ("a context with a tag character", Array("a\u{E0041}b".utf8)),
+            ("a context opening with U+FE0F", Array("\u{FE0F}a".utf8)),
+            ("a context with private use", Array("a\u{E000}b".utf8)),
+            ("a context of 30 lines by line separators", Array((String(repeating: "a\u{2028}", count: 29) + "a").utf8)),
+        ]
+        for (name, context) in drawn {
+            let claim = try world.offer(context: context)
+            let offer = try #require(try? ReplyOfferCheck.drawable(claim, with: world.mac).get(), "\(name)")
+            let input = try #require(ReplySigning.offerShownInput(label: ReplyWorld.label, context: claim.contextBytes, contextState: .shown))
+            #expect(offer.contextBytes == claim.contextBytes && claim.contextBytes == context, "\(name): the claim's bytes")
+            #expect(Array(offer.contextText.utf8) == offer.contextBytes, "\(name): the text is those bytes")
+            #expect(offer.shown == Array(SHA256.hash(data: input)), "\(name): the digest is over those bytes")
+        }
+        let refused: [(String, ReplyOfferClaim)] = [
+            ("1,501 code points", try world.offer(context: Array(("\u{202E}" + String(repeating: "a", count: 1_500)).utf8))),
+            ("31 lines by line separators", try world.offer(context: Array((String(repeating: "a\u{2028}", count: 30) + "a").utf8))),
+            ("31 lines by CR LF", try world.offer(context: Array((String(repeating: "a\r\n", count: 15) + "a").utf8))),
+            ("ill-formed UTF-8", try world.offer(context: Array("a\u{202E}".utf8) + [0xFF])),
+        ]
+        for (name, claim) in refused {
+            #expect(ReplyOfferCheck.drawable(claim, with: world.mac) == .failure(.shownContext), "\(name)")
+        }
+        let past: [UInt8] = Array(String(repeating: "\u{202E}", count: 1_365).utf8) + [0x61, 0x62]
+        #expect(past.count == 4_097)
+        #expect(ReplyOfferClaim(wireVersion: 1, slot: ReplyWorld.slot, kind: .idle, minted: 0, expires: 1, pairing: world.pairing,
+                                label: ReplyWorld.label, context: past, contextState: .shown, signature: Data(count: 64)) == nil,
+                "4,097 bytes")
+        #expect(ReplyOfferClaim(wireVersion: 1, slot: ReplyWorld.slot, kind: .idle, minted: 0, expires: 1, pairing: world.pairing,
+                                label: ReplyWorld.label, context: Array("\u{202E}".utf8), contextState: .suppressed,
+                                signature: Data(count: 64)) == nil, "a suppressed context that is not empty")
     }
 
     /// A claim's bytes are bounded as it is made, before anything is hashed.

@@ -13,10 +13,11 @@ import Testing
 /// table of refused code points, each row with texts it refuses and texts
 /// it accepts; every code point's verdict against the suite's own copy of
 /// the table; the leading code points a reply may not open with; the three
-/// caps at their number and one past it; strict UTF-8; the context
-/// variant, which accepts TAB and has no cap; and the rule a context the
-/// phone draws meets, with its three caps at their number and one past it
-/// (#362). Nothing is repaired: a text is accepted as it is, or refused.
+/// caps at their number and one past it; strict UTF-8; the context rule,
+/// which keeps every code point of well-formed UTF-8 and has no cap (#369);
+/// and the rule a context the phone draws meets, with its three caps at
+/// their number and one past it (#362) and each of its line breaks.
+/// Nothing is repaired: a text is accepted as it is, or refused.
 @Suite struct ReplyTextPolicyTests {
     // MARK: The table, the suite's own copy
 
@@ -65,6 +66,10 @@ import Testing
         rows.first { $0.first <= value && value <= $0.last }?.row
     }
 
+    /// The line breaks of a context the phone draws, the suite's own copy:
+    /// U+000A to U+000D, U+0085, U+2028 and U+2029.
+    static let lineBreaks: [UInt32] = [0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029]
+
     static func isSurrogate(_ value: UInt32) -> Bool { value >= 0xD800 && value <= 0xDFFF }
 
     // MARK: Helpers (the suite's own UTF-8 encoder: never the wire's)
@@ -83,6 +88,8 @@ import Testing
     static func reply(_ text: String) -> ReplyTextPolicy.Refusal? { ReplyTextPolicy.replyRefusal(bytes(text)) }
 
     static func context(_ text: String) -> ReplyTextPolicy.Refusal? { ReplyTextPolicy.contextRefusal(bytes(text)) }
+
+    static func shown(_ text: [UInt8]) -> ReplyTextPolicy.Refusal? { ReplyTextPolicy.shownContextRefusal(text) }
 
     /// `value` between two letters, so no other rule meets it.
     static func inside(_ value: UInt32) -> [UInt8] { [0x61] + utf8(value) + [0x62] }
@@ -108,15 +115,16 @@ import Testing
         #expect(Self.rows.allSatisfy { !Self.isSurrogate($0.first) && !Self.isSurrogate($0.last) })
     }
 
-    /// Each row refuses its first, its last and a middle code point, in a
-    /// reply and in a context (TAB alone excepted in a context), and the
-    /// code points just outside it that no other row holds are accepted.
+    /// Each row refuses its first, its last and a middle code point in a
+    /// reply, and the code points just outside it that no other row holds
+    /// are accepted. A context keeps every one of them, and the phone draws
+    /// it.
     @Test(arguments: ReplyTextPolicyTests.rows)
     func eachRowRefusesItsCodePointsAndAcceptsItsNeighbours(_ row: Row) {
         for value in Set([row.first, row.first + (row.last - row.first) / 2, row.last]).sorted() {
             #expect(ReplyTextPolicy.replyRefusal(Self.inside(value)) == .refusedScalar(row: row.row), "U+\(String(value, radix: 16))")
-            let contextVerdict: ReplyTextPolicy.Refusal? = value == 0x09 ? nil : .refusedScalar(row: row.row)
-            #expect(ReplyTextPolicy.contextRefusal(Self.inside(value)) == contextVerdict, "U+\(String(value, radix: 16)) in a context")
+            #expect(ReplyTextPolicy.contextRefusal(Self.inside(value)) == nil, "U+\(String(value, radix: 16)) in a context")
+            #expect(Self.shown(Self.inside(value)) == nil, "U+\(String(value, radix: 16)) in a drawn context")
         }
         let neighbours: [UInt32] = [row.first > 0 ? row.first - 1 : nil, row.last < 0x10FFFF ? row.last + 1 : nil]
             .compactMap { $0 }.filter { !Self.isSurrogate($0) && Self.suiteRow($0) == nil }
@@ -129,7 +137,8 @@ import Testing
 
     /// Every code point, decoded from its UTF-8 and alone, gets the verdict
     /// of the suite's own table: 59,717 accepted and 1,052,347 refused (a
-    /// lone U+FE0F among them), and in a context TAB is accepted as well.
+    /// lone U+FE0F among them). A context keeps every one of them, 1,112,064
+    /// code points, and the phone draws each.
     @Test func everyCodePointHasTheTablesVerdict() {
         var accepted = 0, refused = 0, contextAccepted = 0
         var mismatches: [String] = []
@@ -138,23 +147,24 @@ import Testing
             if ReplyTextPolicy.refusingRow(value, after: nil, acceptingTab: false) != expected, mismatches.count < 20 {
                 mismatches.append("U+\(String(value, radix: 16))")
             }
-            let contextExpected: ReplyTextPolicy.Refusal? = value == 0x09 ? nil : expected.map { .refusedScalar(row: $0) }
             let contextVerdict: ReplyTextPolicy.Refusal? = ReplyTextPolicy.contextRefusal(Self.utf8(value))
-            if contextVerdict != contextExpected, mismatches.count < 20 {
+            let shownVerdict: ReplyTextPolicy.Refusal? = Self.shown(Self.utf8(value))
+            if contextVerdict != nil || shownVerdict != nil, mismatches.count < 20 {
                 mismatches.append("U+\(String(value, radix: 16)) in a context")
             }
             if expected == nil { accepted += 1 } else { refused += 1 }
-            if contextVerdict == nil { contextAccepted += 1 }
+            if contextVerdict == nil && shownVerdict == nil { contextAccepted += 1 }
         }
         #expect(mismatches.isEmpty, "\(mismatches)")
         #expect(accepted == 59_717 && refused == 1_052_347, "\(accepted) accepted, \(refused) refused")
-        #expect(contextAccepted == 59_718, "TAB too: \(contextAccepted)")
+        #expect(contextAccepted == 1_112_064, "every code point in a context: \(contextAccepted)")
     }
 
     // MARK: U+FE0F
 
-    /// U+FE0F is accepted only directly after an accepted code point at or
-    /// above U+0080 that is not itself U+FE0F.
+    /// U+FE0F is accepted in a reply only directly after an accepted code
+    /// point at or above U+0080 that is not itself U+FE0F. A context keeps
+    /// it wherever it stands.
     @Test func theVariationSelector16FollowsAnAcceptedNonASCIICodePoint() {
         let accepted: [String] = ["\u{00E9}\u{FE0F}", "\u{2764}\u{FE0F}", "\u{1F44D}\u{FE0F}", "\u{00A9}\u{FE0F}", "x \u{263A}\u{FE0F} y",
                                   "\u{00A1}\u{FE0F}", "\u{2764}\u{FE0F} \u{2764}\u{FE0F}"]
@@ -169,7 +179,7 @@ import Testing
         ]
         for (text, row) in refused {
             #expect(Self.reply(text) == .refusedScalar(row: row), "\(text.unicodeScalars.map { String($0.value, radix: 16) })")
-            #expect(Self.context(text) == .refusedScalar(row: row), "\(text.unicodeScalars.map { String($0.value, radix: 16) })")
+            #expect(Self.context(text) == nil, "\(text.unicodeScalars.map { String($0.value, radix: 16) }) in a context")
         }
         // The rule reads the code point before, and whether that one is
         // accepted.
@@ -180,21 +190,29 @@ import Testing
         #expect(ReplyTextPolicy.refusingRow(0xFE0F, after: 0x80, acceptingTab: false) == 21, "after a refused code point")
         #expect(ReplyTextPolicy.refusingRow(0xFE0F, after: 0xA0, acceptingTab: false) == 21, "after a refused code point")
         #expect(ReplyTextPolicy.refusingRow(0xFE0F, after: 0xFE0F, acceptingTab: false) == 21, "after itself")
-        #expect(ReplyTextPolicy.refusingRow(0xFE0F, after: 0x09, acceptingTab: true) == 21, "after TAB in a context")
+        #expect(ReplyTextPolicy.refusingRow(0xFE0F, after: 0x09, acceptingTab: true) == 21, "after an accepted TAB")
     }
 
-    // MARK: The context variant
+    // MARK: The context rule
 
-    /// A context is the same table with TAB accepted; it has no leading
-    /// rule and no empty rule.
-    @Test func aContextAcceptsTabAndRefusesTheRest() {
+    /// A context keeps every code point of well-formed UTF-8, exactly as
+    /// received, those a reply's table refuses among them, each by name
+    /// here; it has no leading rule and no empty rule.
+    @Test func aContextKeepsEveryCodePointAsReceived() {
         #expect(Self.context("a\tb") == nil && Self.reply("a\tb") == .refusedScalar(row: 1))
         #expect(Self.context("\t") == nil && Self.reply("\t") == .refusedScalar(row: 1))
-        #expect(Self.context("a\r\nb") == .refusedScalar(row: 2) && Self.reply("a\r\nb") == .refusedScalar(row: 2))
-        #expect(Self.context("a\u{1B}[2Jb") == .refusedScalar(row: 2), "ESC")
-        #expect(Self.context("a\u{200B}b") == .refusedScalar(row: 12))
-        #expect(Self.context("a\u{202E}b") == .refusedScalar(row: 13))
-        #expect(Self.context("a\u{E0041}b") == .refusedScalar(row: 27), "the tag block")
+        #expect(Self.context("a\r\nb") == nil && Self.reply("a\r\nb") == .refusedScalar(row: 2))
+        let named: [(String, String, Int)] = [
+            ("NUL", "a\u{0}b", 1), ("ESC", "a\u{1B}[2Jb", 2), ("CR", "a\rb", 2), ("U+200B", "a\u{200B}b", 12),
+            ("U+202E", "a\u{202E}b", 13), ("U+2066", "a\u{2066}b", 14), ("U+FEFF", "a\u{FEFF}b", 22), ("U+E0041", "a\u{E0041}b", 27),
+            ("a leading U+FE0F", "\u{FE0F}a", 21), ("private use", "a\u{E000}b\u{F8FF}", 18),
+        ]
+        for (name, text, row) in named {
+            #expect(Self.context(text) == nil, "\(name) in a context")
+            #expect(Self.shown(Self.bytes(text)) == nil, "\(name) in a drawn context")
+            #expect(Self.reply(text) == .refusedScalar(row: row), "\(name) in a reply")
+        }
+        #expect(named.count == 10, "vacuity: every name runs")
         for text in ["", " ", "\n", "/x", "!x", "#x", "&x", "All 12 tests pass.\n\tDone."] {
             #expect(Self.context(text) == nil, "\(text.debugDescription)")
         }
@@ -238,20 +256,69 @@ import Testing
     }
 
     /// The drawn context's rule, in its order: the byte cap before the UTF-8
-    /// is read, the context rule before the counts, the code points before
-    /// the lines. It keeps TAB, and has no empty rule and no leading rule.
+    /// is read, the context rule (well-formed UTF-8) before the counts, the
+    /// code points before the lines. It keeps every code point, and has no
+    /// empty rule and no leading rule.
     @Test func theShownContextRuleChecksInOrder() {
         #expect(ReplyTextPolicy.shownContextRefusal([UInt8](repeating: 0xFF, count: 4_097)) == .tooManyBytes, "before the UTF-8 is read")
         #expect(ReplyTextPolicy.shownContextRefusal([0x61, 0xFF]) == .notUTF8)
-        #expect(ReplyTextPolicy.shownContextRefusal(Self.bytes("\u{0}" + String(repeating: "a", count: 1_501))) == .refusedScalar(row: 1),
-                "the table before the code point cap")
-        #expect(ReplyTextPolicy.shownContextRefusal(Self.bytes(String(repeating: "a\n", count: 30) + "\u{200B}")) == .refusedScalar(row: 12),
-                "the table before the line cap")
+        #expect(Self.shown(Self.bytes(String(repeating: "a", count: 1_501)) + [0xC0, 0xAF]) == .notUTF8, "the UTF-8 before the code point cap")
+        #expect(Self.shown(Self.bytes(String(repeating: "a\n", count: 30)) + [0xED, 0xA0, 0x80]) == .notUTF8, "the UTF-8 before the line cap")
+        #expect(Self.shown(Self.bytes("\u{0}" + String(repeating: "a", count: 1_501))) == .tooManyScalars, "NUL is kept; the code point cap")
+        #expect(Self.shown(Self.bytes(String(repeating: "a\n", count: 30) + "\u{200B}")) == .tooManyLines, "U+200B is kept; the line cap")
         #expect(ReplyTextPolicy.shownContextRefusal(Self.bytes(String(repeating: "a\n", count: 800))) == .tooManyScalars,
                 "the code point cap before the line cap")
-        for text in ["a\tb", "", " ", "\n", "/x", "!x", "#x", "&x", "All 12 tests pass.\n\tDone."] {
+        #expect(Self.shown(Self.bytes(String(repeating: "a\u{2028}", count: 751))) == .tooManyScalars,
+                "the code point cap before the line cap, at U+2028")
+        for text in ["a\tb", "", " ", "\n", "/x", "!x", "#x", "&x", "All 12 tests pass.\n\tDone.", "a\u{202E}b", "\u{FE0F}"] {
             #expect(ReplyTextPolicy.shownContextRefusal(Self.bytes(text)) == nil, "\(text.debugDescription)")
         }
+    }
+
+    // MARK: The line breaks of the context the phone draws
+
+    /// The wire's line breaks are the suite's, in code point order.
+    @Test func theLineBreaksArePinned() {
+        #expect(ReplyTextPolicy.shownContextLineBreaks == Self.lineBreaks)
+        #expect(Self.lineBreaks == [0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029])
+    }
+
+    /// Each line break ends a line: 29 of one, alone or each after a
+    /// letter, are 30 lines and drawn; 30 of it are 31 lines and refused. A
+    /// carriage return and the line feed after it are two.
+    @Test func eachLineBreakEndsALine() {
+        for value in Self.lineBreaks {
+            let one: [UInt8] = Self.utf8(value)
+            let name = "U+\(String(value, radix: 16))"
+            #expect(Self.shown(Array(repeating: one, count: 29).flatMap { $0 }) == nil, "29 of \(name)")
+            #expect(Self.shown(Array(repeating: one, count: 30).flatMap { $0 }) == .tooManyLines, "30 of \(name)")
+            #expect(Self.shown(Array(repeating: [0x61] + one, count: 29).flatMap { $0 } + [0x62]) == nil, "29 of \(name) after letters")
+            #expect(Self.shown(Array(repeating: [0x61] + one, count: 30).flatMap { $0 } + [0x62]) == .tooManyLines,
+                    "30 of \(name) after letters")
+        }
+        #expect(Self.lineBreaks.count == 7, "vacuity: every line break runs")
+        #expect(Self.shown(Self.bytes(String(repeating: "a\r\n", count: 14) + "a\nb")) == nil, "14 CR LF and a line feed: 30 lines")
+        #expect(Self.shown(Self.bytes(String(repeating: "a\r\n", count: 15) + "b")) == .tooManyLines, "15 CR LF: 31 lines")
+        #expect(Self.shown(Self.bytes(String(repeating: "a\r\n", count: 14) + "a\rb")) == nil, "14 CR LF and a CR: 30 lines")
+    }
+
+    /// Every code point after 29 line feeds: drawn when it ends no line,
+    /// refused at the line cap when it does. Exactly the suite's line
+    /// breaks end one.
+    @Test func everyCodePointEndsALineOnlyAsALineBreak() {
+        let lineFeeds = [UInt8](repeating: 0x0A, count: 29)
+        var breaking: [UInt32] = []
+        var mismatches: [String] = []
+        for value in UInt32(0)...0x10FFFF where !Self.isSurrogate(value) {
+            let verdict: ReplyTextPolicy.Refusal? = Self.shown(lineFeeds + Self.utf8(value))
+            if verdict == .tooManyLines {
+                breaking.append(value)
+            } else if verdict != nil, mismatches.count < 20 {
+                mismatches.append("U+\(String(value, radix: 16))")
+            }
+        }
+        #expect(mismatches.isEmpty, "\(mismatches)")
+        #expect(breaking == Self.lineBreaks, "\(breaking.map { String($0, radix: 16) })")
     }
 
     // MARK: The leading rule
@@ -373,6 +440,7 @@ import Testing
             for text in [bytes, [0x61] + bytes, bytes + [0x62], Array("ok ".utf8) + bytes + Array(" ok".utf8)] {
                 #expect(ReplyTextPolicy.replyRefusal(text) == .notUTF8, "\(name)")
                 #expect(ReplyTextPolicy.contextRefusal(text) == .notUTF8, "\(name) in a context")
+                #expect(Self.shown(text) == .notUTF8, "\(name) in a drawn context")
             }
         }
         #expect(rows.count == 42, "vacuity: every row runs")
@@ -463,3 +531,32 @@ import Testing
     }
 }
 // MARK: - END REPLY TEXT POLICY
+
+/// The phone ends a drawn context's lines where the wire counts them (this
+/// device only: it reads the phone's own text runtime). Over every code
+/// point, a character of that code point alone is a newline exactly when
+/// the wire counts it as a line break: in its list, and in the drawn
+/// context's rule, after 29 line feeds.
+struct ReplyContextLineBreakTests {
+    @Test func thePhoneEndsALineWhereTheWireCountsOne() {
+        let lineFeeds = [UInt8](repeating: 0x0A, count: 29)
+        var newlines: [UInt32] = []
+        var mismatches: [String] = []
+        var read = 0
+        for value in UInt32(0)...0x10FFFF {
+            guard let scalar = Unicode.Scalar(value) else { continue }
+            read += 1
+            let newline: Bool = Character(scalar).isNewline
+            let counted: Bool = ReplyTextPolicy.shownContextLineBreaks.contains(value)
+            let ended: Bool = ReplyTextPolicy.shownContextRefusal(lineFeeds + Array(String(scalar).utf8)) == .tooManyLines
+            if newline { newlines.append(value) }
+            if (newline != counted || newline != ended), mismatches.count < 20 {
+                mismatches.append("U+\(String(value, radix: 16))")
+            }
+        }
+        #expect(read == 1_112_064, "vacuity: every code point but the surrogates (\(read))")
+        #expect(mismatches.isEmpty, "\(mismatches)")
+        #expect(newlines == ReplyTextPolicy.shownContextLineBreaks, "\(newlines.map { String($0, radix: 16) })")
+        #expect(newlines.count == 7, "vacuity: \(newlines.count) newlines")
+    }
+}
