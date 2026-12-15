@@ -758,7 +758,8 @@ actor CloudKitAlertSource: AlertSource {
     /// app's title over the fixed words above, with the default sound: no
     /// record field (no desired keys, no localization arguments), no action
     /// (no category) and no silent wake. Made only while the phone's Replies
-    /// switch takes effect, and removed when it goes off (`ReplyBoard`).
+    /// switch takes effect; as it goes off, a subscription this launch made
+    /// is removed (`ReplyBoard`).
     static func makeOfferSubscription() -> CKQuerySubscription {
         let subscription = CKQuerySubscription(
             recordType: ReplyWire.RecordType.offer.rawValue,

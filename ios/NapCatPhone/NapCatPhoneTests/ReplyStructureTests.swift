@@ -936,9 +936,9 @@ import Testing
         "Model/ReplyComposer.swift": ["pushes == nil || RepliesSwitch.effective(stored: switchedOn == true, keyHealth: keyring.health())": 1],
         "Settings/SettingsScreen.swift": ["Binding(get: { RepliesSwitch.effective(stored: stored.wrappedValue, keyHealth: keyHealth) },": 1],
     ])
-    /// S9-L2: the scene triggers, the fixture root's and the live root's,
-    /// each pinned whole; the board dropped in the background and read at
-    /// these sites alone.
+    /// The scene triggers, the fixture root's and the live root's, each
+    /// pinned whole; the board dropped in the background and read at these
+    /// sites alone.
     static let sceneHead = ".onChange(of: scenePhase) { _, phase in"
     static let fixtureSceneBody = "switch phase { case .active: Task { await board.refresh() } case .background: board.enteredBackground() "
         + "default: break }"

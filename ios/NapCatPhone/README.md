@@ -358,9 +358,9 @@ reply board:
 
 The offer push says "A session is waiting for your reply." under the title
 "NapCat", with the default sound: nothing of the offer, and no action.
-Switching Replies off empties the board and deletes the offer subscription
-as the prompt switch deletes its own. Nothing tells the Mac. What the live
-database runs for this path is listed in
+Switching Replies off empties the board, and an offer subscription this
+launch made is removed, as the prompt switch removes its own. Nothing tells
+the Mac. What the live database runs for this path is listed in
 [design/remote-approvals.md](../../design/remote-approvals.md), "Replies on
 the iPhone, live".
 

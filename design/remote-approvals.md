@@ -2746,12 +2746,10 @@ wired, and nothing is armed.
   whitespace mark also its color, and nothing else: no link, no
   presentation and no writing direction of its own. What is drawn is
   the input's code points in order, each whitespace character's mark in
-  its place. A link, a `www` host, an e-mail address, a phone number, a
-  date, Markdown, an autolink, a direction override (U+202E), a
-  zero-width space (U+200B) or a tag character (U+E0041) is drawn as its
-  characters; nothing drawn can be tapped or opened. A context at its
-  caps (stacked combining marks, line separators, four-byte code points,
-  direction overrides) is drawn in chunks of bounded size.
+  its place. Whatever the text spells, it is drawn as its characters:
+  nothing drawn can be tapped or opened, and the drawing adds no link,
+  presentation or direction of its own. A context at its caps is drawn
+  in chunks of bounded size.
 - **Fail closed.** Anything the admit list does not name is refused unrun,
   and its caller reads a closed failure.
 - **Locks.** The admit list is pinned whole, each check whole; the live
