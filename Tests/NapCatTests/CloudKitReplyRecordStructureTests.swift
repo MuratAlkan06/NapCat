@@ -69,7 +69,8 @@ struct CloudKitReplyRecordStructureTests {
     /// alone, each exactly so often (a line naming two counts two). The
     /// approvals record path: the stop's ID in the decision fetch, the
     /// round's presence, the selection of the stop's own result, the stop
-    /// rule's reading of it. The approvals live check: the stop's ID.
+    /// rule's reading of it, the writer's stop-only read and its answer.
+    /// The approvals live check: the stop's ID.
     static let stopSites: [String: [String: Int]] = [
         RecordPath.recordPathFile: [
             "let operation = CKFetchRecordsOperation(recordIDs: asked.map { decisionRecordID($0) } + [CloudKitReplyRecords.stopRecordID])": 1,
@@ -78,6 +79,9 @@ struct CloudKitReplyRecordStructureTests {
             "static func reading(asked: [PromptID], results: [String: Result<CKRecord, any Error>], stop: StopPresence,": 1,
             "return DecisionRound.reading(asked: asked, results: results, stop: CloudKitReplyRecords.stopPresence(in: byID), batch: batch)": 1,
             "static func stopHold(_ presence: StopPresence, inForce: Bool) -> RemoteStopHold? {": 1,
+            "func readStop(completion: @escaping @Sendable (StopPresence) -> Void) {": 1,
+            "database.submit(CloudKitReplyRecords.makeStopFetchOperation(completion: completion))": 1,
+            "let presence: StopPresence": 1,
         ],
         "CloudKitMessageSender.swift": [
             "isInApprovalsZone(id) && id.recordName == CloudKitReplyRecords.stopRecordID.recordName": 1,
@@ -170,9 +174,15 @@ struct CloudKitReplyRecordStructureTests {
     static let statusConstruction =
         "let record = CKRecord(recordType: ReplyWire.RecordType.status.rawValue, recordID: CKRecord.ID(recordName: name, zoneID: zoneID))"
     static let operationConstruction = "let operation = CKModifyRecordsOperation(recordsToSave: [record], recordIDsToDelete: nil)"
+    /// AMENDED (stop remote control, deliberate): the stop-only fetch, built
+    /// once, of the stop record's one ID alone; its factory is named by its
+    /// declaration here and by the approvals writer's one submit alone.
+    static let stopFetchConstruction = "let fetch = CKFetchRecordsOperation(recordIDs: [stopRecordID])"
+    static let stopFetchHead = "static func makeStopFetchOperation(completion: @escaping @Sendable (StopPresence) -> Void) -> CKFetchRecordsOperation {"
     static let constructions: [String: [String: Int]] = [
         "CKRecord": [offerConstruction: 1, statusConstruction: 1],
         "CKModifyRecordsOperation": [operationConstruction: 1],
+        "CKFetchRecordsOperation": [stopFetchConstruction: 1],
     ]
     static let savePolicy = "operation.savePolicy = .ifServerRecordUnchanged"
     static let atomic = "operation.isAtomic = true"
@@ -213,6 +223,13 @@ struct CloudKitReplyRecordStructureTests {
         for (name, text) in sources where name != file && RecordPath.hits(#"\bmakeCreateOperation\b"#, in: text) {
             failures.append("'makeCreateOperation' in \(name) — only the reply records' writer reaches the save's factory")
         }
+        failures += RecordPath.siteFailures(#"\bmakeStopFetchOperation\b"#, in: records, file: file, allowed: [stopFetchHead: 1],
+                                            rule: "the stop-only fetch's factory is declared once")
+        for (name, text) in sources where name != file {
+            failures += RecordPath.siteFailures(#"\bmakeStopFetchOperation\b"#, in: text, file: name,
+                                                allowed: name == RecordPath.recordPathFile ? [RecordPath.stopReadSubmit: 1] : [:],
+                                                rule: "the stop-only fetch is reached by the approvals writer's one stop read alone")
+        }
         return RecordPath.unique(failures)
     }
 
@@ -251,6 +268,13 @@ struct CloudKitReplyRecordStructureTests {
                 $0 + "\nfunc zz(_ r: CKRecord) { _ = CloudKitReplyRecords.makeCreateOperation(r) { _ in } }" }),
             ("the factory reached from another file", Self.mutate(sources, "ReplySlots.swift") {
                 $0 + "\nlet zz = W.makeCreateOperation" }),
+            ("a second stop fetch", changed { $0 + "\nlet zz = CKFetchRecordsOperation(recordIDs: [CloudKitReplyRecords.stopRecordID])" }),
+            ("the stop fetch widened", changed {
+                $0.replacingOccurrences(of: Self.stopFetchConstruction, with: "let fetch = CKFetchRecordsOperation(recordIDs: [stopRecordID, zz])") }),
+            ("the stop fetch reached from the toggle", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
+                $0 + "\nlet zz = CloudKitReplyRecords.makeStopFetchOperation { _ in }" }),
+            ("the stop fetch reached twice by the record path", Self.mutate(sources, RecordPath.recordPathFile) {
+                $0 + "\nfunc zz(d: D) { d.submit(CloudKitReplyRecords.makeStopFetchOperation { _ in }) }" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")

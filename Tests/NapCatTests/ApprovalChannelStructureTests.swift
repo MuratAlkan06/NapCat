@@ -1717,7 +1717,10 @@ struct ApprovalChannelStructureTests {
     /// AMENDED (#326): the decision entry is handed the gate too, which
     /// it reads once more after the verifier returned.
     /// AMENDED (stop remote control, deliberate): the stop gate is a
-    /// parameter, handed to the store alone, on its own line.
+    /// parameter, handed to the store alone, on its own line; each stop
+    /// read's answer is handed, from a fourth lock-held road, through the
+    /// host's later door to the store's step, nothing holding the host or
+    /// the store strongly.
     static let wiringHead: String = "nonisolated static func approvalsHost(socketPath: String, armed: @escaping () -> Bool,"
     static let wiringBody: String = [
         "secrets: @escaping @Sendable () -> [String]?,", "database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,",
@@ -1733,10 +1736,12 @@ struct ApprovalChannelStructureTests {
         "let outcomes = OSAllocatedUnfairLock<@Sendable (PromptID, ApprovalRecordOutcome) -> Void>(initialState: { _, _ in })",
         "let rounds = OSAllocatedUnfairLock<@Sendable (DecisionRound) -> Void>(initialState: { _ in })",
         "let withdrawals = OSAllocatedUnfairLock<@Sendable (PromptID, ApprovalRecordOutcome) -> Void>(initialState: { _, _ in })",
+        "let stopReads = OSAllocatedUnfairLock<@Sendable (StopRead) -> Void>(initialState: { _ in })",
         "let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),",
         "ticks: now,",
         "remembered: remembered,",
         "stop: stop,",
+        "onStopRead: { read in stopReads.withLock { $0 }(read) },",
         "onDecisions: { round in rounds.withLock { $0 }(round) },",
         "onWithdrawal: { id, outcome in withdrawals.withLock { $0 }(id, outcome) },",
         "onSaveOutcome: { id, outcome in outcomes.withLock { $0 }(id, outcome) })",
@@ -1754,6 +1759,9 @@ struct ApprovalChannelStructureTests {
         "} }",
         "withdrawals.withLock { $0 = { [weak host, weak records] id, outcome in", "guard let records else { return }",
         "host?.withIntakeLater { _ in records.settleWithdrawal(outcome, for: id) }",
+        "} }",
+        "stopReads.withLock { $0 = { [weak host, weak records] read in", "guard let records else { return }",
+        "host?.withIntakeLater { _ in records.stopAnswered(read) }",
         "} }", "return host",
     ].joined(separator: " ")
     /// The wiring's name in the four targets: its declaration and

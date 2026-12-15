@@ -19,10 +19,13 @@ import Testing
 /// keeps nothing it refuses; `reshape` changes an operation before that.
 /// #308: a decision fetch is held the same way (`reshapeFetch` changes it
 /// before the check), each also put in `fetchesHanded`, until the test
-/// answers it. Nothing reaches iCloud. #312: a deletion is answered as
+/// answers it (`reshapeFetch` changes a decision fetch only). Nothing reaches
+/// iCloud. #312: a deletion is answered as
 /// `answerDeletions` last said (deleted, by default; a script; or held until
 /// the test answers it), and every operation kept is noted in `journal`,
-/// the one ordered log a test's remembered list may write to as well.
+/// the one ordered log a test's remembered list may write to as well. A
+/// stop-only read is kept apart (`stopReads`) and answered at once, absent,
+/// unless the test says otherwise (`answerStopReads`).
 final class HeldApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendable {
     /// How a deletion is answered as it is submitted.
     enum DeletionAnswer: Sendable {
@@ -34,6 +37,8 @@ final class HeldApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendable {
     private let lock = NSLock()
     private var operations: [CKModifyRecordsOperation] = []
     private var fetchOperations: [CKFetchRecordsOperation] = []
+    private var stopOperations: [CKFetchRecordsOperation] = []
+    private var stopAnswer = StopReadAnswer.absent
     private var deletionAnswer = DeletionAnswer.deleted
     let journal = ApprovalsInbox<String>()
     private let inline: ModifyOperationScript?
@@ -42,6 +47,9 @@ final class HeldApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendable {
     private let reshapeFetch: (@Sendable (CKFetchRecordsOperation) -> Void)?
     let handed = ApprovalsInbox<CKModifyRecordsOperation>()
     let fetchesHanded = ApprovalsInbox<CKFetchRecordsOperation>()
+    /// Each stop-only read, as it is handed in (answered as `answerStopReads`
+    /// last said: at once, absent, by default).
+    let stopReadsHanded = ApprovalsInbox<CKFetchRecordsOperation>()
 
     init(inline: ModifyOperationScript? = nil, checked: Bool = false,
          reshape: (@Sendable (CKModifyRecordsOperation) -> Void)? = nil,
@@ -53,14 +61,37 @@ final class HeldApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendable {
     }
 
     func submit(_ operation: CKFetchRecordsOperation) {
-        reshapeFetch?(operation)
+        if !StopReadAnswer.isStopRead(operation) { reshapeFetch?(operation) }
         if checked {
             guard ApprovalRecordGuard.admits(operation) else { return ApprovalRecordGuard.refuse(operation) }
+        }
+        guard !StopReadAnswer.isStopRead(operation) else {
+            lock.lock()
+            stopOperations.append(operation)
+            let answer = stopAnswer
+            lock.unlock()
+            stopReadsHanded.put(operation)
+            if case .atOnce(let stop) = answer { DecisionFetchScript([.batchSucceeded], stop: stop).run(on: operation) }
+            return
         }
         lock.lock()
         fetchOperations.append(operation)
         lock.unlock()
         fetchesHanded.put(operation)
+    }
+
+    /// How the stop-only reads submitted from now on are answered.
+    func answerStopReads(_ answer: StopReadAnswer) {
+        lock.lock()
+        stopAnswer = answer
+        lock.unlock()
+    }
+
+    /// Every stop-only read kept, in order.
+    var stopReads: [CKFetchRecordsOperation] {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopOperations
     }
 
     /// Every fetch kept, in order.
@@ -406,6 +437,7 @@ struct ApprovalSaveOutcomeTests {
         }
         let id = try #require(read?.0)
         #expect(read?.1 == .saving, "the save returned before its answer was applied")
+        armed.settled()
         #expect(armed.database.saves.count == 1, "the save was answered inside submit")
         #expect(armed.heard(id, "forwarded"))
         let lines = audits.all
@@ -932,15 +964,18 @@ struct ApprovalRecordStoreSettleTests {
         let database = HeldApprovalDatabase()
         let reported = ApprovalsInbox<ApprovalRecordOutcome>()
         let ids = ApprovalsInbox<PromptID>()
+        let road = StopReadRoad()
         let store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { database }, audit: { _ in }),
                                             ticks: { 0 },
                                             remembered: RememberedPromptList(nil, write: { _ in }), stop: StopGates.inMemory(),
+                                            onStopRead: road.road,
                                             onDecisions: { _ in },
                                             onWithdrawal: { _, _ in },
                                             onSaveOutcome: { id, outcome in
                                                 ids.put(id)
                                                 reported.put(outcome)
                                             })
+        road.deliver(to: store)
         let id = try #require(PromptID(high: 0xC0, low: 1))
         store.save(id, tool: .bash, inputPreview: #"{"command":"git status"}"#, expiresAt: ApprovalWire.promptTimeToLiveSeconds)
         database.answer(save: 0, [.saved(0), .batchSucceeded])

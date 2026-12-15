@@ -325,7 +325,11 @@ final class RemoteApprovalsController {
     ///
     /// The stop gate (`stop`) goes to the record store alone: the store
     /// reads its fact at its own gates, and every decision round names the
-    /// stop, judged before any decision of the round.
+    /// stop, judged before any decision of the round. Each forward waits
+    /// for a stop read of its own: each read's answer is handed, from
+    /// whatever queue CloudKit answers on, through the host's later door to
+    /// the seam's queue, where the store submits or keeps each waiting
+    /// forward (`stopAnswered`). A released host drops a late answer.
     nonisolated static func approvalsHost(socketPath: String, armed: @escaping () -> Bool,
                                           secrets: @escaping @Sendable () -> [String]?,
                                           database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,
@@ -344,10 +348,12 @@ final class RemoteApprovalsController {
         let outcomes = OSAllocatedUnfairLock<@Sendable (PromptID, ApprovalRecordOutcome) -> Void>(initialState: { _, _ in })
         let rounds = OSAllocatedUnfairLock<@Sendable (DecisionRound) -> Void>(initialState: { _ in })
         let withdrawals = OSAllocatedUnfairLock<@Sendable (PromptID, ApprovalRecordOutcome) -> Void>(initialState: { _, _ in })
+        let stopReads = OSAllocatedUnfairLock<@Sendable (StopRead) -> Void>(initialState: { _ in })
         let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),
                                               ticks: now,
                                               remembered: remembered,
                                               stop: stop,
+                                              onStopRead: { read in stopReads.withLock { $0 }(read) },
                                               onDecisions: { round in rounds.withLock { $0 }(round) },
                                               onWithdrawal: { id, outcome in withdrawals.withLock { $0 }(id, outcome) },
                                               onSaveOutcome: { id, outcome in outcomes.withLock { $0 }(id, outcome) })
@@ -371,6 +377,10 @@ final class RemoteApprovalsController {
         withdrawals.withLock { $0 = { [weak host, weak records] id, outcome in
             guard let records else { return }
             host?.withIntakeLater { _ in records.settleWithdrawal(outcome, for: id) }
+        } }
+        stopReads.withLock { $0 = { [weak host, weak records] read in
+            guard let records else { return }
+            host?.withIntakeLater { _ in records.stopAnswered(read) }
         } }
         return host
     }

@@ -19,22 +19,42 @@ struct TestPrompt: GateApprovedPrompt {
 
 /// The record path's database seam, played by a test: it keeps every
 /// operation it is handed and, when given a script, plays CloudKit's part on
-/// it at once (#308: a fetch too, by its own script). Nothing reaches iCloud.
+/// it at once (#308: a fetch too, by its own script). A stop-only read is
+/// kept apart (`stopReads`) and answered as `stopAnswer` says: at once,
+/// absent, unless the test says otherwise. Nothing reaches iCloud.
 final class ScriptedApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendable {
     private let lock = NSLock()
     private let script: ModifyOperationScript?
     private let fetchScript: DecisionFetchScript?
     private var operations: [CKModifyRecordsOperation] = []
     private var fetches: [CKFetchRecordsOperation] = []
+    private var stops: [CKFetchRecordsOperation] = []
     /// #312: how a deletion (an operation that saves nothing) is answered as
     /// it is submitted, after `script`; nil: it is not.
     private var deletions: ModifyOperationScript?
+    /// How each stop-only read is answered as it is submitted.
+    private var stopAnswer: StopReadAnswer
 
     init(_ script: ModifyOperationScript? = nil, fetch fetchScript: DecisionFetchScript? = nil,
-         deletions: ModifyOperationScript? = nil) {
+         deletions: ModifyOperationScript? = nil, stop stopAnswer: StopReadAnswer = .absent) {
         self.script = script
         self.fetchScript = fetchScript
         self.deletions = deletions
+        self.stopAnswer = stopAnswer
+    }
+
+    /// How the stop-only reads submitted from now on are answered.
+    func answerStopReads(_ answer: StopReadAnswer) {
+        lock.lock()
+        stopAnswer = answer
+        lock.unlock()
+    }
+
+    /// Every stop-only read handed in, in order.
+    var stopReads: [CKFetchRecordsOperation] {
+        lock.lock()
+        defer { lock.unlock() }
+        return stops
     }
 
     func submit(_ operation: CKModifyRecordsOperation) {
@@ -55,6 +75,14 @@ final class ScriptedApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendabl
     }
 
     func submit(_ operation: CKFetchRecordsOperation) {
+        guard !StopReadAnswer.isStopRead(operation) else {
+            lock.lock()
+            stops.append(operation)
+            let answer = stopAnswer
+            lock.unlock()
+            if case .atOnce(let stop) = answer { DecisionFetchScript([.batchSucceeded], stop: stop).run(on: operation) }
+            return
+        }
         lock.lock()
         fetches.append(operation)
         lock.unlock()

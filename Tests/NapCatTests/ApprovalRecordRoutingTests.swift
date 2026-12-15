@@ -57,13 +57,24 @@ final class RoutedIntake {
     /// The stop gate the store reads and sets (in memory).
     let stop = StopGates.inMemory()
 
-    lazy var store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { [database = self.database] in database },
-                                                                          audit: { [log = recordLog] in log.audit($0) }),
-                                             now: { Self.wallClock }, ticks: { [unowned self] in now + storeClockAhead },
-                                             remembered: remembered, stop: stop,
-                                             onDecisions: { [rounds = self.rounds] in rounds.put($0) },
-                                             onWithdrawal: { [withdrawals = self.withdrawals] in withdrawals.put(($0, $1)) },
-                                             onSaveOutcome: { [saves = self.saveOutcomes] in saves.put(($0, $1)) })
+    /// The store's wall clock (the bound on a stop read's answer).
+    var wall = RoutedIntake.wallClock
+    /// Each stop read's answer goes straight back into the store, its held
+    /// forwards' lines to the writer's log.
+    lazy var stopRoad = StopReadRoad(audit: { [log = recordLog] in log.audit($0) })
+
+    lazy var store: CloudKitApprovalRecords = {
+        let store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { [database = self.database] in database },
+                                                                         audit: { [log = recordLog] in log.audit($0) }),
+                                            now: { [unowned self] in wall }, ticks: { [unowned self] in now + storeClockAhead },
+                                            remembered: remembered, stop: stop,
+                                            onStopRead: stopRoad.road,
+                                            onDecisions: { [rounds = self.rounds] in rounds.put($0) },
+                                            onWithdrawal: { [withdrawals = self.withdrawals] in withdrawals.put(($0, $1)) },
+                                            onSaveOutcome: { [saves = self.saveOutcomes] in saves.put(($0, $1)) })
+        stopRoad.deliver(to: store)
+        return store
+    }()
     lazy var intake = ApprovalIntake(
         armed: { [unowned self] in armed }, secrets: { [unowned self] in secrets },
         newPromptID: { [unowned self] in nextIDs.isEmpty ? nil : nextIDs.removeFirst() },

@@ -223,3 +223,48 @@ struct ModifyOperationScriptTests {
 enum StopGates {
     static func inMemory() -> RemoteStopGate { RemoteStopGate() }
 }
+
+/// How a test's database answers a stop-only read (a fetch of the stop
+/// record alone): at once, as `stop` says (absent unless the test says
+/// otherwise), or held until the test answers it.
+enum StopReadAnswer: Sendable {
+    case atOnce(DecisionFetchScript.StopAnswer)
+    case held
+
+    static let absent = StopReadAnswer.atOnce(.absent)
+
+    /// Whether `operation` is a stop-only read.
+    static func isStopRead(_ operation: CKFetchRecordsOperation) -> Bool {
+        operation.recordIDs == [CloudKitReplyRecords.stopRecordID]
+    }
+}
+
+/// The road a test's record store hands its stop reads' answers back on:
+/// straight into the store's own step, on whatever queue the answer came
+/// (a test's database answers inside `submit`).
+final class StopReadRoad: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var target: CloudKitApprovalRecords?
+    private let audit: @Sendable (ApprovalRecordAudit) -> Void
+
+    init(audit: @escaping @Sendable (ApprovalRecordAudit) -> Void = { _ in }) {
+        self.audit = audit
+    }
+
+    /// The store the answers go to.
+    func deliver(to store: CloudKitApprovalRecords) {
+        lock.lock()
+        target = store
+        lock.unlock()
+    }
+
+    /// The store's `onStopRead`.
+    var road: @Sendable (StopRead) -> Void {
+        { [self] read in
+            lock.lock()
+            let store = target
+            lock.unlock()
+            store?.stopAnswered(read, audit: audit)
+        }
+    }
+}
