@@ -78,11 +78,20 @@ struct ReplyClaims: Equatable, Sendable {
 }
 
 /// THE seam the board reads claims through, once per call. A fixture
-/// launch's is `FixtureReplySource`; nothing live reads replies in this
-/// build.
+/// launch's is `FixtureReplySource`; the live board's, `LiveReplySource`
+/// (#368).
 protocol ReplySource: Sendable {
     /// Every offer and status the Mac offers now; nil when the read failed.
     func read() async -> ReplyClaims?
+}
+
+/// The offer push subscription, as the live board makes sure of it and
+/// removes it (#368): `LiveReplySource`. A fixture board has none.
+protocol ReplyPushes: Sendable {
+    /// Looked up first and created only when missing; whether it exists now.
+    func ensureSubscription() async -> Bool
+    /// Whether it is gone (one that was not there is gone).
+    func removeSubscription() async -> Bool
 }
 
 /// Where this phone's reply to one offer stands.
@@ -176,6 +185,8 @@ enum ReplyLog {
         case offerExpired = "reply.offer.expired"
         case statusRefused = "reply.status.refused"
         case readFailed = "reply.read.failed"
+        case notHeld = "reply.claim.notHeld"
+        case pruned = "reply.held.pruned"
         case dropped = "reply.verified.dropped"
         case notConfirmed = "reply.send.notConfirmed"
         case stale = "reply.send.stale"
@@ -216,17 +227,30 @@ enum ReplyLog {
 }
 
 /// The reply board (#362): the offers this phone holds, each with its draft,
-/// its write and its status. Built at one site, the fixture launch's
-/// (`FixtureReplies.make`), over a software keyring: nothing live builds
-/// one (lint-locked).
+/// its write and its status. Built at two sites (lint-locked): the fixture
+/// launch's (`FixtureReplies.make`), over a software keyring, and since
+/// #368 the one live site (`RequestInbox.liveReplies`), over the live
+/// inbox's own keyring and live approvals database.
 ///
 /// - Everything drawn or signed is read from a `VerifiedOffer` or a
 ///   `VerifiedStatus`. The checks run when claims arrive (`refresh`: at
-///   launch, each time the app becomes active, on a pull) and right before a
-///   signature; each run replaces what was held, nil included. Verified
-///   values are dropped when the app enters the background; none is
-///   stored, coded or kept across a relaunch. No timer, no retry. No view
-///   runs a check.
+///   launch, each time the app becomes active, on a pull, on an offer push,
+///   after a pairing is committed or removed in the app) and right before a
+///   signature; each run replaces what was held, nil included. One refresh
+///   runs at a time and one more may wait, never more. Verified values are
+///   dropped when the app enters the background; none is stored, coded or
+///   kept across a relaunch. No timer, no retry. No view runs a check.
+/// - What is held is bounded (#368): a claim that does not verify as it
+///   arrives is counted, in one log line, and not held, so it never blocks a
+///   later record of its name; a held claim is never replaced. At most
+///   `capacity` entries are held, those that ended longest ago going first,
+///   and an entry goes once its offer's `expires` plus `keptPastExpiry` has
+///   passed on this phone's clock.
+/// - The live board reads only while the owner's Replies switch takes
+///   effect (`RepliesSwitch`, handed in by `sync`): on, the offer push
+///   subscription is made sure of, then one read is received; off, nothing
+///   is read, the board is emptied, and a subscription this launch may have
+///   left is removed. A fixture board has no switch.
 /// - An offer is drawn and answered only while this phone's clock is before
 ///   its `expires`, and answered only until a verified status for it
 ///   arrives. A status for a slot with no verified offer shows nothing.
@@ -247,11 +271,13 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
     /// One offer as this phone holds it. It describes, prints and reflects
     /// as its type's name alone.
     struct Held: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-        /// The offer as received: a claim. A slot's claim is never replaced.
+        /// The offer as received: a claim that verified as it arrived. A
+        /// slot's claim is never replaced.
         let claim: ReplyOfferClaim
         /// The check's result; nil means not verified now.
         var offer: VerifiedOffer?
-        /// Its status as received: a claim, the first one kept.
+        /// Its status as received: a claim that verified as it arrived, the
+        /// first one kept.
         var statusClaim: ReplyStatusClaim?
         /// The status check's result; nil means not verified now.
         var status: VerifiedStatus?
@@ -268,26 +294,50 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
     /// What the biometric prompt says a send is for (Touch ID shows it).
     /// Fixed words: nothing of the offer or the reply reaches the prompt.
     nonisolated static let reason = "Confirm it's you to send this reply to your Mac."
+    /// The most entries held at once (#368).
+    nonisolated static let capacity = 24
+    /// How long an entry is kept past its offer's `expires`, on this phone's
+    /// clock: ten minutes (#368).
+    nonisolated static let keptPastExpiry: TimeInterval = 600
 
     private(set) var held: [[UInt8]: Held] = [:]
     /// Whether a send can be confirmed here, as last read.
     private(set) var biometry: BiometricAvailability
+    /// Whether the main screen opens the replies next, once: an offer push
+    /// the owner tapped (`opened()` clears it).
+    private(set) var opening = false
     @ObservationIgnored private let mac: MacSignature
     @ObservationIgnored private let keyring: PhoneKeyring
     @ObservationIgnored private let biometrics: any BiometricGate
     @ObservationIgnored private let source: any ReplySource
     @ObservationIgnored private let writer: any ReplyWriter
+    /// The offer push subscription: the live board's. nil for a fixture
+    /// board, which has no switch and reads at every refresh.
+    @ObservationIgnored private let pushes: (any ReplyPushes)?
     @ObservationIgnored private let clock: () -> Date
     @ObservationIgnored private let log: (ReplyLog.Code, Int) -> Void
+    /// The owner's Replies switch as last handed in (`sync`); nil until the
+    /// root first hands it in, at launch. Until then a live board reads
+    /// nothing and clears nothing (a cold launch from an offer push).
+    @ObservationIgnored private var switchedOn: Bool?
+    /// Whether the offer subscription is known to exist (made or found).
+    @ObservationIgnored private var subscribed = false
+    /// Whether this launch may have left an offer subscription on the
+    /// server: set as the switch takes effect, cleared once it is removed.
+    @ObservationIgnored private var mayHoldSubscription = false
+    @ObservationIgnored private var refreshing = false
+    @ObservationIgnored private var refreshAgain = false
 
     /// `clock` is this phone's wall clock and `log` the log line (test seams).
     init(mac: MacSignature, keyring: PhoneKeyring, biometrics: any BiometricGate, source: any ReplySource, writer: any ReplyWriter,
-         clock: @escaping () -> Date = Date.init, log: @escaping (ReplyLog.Code, Int) -> Void = ReplyLog.record) {
+         pushes: (any ReplyPushes)? = nil, clock: @escaping () -> Date = Date.init,
+         log: @escaping (ReplyLog.Code, Int) -> Void = ReplyLog.record) {
         self.mac = mac
         self.keyring = keyring
         self.biometrics = biometrics
         self.source = source
         self.writer = writer
+        self.pushes = pushes
         self.clock = clock
         self.log = log
         self.biometry = biometrics.availability()
@@ -295,13 +345,63 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
 
     // MARK: Claims and checks
 
-    /// One read of the source: what it offers is received, and every claim
-    /// held is checked again. A failed read changes no claim, and still
-    /// checks every one held.
+    /// The owner's Replies switch, as the root hands it in (the live board:
+    /// at launch, on every return to the foreground, on a pull, whenever it
+    /// changes, and as Settings closes), then a refresh.
+    func sync(switchedOn stored: Bool) async {
+        switchedOn = stored
+        await refresh()
+    }
+
+    /// One pass over the source, at most one running and one waiting: a call
+    /// made while one runs makes the running one go round once more, and
+    /// nothing else. What the source offers is received, and every claim held
+    /// is checked again. A failed read changes no claim, and still checks
+    /// every one held. The live board reads only while the switch takes
+    /// effect, and drops a read that lands after it stopped taking effect.
     func refresh() async {
+        if refreshing {
+            refreshAgain = true
+            return
+        }
+        refreshing = true
+        repeat {
+            refreshAgain = false
+            await refreshOnce()
+        } while refreshAgain
+        refreshing = false
+    }
+
+    private func refreshOnce() async {
         let current = biometrics.availability()
         if current != biometry { biometry = current }
-        guard let claims = await source.read() else {
+        guard let pushes else {
+            await readAndReceive()
+            return
+        }
+        guard switchedOn != nil else { return }
+        guard readsNow else {
+            await switchOff(pushes)
+            return
+        }
+        mayHoldSubscription = true
+        if !subscribed { subscribed = await pushes.ensureSubscription() }
+        guard readsNow else {
+            await switchOff(pushes)
+            return
+        }
+        await readAndReceive()
+    }
+
+    /// One read, received; dropped if the switch stopped taking effect while
+    /// it was out (the next round empties the board).
+    private func readAndReceive() async {
+        let claims = await source.read()
+        guard readsNow else {
+            refreshAgain = true
+            return
+        }
+        guard let claims else {
             log(.readFailed, 1)
             checkAll()
             return
@@ -309,16 +409,58 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
         receive(claims)
     }
 
-    /// Claims arrive: a new slot's offer is held, a held slot's first status
-    /// is kept, and every claim held is checked.
+    /// Whether this board reads now: a fixture board always; the live one
+    /// only while the switch as last handed in takes effect on this phone's
+    /// pairing as it stands now.
+    private var readsNow: Bool {
+        pushes == nil || RepliesSwitch.effective(stored: switchedOn == true, keyHealth: keyring.health())
+    }
+
+    /// The switch does not take effect: nothing is read, the board is
+    /// emptied, and a subscription this launch may have left is removed
+    /// (until that is done, each refresh tries again).
+    private func switchOff(_ pushes: any ReplyPushes) async {
+        if !held.isEmpty { held.removeAll() }
+        guard mayHoldSubscription else { return }
+        if await pushes.removeSubscription() {
+            mayHoldSubscription = false
+            subscribed = false
+        }
+    }
+
+    /// Claims arrive: a new slot's offer is held only if it verifies now, and
+    /// a held slot's first status only if it verifies now; a claim that does
+    /// not is counted, in one log line, and not held, so it never blocks a
+    /// later record of its name. A held claim is never replaced. Then every
+    /// claim held is checked.
     func receive(_ claims: ReplyClaims) {
+        var notHeld = 0
         for claim in claims.offers where held[claim.slot] == nil {
+            guard case .success = ReplyOfferCheck.drawable(claim, with: mac) else {
+                notHeld += 1
+                continue
+            }
             held[claim.slot] = Held(claim: claim)
         }
         for claim in claims.statuses where held[claim.slot] != nil && held[claim.slot]?.statusClaim == nil {
+            guard ReplyStatusCheck.verify(claim, with: mac) != nil else {
+                notHeld += 1
+                continue
+            }
             held[claim.slot]?.statusClaim = claim
         }
+        if notHeld > 0 { log(.notHeld, notHeld) }
         checkAll()
+    }
+
+    /// An offer push the owner tapped: the main screen opens the replies.
+    func open() {
+        opening = true
+    }
+
+    /// The main screen opened the replies.
+    func opened() {
+        if opening { opening = false }
     }
 
     /// The app entered the background: every verified value is dropped.
@@ -331,8 +473,35 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
     }
 
     private func checkAll() {
+        prune()
         for slot in held.keys.sorted(by: { $0.lexicographicallyPrecedes($1) }) { runChecks(slot) }
         log(.offersHeld, held.values.filter { $0.offer != nil }.count)
+    }
+
+    /// The bounds: an entry goes once its offer's `expires` plus
+    /// `keptPastExpiry` has passed on this phone's clock; past `capacity`,
+    /// the entries that ended longest ago go first. An entry ends at its
+    /// status's time or its offer's `expires`, whichever is earlier.
+    private func prune() {
+        let now = clock()
+        let before = held.count
+        for (slot, entry) in held where now >= Date(timeIntervalSince1970: TimeInterval(entry.claim.expires)).addingTimeInterval(Self.keptPastExpiry) {
+            held[slot] = nil
+        }
+        if held.count > Self.capacity {
+            let byEnd = held.values.sorted { first, second in
+                let ends = (Self.end(of: first), Self.end(of: second))
+                return ends.0 != ends.1 ? ends.0 < ends.1 : first.claim.slot.lexicographicallyPrecedes(second.claim.slot)
+            }
+            for entry in byEnd.prefix(held.count - Self.capacity) { held[entry.claim.slot] = nil }
+        }
+        if held.count < before { log(.pruned, before - held.count) }
+    }
+
+    /// When an entry ended, on the Mac's clock: its status's time or its
+    /// offer's `expires`, whichever is earlier.
+    private static func end(of entry: Held) -> Int {
+        min(entry.claim.expires, entry.statusClaim?.time ?? entry.claim.expires)
     }
 
     /// The checks for one slot, run now; what they find replaces what was
@@ -437,6 +606,9 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
         guard case .signed(let reply) = signing else {
             held[slot]?.write = signing == .notSigned ? .unsigned : .none
             log(.unsigned, 1)
+            // No committed key, or the phone unpaired itself: a pairing
+            // removed in the app, so everything held is checked again now.
+            if signing != .notSigned { await refresh() }
             return
         }
         held[slot]?.write = .sending

@@ -6,10 +6,14 @@ one the Mac writes) and gets a push for each new one. For remote
 approvals it also pairs with the Mac and, while its own switch is on,
 lists the permission prompts it finds in that database and lets you
 answer them, each answer after Face ID or Touch ID; every dialog stays
-answerable in the terminal on the Mac. **Simulator builds, previews and tests use fixture
+answerable in the terminal on the Mac. While its own Replies switch is on,
+it also shows when a Claude session on the Mac is waiting and lets you send
+it one reply, after Face ID or Touch ID; and Settings can stop remote
+control at the Mac. **Simulator builds, previews and tests use fixture
 data only.** They never build a CloudKit container, so they still build and
-run without code signing. See [Live alerts](#live-alerts-device-builds) and
-[Live prompts](#live-prompts-device-builds).
+run without code signing. See [Live alerts](#live-alerts-device-builds),
+[Live prompts](#live-prompts-device-builds) and
+[Live replies](#live-replies-device-builds).
 
 ## Requirements
 
@@ -114,8 +118,10 @@ offer that takes a reply; `otherVersion`, `longLife`, `badSignature`,
 `withdrawn` an offer with that status; `delivered`, `unconfirmed` and
 `notDelivered` an offer whose status, naming the reply sent, arrives on a
 pull once a reply is sent; `saveUnconfirmed` an offer whose saves iCloud
-never confirms. It is the reply screen's only way in, and is not combined
-with `-NapCatRequest` or `-NapCatPairing`. Its words are stand-ins.
+never confirms. It is not combined with `-NapCatRequest` or
+`-NapCatPairing`. A live launch opens the replies from the main screen
+instead (see [Live replies](#live-replies-device-builds)). Its words are
+stand-ins.
 
 A live launch's first pill, **Checking…**, is not a launch value (no
 probe answers it). The SwiftUI preview "Checking" shows it. Nor is a failed
@@ -170,6 +176,15 @@ It is one standard grouped form in the current palette:
   be set only on a paired iPhone; on an unpaired one it shows off and its
   footer says to pair first. It tells the Mac nothing: off pauses this
   iPhone only (see [Live prompts](#live-prompts-device-builds)).
+- **Replies** (shown with Pairing, #368): **Replies on This iPhone**, this
+  iPhone's own Replies switch, off by default, kept across launches, and
+  set only on a paired iPhone, as the switch above. It tells the Mac
+  nothing (see [Live replies](#live-replies-device-builds)).
+- **Remote control** (#368): **Stop Remote Control**, shown whenever the
+  launch can reach iCloud, paired or not. After a confirmation, and with
+  no Face ID, it writes the stop record that stops remote control at the
+  Mac until you turn it back on there. Once the stop saved, or may have,
+  both switches above go off. Its footer says what the last stop came to.
 - **About**: the version and build, read from the app's Info.plist, and a
   link to the [project site](https://muratalkan06.github.io/NapCat/).
 
@@ -314,6 +329,41 @@ record the app cannot read this way (another tool, a member the gate does
 not send, a command holding anything but printable ASCII and line feeds) is
 not listed and takes no answer; its dialog stays answerable on the Mac.
 
+## Live replies (device builds)
+
+With **Replies on This iPhone** on, on a paired iPhone (#368), the live
+reply board:
+
+1. Makes sure the offer push subscription exists, as the prompt one: looked
+   up by its fixed ID (`ReplyWire.offerSubscriptionID`) and created only
+   when missing.
+2. Reads one snapshot of the approvals zone, asking for the offer's and
+   the status's fields only, at launch, on every return to the foreground,
+   on a pull to refresh, as the switch changes, as Settings closes, after
+   a pairing is committed or removed in the app, and on an offer push;
+   never on a timer. Each record is read
+   strictly as an offer or a status, and any other record is dropped. A
+   failed read changes nothing.
+3. Holds an offer only if the Mac's signature verifies as it arrives,
+   against the Mac key this iPhone's pairing pins; at most 24 at once, each
+   gone ten minutes after its end.
+4. Shows a **Replies** card on the main screen while it has something to
+   show. The card, or a tapped offer push, opens the replies: each
+   offer's project label, its age and the end of Claude's last message,
+   drawn as plain text, exactly as it arrived (nothing in it is a link or
+   can be opened), with a field for one reply.
+5. Sends a reply only after Face ID or Touch ID asked for that one reply,
+   signed by the paired key, and saved once, create-only. A status the Mac
+   signs says what became of the offer.
+
+The offer push says "A session is waiting for your reply." under the title
+"NapCat", with the default sound: nothing of the offer, and no action.
+Switching Replies off empties the board and deletes the offer subscription
+as the prompt switch deletes its own. Nothing tells the Mac. What the live
+database runs for this path is listed in
+[design/remote-approvals.md](../../design/remote-approvals.md), "Replies on
+the iPhone, live".
+
 ## How the project is put together
 
 - `project.yml` is the [XcodeGen](https://github.com/yonaskolb/XcodeGen)
@@ -335,7 +385,8 @@ not listed and takes no answer; its dialog stays answerable on the Mac.
 - `NapCatPhone/PrivacyInfo.xcprivacy` is the app's privacy manifest: no
   tracking, no collected data, and the one required-reason API the app
   uses, `UserDefaults` (reason CA92.1: it reads its own launch arguments
-  and keeps the chosen palette and the Remote approvals switch).
+  and keeps the chosen palette, the Remote approvals switch and the
+  Replies switch).
   A test scans the app's code and NapCatWire for every required-reason API
   category and fails if the manifest declares more or fewer than it finds.
 - Versions: the app has its own version line, independent of the Mac app.

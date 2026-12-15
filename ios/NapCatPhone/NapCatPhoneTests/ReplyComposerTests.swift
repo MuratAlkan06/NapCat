@@ -450,7 +450,7 @@ import Testing
         for (code, count) in lines.all {
             #expect(codes.contains(code.rawValue) && count >= 0 && count < 1_000)
         }
-        #expect(lines.all.contains { $0.0 == .offerLabel } && lines.all.contains { $0.0 == .unconfirmed })
+        #expect(lines.all.contains { $0.0 == .notHeld } && lines.all.contains { $0.0 == .unconfirmed })
         let sent = try #require(board.held[ReplyWorld.slot]?.sent)
         let rendered: String = lines.all.map { "\($0.0.rawValue) \($0.1)" }.joined(separator: "\n")
         for secret in ["Context", "Run the tests", "a/b", sent.prefix(4).map { String(format: "%02x", $0) }.joined()] {

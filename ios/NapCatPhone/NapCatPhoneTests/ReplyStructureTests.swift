@@ -39,6 +39,22 @@ import Testing
 /// 9. The reply wire is spelled once: no app source spells a reply record
 ///    type, field, name suffix, the stop's name or a reply domain as a
 ///    literal.
+/// 10. (#368) The live board, its switch and the stop: the Replies switch's
+///    stored choice is read at one site and handed to the board at pinned
+///    triggers alone; the board reads at those triggers and drops what it
+///    verified in the background (the scene triggers pinned, the fixture
+///    root's and the live root's); the stop is written by Settings' one
+///    routine, which turns the two switches off, with no biometric match and
+///    no key; the reply sources name no timer.
+///
+/// AMENDED (#368): the board is built at two sites, the fixture's and the
+/// one live site (lock 6); the CloudKit reply writer and the stop writer
+/// each at one live site (lock 4); the stop's type and name are read by the
+/// live database's stop check too (lock 4); claims are checked as they
+/// arrive (lock 1); the board reads again after a signature refused for
+/// want of a key (lock 7); and the reply sources also name no other store
+/// or coder, no pasteboard, no text selection, no share, no activity, no
+/// search index and no notification content (lock 8).
 @MainActor
 @Suite struct ReplyStructureTests {
     typealias Source = CloudKitStructureTests.Source
@@ -52,8 +68,15 @@ import Testing
     static let fixtureFile = "\(appDir)/Fixtures/FixtureReplies.swift"
     static let rootFile = "\(appDir)/NapCatPhoneApp.swift"
     static let inboxFile = "\(appDir)/Model/RequestInbox.swift"
-    /// The reply path's own sources.
-    static let replyFiles = [offerFile, signerFile, composerFile, screenFile, recordsFile, fixtureFile]
+    /// #368: the live reply source, the Replies switch and the stop.
+    static let sourceFile = "\(appDir)/Live/LiveReplySource.swift"
+    static let switchFile = "\(appDir)/Model/RepliesSwitch.swift"
+    static let stopFile = "\(appDir)/Model/RemoteStop.swift"
+    static let settingsFile = "\(appDir)/Settings/SettingsScreen.swift"
+    /// The reply path's own sources. AMENDED (#368): with the live reply
+    /// source, the Replies switch and the stop, so none names a timer, a
+    /// store or a log of its own.
+    static let replyFiles = [offerFile, signerFile, composerFile, screenFile, recordsFile, fixtureFile, sourceFile, switchFile, stopFile]
 
     static func app() throws -> [Source] {
         try CloudKitStructureTests.swiftFiles(under: appDir)
@@ -128,7 +151,10 @@ import Testing
             "Model/ReplyOffer.swift": ["enum ReplyOfferCheck {": 1, "enum ReplyStatusCheck {": 1],
             "Model/ReplyComposer.swift": ["static func refused(_ refusal: ReplyOfferCheck.Refusal) -> Code {": 1,
                                          "switch ReplyOfferCheck.drawable(entry.claim, with: mac) {": 1,
-                                         "let status = ReplyStatusCheck.verify(claim, with: mac)": 1],
+                                         "let status = ReplyStatusCheck.verify(claim, with: mac)": 1,
+                                         // #368: each claim checked as it arrives.
+                                         "guard case .success = ReplyOfferCheck.drawable(claim, with: mac) else {": 1,
+                                         "guard ReplyStatusCheck.verify(claim, with: mac) != nil else {": 1],
         ], app, rule: "the board alone runs the checks; no view does")
         return failures
     }
@@ -329,6 +355,12 @@ import Testing
         + "database.submit(CloudKitReplyRecords.makeCreateOperation(record) { continuation.resume(returning: $0) }) } "
         + "return CloudKitReplyRecords.stopOutcome(outcome)"
     static let createLine = "let operation = CKModifyRecordsOperation(recordsToSave: [record], recordIDsToDelete: nil)"
+    /// #368: the stop check's two lines that read the stop's type and name.
+    static let stopCheckTypeLine = "record.recordType == ReplyWire.RecordType.remoteStop.rawValue, record.recordChangeTag == nil,"
+    static let stopCheckNameLine = "case .remoteStop? = ReplyWire.readName(record.recordID.recordName) else { return false }"
+    /// #368: the two writers' one live construction each.
+    static let replyWriterBuilt = "writer: CloudKitReplyWriter(database: database), pushes: source)"
+    static let stopWriterBuilt = "stop: database.map { RemoteStop(writer: CloudKitStopWriter(database: $0)) },"
     static let submitLine = "database.submit(CloudKitReplyRecords.makeCreateOperation(record) { continuation.resume(returning: $0) })"
 
     static func stopFailures(_ app: [Source]) -> [String] {
@@ -356,14 +388,22 @@ import Testing
                 failures.append("'\(pattern)' in \(path) — \(rule)")
             }
         }
-        failures += sites(#"\bremoteStop(?:Name)?\b"#, ["Live/CloudKitReplyRecords.swift": [
-            "CKRecord(recordType: ReplyWire.RecordType.remoteStop.rawValue,": 1,
-            "recordID: CKRecord.ID(recordName: ReplyWire.remoteStopName, zoneID: CloudKitAlertSource.approvalsZoneID))": 1]],
-                          app, rule: "the stop's name and type appear on its record's lines alone")
-        failures += sites(#"\bCloudKitReplyWriter\b"#, ["Live/CloudKitReplyRecords.swift": ["struct CloudKitReplyWriter: ReplyWriter {": 1]], app,
-                          rule: "no app source builds the CloudKit reply writer")
-        failures += sites(#"\bCloudKitStopWriter\b"#, ["Live/CloudKitReplyRecords.swift": ["struct CloudKitStopWriter {": 1]], app,
-                          rule: "no app source builds the stop writer")
+        // AMENDED (#368): and on the live database's stop check, which reads
+        // them and builds nothing (`RecordPathStructureTests` lock 6c pins it
+        // whole).
+        failures += sites(#"\bremoteStop(?:Name)?\b"#, [
+            "Live/CloudKitReplyRecords.swift": [
+                "CKRecord(recordType: ReplyWire.RecordType.remoteStop.rawValue,": 1,
+                "recordID: CKRecord.ID(recordName: ReplyWire.remoteStopName, zoneID: CloudKitAlertSource.approvalsZoneID))": 1],
+            "Live/CloudKitAlertSource.swift": [Self.stopCheckTypeLine: 1, Self.stopCheckNameLine: 1],
+        ], app, rule: "the stop's name and type appear on its record's lines and the stop check's alone")
+        // AMENDED (#368): each writer built at its one live site.
+        failures += sites(#"\bCloudKitReplyWriter\b"#, ["Live/CloudKitReplyRecords.swift": ["struct CloudKitReplyWriter: ReplyWriter {": 1],
+                                                       "Model/RequestInbox.swift": [Self.replyWriterBuilt: 1]], app,
+                          rule: "the CloudKit reply writer is built at the live board's site alone")
+        failures += sites(#"\bCloudKitStopWriter\b"#, ["Live/CloudKitReplyRecords.swift": ["struct CloudKitStopWriter: StopWriter {": 1],
+                                                      "Model/RequestInbox.swift": [Self.stopWriterBuilt: 1]], app,
+                          rule: "the stop writer is built at the live inbox's site alone")
         failures += sites(#"\b(?:makeStopRecord|makeReplyRecord|makeCreateOperation)\b"#, ["Live/CloudKitReplyRecords.swift": [
             stopRecordHead: 1, replyRecordHead: 1, createHead: 1, "let record = CloudKitReplyRecords.makeStopRecord()": 1,
             "guard let record = CloudKitReplyRecords.makeReplyRecord(reply) else { return .failed }": 1, submitLine: 2]], app,
@@ -401,6 +441,17 @@ import Testing
                 $0 + "\nfunc spare(d: any CloudKitApprovalDatabase) async { _ = await CloudKitStopWriter(database: d).stop() }" }),
             ("the reply writer built in the app", Self.mutate(app, Self.fixtureFile) {
                 $0 + "\nfunc spare(d: any CloudKitApprovalDatabase) -> any ReplyWriter { CloudKitReplyWriter(database: d) }" }),
+            // #368: a second live writer, the stop's name in another check,
+            // and a deletion of the stop built beside its save.
+            ("a second stop writer in the live inbox", Self.mutate(app, Self.inboxFile) {
+                $0 + "\nfunc spare(d: any CloudKitApprovalDatabase) -> RemoteStop { RemoteStop(writer: CloudKitStopWriter(database: d)) }" }),
+            ("a second reply writer in the live inbox", Self.mutate(app, Self.inboxFile) {
+                $0 + "\nfunc spare(d: any CloudKitApprovalDatabase) -> any ReplyWriter { CloudKitReplyWriter(database: d) }" }),
+            ("the stop's name in a second check", Self.mutate(app, CloudKitStructureTests.cloudKitFile) {
+                $0 + "\nfunc spare(n: String) -> Bool { n == ReplyWire.remoteStopName }" }),
+            ("the stop deleted by a check's file", Self.mutate(app, CloudKitStructureTests.cloudKitFile) {
+                $0 + "\nfunc spare() -> CKModifyRecordsOperation { CKModifyRecordsOperation(recordsToSave: nil, recordIDsToDelete: "
+                    + "[CKRecord.ID(recordName: ReplyWire.remoteStopName, zoneID: CloudKitAlertSource.approvalsZoneID)]) }" }),
             ("the save submitted twice", Self.mutate(app, records) {
                 $0.replacingOccurrences(of: "            " + Self.submitLine + "\n        }\n        return CloudKitReplyRecords.stopOutcome",
                                         with: "            " + Self.submitLine + "\n            " + Self.submitLine
@@ -465,6 +516,20 @@ import Testing
     static let makeBody = "guard let state = options.reply, options.request == nil, options.pairing == nil else { return nil } "
         + "return board(state, now: Date(), biometrics: LocalAuthenticationGate())"
     static let boardLine = "return ReplyBoard(mac: MacSignature(keyring: keyring), keyring: keyring, biometrics: biometrics,"
+    /// AMENDED (#368): the one live site, `RequestInbox.liveReplies`, pinned
+    /// whole: over the live inbox's own keyring and gate and the live
+    /// approvals database it is handed (never an optional one), read through
+    /// the live reply source, written through the CloudKit reply writer. The
+    /// live inbox's factory names replies on its one line, which calls it
+    /// with the database it reached; the app delegate on its one line, an
+    /// offer push's.
+    static let liveBoardLine = MacSignatureTests.liveBoardLine
+    static let liveRepliesHead = "static func liveReplies(keyring: PhoneKeyring, biometrics: any BiometricGate, "
+        + "database: any CloudKitApprovalDatabase) -> ReplyBoard {"
+    static let liveRepliesBody = "let source = LiveReplySource(database: database) " + liveBoardLine + " "
+        + "writer: CloudKitReplyWriter(database: database), pushes: source)"
+    static let liveRepliesCall = "replies: database.map { liveReplies(keyring: keyring, biometrics: biometrics, database: $0) },"
+    static let delegateReplyLine = "guard let board = inbox.replies else { return }"
     static let rootShape = "WindowGroup { if let replies { ReplyRoot(board: replies) } else { ReceiverRoot("
     /// The live factories that must name nothing of replies.
     static let liveFactories: [(path: String, head: String)] = [
@@ -477,11 +542,17 @@ import Testing
     static func boardFailures(_ app: [Source]) -> [String] {
         var failures: [String] = pinned(makeHead, makeBody, in: fixtureFile, app,
                                         what: "the board's one factory: a recognised value, and no other fixture beside it")
+        failures += pinned(liveRepliesHead, liveRepliesBody, in: inboxFile, app,
+                           what: "the one live board: the inbox's own keyring and database, the live source and the CloudKit writer")
         for copy in CloudKitStructureTests.constructorScanCopies(code(app)) {
             failures += CloudKitStructureTests.appSiteFailures(#"\bReplyBoard\s*(?:\.\s*init\s*)?\("#, in: copy,
-                                                               allowed: CloudKitStructureTests.appSites(["Fixtures/FixtureReplies.swift": [boardLine: 1]]),
-                                                               rule: "the board is built in the fixtures alone")
+                                                               allowed: CloudKitStructureTests.appSites([
+                                                                   "Fixtures/FixtureReplies.swift": [boardLine: 1],
+                                                                   "Model/RequestInbox.swift": [liveBoardLine: 1]]),
+                                                               rule: "the board is built in the fixtures and at the one live site alone")
         }
+        failures += sites(#"\bliveReplies\b"#, ["Model/RequestInbox.swift": [liveRepliesHead: 1, liveRepliesCall: 1]], app,
+                          rule: "the live board is built once, by the live inbox's factory, over the database it reached")
         failures += sites(#"\bFixtureReplies\b"#, [
             "Fixtures/FixtureReplies.swift": ["enum FixtureReplies {": 1],
             "NapCatPhoneApp.swift": ["private let replies = FixtureReplies.make(options: LaunchOptions.fromLaunchArguments())": 1],
@@ -494,14 +565,23 @@ import Testing
         }
         let reply = #"(?i)repl(?:y|ies)"#
         for (path, head) in liveFactories {
-            guard let body = CloudKitStructureTests.body(after: head, in: text(path, in: app)) else {
+            guard var body = CloudKitStructureTests.body(after: head, in: text(path, in: app)) else {
                 failures.append("'\(head)' moved in \(path) (the lock would be vacuous)")
                 continue
             }
+            // #368: the live inbox's factory names replies on its one line.
+            if path == inboxFile {
+                if CloudKitStructureTests.occurrences(of: liveRepliesCall, in: body) != 1 {
+                    failures.append("the live inbox's factory builds the live board once, over the database it reached")
+                }
+                body = body.replacingOccurrences(of: liveRepliesCall, with: "")
+            }
             if CloudKitStructureTests.hits(reply, in: body) { failures.append("a live factory in \(path) names a reply") }
         }
-        if CloudKitStructureTests.hits(reply, in: text(PushWiringTests.delegateFile, in: app)) {
-            failures.append("the app delegate names a reply")
+        let delegate = text(PushWiringTests.delegateFile, in: app)
+        if CloudKitStructureTests.occurrences(of: delegateReplyLine, in: delegate) != 1
+            || CloudKitStructureTests.hits(reply, in: delegate.replacingOccurrences(of: delegateReplyLine, with: "")) {
+            failures.append("the app delegate names a reply on its one line, an offer push's, alone")
         }
         return CloudKitStructureTests.unique(failures)
     }
@@ -530,6 +610,26 @@ import Testing
             ("the reply screen over the receiver", Self.mutate(app, Self.rootFile) {
                 $0.replacingOccurrences(of: "            if let replies {\n                ReplyRoot(board: replies)\n            } else {\n",
                                         with: "            if let replies {\n                ReplyRoot(board: replies)\n            }\n            do {\n") }),
+            // #368: the live site widened: a fixture's keyring, no CloudKit
+            // writer, a second live board, the live board without the live
+            // database.
+            ("the live board over a second keyring", Self.mutate(app, Self.inboxFile) {
+                $0.replacingOccurrences(of: Self.liveBoardLine,
+                                        with: "return ReplyBoard(mac: MacSignature(keyring: keyring), keyring: FixtureReplies.spareKeyring(), "
+                                            + "biometrics: biometrics, source: source,") }),
+            ("the live board with another writer", Self.mutate(app, Self.inboxFile) {
+                $0.replacingOccurrences(of: "writer: CloudKitReplyWriter(database: database), pushes: source)",
+                                        with: "writer: FixtureReplyWriter(desk: spare), pushes: source)") }),
+            ("the live board without its subscription", Self.mutate(app, Self.inboxFile) {
+                $0.replacingOccurrences(of: "writer: CloudKitReplyWriter(database: database), pushes: source)",
+                                        with: "writer: CloudKitReplyWriter(database: database))") }),
+            ("a second live board", Self.mutate(app, Self.inboxFile) {
+                $0.replacingOccurrences(of: "        " + Self.liveRepliesCall + "\n",
+                                        with: "        " + Self.liveRepliesCall + "\n        _ = database.map { liveReplies(keyring: keyring, "
+                                            + "biometrics: biometrics, database: $0) }\n") }),
+            ("a second reply line in the app delegate", Self.mutate(app, PushWiringTests.delegateFile) {
+                $0.replacingOccurrences(of: "        if opens { board.open() }\n",
+                                        with: "        if opens { board.open() }\n        _ = inbox.replies?.held\n") }),
             ("a board through an implicit init", Self.mutate(app, Self.fixtureFile) {
                 $0.replacingOccurrences(of: "        return ReplyBoard(mac:", with: "        let made: ReplyBoard = .init(mac:")
                     .replacingOccurrences(of: "clock: clock, log: log)\n", with: "clock: clock, log: log)\n        return made\n") }),
@@ -576,6 +676,7 @@ import Testing
         + "entry.composer.canSend else { held[slot]?.write = .none log(.stale, 1) return } "
         + "let signing = ReplySigner.sign(draft, for: offer, at: clock(), with: keyring, match: match) "
         + "guard case .signed(let reply) = signing else { held[slot]?.write = signing == .notSigned ? .unsigned : .none log(.unsigned, 1) "
+        + "if signing != .notSigned { await refresh() } "
         + "return } held[slot]?.write = .sending let outcome = await writer.write(reply) log(ReplyLog.Code.written(outcome), 1) "
         + "switch outcome { case .saved: held[slot]?.write = .sent held[slot]?.sent = reply.textDigest case .taken, .unconfirmed: "
         + "held[slot]?.write = .mayHaveLanded held[slot]?.sent = reply.textDigest held[slot]?.composer.freeze() "
@@ -674,6 +775,9 @@ import Testing
             ("the verdict kept in the background", Self.mutate(app, Self.composerFile) {
                 $0.replacingOccurrences(of: "            held[slot]?.offer = nil\n            held[slot]?.status = nil\n",
                                         with: "            held[slot]?.status = nil\n") }),
+            // #368: no read again after the pairing was removed in the app.
+            ("an offer still answerable after the pairing was removed", Self.mutate(app, Self.composerFile) {
+                $0.replacingOccurrences(of: "            if signing != .notSigned { await refresh() }\n", with: "") }),
             ("Delivered without the digest", Self.mutate(app, Self.composerFile) {
                 $0.replacingOccurrences(of: "if !status.reply.isEmpty && status.reply != sent { return .ended }\n", with: "") }),
             ("a signed reply built elsewhere", Self.mutate(app, Self.fixtureFile) {
@@ -681,14 +785,25 @@ import Testing
         ], app, Self.signerFailures)
     }
 
-    // MARK: 8. Nothing coded, stored or timed
+    // MARK: 8. Nothing coded, stored, handed on or timed
 
+    /// AMENDED (#368): and nothing that keeps or hands on a value: no other
+    /// store or coder, no pasteboard, no text selection, no share, no
+    /// activity, no search index and no notification content.
     static let storeBans: [String] = [
         #"\b(?:Codable|Encodable|Decodable|NSCoding|NSSecureCoding|JSONEncoder|PropertyListEncoder|NSKeyedArchiver)\b"#,
         #"\b(?:UserDefaults|AppStorage|SceneStorage|NSUbiquitousKeyValueStore)\b"#, #"\b(?:FileManager|FileHandle|createFile)\b"#,
         #"\.\s*write\s*\(\s*to\s*:"#, #"\b(?:SecItem\w*|kSec\w*|KeychainSigningKeyStore|phoneKeychain)\b"#,
         #"\b(?:documentDirectory|cachesDirectory|applicationSupportDirectory|temporaryDirectory)\b"#,
         PushWiringTests.timerWords,
+        #"\b(?:JSONDecoder|PropertyListDecoder|NSKeyedUnarchiver|JSONSerialization|PropertyListSerialization)\b"#,
+        #"\b(?:SwiftData|CoreData|ModelContainer|ModelContext|NSPersistentContainer|NSManagedObject\w*|NSCache|URLCache)\b|@Model\b"#,
+        #"[Pp]asteboard|\b(?:PasteButton|copyable|onCopyCommand|onCutCommand|onPasteCommand|pasteDestination)\b"#,
+        #"(?i)select(?:ion|able)"#,
+        #"\b(?:ShareLink|UIActivityViewController|UIActivityItemSource|Transferable|NSItemProvider|draggable|onDrag|SharePlay)\b"#,
+        #"\b(?:NSUserActivity|userActivity|onContinueUserActivity|ActivityKit|ActivityAttributes|ActivityContent|GroupActivit\w*)\b"#,
+        #"\b(?:CoreSpotlight|CSSearchable\w*|CSSearchQuery|IndexedEntity|indexAppEntities)\b"#,
+        #"\bUN\w*Notification\w*"#,
     ]
 
     static func storeFailures(_ app: [Source]) -> [String] {
@@ -717,6 +832,11 @@ import Testing
             (Self.composerFile, "func spare(q: CFDictionary) { _ = SecItemAdd(q, nil) }"), (Self.composerFile, "let spare = JSONEncoder()"),
             (Self.composerFile, "let spare = Timer.publish(every: 1, on: .main, in: .common)"),
             (Self.composerFile, "func spare() async { try? await Task.sleep(for: .seconds(1)) }"),
+            (Self.switchFile, "let spare = JSONDecoder()"), (Self.recordsFile, "let spare: ModelContainer? = nil"),
+            (Self.screenFile, "func spare(t: String) { UIPasteboard.general.string = t }"),
+            (Self.screenFile, "let spare = Text(verbatim: \"x\").textSelection(.enabled)"),
+            (Self.screenFile, "let spare = ShareLink(item: \"x\")"), (Self.sourceFile, "let spare = NSUserActivity(activityType: \"x\")"),
+            (Self.composerFile, "let spare = CSSearchableItem()"), (Self.stopFile, "let spare = UNMutableNotificationContent()"),
         ]
         Self.checkCanaries(plants.map { path, plant in ("'\(plant)' in \(path)", Self.mutate(app, path) { $0 + "\n" + plant }) }, app,
                            Self.storeFailures)
@@ -741,7 +861,7 @@ import Testing
                                                               allowed: CloudKitStructureTests.appSites(["Model/ReplyComposer.swift": logLines]),
                                                               rule: "the reply path logs a closed code and a count, on its one line")
         failures += sites(#"\bReplyLog\s*\.\s*record\b"#, [
-            "Model/ReplyComposer.swift": ["clock: @escaping () -> Date = Date.init, log: @escaping (ReplyLog.Code, Int) -> Void = ReplyLog.record) {": 1],
+            "Model/ReplyComposer.swift": ["log: @escaping (ReplyLog.Code, Int) -> Void = ReplyLog.record) {": 1],
             "Fixtures/FixtureReplies.swift": ["log: @escaping (ReplyLog.Code, Int) -> Void = ReplyLog.record) -> ReplyBoard {": 1],
         ], app, rule: "the log line is the board's default alone")
         return failures
@@ -769,7 +889,7 @@ import Testing
     static var wireLiterals: [String] {
         let words: [String] = ReplyWire.RecordType.allCases.map(\.rawValue) + ReplyWire.OfferField.allCases.map(\.rawValue)
             + ReplyWire.ReplyField.allCases.map(\.rawValue) + ReplyWire.StatusField.allCases.map(\.rawValue)
-            + [ReplyWire.remoteStopName] + ReplySigning.domains
+            + [ReplyWire.remoteStopName, ReplyWire.offerSubscriptionID] + ReplySigning.domains
             + ReplyWire.OfferKind.allCases.map(\.token) + ReplyWire.ReplyKind.allCases.map(\.token)
             + ReplyWire.ContextState.allCases.map(\.token) + ReplyWire.StatusCode.allCases.map(\.token)
         return words.map { "\"\($0)\"" } + [ReplyWire.replyNameSuffix + "\"", ReplyWire.statusNameSuffix + "\""]
@@ -796,6 +916,168 @@ import Testing
                            Self.wireFailures)
         #expect(Self.wireFailures(Self.mutate(app, Self.composerFile) {
             $0 + "\n/// named <slot>-reply, by the wire\nlet spare = \"Your reply\""
+        }).isEmpty)
+    }
+
+    // MARK: 10. The live board, its switch and the stop (#368)
+
+    /// The Replies switch: its key spelled on its own line alone, its stored
+    /// choice kept by the root's one `@AppStorage` and named by the root on
+    /// these lines alone (handed to the board at its triggers, bound for
+    /// Settings), and its effect read by the board and Settings' row alone.
+    static let switchKeyLine = "static let storageKey = \"repliesEnabled\""
+    static let switchKeeper = "@AppStorage(RepliesSwitch.storageKey) private var repliesOn = false"
+    static let repliesOnSites: [String: Int] = CloudKitStructureTests.appSites(["NapCatPhoneApp.swift": [
+        switchKeeper: 1, "await inbox.replies?.sync(switchedOn: repliesOn)": 1, "replies: $repliesOn, stop: inbox.stop,": 1,
+        ".task { await inbox.replies?.sync(switchedOn: repliesOn) }": 1, "Task { await inbox.replies?.sync(switchedOn: repliesOn) }": 2,
+        ".onChange(of: repliesOn) { _, on in": 1,
+    ]])
+    static let effectSites: [String: Int] = CloudKitStructureTests.appSites([
+        "Model/ReplyComposer.swift": ["pushes == nil || RepliesSwitch.effective(stored: switchedOn == true, keyHealth: keyring.health())": 1],
+        "Settings/SettingsScreen.swift": ["Binding(get: { RepliesSwitch.effective(stored: stored.wrappedValue, keyHealth: keyHealth) },": 1],
+    ])
+    /// S9-L2: the scene triggers, the fixture root's and the live root's,
+    /// each pinned whole; the board dropped in the background and read at
+    /// these sites alone.
+    static let sceneHead = ".onChange(of: scenePhase) { _, phase in"
+    static let fixtureSceneBody = "switch phase { case .active: Task { await board.refresh() } case .background: board.enteredBackground() "
+        + "default: break }"
+    static let liveSceneBody = "if phase == .background { inbox.replies?.enteredBackground() } guard phase == .active else { return } "
+        + "Task { await feed.refresh() } Task { await inbox.syncPrompts(switchedOn: approvals) } "
+        + "Task { await inbox.replies?.sync(switchedOn: repliesOn) }"
+    /// The live root's other triggers, each whole: a pairing changed in the
+    /// inbox, Settings closing, the switch changing, a tapped offer push.
+    static let rootTriggers: [(head: String, body: String, what: String)] = [
+        (".onChange(of: inbox.keyHealth) { _, _ in", "Task { await inbox.replies?.refresh() }", "the board read as the pairing changes"),
+        (".onChange(of: showsSettings) { _, shown in", "guard !shown else { return } Task { await inbox.replies?.sync(switchedOn: repliesOn) }",
+         "the board read as Settings closes"),
+        (".onChange(of: repliesOn) { _, on in", "Task { await inbox.replies?.sync(switchedOn: on) }", "the board handed the switch as it changes"),
+        (".onChange(of: inbox.replies?.opening == true, initial: true) { _, opens in",
+         "guard opens else { return } showsReplies = true inbox.replies?.opened()", "the replies opened for a tapped offer push, once"),
+    ]
+    static let backgroundSites: [String: Int] = CloudKitStructureTests.appSites([
+        "Model/ReplyComposer.swift": ["func enteredBackground() {": 1],
+        "Screen/ReplyScreen.swift": ["case .background: board.enteredBackground()": 1],
+        "NapCatPhoneApp.swift": ["if phase == .background { inbox.replies?.enteredBackground() }": 1],
+    ])
+    static let readSites: [String: Int] = CloudKitStructureTests.appSites([
+        "Screen/ReplyScreen.swift": [".refreshable { await board.refresh() }": 2, ".task { await board.refresh() }": 1,
+                                     "case .active: Task { await board.refresh() }": 1],
+        "NapCatPhoneApp.swift": ["Task { await inbox.replies?.refresh() }": 1, "await inbox.replies?.sync(switchedOn: repliesOn)": 1,
+                                 ".task { await inbox.replies?.sync(switchedOn: repliesOn) }": 1,
+                                 "Task { await inbox.replies?.sync(switchedOn: repliesOn) }": 2, "Task { await inbox.replies?.sync(switchedOn: on) }": 1],
+        "PhoneAppDelegate.swift": ["await board.refresh()": 1],
+    ])
+    /// The stop: Settings' one routine, whole (the stop first, then both
+    /// switches off, only if it saved or may have); the model's stop and its
+    /// rule, whole; the stop built at the live inbox's site alone; its row
+    /// shown whenever a stop exists, paired or not; and no match, no gate and
+    /// no key anywhere in the stop's file.
+    static let stopRoutineHead = "private func stopRemoteControl(_ stop: RemoteStop) async {"
+    static let stopRoutineBody = "guard await stop.stop() else { return } approvals = false replies.wrappedValue = false"
+    static let stopHead = "func stop() async -> Bool {"
+    static let stopBody = "guard phase != .stopping else { return false } phase = .stopping let outcome = await writer.stop() "
+        + "phase = switch outcome { case .stopped: .stopped case .failed: .failed case .unconfirmed: .unconfirmed } "
+        + "return Self.switchesOff(after: outcome)"
+    static let switchesOffHead = "nonisolated static func switchesOff(after outcome: StopOutcome) -> Bool {"
+    static let switchesOffBody = "switch outcome { case .stopped, .unconfirmed: true case .failed: false }"
+    static let stopRow = "if let stop { stopSection(stop) }"
+    static let stopBans: [String] = [#"\b(?:BiometricGate|BiometricMatch|confirm|match|LocalAuthentication\w*|LAContext)\b"#,
+                                     #"\b(?:PhoneKeyring|keyring|SigningEnclave|SecureEnclave\w*|KeychainSigningKeyStore)\b"#]
+
+    static func liveFailures(_ app: [Source]) -> [String] {
+        var failures: [String] = []
+        let stripped: [Source] = app.map { ($0.path, CloudKitStructureTests.codeOnly($0.text)) }
+        failures += CloudKitStructureTests.appSiteFailures(#"repliesEnabled"#, in: stripped,
+                                                           allowed: CloudKitStructureTests.appSites(["Model/RepliesSwitch.swift": [switchKeyLine: 1]]),
+                                                           rule: "the Replies switch's key is spelled by RepliesSwitch alone")
+        failures += sites(#"\bRepliesSwitch\s*\.\s*storageKey\b"#, ["NapCatPhoneApp.swift": [switchKeeper: 1]], app,
+                          rule: "one place keeps the Replies switch")
+        let code: [Source] = Self.code(app)
+        failures += CloudKitStructureTests.appSiteFailures(#"\brepliesOn\b"#, in: code, allowed: repliesOnSites,
+                                                           rule: "the stored choice is handed to the board at its triggers and bound for Settings alone")
+        failures += CloudKitStructureTests.appSiteFailures(#"\bRepliesSwitch\s*\.\s*effective\b"#, in: code, allowed: effectSites,
+                                                           rule: "the switch's effect is read by the board and Settings' row alone")
+        failures += pinned(sceneHead, fixtureSceneBody, in: screenFile, app, what: "the fixture root's scene triggers")
+        failures += pinned(sceneHead, liveSceneBody, in: rootFile, app, what: "the live root's scene triggers")
+        for (head, body, what) in rootTriggers {
+            failures += pinned(head, body, in: rootFile, app, what: what)
+        }
+        failures += CloudKitStructureTests.appSiteFailures(#"\benteredBackground\b"#, in: code, allowed: backgroundSites,
+                                                           rule: "the board drops what it verified at the scene triggers alone")
+        failures += CloudKitStructureTests.appSiteFailures(#"\b(?:board|replies\?)\s*\.\s*(?:refresh|sync)\b"#, in: code, allowed: readSites,
+                                                           rule: "the board reads at its pinned triggers alone")
+        failures += pinned(stopRoutineHead, stopRoutineBody, in: settingsFile, app, what: "the stop, then both switches off")
+        failures += pinned(stopHead, stopBody, in: stopFile, app, what: "one stop at a time, its outcome kept")
+        failures += pinned(switchesOffHead, switchesOffBody, in: stopFile, app, what: "the switches off unless nothing was saved")
+        failures += sites(#"\bstopRemoteControl\b"#, ["Settings/SettingsScreen.swift": [stopRoutineHead: 1, "Task { await stopRemoteControl(stop) }": 1]],
+                          app, rule: "the stop runs from its confirmation alone")
+        for copy in CloudKitStructureTests.constructorScanCopies(code) {
+            failures += CloudKitStructureTests.appSiteFailures(#"\bRemoteStop\s*(?:\.\s*init\s*)?\("#, in: copy,
+                                                               allowed: CloudKitStructureTests.appSites(["Model/RequestInbox.swift": [stopWriterBuilt: 1]]),
+                                                               rule: "the stop is built at the live inbox's site alone")
+        }
+        if !SettingsReachabilityTests.flat(text(settingsFile, in: app)).contains(stopRow) {
+            failures.append("the stop's row is shown whenever a stop exists, paired or not")
+        }
+        let stopCode = text(stopFile, in: app)
+        if stopCode.isEmpty { failures.append("\(stopFile) is not read (the lock would be vacuous)") }
+        for pattern in stopBans where CloudKitStructureTests.hits(pattern, in: stopCode) {
+            failures.append("'\(pattern)' in \(stopFile) — the stop asks for no match and needs no key")
+        }
+        return CloudKitStructureTests.unique(failures)
+    }
+
+    @Test func theLiveBoardItsSwitchAndTheStopArePinned() throws {
+        let app = try Self.app()
+        #expect(Self.liveFailures(app).isEmpty, "\(Self.liveFailures(app))")
+        let root = Self.rootFile
+        let settings = Self.settingsFile
+        let feed = "\(Self.appDir)/Model/AlertFeed.swift"
+        Self.checkCanaries([
+            ("a second keeper of the switch", Self.mutate(app, feed) { $0 + "\nenum Spare { static let key = RepliesSwitch.storageKey }" }),
+            ("the switch's key spelled elsewhere", Self.mutate(app, Self.composerFile) { $0 + "\nlet spare = \"repliesEnabled\"" }),
+            ("the switch on by default", Self.mutate(app, root) {
+                $0.replacingOccurrences(of: "private var repliesOn = false", with: "private var repliesOn = true") }),
+            ("the board read with the switch on regardless", Self.mutate(app, root) {
+                $0.replacingOccurrences(of: ".task { await inbox.replies?.sync(switchedOn: repliesOn) }",
+                                        with: ".task { await inbox.replies?.sync(switchedOn: true) }") }),
+            ("the switch's effect skipped by the board", Self.mutate(app, Self.composerFile) {
+                $0.replacingOccurrences(of: "pushes == nil || RepliesSwitch.effective(stored: switchedOn == true, keyHealth: keyring.health())",
+                                        with: "pushes == nil || switchedOn == true") }),
+            ("the verified values kept in the background", Self.mutate(app, root) {
+                $0.replacingOccurrences(of: "            if phase == .background { inbox.replies?.enteredBackground() }\n", with: "") }),
+            ("the fixture root's background drop left out", Self.mutate(app, Self.screenFile) {
+                $0.replacingOccurrences(of: "            case .background: board.enteredBackground()\n", with: "") }),
+            ("no read on becoming active", Self.mutate(app, root) {
+                $0.replacingOccurrences(of: "            Task { await inbox.syncPrompts(switchedOn: approvals) }\n            Task { await inbox.replies?.sync(switchedOn: repliesOn) }\n",
+                                        with: "            Task { await inbox.syncPrompts(switchedOn: approvals) }\n") }),
+            ("no read as the pairing changes", Self.mutate(app, root) {
+                $0.replacingOccurrences(of: "            Task { await inbox.replies?.refresh() }\n", with: "") }),
+            ("a read on a timer", Self.mutate(app, root) {
+                $0 + "\nfunc spare(i: RequestInbox) { Task { while true { await i.replies?.refresh() } } }" }),
+            ("a refresh from the delegate on every push", Self.mutate(app, PushWiringTests.delegateFile) {
+                $0.replacingOccurrences(of: "        if feed.isLive { UNUserNotificationCenter.current().delegate = self }\n",
+                                        with: "        if feed.isLive { UNUserNotificationCenter.current().delegate = self }\n"
+                                            + "        Task { await inbox.replies?.refresh() }\n") }),
+            ("the stop turning only approvals off", Self.mutate(app, settings) {
+                $0.replacingOccurrences(of: "        replies.wrappedValue = false\n", with: "") }),
+            ("the switches off before the stop", Self.mutate(app, settings) {
+                $0.replacingOccurrences(of: "        guard await stop.stop() else { return }\n        approvals = false\n",
+                                        with: "        approvals = false\n        guard await stop.stop() else { return }\n") }),
+            ("the switches off after a failed stop", Self.mutate(app, Self.stopFile) {
+                $0.replacingOccurrences(of: "        case .failed: false\n", with: "        case .failed: true\n") }),
+            ("a second stop while one is out", Self.mutate(app, Self.stopFile) {
+                $0.replacingOccurrences(of: "        guard phase != .stopping else { return false }\n", with: "") }),
+            ("a match asked for the stop", Self.mutate(app, Self.stopFile) {
+                $0.replacingOccurrences(of: "    @ObservationIgnored private let writer: any StopWriter\n",
+                                        with: "    @ObservationIgnored private let writer: any StopWriter\n    @ObservationIgnored private let gate: any BiometricGate\n") }),
+            ("the stop's row shown with the pairing alone", Self.mutate(app, settings) {
+                $0.replacingOccurrences(of: "                if let stop {\n                    stopSection(stop)\n                }\n", with: "") }),
+            ("a second stop built", Self.mutate(app, feed) { $0 + "\nfunc spare(w: any StopWriter) -> RemoteStop { RemoteStop(writer: w) }" }),
+        ], app, Self.liveFailures)
+        #expect(Self.liveFailures(Self.mutate(app, feed) {
+            $0 + "\n/// never repliesEnabled, never RepliesSwitch.storageKey, never stopRemoteControl\nlet spareRepliesOnCount = 1"
         }).isEmpty)
     }
 }

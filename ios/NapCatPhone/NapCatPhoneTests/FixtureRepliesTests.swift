@@ -35,16 +35,18 @@ import Testing
     }
 
     /// Each refusal the check makes, one state each: nothing is drawn, and
-    /// its closed code is logged.
-    @Test(arguments: [(FixtureReplyState.otherVersion, ReplyLog.Code.offerWireVersion), (.longLife, .offerLifetime),
-                      (.badSignature, .offerUnverified), (.badLabel, .offerLabel), (.badContext, .offerContext),
-                      (.pastExpiry, .offerExpired)])
+    /// a closed code is logged. AMENDED (#368): an offer the check refuses
+    /// as it arrives is not held, and is counted in one line (`notHeld`); an
+    /// offer that verifies but whose end has passed is held, not drawn.
+    @Test(arguments: [(FixtureReplyState.otherVersion, ReplyLog.Code.notHeld), (.longLife, .notHeld), (.badSignature, .notHeld),
+                      (.badLabel, .notHeld), (.badContext, .notHeld), (.pastExpiry, .offerExpired)])
     func eachRefusalDrawsNothing(_ state: FixtureReplyState, _ code: ReplyLog.Code) async {
         let lines = Lines()
         let (board, clock) = Self.board(state, lines: lines)
         await board.refresh()
         #expect(board.cards(at: clock.now).isEmpty)
         #expect(lines.codes.contains(code), "\(lines.codes)")
+        #expect(board.held.isEmpty == (code == .notHeld), "a refused claim is not held")
     }
 
     /// The four statuses the Mac signs with no reply digest show at once,
