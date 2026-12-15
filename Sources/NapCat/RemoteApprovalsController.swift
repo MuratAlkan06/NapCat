@@ -96,6 +96,9 @@ final class RemoteApprovalsController {
     private let makeHost: HostFactory
     private let probe: () -> ChannelPolicyFinding
     private let audit: (ApprovalAuditEvent) -> Void
+    /// Stop remote control: the stopped fact the record store reads and
+    /// sets (`RemoteStopGate`); every event this toggle runs reads it first.
+    private let stopGate: RemoteStopGate
     private var changeHandler: (() -> Void)?
 
     private(set) var state = RemoteApprovalsState()
@@ -123,13 +126,15 @@ final class RemoteApprovalsController {
     /// through `storedPromptLifetime`). `withdrawRemembered` (#312) is the
     /// launch pass, run by `withdrawRememberedPrompts` alone. `recordPath`
     /// (#316) is the record path's fact, as the production factory hands it
-    /// to the arming check too.
+    /// to the arming check too. `stopGate` is the stopped fact, the one the
+    /// production factory hands the record store.
     init(socketPath: String, latch: RemoteApprovalsLatch, readStored: @escaping () -> Bool,
          writeStored: @escaping (Bool) -> Void,
          promptLifetime: PromptLifetimeInForce, readPromptLifetime: @escaping () -> Int,
          writePromptLifetime: @escaping (Int) -> Void,
          withdrawRemembered: @escaping () -> Void,
          recordPath: @escaping @Sendable () -> Bool,
+         stopGate: RemoteStopGate,
          makeHost: @escaping HostFactory, probe: @escaping () -> ChannelPolicyFinding,
          audit: @escaping (ApprovalAuditEvent) -> Void = ApprovalAuditLog.record) {
         self.socketPath = socketPath
@@ -141,6 +146,7 @@ final class RemoteApprovalsController {
         self.writePromptLifetime = writePromptLifetime
         self.withdrawRemembered = withdrawRemembered
         self.recordPathFact = recordPath
+        self.stopGate = stopGate
         self.makeHost = makeHost
         self.probe = probe
         self.audit = audit
@@ -172,9 +178,14 @@ final class RemoteApprovalsController {
     /// #316: the record path's fact is this process's own iCloud
     /// entitlement (`CloudKitEntitlementProbe`: an ad-hoc build and the test
     /// runner read false), read through one closure handed to the arming
-    /// check and to the toggle, whose caption mirrors it.
+    /// check and to the toggle, whose caption mirrors it. Stop remote
+    /// control: `stop` is the app's one stopped fact, read from its flag,
+    /// handed to the host's record store and to the toggle; once a found
+    /// stop is persisted and the fact set, its act runs the toggle's kill
+    /// switch on the main actor (`remoteStopFound`).
     static func makeIfEnabled(debugBattery: Bool, lidGuard: LidGuardController?,
                               keys: PairedKeyStore,
+                              stop: RemoteStopGate,
                               defaults: UserDefaults = .standard) -> RemoteApprovalsController? {
         guard RemoteApprovalsPolicy.remoteApprovalsMayBeConstructed(debugBattery: debugBattery) else { return nil }
         guard let lidGuard, let home = SeamPaths.homeDirectory() else { return nil }
@@ -183,8 +194,7 @@ final class RemoteApprovalsController {
         let recordPath: @Sendable () -> Bool = { CloudKitEntitlementProbe.isEntitled }
         let remembered = RememberedPromptList(Self.storedRememberedPrompts(defaults, domain: Bundle.main.bundleIdentifier ?? ""),
                                               write: { @Sendable in UserDefaults.standard.set($0, forKey: DefaultsKey.remoteApprovalsRememberedPrompts) })
-        let stop = RemoteStopGate()
-        return RemoteApprovalsController(
+        let controller = RemoteApprovalsController(
             socketPath: SeamPaths.socketPath(home: home),
             latch: latch,
             readStored: { Self.storedToggle(defaults, domain: Bundle.main.bundleIdentifier ?? "") },
@@ -194,6 +204,7 @@ final class RemoteApprovalsController {
             writePromptLifetime: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsPromptLifetimeSeconds) },
             withdrawRemembered: { remembered.withdrawAll(database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },
             recordPath: recordPath,
+            stopGate: stop,
             makeHost: { Self.failDarkHost(socketPath: $0, secrets: { @Sendable in lidGuard.approvalSecrets },
                                           promptLifetime: { @Sendable in lifetime.currentSeconds },
                                           keys: keys,
@@ -203,6 +214,8 @@ final class RemoteApprovalsController {
                                           stop: stop,
                                           database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },
             probe: { ChannelPolicyProbe.probe() })
+        stop.setAction { [weak controller] in Task { @MainActor in controller?.remoteStopFound() } }
+        return controller
     }
 
     /// The stored toggle as NapCat reads it (#205): what the app's OWN
@@ -397,6 +410,9 @@ final class RemoteApprovalsController {
     /// #316: whether this build can reach iCloud for approvals, as the
     /// arming check reads it — for the caption alone.
     var recordPath: Bool { recordPathFact() }
+    /// Stop remote control: whether a remote stop keeps the toggle off, as
+    /// the last event this toggle ran found it.
+    var stopped: Bool { state.stopped }
 
     /// What a waiting buzz may say about the permission prompts wired
     /// sessions just relayed, and what the alert lane needs to tell whether
@@ -457,13 +473,15 @@ final class RemoteApprovalsController {
     /// still written, for the next launch. On is written, then read back,
     /// so a stored value that disagrees keeps it off (and releases no kept
     /// off); a vetoed on is written back off, so what is stored matches
-    /// what the switch shows.
+    /// what the switch shows. With a remote stop in force, on writes
+    /// nothing and stays off.
     func setEnabled(_ enabled: Bool) {
         guard enabled else {
             run(.ownerOff)
             writeStored(false)
             return
         }
+        guard !stopGate.isStopped else { return run(.ownerOn(readStored())) }
         writeStored(true)
         let readBack = readStored()
         run(.ownerOn(readBack))
@@ -473,6 +491,13 @@ final class RemoteApprovalsController {
     /// NapCat is quitting: a hard stop — the kill switch, final.
     func shutdown() {
         run(.shutdown)
+    }
+
+    /// Stop remote control: the stop gate's act, on the main actor, after
+    /// the switch's off and the flag were written and the fact set: the
+    /// kill switch, and the toggle kept off.
+    func remoteStopFound() {
+        run(.remoteStop)
     }
 
     /// #303: the owner picked a prompt lifetime (Settings › Claude). It is
@@ -493,10 +518,13 @@ final class RemoteApprovalsController {
 
     /// The latch's one write (#213): from the new state, before any of its
     /// effects is performed (a nested run, for an outcome an effect reports,
-    /// writes again from its own new state).
+    /// writes again from its own new state). Stop remote control: a stop
+    /// the gate holds and this toggle has not run yet is run first, so no
+    /// event is judged as if it were not in force.
     private func run(_ event: RemoteApprovalsEvent) {
         let before = state
-        let effects = state.apply(event)
+        var effects: [RemoteApprovalsEffect] = stopGate.isStopped && !state.stopped ? state.apply(.remoteStop) : []
+        effects += state.apply(event)
         latch.setLatched(state.phase == .listening)
         for effect in effects {
             perform(effect)

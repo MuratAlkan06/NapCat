@@ -278,6 +278,9 @@ final class MenuStateModel: ObservableObject {
     /// arming check reads the fact itself as each prompt opens). No
     /// controller ⇒ false.
     @Published private(set) var remoteApprovalsRecordPath = false
+    /// Stop remote control mirror: whether a remote stop keeps the toggle
+    /// off, as the controller last ran it. No controller ⇒ false.
+    @Published private(set) var remoteApprovalsStopped = false
     /// F4 slice S-PAIR-C1 mirror — what Settings › Claude shows for the
     /// pairing. No controller (debugBattery mode) ⇒ nil, no rows.
     @Published private(set) var pairingPane: PairingPaneState?
@@ -458,6 +461,7 @@ final class MenuStateModel: ObservableObject {
         // never probes.
         remoteApprovalsPhase = remoteApprovals?.phase ?? .off
         remoteApprovalsRecordPath = remoteApprovals?.recordPath ?? false
+        remoteApprovalsStopped = remoteApprovals?.stopped ?? false
         remoteApprovalsFinding = remoteApprovals?.finding
         remoteApprovalsLifetimeSeconds = remoteApprovals?.promptLifetimeSeconds ?? RemoteApprovalsPolicy.defaultPromptLifetimeSeconds
         // S-PAIR-C1 mirror: the controller's last read of the slot (it is
@@ -688,10 +692,16 @@ final class MenuStateModel: ObservableObject {
     /// iPhone paired, it says to pair one first. #316: on and paired, it
     /// says whether this build can reach iCloud (the record-path mirror).
     /// The caption mirrors the facts at the last refresh; the arming check
-    /// reads them again as each prompt opens.
+    /// reads them again as each prompt opens. Stop remote control: while a
+    /// remote stop keeps the toggle off, the caption says so instead
+    /// (`remoteStopLine`), in the panel's card and in Settings › Claude.
     var remoteApprovalsStatus: PanelLine {
-        Self.remoteApprovalsStatus(phase: remoteApprovalsPhase, hold: RemoteApprovalsPolicy.hold(
-            enabled: remoteApprovalsEnabled, paired: remoteApprovalsPaired, recordPath: remoteApprovalsRecordPath))
+        if let stop = Self.remoteStopLine(stopped: remoteApprovalsStopped) {
+            stop
+        } else {
+            Self.remoteApprovalsStatus(phase: remoteApprovalsPhase, hold: RemoteApprovalsPolicy.hold(
+                enabled: remoteApprovalsEnabled, paired: remoteApprovalsPaired, recordPath: remoteApprovalsRecordPath))
+        }
     }
 
     /// Settings › Claude's channel-policy line, while the toggle is on (the
@@ -1622,6 +1632,14 @@ final class MenuStateModel: ObservableObject {
         case .unavailable:
             return PanelLine(text: "Not listening — could not start; reopen the menu to retry", severity: .warning)
         }
+    }
+
+    /// Stop remote control: the Remote approvals row's caption while a
+    /// remote stop keeps the toggle off — a warning, so it shows with its
+    /// icon in the panel's card and under the Settings switch; nil
+    /// otherwise. (Stand-in words, on the design-pass list.)
+    nonisolated static func remoteStopLine(stopped: Bool) -> PanelLine? {
+        stopped ? PanelLine(text: "Stopped from your iPhone — remote approvals stay off", severity: .warning) : nil
     }
 
     /// What the file tier of Claude Code's managed settings says about the

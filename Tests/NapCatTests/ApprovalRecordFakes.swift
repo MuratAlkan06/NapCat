@@ -219,9 +219,10 @@ struct ModifyOperationScriptTests {
     }
 }
 
-/// A stop gate for a test: in memory, nothing stored, nothing acted on.
+/// A stop gate for a test: in memory, nothing stored (its write reads
+/// back), nothing acted on, no line logged.
 enum StopGates {
-    static func inMemory() -> RemoteStopGate { RemoteStopGate() }
+    static func inMemory() -> RemoteStopGate { RemoteStopGate(stopped: false, persist: { true }, audit: { _ in }) }
 }
 
 /// How a test's database answers a stop-only read (a fetch of the stop

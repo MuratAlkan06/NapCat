@@ -267,6 +267,7 @@ final class RemoteApprovalsQuitWorld {
             writePromptLifetime: { _ in },
             withdrawRemembered: {},
             recordPath: { false },
+            stopGate: StopGates.inMemory(),
             makeHost: { [self] path in
                 hostsBuilt += 1
                 return ApprovalSeamHost(socketPath: path, armed: { false }, secrets: { nil },

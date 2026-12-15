@@ -163,6 +163,18 @@ enum DefaultsKey {
     /// any other shape there is a copy that names no item, and it holds
     /// whatever key is stored. Either copy alone holds the key.
     static let remoteApprovalsUnpairOutstanding = "remoteApprovalsUnpairOutstanding"
+
+    // MARK: F4 — Stop remote control (the only key it adds)
+
+    /// Whether a remote stop is in force on this Mac (Bool): written true,
+    /// with the remote-approvals switch off, the moment a stop record is
+    /// found, and read back (`RemoteStopGate`). Read at launch from the
+    /// app's own persistent domain and through the search list, failing
+    /// closed: anything but absent or a Bool false, in either, reads as
+    /// stopped. While it reads stopped, remote approvals stay off whatever
+    /// the switch's key holds; only the owner's switch-on at the Mac clears
+    /// it, once the Mac has confirmed the stop record is gone.
+    static let remoteControlStopped = "remoteControlStopped"
 }
 
 /// Keys NapCat used to write and no longer does. They are listed here — rather

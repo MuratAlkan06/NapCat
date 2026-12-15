@@ -273,6 +273,7 @@ struct RemoteApprovalsPolicyTests {
             case .probed: return "probed"
             case .refresh: return "refresh"
             case .shutdown: return "shutdown"
+            case .remoteStop: return "remoteStop"
             }
         }
         let starts: [(phase: RemoteApprovalsPhase, kept: Bool)] = [(.off, false), (.listening, false), (.unavailable, false),

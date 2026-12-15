@@ -65,10 +65,15 @@ enum RemoteApprovalsEvent: Equatable, Sendable {
     case refresh
     /// NapCat is quitting: a hard stop, final.
     case shutdown
+    /// Stop remote control: a stop record was found, or a stop is in force
+    /// on this Mac (`RemoteStopGate`). The kill switch, and the off is kept:
+    /// no read of the stored toggle and no owner's switch-on turns it on
+    /// while the stop is in force.
+    case remoteStop
 }
 
 /// The toggle's state machine. Default OFF; only a stored `true` turns it on,
-/// and not while the owner's off is kept.
+/// and not while the owner's off is kept or a remote stop is in force.
 struct RemoteApprovalsState: Equatable, Sendable {
     private(set) var phase: RemoteApprovalsPhase = .off
     /// The last policy reading, while on (cleared by the kill switch).
@@ -80,6 +85,10 @@ struct RemoteApprovalsState: Equatable, Sendable {
     /// and no read of the stored toggle turns it on. A stored off never
     /// sets it.
     private(set) var offKept = false
+    /// A remote stop is in force: set by `.remoteStop`. While set, the
+    /// phase is `.off`, and neither a read of the stored toggle nor the
+    /// owner's switch-on turns it on.
+    private(set) var stopped = false
 
     var enabled: Bool { phase != .off }
 
@@ -92,6 +101,14 @@ struct RemoteApprovalsState: Equatable, Sendable {
     mutating func apply(_ event: RemoteApprovalsEvent) -> [RemoteApprovalsEffect] {
         guard !shutDown else { return [] }
         switch (event, phase) {
+        case (.remoteStop, _):
+            stopped = true
+            offKept = true
+            return apply(.toggle(false))
+        case (.ownerOn, _) where stopped:
+            return []
+        case (.toggle(true), _) where stopped:
+            return []
         case (.ownerOff, _):
             offKept = true
             return apply(.toggle(false))

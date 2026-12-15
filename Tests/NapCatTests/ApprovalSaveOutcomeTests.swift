@@ -226,6 +226,9 @@ final class ArmedApprovals {
     /// in order, also noted in the database's journal.
     let remembered: RememberedPromptList
     let listWrites = ApprovalsInbox<[String: Int]>()
+    /// Stop remote control: the stopped fact the world's toggle and the
+    /// wiring's record store share.
+    let stop: RemoteStopGate
 
     /// `live` false: the database closure answers nil, as in a build with no
     /// iCloud entitlement. `lifetime` (#303): what the wiring's host reads
@@ -236,7 +239,8 @@ final class ArmedApprovals {
     /// period, the same; `stored`: what the remembered list is read from.
     init(database: HeldApprovalDatabase = HeldApprovalDatabase(), secrets: [String]? = [], live: Bool = true,
          lifetime: Int = ApprovalWire.promptTimeToLiveSeconds, pollSeconds: Double = 3_600,
-         withdrawalSeconds: Double = 3_600, stored: Any? = nil) throws {
+         withdrawalSeconds: Double = 3_600, stored: Any? = nil, stop: RemoteStopGate = StopGates.inMemory()) throws {
+        self.stop = stop
         let clock = self.clock
         let asks = self.asks
         let writes = listWrites
@@ -261,13 +265,13 @@ final class ArmedApprovals {
         self.items = items
         self.keys = keys
         self.database = database
-        world = try ApprovalsWorld(latch: latch, lifetime: cell, makeHost: { path, audit in
+        world = try ApprovalsWorld(latch: latch, lifetime: cell, stop: stop, makeHost: { path, audit in
             RemoteApprovalsController.approvalsHost(socketPath: path, armed: { true }, secrets: { @Sendable in secrets },
                                                     database: { @Sendable in
                                                         asks.put(())
                                                         return live ? database : nil
                                                     }, audit: audit, keys: keys, toggleOn: { @Sendable in latch.isLatchedOn },
-                                                    remembered: list, stop: StopGates.inMemory(),
+                                                    remembered: list, stop: stop,
                                                     promptLifetime: { @Sendable in cell.currentSeconds },
                                                     now: { @Sendable in clock.now }, decisionPollSeconds: pollSeconds,
                                                     withdrawalSeconds: withdrawalSeconds,
