@@ -6,8 +6,9 @@
 // session that is idle. The Mac offers it (a record the Mac signs), the
 // phone answers once (a record the phone signs) and the Mac reports what
 // became of the offer, once (a record the Mac signs). The stop record is
-// presence only. The phone's readers and writers of these records run in
-// its tests alone (issue #362); nothing live reads or writes them yet.
+// presence only. Since issue #368 the phone reads offers and statuses live
+// while its own Replies switch is on, and writes its replies and the stop
+// record live.
 //
 // PURE — no imports, no I/O, no clock, no randomness: constants, strict
 // readers and one rule. Every token (a kind, a context state, a status
@@ -33,6 +34,11 @@ public enum ReplyWire {
     /// The zone the reply records live in: the approvals' zone (spelled
     /// once, in ApprovalWire).
     public static let zoneName = ApprovalWire.zoneName
+
+    /// The phone's ONE query subscription for new offers
+    /// (firesOnRecordCreation in `zoneName`). Distinct from the alert and
+    /// prompt subscriptions, so none of them buzzes for another's records.
+    public static let offerSubscriptionID = "napcat-offer-created-v1"
 
     // MARK: - The offer's lifetime
 
