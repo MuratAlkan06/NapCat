@@ -220,6 +220,91 @@ struct ApprovalRecordGuardTests {
         #expect(ApprovalIntake.maxPrompts <= ApprovalRecordGuard.decisionFetchLimit)
     }
 
+    // MARK: - The stop's read (stop remote control)
+
+    static var stopID: CKRecord.ID { CloudKitReplyRecords.stopRecordID }
+
+    /// The stop record's one ID, beside decision records or alone, at most
+    /// once; nothing else of the stop's.
+    static let stopFetchRows: [FetchRow] = [
+        // Admitted: the stop-only fetch, and a decision fetch naming the stop.
+        FetchRow(name: "the stop-only fetch", admitted: true) { CloudKitReplyRecords.makeStopFetchOperation { _ in } },
+        FetchRow(name: "the stop alone, hand-built", admitted: true) { fetch([stopID]) },
+        FetchRow(name: "a decision fetch naming the stop", admitted: true) {
+            ApprovalRecordWriter.makeDecisionFetchOperation(promptIDs: [id, other]) { _ in } },
+        FetchRow(name: "the stop first, then a decision record", admitted: true) { fetch([stopID, decisionID(id)]) },
+        FetchRow(name: "256 decision records and the stop", admitted: true) {
+            ApprovalRecordWriter.makeDecisionFetchOperation(promptIDs: prompts(256)) { _ in } },
+        // Refused: one change each.
+        FetchRow(name: "the stop twice", admitted: false) { fetch([stopID, stopID]) },
+        FetchRow(name: "the stop twice beside a decision record", admitted: false) { fetch([decisionID(id), stopID, stopID]) },
+        FetchRow(name: "257 decision records and the stop", admitted: false) { fetch(prompts(257).map { decisionID($0) } + [stopID]) },
+        FetchRow(name: "the stop's name in another zone", admitted: false) { fetch([recordID(stopID.recordName, zone: "other-zone")]) },
+        FetchRow(name: "the stop's name under another owner", admitted: false) {
+            fetch([recordID(stopID.recordName, owner: "someone-else")]) },
+        FetchRow(name: "the stop's name in another zone beside a decision record", admitted: false) {
+            fetch([decisionID(id), recordID(stopID.recordName, zone: "other-zone")]) },
+        FetchRow(name: "the stop's name in the default zone", admitted: false) { fetch([CKRecord.ID(recordName: stopID.recordName)]) },
+        FetchRow(name: "the stop's name with a suffix", admitted: false) { fetch([recordID(stopID.recordName + "-x")]) },
+        FetchRow(name: "the stop's name uppercased", admitted: false) { fetch([recordID(stopID.recordName.uppercased())]) },
+        FetchRow(name: "the stop beside a prompt's own name", admitted: false) { fetch([stopID, recordID(id.hex)]) },
+        FetchRow(name: "the stop beside a pairing record's name", admitted: false) {
+            fetch([stopID, recordID(String(repeating: "ab", count: 32))]) },
+    ]
+
+    @Test(arguments: stopFetchRows)
+    func theCheckAdmitsTheStopsReadAlone(_ row: FetchRow) {
+        #expect(ApprovalRecordGuard.admits(row.make()) == row.admitted)
+    }
+
+    /// Vacuity: the stop rows change one thing each from an admitted one.
+    @Test func theStopFixturesAreWhatTheyClaim() {
+        #expect(Self.stopFetchRows.filter(\.admitted).count == 5 && Self.stopFetchRows.count == 16)
+        #expect(Self.stopID.recordName == ReplyWire.remoteStopName && Self.stopID.zoneID.zoneName == ApprovalWire.zoneName)
+        #expect(ApprovalRecordGuard.admits(Self.fetch(Self.prompts(256).map { Self.decisionID($0) } + [Self.stopID])))
+        #expect(ApprovalRecordGuard.isStopRecord(Self.stopID) && !ApprovalRecordGuard.isDecisionRecord(Self.stopID))
+    }
+
+    /// A save under the stop's name is refused, whatever it holds: the Mac
+    /// never writes the stop record.
+    @Test func noSaveUnderTheStopsNameIsAdmitted() throws {
+        let stopRecord = CKRecord(recordType: ReplyWire.RecordType.remoteStop.rawValue, recordID: Self.stopID)
+        let asPrompt = CKRecord(recordType: ApprovalWire.RecordType.prompt.rawValue, recordID: Self.stopID)
+        for (name, operation) in [("the stop record, create-only", Self.operation(saving: [stopRecord], deleting: [])),
+                                  ("a prompt's type under the stop's name", Self.operation(saving: [asPrompt], deleting: [])),
+                                  ("the stop record beside a prompt", Self.operation(saving: [try Self.written(), stopRecord], deleting: [])),
+                                  ("the stop record, written over", Self.save([stopRecord], policy: .allKeys))] {
+            #expect(!ApprovalRecordGuard.admits(operation), "\(name)")
+        }
+    }
+
+    /// The stop record's deletion, its own shape: nothing saved and exactly
+    /// the stop's one ID, compared whole; nothing beside it, never twice.
+    @Test func theCheckAdmitsTheStopsDeletionAlone() throws {
+        let stopRecord = CKRecord(recordType: ReplyWire.RecordType.remoteStop.rawValue, recordID: Self.stopID)
+        let admitted: [(String, CKModifyRecordsOperation)] = [
+            ("the one deletion's builder", CloudKitReplyRecords.makeStopDeletionOperation { _ in }),
+            ("hand-built, nothing saved", CKModifyRecordsOperation(recordsToSave: nil, recordIDsToDelete: [Self.stopID])),
+        ]
+        let refused: [(String, CKModifyRecordsOperation)] = [
+            ("the stop and a prompt's record", Self.operation(saving: [], deleting: [Self.stopID, ApprovalRecordWriter.promptRecordID(Self.id)])),
+            ("a prompt's record and the stop", Self.operation(saving: [], deleting: [ApprovalRecordWriter.promptRecordID(Self.id), Self.stopID])),
+            ("the stop and a decision record", Self.operation(saving: [], deleting: [Self.stopID, Self.decisionID(Self.id)])),
+            ("the stop and a pairing record", Self.operation(saving: [], deleting: [Self.stopID, Self.recordID(String(repeating: "ab", count: 32))])),
+            ("the stop twice", Self.operation(saving: [], deleting: [Self.stopID, Self.stopID])),
+            ("the stop with a prompt's save", Self.operation(saving: [try Self.written()], deleting: [Self.stopID])),
+            ("the stop with the stop saved", Self.operation(saving: [stopRecord], deleting: [Self.stopID])),
+            ("the stop's name in another zone", Self.operation(saving: [], deleting: [Self.recordID(Self.stopID.recordName, zone: "other-zone")])),
+            ("the stop's name under another owner", Self.operation(saving: [], deleting: [Self.recordID(Self.stopID.recordName, owner: "someone-else")])),
+            ("the stop's name in the default zone", Self.operation(saving: [], deleting: [CKRecord.ID(recordName: Self.stopID.recordName)])),
+            ("the stop's name with a suffix", Self.operation(saving: [], deleting: [Self.recordID(Self.stopID.recordName + "-x")])),
+        ]
+        for (name, operation) in admitted { #expect(ApprovalRecordGuard.admits(operation), "\(name)") }
+        for (name, operation) in refused { #expect(!ApprovalRecordGuard.admits(operation), "\(name)") }
+        #expect(!ApprovalRecordGuard.isRetraction([Self.stopID]), "the retraction's shape is not the stop's")
+        #expect(!PairingRecordGuard.admits(CloudKitReplyRecords.makeStopDeletionOperation { _ in }), "the pairing check refuses it")
+    }
+
     /// A refused fetch is never run: its own result block is told
     /// `invalidArguments`, once, which the round reads as refused; over a
     /// database the test holds, it is never kept.

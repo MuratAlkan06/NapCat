@@ -325,7 +325,8 @@ extension MenuStateModel {
             ]),
         ]
         if let approvals {
-            var rows: [SettingsRow] = [.remoteApprovals(isOn: approvals.isOn, caption: approvals.isOn ? approvals.status : nil,
+            var rows: [SettingsRow] = [.remoteApprovals(isOn: approvals.isOn,
+                                                        caption: approvals.isOn || approvals.status.severity != .nominal ? approvals.status : nil,
                                                         hint: remoteApprovalsHint)]
             if let policy = approvals.policy { rows.append(.line(policy)) }
             if let pairing { rows += pairingRows(pairing) }

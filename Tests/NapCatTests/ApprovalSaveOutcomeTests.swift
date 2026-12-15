@@ -19,10 +19,13 @@ import Testing
 /// keeps nothing it refuses; `reshape` changes an operation before that.
 /// #308: a decision fetch is held the same way (`reshapeFetch` changes it
 /// before the check), each also put in `fetchesHanded`, until the test
-/// answers it. Nothing reaches iCloud. #312: a deletion is answered as
+/// answers it (`reshapeFetch` changes a decision fetch only). Nothing reaches
+/// iCloud. #312: a deletion is answered as
 /// `answerDeletions` last said (deleted, by default; a script; or held until
 /// the test answers it), and every operation kept is noted in `journal`,
-/// the one ordered log a test's remembered list may write to as well.
+/// the one ordered log a test's remembered list may write to as well. A
+/// stop-only read is kept apart (`stopReads`) and answered at once, absent,
+/// unless the test says otherwise (`answerStopReads`).
 final class HeldApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendable {
     /// How a deletion is answered as it is submitted.
     enum DeletionAnswer: Sendable {
@@ -34,6 +37,8 @@ final class HeldApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendable {
     private let lock = NSLock()
     private var operations: [CKModifyRecordsOperation] = []
     private var fetchOperations: [CKFetchRecordsOperation] = []
+    private var stopOperations: [CKFetchRecordsOperation] = []
+    private var stopAnswer = StopReadAnswer.absent
     private var deletionAnswer = DeletionAnswer.deleted
     let journal = ApprovalsInbox<String>()
     private let inline: ModifyOperationScript?
@@ -42,6 +47,9 @@ final class HeldApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendable {
     private let reshapeFetch: (@Sendable (CKFetchRecordsOperation) -> Void)?
     let handed = ApprovalsInbox<CKModifyRecordsOperation>()
     let fetchesHanded = ApprovalsInbox<CKFetchRecordsOperation>()
+    /// Each stop-only read, as it is handed in (answered as `answerStopReads`
+    /// last said: at once, absent, by default).
+    let stopReadsHanded = ApprovalsInbox<CKFetchRecordsOperation>()
 
     init(inline: ModifyOperationScript? = nil, checked: Bool = false,
          reshape: (@Sendable (CKModifyRecordsOperation) -> Void)? = nil,
@@ -53,14 +61,37 @@ final class HeldApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendable {
     }
 
     func submit(_ operation: CKFetchRecordsOperation) {
-        reshapeFetch?(operation)
+        if !StopReadAnswer.isStopRead(operation) { reshapeFetch?(operation) }
         if checked {
             guard ApprovalRecordGuard.admits(operation) else { return ApprovalRecordGuard.refuse(operation) }
+        }
+        guard !StopReadAnswer.isStopRead(operation) else {
+            lock.lock()
+            stopOperations.append(operation)
+            let answer = stopAnswer
+            lock.unlock()
+            stopReadsHanded.put(operation)
+            if case .atOnce(let stop) = answer { DecisionFetchScript([.batchSucceeded], stop: stop).run(on: operation) }
+            return
         }
         lock.lock()
         fetchOperations.append(operation)
         lock.unlock()
         fetchesHanded.put(operation)
+    }
+
+    /// How the stop-only reads submitted from now on are answered.
+    func answerStopReads(_ answer: StopReadAnswer) {
+        lock.lock()
+        stopAnswer = answer
+        lock.unlock()
+    }
+
+    /// Every stop-only read kept, in order.
+    var stopReads: [CKFetchRecordsOperation] {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopOperations
     }
 
     /// Every fetch kept, in order.
@@ -70,8 +101,9 @@ final class HeldApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendable {
         return fetchOperations
     }
 
-    /// What each kept fetch asked for, by record name, in order.
-    var fetchedNames: [[String]] { fetches.map { ($0.recordIDs ?? []).map(\.recordName) } }
+    /// What each kept fetch asked for, by decision record name, in order
+    /// (the stop's, which each names once, is checked on its own).
+    var fetchedNames: [[String]] { fetches.map(DecisionFetchScript.decisionNames) }
 
     /// CloudKit answers the `index`th fetch.
     func answer(fetch index: Int, _ steps: [DecisionFetchScript.Step]) {
@@ -194,6 +226,9 @@ final class ArmedApprovals {
     /// in order, also noted in the database's journal.
     let remembered: RememberedPromptList
     let listWrites = ApprovalsInbox<[String: Int]>()
+    /// Stop remote control: the stopped fact the world's toggle and the
+    /// wiring's record store share.
+    let stop: RemoteStopGate
 
     /// `live` false: the database closure answers nil, as in a build with no
     /// iCloud entitlement. `lifetime` (#303): what the wiring's host reads
@@ -204,7 +239,8 @@ final class ArmedApprovals {
     /// period, the same; `stored`: what the remembered list is read from.
     init(database: HeldApprovalDatabase = HeldApprovalDatabase(), secrets: [String]? = [], live: Bool = true,
          lifetime: Int = ApprovalWire.promptTimeToLiveSeconds, pollSeconds: Double = 3_600,
-         withdrawalSeconds: Double = 3_600, stored: Any? = nil) throws {
+         withdrawalSeconds: Double = 3_600, stored: Any? = nil, stop: RemoteStopGate = StopGates.inMemory()) throws {
+        self.stop = stop
         let clock = self.clock
         let asks = self.asks
         let writes = listWrites
@@ -229,13 +265,13 @@ final class ArmedApprovals {
         self.items = items
         self.keys = keys
         self.database = database
-        world = try ApprovalsWorld(latch: latch, lifetime: cell, makeHost: { path, audit in
+        world = try ApprovalsWorld(latch: latch, lifetime: cell, stop: stop, makeHost: { path, audit in
             RemoteApprovalsController.approvalsHost(socketPath: path, armed: { true }, secrets: { @Sendable in secrets },
                                                     database: { @Sendable in
                                                         asks.put(())
                                                         return live ? database : nil
                                                     }, audit: audit, keys: keys, toggleOn: { @Sendable in latch.isLatchedOn },
-                                                    remembered: list,
+                                                    remembered: list, stop: stop,
                                                     promptLifetime: { @Sendable in cell.currentSeconds },
                                                     now: { @Sendable in clock.now }, decisionPollSeconds: pollSeconds,
                                                     withdrawalSeconds: withdrawalSeconds,
@@ -405,6 +441,7 @@ struct ApprovalSaveOutcomeTests {
         }
         let id = try #require(read?.0)
         #expect(read?.1 == .saving, "the save returned before its answer was applied")
+        armed.settled()
         #expect(armed.database.saves.count == 1, "the save was answered inside submit")
         #expect(armed.heard(id, "forwarded"))
         let lines = audits.all
@@ -625,7 +662,7 @@ struct ApprovalSaveOutcomeLifetimeTests {
             socketPath: scratch.socketPath, armed: { true }, secrets: { @Sendable in [] }, database: { @Sendable in database },
             audit: { @Sendable in audits.put($0.code) },
             keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore()), liveMarker: PairingLiveMarker(medium: FakeTopicStore())), toggleOn: { @Sendable in true },
-            remembered: RememberedPromptList(nil, write: { _ in }),
+            remembered: RememberedPromptList(nil, write: { _ in }), stop: StopGates.inMemory(),
             promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds },
             peerReader: SeamSocket.peer(of:))
         weak var watched = host
@@ -649,7 +686,7 @@ struct ApprovalSaveOutcomeLifetimeTests {
         var host: ApprovalSeamHost? = RemoteApprovalsController.approvalsHost(
             socketPath: scratch.socketPath, armed: { true }, secrets: { @Sendable in [] }, database: { @Sendable in database },
             audit: { _ in }, keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore()), liveMarker: PairingLiveMarker(medium: FakeTopicStore())),
-            toggleOn: { @Sendable in true }, remembered: RememberedPromptList(nil, write: { _ in }),
+            toggleOn: { @Sendable in true }, remembered: RememberedPromptList(nil, write: { _ in }), stop: StopGates.inMemory(),
             promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds },
             decisionPollSeconds: period, peerReader: SeamSocket.peer(of:))
         weak var watched = host
@@ -676,7 +713,7 @@ struct ApprovalSaveOutcomeLifetimeTests {
         var host: ApprovalSeamHost? = RemoteApprovalsController.approvalsHost(
             socketPath: scratch.socketPath, armed: { true }, secrets: { @Sendable in [] }, database: { @Sendable in database },
             audit: { _ in }, keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore()), liveMarker: PairingLiveMarker(medium: FakeTopicStore())),
-            toggleOn: { @Sendable in true }, remembered: RememberedPromptList(nil, write: { _ in }),
+            toggleOn: { @Sendable in true }, remembered: RememberedPromptList(nil, write: { _ in }), stop: StopGates.inMemory(),
             promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds }, now: { @Sendable in clock.now },
             withdrawalSeconds: period, peerReader: SeamSocket.peer(of:))
         weak var watched = host
@@ -931,15 +968,18 @@ struct ApprovalRecordStoreSettleTests {
         let database = HeldApprovalDatabase()
         let reported = ApprovalsInbox<ApprovalRecordOutcome>()
         let ids = ApprovalsInbox<PromptID>()
+        let road = StopReadRoad()
         let store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { database }, audit: { _ in }),
                                             ticks: { 0 },
-                                            remembered: RememberedPromptList(nil, write: { _ in }),
+                                            remembered: RememberedPromptList(nil, write: { _ in }), stop: StopGates.inMemory(),
+                                            onStopRead: road.road,
                                             onDecisions: { _ in },
                                             onWithdrawal: { _, _ in },
                                             onSaveOutcome: { id, outcome in
                                                 ids.put(id)
                                                 reported.put(outcome)
                                             })
+        road.deliver(to: store)
         let id = try #require(PromptID(high: 0xC0, low: 1))
         store.save(id, tool: .bash, inputPreview: #"{"command":"git status"}"#, expiresAt: ApprovalWire.promptTimeToLiveSeconds)
         database.answer(save: 0, [.saved(0), .batchSucceeded])
@@ -991,7 +1031,7 @@ struct ApprovalDecisionReadTests {
     }
 
     /// One poll fire asks for exactly the forwarded prompt's decision record,
-    /// by its ID; the paired phone's signed answer decides the prompt,
+    /// by its ID, and the stop record by its one ID; the paired phone's signed answer decides the prompt,
     /// verified on the seam's queue (the slot read there, once, the latch
     /// on); the channel server passes the verdict back to Claude Code, once,
     /// for the listed command it marked (#326); the prompt's two records
@@ -1002,7 +1042,8 @@ struct ApprovalDecisionReadTests {
         try armed.pair()
         let (id, prompt) = try armed.forward()
         let fetch: CKFetchRecordsOperation = try #require(armed.nextFetch())
-        #expect(fetch.recordIDs == [CKRecord.ID(recordName: id.hex + "-decision", zoneID: ApprovalRecordWriter.zoneID)])
+        #expect(fetch.recordIDs == [CKRecord.ID(recordName: id.hex + "-decision", zoneID: ApprovalRecordWriter.zoneID),
+                                    CloudKitReplyRecords.stopRecordID])
         #expect(fetch.recordIDs?.first?.zoneID.ownerName == CKCurrentUserDefaultName)
         #expect(fetch.desiredKeys == nil && fetch.configuration.qualityOfService == .userInitiated && !fetch.configuration.isLongLived)
         ArmedApprovals.answer(fetch, [try Routing.phoneDecision(for: prompt, verdict)])
@@ -1126,7 +1167,7 @@ struct ApprovalDecisionReadTests {
         let (second, secondPrompt) = try armed.forward("bcdef")
         let both: [String] = [first.hex + "-decision", second.hex + "-decision"].sorted()
         var round: CKFetchRecordsOperation? = armed.nextFetch()
-        while let fetch = round, (fetch.recordIDs ?? []).map(\.recordName) != both {
+        while let fetch = round, DecisionFetchScript.decisionNames(fetch) != both {
             ArmedApprovals.answer(fetch, Array(repeating: nil, count: fetch.recordIDs?.count ?? 0))
             round = armed.nextFetch()
         }
@@ -1137,7 +1178,7 @@ struct ApprovalDecisionReadTests {
         #expect(armed.world.waitForNote(.verdictRelayed), "one verdict frame, passed back")
         #expect(armed.world.emitted.next() == RelayHarness.verdictLine("bcdef", .deny), "the second prompt's dialog is answered")
         var next: CKFetchRecordsOperation? = armed.nextFetch()
-        while let fetch = next, (fetch.recordIDs ?? []).map(\.recordName) != [first.hex + "-decision"] {
+        while let fetch = next, DecisionFetchScript.decisionNames(fetch) != [first.hex + "-decision"] {
             ArmedApprovals.answer(fetch, Array(repeating: nil, count: fetch.recordIDs?.count ?? 0))
             next = armed.nextFetch()
         }
@@ -1204,7 +1245,7 @@ struct ApprovalDecisionReadTests {
             while latch.isLatchedOn && Date() < deadline { usleep(1_000) }
         }
         var round: CKFetchRecordsOperation? = armed.nextFetch()
-        while let fetch = round, (fetch.recordIDs ?? []).map(\.recordName) != both {
+        while let fetch = round, DecisionFetchScript.decisionNames(fetch) != both {
             ArmedApprovals.answer(fetch, Array(repeating: nil, count: fetch.recordIDs?.count ?? 0))
             round = armed.nextFetch()
         }

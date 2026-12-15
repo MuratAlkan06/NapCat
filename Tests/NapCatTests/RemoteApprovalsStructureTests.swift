@@ -132,10 +132,12 @@ struct RemoteApprovalsStructureTests {
         // database. #312: and the remembered list, between the gate and the
         // database. #316: and the record path's one fact, between the gate
         // and the remembered list (one argument more, the secrets unchanged).
+        // Stop remote control: and the stop gate, after the remembered list
+        // (one argument more, the secrets unchanged).
         if !flat(toggle).contains("makeHost: { Self.failDarkHost(socketPath: $0, secrets: { @Sendable in lidGuard.approvalSecrets }, "
                                   + "promptLifetime: { @Sendable in lifetime.currentSeconds }, "
                                   + "keys: keys, toggleOn: { @Sendable in latch.isLatchedOn }, recordPath: recordPath, remembered: remembered, "
-                                  + "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) }") {
+                                  + "stop: stop, database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) }") {
             failures.append("the production host must look for the lid guard's fail-closed secrets")
         }
         // #344: the gate's one call also hands back its copy (one argument
@@ -318,16 +320,23 @@ struct RemoteApprovalsStructureTests {
         + " var isLatchedOn: Bool { latched.withLock { $0 } }"
         + " @MainActor func setLatched(_ on: Bool) { latched.withLock { $0 = on } }"
     /// The toggle's `run`, whole: the new state, the latch written from it,
-    /// then the effects, then the change handler.
+    /// then the effects, then the change handler. AMENDED (stop remote
+    /// control, deliberate): a stop the gate holds and the state has not
+    /// run yet is applied first, in the same run.
     static let runHead: String = "private func run(_ event: RemoteApprovalsEvent) {"
-    static let runBody: String = "let before = state let effects = state.apply(event)"
+    static let runBody: String = "let before = state"
+        + " var effects: [RemoteApprovalsEffect] = stopGate.isStopped && !state.stopped ? state.apply(.remoteStop) : []"
+        + " effects += state.apply(event)"
         + " latch.setLatched(state.phase == .listening)"
         + " for effect in effects { perform(effect) } if state != before { changeHandler?() }"
     /// `setEnabled`, whole: the owner's off applied, then written; the
     /// owner's on written, read back and applied with its read-back, and a
-    /// vetoed on written back off.
+    /// vetoed on written back off. AMENDED (stop remote control,
+    /// deliberate): with a stop in force, the owner's on writes nothing and
+    /// is applied as it is (the state asks for the re-arm).
     static let setEnabledHead: String = "func setEnabled(_ enabled: Bool) {"
     static let setEnabledBody: String = "guard enabled else { run(.ownerOff) writeStored(false) return }"
+        + " guard !stopGate.isStopped else { return run(.ownerOn(readStored())) }"
         + " writeStored(true) let readBack = readStored() run(.ownerOn(readBack)) if !readBack { writeStored(false) }"
 
     static let latchInitLine: String =
@@ -363,9 +372,12 @@ struct RemoteApprovalsStructureTests {
          "the toggle keeps its latch and hands it to nothing; the host's wiring is handed its read alone"),
         (#"\bowner(?:Off|On)\b"#, [
             "RemoteApprovalsPolicy.swift": ["case ownerOff": 1, "case ownerOn(Bool)": 1, "case (.ownerOff, _):": 1,
-                                            "case (.ownerOn(let readBack), _):": 1],
-            ApprovalChannelStructureTests.toggleFile: ["run(.ownerOff)": 1, "run(.ownerOn(readBack))": 1]],
-         "the owner's two events are the owner's switch's alone"),
+                                            "case (.ownerOn(let readBack), _):": 1,
+                                            "case (.ownerOn, _) where stopped:": 1, "return apply(.ownerOn(readBack))": 1],
+            ApprovalChannelStructureTests.toggleFile: ["run(.ownerOff)": 1, "run(.ownerOn(readBack))": 1,
+                                                       "guard !stopGate.isStopped else { return run(.ownerOn(readStored())) }": 1]],
+         "the owner's two events are the owner's switch's alone (AMENDED, stop remote control: with a stop in force, its on asks "
+             + "for the re-arm, whose confirmed outcome is that on)"),
     ]
 
     static func latchFailures(_ sources: Sources) -> [String] {
@@ -472,7 +484,15 @@ struct RemoteApprovalsStructureTests {
     /// fails.
     static let stateSites: [String: Int] = [
         "private(set) var state = RemoteApprovalsState()": 1,
-        "let before = state": 1, "let effects = state.apply(event)": 1, latchWriteLine: 1,
+        "let before = state": 1, latchWriteLine: 1,
+        // AMENDED (stop remote control, deliberate): run applies a stop the
+        // gate holds first; the toggle reads the stop's three facts for the
+        // menu, and the re-arm reads whether it is still out.
+        "var effects: [RemoteApprovalsEffect] = stopGate.isStopped && !state.stopped ? state.apply(.remoteStop) : []": 2,
+        "effects += state.apply(event)": 1,
+        "var stopped: Bool { state.stopped }": 1, "var rearming: Bool { state.rearming }": 1,
+        "var rearmFailed: Bool { state.rearmFailed }": 1, "guard number == rearms, state.rearming else { return }": 2,
+        "if !readBack || state.stopped { writeStored(false) }": 1,
         "if state != before { changeHandler?() }": 1,
         "var phase: RemoteApprovalsPhase { state.phase }": 1, "var enabled: Bool { state.enabled }": 1,
         "var finding: ChannelPolicyFinding? { state.finding }": 1,
@@ -481,6 +501,10 @@ struct RemoteApprovalsStructureTests {
     static let runSites: [String: Int] = [
         runHead: 1, "run(.toggle(readStored()))": 1, "run(.refresh)": 1, "run(.ownerOff)": 1, "run(.ownerOn(readBack))": 1,
         "run(.shutdown)": 1, "run(.probed(probe()))": 1, "run(.listened(started))": 1,
+        // AMENDED (stop remote control, deliberate): the owner's on with a
+        // stop in force, the gate's act, and the re-arm's two outcomes.
+        "guard !stopGate.isStopped else { return run(.ownerOn(readStored())) }": 1, "run(.remoteStop)": 1,
+        "run(.rearmed(readBack))": 1, "run(.rearmFailed)": 1,
     ]
     /// The members that hold `run`'s other events, whole, each declared
     /// once in the toggle's file (`setEnabled`, the owner's two, is pinned
@@ -491,7 +515,8 @@ struct RemoteApprovalsStructureTests {
         ("func refresh() {", "reconcile() run(.refresh)"),
         ("func shutdown() {", "run(.shutdown)"),
         ("private func perform(_ effect: RemoteApprovalsEffect) {", "switch effect { case .startListening: listen()"
-            + " case .stopListening: host?.stop() audit(.stopped) case .probe: run(.probed(probe())) }"),
+            + " case .stopListening: host?.stop() audit(.stopped) case .probe: run(.probed(probe())) case .rearm: rearm() }"),
+        ("func remoteStopFound() {", "run(.remoteStop)"),
         ("private func listen() {", "guard state.enabled else { return } let host = self.host ?? makeHost(socketPath)"
             + " self.host = host let started = host.start() audit(started ? .listening : .listenFailed) run(.listened(started))"),
     ]
@@ -533,8 +558,8 @@ struct RemoteApprovalsStructureTests {
             ("a listen outcome sent from another member", member("run(.listened(true))")),
             ("an event the toggle already sends, sent again", member("run(.refresh)")),
             ("another apply in run", Self.mutate(sources, toggle) {
-                $0.replacingOccurrences(of: "        let effects = state.apply(event)\n",
-                                        with: "        let effects = state.apply(event)\n        _ = state.apply(.refresh)\n") }),
+                $0.replacingOccurrences(of: "        effects += state.apply(event)\n",
+                                        with: "        effects += state.apply(event)\n        _ = state.apply(.refresh)\n") }),
             ("another apply in an extension in the toggle's file", Self.mutate(sources, toggle) {
                 $0 + "\nextension RemoteApprovalsController { func zz() { _ = state.apply(.toggle(false)) } }" }),
             ("run taken as a value", member("let f = run; f(.listened(true))")),
@@ -838,8 +863,11 @@ struct RemoteApprovalsStructureTests {
     static let toggleKeyDeclaration: String = "static let remoteApprovalsAnswersEnabled = \"remoteApprovalsAnswersEnabled\""
     static let toggleKeyWriteLine: String =
         "writeStored: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsAnswersEnabled) },"
+    /// AMENDED (stop remote control, deliberate): the stop's handler writes
+    /// the key off, at one line of the gate's file (never on).
     static let toggleKeySites: [String: [String: Int]] = [
         "DefaultsKeys.swift": [toggleKeyDeclaration: 1],
+        "RemoteStopGate.swift": ["defaults.set(false, forKey: DefaultsKey.remoteApprovalsAnswersEnabled)": 1],
         ApprovalChannelStructureTests.toggleFile: [
             toggleKeyWriteLine: 1,
             "RemoteApprovalsPolicy.enabled(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsAnswersEnabled],": 1,
@@ -1165,7 +1193,10 @@ struct RemoteApprovalsStructureTests {
     /// The toggle's store write, `writeStored`, is named in the four
     /// targets at its declaration, the init's parameter and assignment, the
     /// production factory's one closure and `setEnabled`'s three calls
-    /// alone: the switch is the only writer of its stored value.
+    /// alone: the switch is the only writer of its stored value. AMENDED
+    /// (stop remote control, deliberate): and the owner's re-arm, its last
+    /// step, writes the switch on, then off again if it did not read back
+    /// or a stop was found since.
     static let writeStoredSites: [String: [String: Int]] = [
         ApprovalChannelStructureTests.toggleFile: [
             "private let writeStored: (Bool) -> Void": 1,
@@ -1173,8 +1204,9 @@ struct RemoteApprovalsStructureTests {
             "self.writeStored = writeStored": 2,
             toggleKeyWriteLine: 1,
             "writeStored(false)": 1,
-            "writeStored(true)": 1,
-            "if !readBack { writeStored(false) }": 1],
+            "writeStored(true)": 2,
+            "if !readBack { writeStored(false) }": 1,
+            "if !readBack || state.stopped { writeStored(false) }": 1],
     ]
 
     static func writeStoredFailures(_ sources: Sources) -> [String] {
