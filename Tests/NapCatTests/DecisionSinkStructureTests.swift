@@ -3514,9 +3514,12 @@ struct DecisionSinkStructureTests {
     /// thirteen headers. AMENDED (#355, deliberate): and the signer's three
     /// redactions — the Mac key block, the signer's read that holds it and a
     /// key restored from it each print, dump and reflect as a fixed word —
-    /// sixteen.
+    /// sixteen. AMENDED (#371, deliberate): and the reply verifier's
+    /// evidence's redaction, in the reply records' file that reads it out of
+    /// a record — seventeen.
     static let extensionSites: [String: [String: Int]] = [
         signerFile: [macKeyBlockRedaction: 1, macKeyReadRedaction: 1, restoredKeyRedaction: 1],
+        RecordPath.replyRecordsFile: [replyEvidenceRedaction: 1],
         ApprovalChannelStructureTests.intakeFile: ["extension ApprovalClassification {": 1],
         "FinishAlertController.swift": ["extension LidGuardController: FinishAlertConfigSource {": 1],
         "KeychainTopicStore.swift": [
@@ -3543,6 +3546,10 @@ struct DecisionSinkStructureTests {
         "extension MacKeyRead: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {"
     static let restoredKeyRedaction: String =
         "extension RestoredMacKey: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {"
+    /// #371: the reply evidence's redaction header, in the reply records'
+    /// file.
+    static let replyEvidenceRedaction: String =
+        "extension ReplyEvidence: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {"
 
     /// A `func` named by anything but an ASCII identifier: an operator's
     /// implementation (custom operators are banned outright, by
@@ -3842,8 +3849,12 @@ struct DecisionSinkStructureTests {
     ]
     /// Today's thirteen extensions (each header pinned by `extensionSites`),
     /// and their members. AMENDED (#355): and the signer's three
-    /// redactions, each its three fixed members.
+    /// redactions, each its three fixed members. AMENDED (#371): and the
+    /// reply evidence's, its three fixed members.
     static let extensionMembers: [MemberPin] = [
+        (RecordPath.replyRecordsFile, replyEvidenceRedaction, [
+            #"var description: String { "ReplyEvidence" }"#: 1, "var debugDescription: String { description }": 1,
+            "var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }": 1]),
         (signerFile, macKeyBlockRedaction, [
             #"var description: String { "mac key block (redacted)" }"#: 1, "var debugDescription: String { description }": 1,
             "var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }": 1]),
@@ -4697,8 +4708,10 @@ struct DecisionSinkStructureTests {
     /// three with the live marker's (#339) and the paired-key check's two
     /// types and the paired phone's, which its pinned body names. AMENDED
     /// (#355): eighty-six with the signer's three types, which the extension
-    /// pins name.
+    /// pins name. AMENDED (#371): eighty-seven with the reply evidence's,
+    /// which its redaction's pin names.
     static let homeDeclarations: [String: [String: Int]] = [
+        "ReplyVerifier.swift": ["struct ReplyEvidence": 1],
         ApprovalChannelStructureTests.intakeFile: [
             "class ApprovalIntake": 1, "enum ApprovalAuditEvent": 1, "protocol ApprovalRecordSink": 1, "struct Entry": 1,
             "typealias ConnectionKey": 1],
@@ -4802,8 +4815,10 @@ struct DecisionSinkStructureTests {
         // like a module or like the imported types the pinned lines call.
         // AMENDED (#355): eighty-six, with the signer's three types, which
         // the extension pins name, beside the paired-key check's three.
+        // AMENDED (#371): eighty-seven, with the reply evidence's, which its
+        // redaction's pin names.
         let homes: [String] = Self.homeDeclarations.values.flatMap { $0.keys }
-        #expect(homes.count == 86 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
+        #expect(homes.count == 87 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
         let imported: Set<String> = modules.union(["DispatchSource", "DispatchQueue", "P256", "SHA256", "Int32", "Sendable", "Equatable"])
         #expect(homes.allSatisfy { !imported.contains(Self.asciiWords($0).last ?? "") }, "a home borrows an imported name: \(homes.sorted())")
         let intake: String = ApprovalChannelStructureTests.intakeFile
