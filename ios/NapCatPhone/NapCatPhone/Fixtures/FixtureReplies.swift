@@ -93,7 +93,7 @@ actor FixtureReplyDesk {
     static let refusedLabel: [UInt8] = Array("notes/draft".utf8)
     static let shownContext: [UInt8] = Array("All 12 tests pass.".utf8)
     static let cutContext: [UInt8] = Array("\u{2026}and the build is green.".utf8)
-    static let refusedContext: [UInt8] = Array("All tests pass.\u{200B}".utf8)
+    static let refusedContext: [UInt8] = Array("All tests pass.".utf8) + [0xC0, 0xAF]
 
     private let state: FixtureReplyState
     private let key: P256.Signing.PrivateKey?
