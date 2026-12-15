@@ -9,8 +9,13 @@ import Testing
 /// own exact list of CloudKit names, nothing run, a seam no app type adopts)
 /// and the reply wire's per-name sites (`ReplyVerifierTests`).
 ///
-/// 1. Unwired: outside the file, no source of the four targets names its
-///    types, however spelled.
+/// 1. Unwired for replies (AMENDED, re-cut for the stop, deliberate): the
+///    file declares exactly the types its list names; outside the file its
+///    types are named on pinned lines alone, each exactly so often — the
+///    approvals record path's stop read (the stop's ID in the decision
+///    fetch, the round's presence, the selection of the stop's own result)
+///    and the approvals live check's stop ID — and by no other line of the
+///    four targets, however spelled.
 /// 2. Create-only: two record constructions and one operation, each on its
 ///    pinned line, however spelled; one save policy, `.ifServerRecordUnchanged`;
 ///    atomic; nothing deleted, and no word of a deletion but the
@@ -19,6 +24,11 @@ import Testing
 ///    declaration and the writer's two submits alone, the seam's `submit` by
 ///    its requirement and those two, and the operation by the factory's own
 ///    lines.
+/// 4. The stop's own result, judged at one site (stop remote control): the
+///    judgment, the missing check and the selection by the stop's full
+///    record ID, each pinned whole; every line of the file naming the
+///    judgment or the missing check, and every one returning a presence,
+///    each exactly so often (the result holders' lines included).
 ///
 /// Each lock is a pure function over `uncutPathSources()` and fails on each
 /// of its canaries, so none can pass vacuously.
@@ -28,9 +38,10 @@ struct CloudKitReplyRecordStructureTests {
 
     static let file = RecordPath.replyRecordsFile
 
-    // MARK: - 1. Unwired
+    // MARK: - 1. Unwired for replies; the stop at its pinned sites
 
-    /// The file's types, each declared once in it.
+    /// The file's types, each declared once in it: exactly these, private
+    /// ones included (`declaredTypeFailures`).
     static let types: [(name: String, declaration: String)] = [
         ("ReplyRecordDatabase", "protocol ReplyRecordDatabase: AnyObject, Sendable {"),
         ("ReplyOfferFields", "struct ReplyOfferFields: Sendable {"),
@@ -41,19 +52,65 @@ struct CloudKitReplyRecordStructureTests {
         ("StopPresence", "enum StopPresence: String, Equatable, Sendable {"),
         ("CloudKitReplyRecords", "enum CloudKitReplyRecords {"),
         ("ReplyRecordWriter", "struct ReplyRecordWriter: Sendable {"),
+        ("CreateResult", "private final class CreateResult: @unchecked Sendable {"),
+        ("StopResults", "private final class StopResults: @unchecked Sendable {"),
+    ]
+    /// Aliases local to one function of the file: declared there, and no
+    /// name another file could reach.
+    static let localAliases: [(name: String, declaration: String)] = [
+        ("Field", "typealias Field = ReplyWire.ReplyField"),
     ]
     static let typePattern = #"\b(?:"# + types.map(\.name).joined(separator: "|") + #")\b"#
+
+    /// A type declaration, nested or not, with any modifiers: its name.
+    static let declarationPattern = #"\b(?:class|struct|enum|protocol|actor|typealias)\s+(`?)([A-Za-z_][A-Za-z0-9_]*)\1"#
+
+    /// The stop's members and type, named outside the file on these lines
+    /// alone, each exactly so often (a line naming two counts two). The
+    /// approvals record path: the stop's ID in the decision fetch, the
+    /// round's presence, the selection of the stop's own result, the stop
+    /// rule's reading of it. The approvals live check: the stop's ID.
+    static let stopSites: [String: [String: Int]] = [
+        RecordPath.recordPathFile: [
+            "let operation = CKFetchRecordsOperation(recordIDs: asked.map { decisionRecordID($0) } + [CloudKitReplyRecords.stopRecordID])": 1,
+            "let stop: StopPresence": 1,
+            "fileprivate init(asked: [PromptID], readings: [PromptID: DecisionFetchReading], stop: StopPresence, retryAfter: Double?) {": 1,
+            "static func reading(asked: [PromptID], results: [String: Result<CKRecord, any Error>], stop: StopPresence,": 1,
+            "return DecisionRound.reading(asked: asked, results: results, stop: CloudKitReplyRecords.stopPresence(in: byID), batch: batch)": 1,
+            "static func stopHold(_ presence: StopPresence, inForce: Bool) -> RemoteStopHold? {": 1,
+        ],
+        "CloudKitMessageSender.swift": [
+            "isInApprovalsZone(id) && id.recordName == CloudKitReplyRecords.stopRecordID.recordName": 1,
+        ],
+    ]
+
+    /// The types `text` declares, by name, nested or not (whole-line
+    /// comments are already removed; a trailing one is read as code).
+    static func declaredTypes(_ text: String) -> Set<String> {
+        guard let regex = try? NSRegularExpression(pattern: declarationPattern) else { return ["<bad pattern>"] }
+        let code = LidGuardStructureTests.codeOnly(text)
+        return Set(regex.matches(in: code, range: NSRange(code.startIndex..., in: code)).compactMap {
+            Range($0.range(at: 2), in: code).map { String(code[$0]) }
+        })
+    }
 
     /// `sources`: `uncutPathSources()`.
     static func unwiredFailures(_ sources: Sources) -> [String] {
         let records = RecordPath.text(file, in: sources)
-        var failures: [String] = types.filter { !records.contains($0.declaration) }
+        var failures: [String] = (types + localAliases).filter { !records.contains($0.declaration) }
             .map { "'\($0.declaration)' not found in \(file) — the unwired lock would be vacuous" }
+        let declared: Set<String> = Set((types + localAliases).map(\.name))
+        for copy in LidGuardStructureTests.constructorScanCopies(records) where declaredTypes(copy) != declared {
+            failures.append("\(file) declares \(declaredTypes(copy).sorted()) — exactly \(declared.sorted())")
+        }
         for (name, text) in sources where name != file {
             for copy in LidGuardStructureTests.constructorScanCopies(text) {
-                failures += RecordPath.siteFailures(typePattern, in: copy, file: name, allowed: [:],
-                                                    rule: "no app source names the reply records' types: nothing writes or reads one")
+                failures += RecordPath.siteFailures(typePattern, in: copy, file: name, allowed: stopSites[name] ?? [:],
+                                                    rule: "outside the file, the reply records' types are named by the stop's pinned lines alone")
             }
+        }
+        for site in stopSites.keys where !sources.contains(where: { $0.name == site }) {
+            failures.append("\(site) is not where the stop's site pin looks — it would be vacuous")
         }
         return RecordPath.unique(failures)
     }
@@ -81,6 +138,18 @@ struct CloudKitReplyRecordStructureTests {
                 $0 + "\nlet zz = ReplyRecordFault.allCases" }),
             ("a declaration renamed", Self.mutate(sources, Self.file) {
                 $0.replacingOccurrences(of: "enum StopPresence: String, Equatable, Sendable {", with: "enum StopPresence: String, Sendable {") }),
+            ("a tenth type in the file", Self.mutate(sources, Self.file) { $0 + "\nstruct ReplySpare {}" }),
+            ("a private type in the file", Self.mutate(sources, Self.file) { $0 + "\nprivate enum Spare { case one }" }),
+            ("a nested type in the file", Self.mutate(sources, Self.file) {
+                $0.replacingOccurrences(of: "enum CloudKitReplyRecords {", with: "enum CloudKitReplyRecords {\n    typealias Spare = Int") }),
+            ("a third stop site in the live check", Self.mutate(sources, "CloudKitMessageSender.swift") {
+                $0 + "\nlet zz = CloudKitReplyRecords.stopRecordID" }),
+            ("the record path reads the stop by a bare result", Self.mutate(sources, RecordPath.recordPathFile) {
+                $0 + "\nlet zz = CloudKitReplyRecords.stopPresence(nil)" }),
+            ("the stop's site line names a second type", Self.mutate(sources, RecordPath.recordPathFile) {
+                $0.replacingOccurrences(of: "let stop: StopPresence", with: "let stop: StopPresence; let zz: ReplyRecordSave? = nil") }),
+            ("a pinned stop site gone", Self.mutate(sources, "CloudKitMessageSender.swift") {
+                $0.replacingOccurrences(of: "id.recordName == CloudKitReplyRecords.stopRecordID.recordName", with: "id.recordName == \"remote-stop\"") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
@@ -193,6 +262,111 @@ struct CloudKitReplyRecordStructureTests {
         #expect(Self.saveFailures(changed {
             $0 + "\nfunc zz(_ operations: [Int], submitted: Bool, isAtomicSave: Bool) -> CKRecord.ID { CKRecord.ID(recordName: \"x\") }"
                 + LidGuardStructureTests.wholeLineCommentsRemoved("\n    /// never delete it, never .allKeys, never a second submit(operation)")
+        }).isEmpty)
+    }
+
+    // MARK: - 4. The stop's own result, judged at one site
+
+    /// The judgment: any record there reads stopped and nothing of it is
+    /// read; CloudKit's `unknownItem` alone reads absent; any other error,
+    /// and no result of its own, reads unreached.
+    static let presenceHead = "static func stopPresence(_ result: Result<CKRecord, any Error>?) -> StopPresence {"
+    static let presenceBody = "switch result { case .success?: return .stopped"
+        + " case .failure(let error)?: return isMissing(error) ? .absent : .unreached case nil: return .unreached }"
+    static let missingHead = "static func isMissing(_ error: any Error) -> Bool {"
+    static let missingBody = "let nsError = error as NSError"
+        + " return nsError.domain == CKErrorDomain && nsError.code == CKError.Code.unknownItem.rawValue"
+    /// The one selection: the stop's own result, by its full record ID.
+    static let selectionHead = "static func stopPresence(in results: [CKRecord.ID: Result<CKRecord, any Error>]) -> StopPresence {"
+    static let selectionBody = "stopPresence(results[stopRecordID])"
+    static let presenceBodies: [(head: String, body: String, rule: String)] = [
+        (presenceHead, presenceBody, "a record there reads stopped, unread; unknownItem alone reads absent; anything else unreached"),
+        (missingHead, missingBody, "missing means CloudKit's unknownItem alone"),
+        (selectionHead, selectionBody, "the stop's own result is taken by its full record ID alone"),
+    ]
+    static let holderLine = "return CloudKitReplyRecords.stopPresence(in: results)"
+    /// Every line of the file naming the judgment or the missing check,
+    /// each exactly so often: the declarations, the judgment's use of the
+    /// check, the selection, and the stop-only fetch's result holder's
+    /// line.
+    static let presenceSites: [String: Int] = [
+        presenceHead: 1,
+        "case .failure(let error)?: return isMissing(error) ? .absent : .unreached": 1,
+        missingHead: 1,
+        selectionHead: 1,
+        selectionBody: 1,
+        holderLine: 1,
+    ]
+    /// Every line of the file returning a presence: the judgment, the
+    /// selection and the stop-only fetch's holder.
+    static let presenceReturnSites: [String: Int] = [presenceHead: 1, selectionHead: 1, "func finish() -> StopPresence? {": 1]
+
+    /// `sources`: `uncutPathSources()`.
+    static func presenceFailures(_ sources: Sources) -> [String] {
+        let records = RecordPath.text(file, in: sources)
+        var failures: [String] = []
+        for (head, body, rule) in presenceBodies {
+            guard let found = PhoneTransportStructureTests.body(after: head, in: records) else {
+                failures.append("'\(head)' not found in \(file) — \(rule)")
+                continue
+            }
+            if MenuPanelStructureTests.flat(found) != body {
+                failures.append("\(rule) — exactly as pinned: \(MenuPanelStructureTests.flat(found))")
+            }
+        }
+        for copy in LidGuardStructureTests.constructorScanCopies(records) {
+            failures += RecordPath.siteFailures(#"\b(?:stopPresence|isMissing)\b"#, in: copy, file: file, allowed: presenceSites,
+                                                rule: "the stop's presence is judged at one site and its own result selected at one")
+            failures += RecordPath.siteFailures(#"->\s*StopPresence\b"#, in: copy, file: file, allowed: presenceReturnSites,
+                                                rule: "a presence is returned by the judgment, the selection and the fetch's holder alone")
+        }
+        return RecordPath.unique(failures)
+    }
+
+    @Test func theStopsOwnResultIsJudgedAtOneSite() throws {
+        let sources = try RecordPath.uncutPathSources()
+        #expect(Self.presenceFailures(sources).isEmpty, "\(Self.presenceFailures(sources))")
+        func changed(_ transform: (String) -> String) -> Sources { Self.mutate(sources, Self.file, transform) }
+        let mutants: [(String, Sources)] = [
+            ("zoneNotFound also absent", changed {
+                $0.replacingOccurrences(of: "nsError.code == CKError.Code.unknownItem.rawValue",
+                                        with: "(nsError.code == CKError.Code.unknownItem.rawValue || nsError.code == CKError.Code.zoneNotFound.rawValue)") }),
+            ("zoneNotFound absent at the judgment", changed {
+                $0.replacingOccurrences(of: "return isMissing(error) ? .absent : .unreached",
+                                        with: "return isMissing(error) || (error as? CKError)?.code == .zoneNotFound ? .absent : .unreached") }),
+            ("no result of its own read as absent", changed {
+                $0.replacingOccurrences(of: "case nil: return .unreached", with: "case nil: return .absent") }),
+            ("the stop's result selected by the first value", changed {
+                $0.replacingOccurrences(of: Self.selectionBody, with: "stopPresence(results.values.first)") }),
+            ("the stop's result selected by its name alone", changed {
+                $0.replacingOccurrences(of: Self.selectionBody,
+                                        with: "stopPresence(results.first { $0.key.recordName == stopRecordID.recordName }?.value)") }),
+            ("a second selection function", changed {
+                $0 + "\nextension CloudKitReplyRecords {\n    static func stopRead(in results: [CKRecord.ID: Result<CKRecord, any Error>]) -> StopPresence {\n"
+                    + "        stopPresence(results.values.first)\n    }\n}" }),
+            ("a second selection function, judging alone", changed {
+                $0 + "\nextension CloudKitReplyRecords {\n    static func stopRead(in results: [CKRecord.ID: Result<CKRecord, any Error>]) -> StopPresence {\n"
+                    + "        results.values.first.map { _ in .stopped } ?? .unreached\n    }\n}" }),
+            ("a record field read", changed {
+                $0.replacingOccurrences(of: "case .success?: return .stopped",
+                                        with: "case .success(let record)?: return record[\"state\"] == nil ? .absent : .stopped") }),
+            ("the record's type read", changed {
+                $0.replacingOccurrences(of: "case .success?: return .stopped",
+                                        with: "case .success(let record)?: return record.recordType.isEmpty ? .absent : .stopped") }),
+            ("the fetch's holder judging alone", changed {
+                $0.replacingOccurrences(of: Self.holderLine, with: "return results.isEmpty ? .absent : .stopped") }),
+            ("a second use of the missing check", changed { $0 + "\nfunc zz(_ e: any Error) -> Bool { CloudKitReplyRecords.isMissing(e) }" }),
+            ("a backticked judgment", changed { $0 + "\nlet zz = CloudKitReplyRecords.`stopPresence`(nil)" }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.presenceFailures(mutant).isEmpty, "canary '\(name)' must fail the lock")
+        }
+        // Over-match controls: names that only contain the pinned ones, a
+        // closure taking a presence, and a whole-line comment naming them.
+        #expect(Self.presenceFailures(changed {
+            $0 + "\nlet stopPresenceNote = 0, isMissingCount = 1\nlet zz: (StopPresence) -> Void = { _ in }"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n    /// never stopPresence(nil), never isMissing(e) -> StopPresence")
         }).isEmpty)
     }
 

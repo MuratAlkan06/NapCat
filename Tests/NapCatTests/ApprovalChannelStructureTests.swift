@@ -1690,9 +1690,11 @@ struct ApprovalChannelStructureTests {
     /// AMENDED (#316, deliberate): the one armed literal became the arming
     /// check over the latch's read, the record path and the slot it was
     /// handed; every other argument as it was.
+    /// AMENDED (stop remote control, deliberate): and the stop gate it was
+    /// handed, after the remembered list; every other argument as it was.
     static let failDarkBody: String = "-> ApprovalSeamHost { approvalsHost(socketPath: socketPath, "
         + "armed: armingCheck(toggleOn: toggleOn, recordPath: recordPath, keys: keys), secrets: secrets, "
-        + "database: database, audit: audit, keys: keys, toggleOn: toggleOn, remembered: remembered, "
+        + "database: database, audit: audit, keys: keys, toggleOn: toggleOn, remembered: remembered, stop: stop, "
         + "promptLifetime: promptLifetime, peerReader: peerReader) }"
     /// The wiring, whole: its signature after the head's line, then the
     /// record store over the writer over the database closure, the host
@@ -1714,12 +1716,15 @@ struct ApprovalChannelStructureTests {
     /// weakly; and the timer's period joins the host's limits.
     /// AMENDED (#326): the decision entry is handed the gate too, which
     /// it reads once more after the verifier returned.
+    /// AMENDED (stop remote control, deliberate): the stop gate is a
+    /// parameter, handed to the store alone, on its own line.
     static let wiringHead: String = "nonisolated static func approvalsHost(socketPath: String, armed: @escaping () -> Bool,"
     static let wiringBody: String = [
         "secrets: @escaping @Sendable () -> [String]?,", "database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,",
         "audit: @escaping @Sendable (ApprovalAuditEvent) -> Void,",
         "keys: PairedKeyStore,", "toggleOn: @escaping @Sendable () -> Bool,",
         "remembered: RememberedPromptList,",
+        "stop: RemoteStopGate,",
         "promptLifetime: @escaping @Sendable () -> Int,",
         "now: @escaping @Sendable () -> Int = ApprovalSources.monotonicSeconds,",
         "decisionPollSeconds: Double = ApprovalSeamHost.Limits.standard.decisionPollSeconds,",
@@ -1731,6 +1736,7 @@ struct ApprovalChannelStructureTests {
         "let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),",
         "ticks: now,",
         "remembered: remembered,",
+        "stop: stop,",
         "onDecisions: { round in rounds.withLock { $0 }(round) },",
         "onWithdrawal: { id, outcome in withdrawals.withLock { $0 }(id, outcome) },",
         "onSaveOutcome: { id, outcome in outcomes.withLock { $0 }(id, outcome) })",

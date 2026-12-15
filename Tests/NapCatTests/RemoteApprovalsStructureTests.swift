@@ -132,10 +132,12 @@ struct RemoteApprovalsStructureTests {
         // database. #312: and the remembered list, between the gate and the
         // database. #316: and the record path's one fact, between the gate
         // and the remembered list (one argument more, the secrets unchanged).
+        // Stop remote control: and the stop gate, after the remembered list
+        // (one argument more, the secrets unchanged).
         if !flat(toggle).contains("makeHost: { Self.failDarkHost(socketPath: $0, secrets: { @Sendable in lidGuard.approvalSecrets }, "
                                   + "promptLifetime: { @Sendable in lifetime.currentSeconds }, "
                                   + "keys: keys, toggleOn: { @Sendable in latch.isLatchedOn }, recordPath: recordPath, remembered: remembered, "
-                                  + "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) }") {
+                                  + "stop: stop, database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) }") {
             failures.append("the production host must look for the lid guard's fail-closed secrets")
         }
         // #344: the gate's one call also hands back its copy (one argument

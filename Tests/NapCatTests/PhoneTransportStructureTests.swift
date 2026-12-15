@@ -732,12 +732,18 @@ struct PhoneTransportStructureTests {
     /// check gains ONE read shape, pinned whole with the rest — a fetch of 1
     /// to `decisionFetchLimit` distinct decision records of this account's
     /// approvals zone, each named by a decision record's one spelling — and
-    /// its two modify shapes are unchanged.
+    /// its two modify shapes are unchanged. AMENDED (stop remote control,
+    /// deliberate): the read shape is widened by exactly the stop record's
+    /// one ID — this account's approvals zone and the stop's name, compared
+    /// whole — at most once (the IDs stay distinct), beside 0 to
+    /// `decisionFetchLimit` decision records; the stop alone is admitted.
     static let approvalsSubmit = "func submit(_ operation: CKModifyRecordsOperation) {"
     static let approvalsFetchSubmit = "func submit(_ operation: CKFetchRecordsOperation) {"
     static let approvalsCheck = "guard ApprovalRecordGuard.admits(operation) else { return ApprovalRecordGuard.refuse(operation) }"
     static let approvalsLimit = "static let decisionFetchLimit = 256"
-    static let approvalsFetchIDs = "guard let ids = operation.recordIDs, (1...decisionFetchLimit).contains(ids.count), Set(ids).count == ids.count else {"
+    static let approvalsFetchIDs = "guard let ids = operation.recordIDs, !ids.isEmpty, Set(ids).count == ids.count else { return false }"
+    static let approvalsStopRecord: String = "static func isStopRecord(_ id: CKRecord.ID) -> Bool {"
+        + " isInApprovalsZone(id) && id.recordName == CloudKitReplyRecords.stopRecordID.recordName }"
     static let approvalsDecisionRecord: String = "static func isDecisionRecord(_ id: CKRecord.ID) -> Bool {"
         + " guard isInApprovalsZone(id), let prompt = PromptID(hex: String(id.recordName.prefix(ApprovalWire.promptIDHexDigits))) else {"
         + " return false }"
@@ -753,9 +759,11 @@ struct PhoneTransportStructureTests {
     /// tells the operation's own result block `invalidArguments`.
     static let approvalsGuardBody: String = [
         approvalsLimit,
-        [guardFetchHead, approvalsFetchIDs, "return false }", "return ids.allSatisfy(isDecisionRecord) }"].joined(separator: " "),
+        [guardFetchHead, approvalsFetchIDs, "let decisions: [CKRecord.ID] = ids.filter { !isStopRecord($0) }",
+         "return decisions.count <= decisionFetchLimit && decisions.allSatisfy(isDecisionRecord) }"].joined(separator: " "),
         [guardDeleteHead, approvalsSaving, approvalsDoomed,
          "guard doomed.isEmpty else { return saving.isEmpty && isRetraction(doomed) }", approvalsSaveRule, "}"].joined(separator: " "),
+        approvalsStopRecord,
         ["static func isNewPrompt(_ record: CKRecord) -> Bool {",
          "record.recordType == ApprovalWire.RecordType.prompt.rawValue && record.recordChangeTag == nil",
          "&& isInApprovalsZone(record.recordID) && PromptID(hex: record.recordID.recordName) != nil }"].joined(separator: " "),
@@ -867,8 +875,8 @@ struct PhoneTransportStructureTests {
                                       "the pairing database checks, then adds, each deletion"),
                                      (guardHead, guardBody, "the pairing database's check admits one pairing record each way"),
                                      (approvalsGuardHead, approvalsGuardBody,
-                                      "the record path's database's check admits the decision records' fetch, a prompt's create-only save "
-                                          + "and its retraction alone")] {
+                                      "the record path's database's check admits the decision records' fetch (with the stop's, or the "
+                                          + "stop's alone), a prompt's create-only save and its retraction alone")] {
             guard let found = Self.body(after: head, in: file) else {
                 failures.append("'\(head)' not found in \(cloudKitFile) — \(rule)")
                 continue
@@ -1478,9 +1486,17 @@ struct PhoneTransportStructureTests {
             ("the read shape admits another zone", Self.mutate(sources, file) {
                 $0.replacingOccurrences(of: "guard isInApprovalsZone(id), let prompt", with: "guard let prompt") }),
             ("the read shape has no limit", Self.mutate(sources, file) {
-                $0.replacingOccurrences(of: "(1...decisionFetchLimit).contains(ids.count)", with: "!ids.isEmpty") }),
+                $0.replacingOccurrences(of: "return decisions.count <= decisionFetchLimit && decisions", with: "return decisions") }),
             ("the read shape admits a duplicate", Self.mutate(sources, file) {
-                $0.replacingOccurrences(of: ", Set(ids).count == ids.count else {", with: " else {") }),
+                $0.replacingOccurrences(of: ", Set(ids).count == ids.count else { return false }", with: " else { return false }") }),
+            ("the read shape admits an empty fetch", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "guard let ids = operation.recordIDs, !ids.isEmpty, Set(ids)", with: "guard let ids = operation.recordIDs, Set(ids)") }),
+            ("the stop read under any zone", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "isInApprovalsZone(id) && id.recordName == CloudKitReplyRecords.stopRecordID.recordName",
+                                        with: "id.recordName == CloudKitReplyRecords.stopRecordID.recordName") }),
+            ("the stop read by a prefix", Self.mutate(sources, file) {
+                $0.replacingOccurrences(of: "id.recordName == CloudKitReplyRecords.stopRecordID.recordName",
+                                        with: "id.recordName.hasPrefix(CloudKitReplyRecords.stopRecordID.recordName)") }),
             ("the read shape's refusal tells nothing", Self.mutate(sources, file) {
                 $0.replacingOccurrences(of: "    static func refuse(_ operation: CKFetchRecordsOperation) {\n"
                                             + "        operation.fetchRecordsResultBlock?(.failure(CKError(.invalidArguments)))\n    }\n\n"

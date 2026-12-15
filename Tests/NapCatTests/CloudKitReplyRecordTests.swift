@@ -553,4 +553,88 @@ final class ReplySaveLog: @unchecked Sendable {
             #expect(CloudKitReplyRecords.stopPresence(result) == presence, "\(name)")
         }
     }
+
+    /// Every CloudKit code the framework defines, each in turn, as the stop's
+    /// own error: only `unknownItem` reads absent; every other one, and an
+    /// unknown code, reads unreached, never absent.
+    @Test func everyOtherCloudKitCodeReadsUnreached() {
+        var checked = 0
+        for raw in 0...64 {
+            guard let code = CKError.Code(rawValue: raw) else { continue }
+            checked += 1
+            let presence = CloudKitReplyRecords.stopPresence(.failure(ModifyOperationScript.ck(code)))
+            #expect(presence == (code == .unknownItem ? .absent : .unreached), "CKError code \(raw)")
+            let selected = CloudKitReplyRecords.stopPresence(in: [CloudKitReplyRecords.stopRecordID: .failure(ModifyOperationScript.ck(code))])
+            #expect(selected == presence, "CKError code \(raw), selected by the stop's ID")
+        }
+        #expect(checked >= 36, "vacuity: the CloudKit code space was enumerated")
+        #expect(CloudKitReplyRecords.stopPresence(.failure(NSError(domain: CKErrorDomain, code: 9_999))) == .unreached)
+    }
+
+    /// The stop's own result is taken from a fetch's per-record results by
+    /// the stop's full ID: the stop's name in another zone, or under another
+    /// owner, is not the stop, and a record handed back under the stop's ID
+    /// reads stopped whatever its own name; no result under the stop's ID is
+    /// unreached, whatever the other IDs hold.
+    @Test func theStopsOwnResultIsTakenByItsFullID() {
+        let stopID = CloudKitReplyRecords.stopRecordID
+        let otherZone = CKRecord.ID(recordName: stopID.recordName,
+                                    zoneID: CKRecordZone.ID(zoneName: "another-zone", ownerName: CKCurrentUserDefaultName))
+        let otherOwner = CKRecord.ID(recordName: stopID.recordName,
+                                     zoneID: CKRecordZone.ID(zoneName: ReplyWire.zoneName, ownerName: "_someoneElse"))
+        let defaultZone = CKRecord.ID(recordName: stopID.recordName)
+        let decision = CKRecord.ID(recordName: Self.slotHex + "-decision", zoneID: Self.zone)
+        let record = CKRecord(recordType: ReplyWire.RecordType.remoteStop.rawValue, recordID: stopID)
+        let elsewhere = CKRecord(recordType: ReplyWire.RecordType.remoteStop.rawValue, recordID: CKRecord.ID(recordName: Self.replyName, zoneID: Self.zone))
+        let missing: Result<CKRecord, any Error> = .failure(ModifyOperationScript.ck(.unknownItem))
+        let rows: [(String, [CKRecord.ID: Result<CKRecord, any Error>], StopPresence)] = [
+            ("the stop there", [stopID: .success(record)], .stopped),
+            ("a record of another name under the stop's ID", [stopID: .success(elsewhere)], .stopped),
+            ("no record by the stop's ID", [stopID: missing], .absent),
+            ("no record by the stop's ID, a decision there", [stopID: missing, decision: .success(record)], .absent),
+            ("nothing under the stop's ID", [:], .unreached),
+            ("the stop's name in another zone", [otherZone: .success(record)], .unreached),
+            ("the stop's name under another owner", [otherOwner: .success(record)], .unreached),
+            ("the stop's name in the default zone", [defaultZone: .success(record)], .unreached),
+            ("missing in another zone", [otherZone: missing], .unreached),
+            ("only a decision answered", [decision: .success(record)], .unreached),
+            ("the stop missing, its name there in another zone", [stopID: missing, otherZone: .success(record)], .absent),
+            ("the stop there, its name missing in another zone", [stopID: .success(record), otherZone: missing], .stopped),
+        ]
+        for (name, results, presence) in rows {
+            #expect(CloudKitReplyRecords.stopPresence(in: results) == presence, "\(name)")
+        }
+    }
+
+    /// The stop-only fetch: the stop record by its one ID and nothing else,
+    /// every field, the record path's configuration; its completion runs
+    /// once, with the stop's own result; the approvals record path's live
+    /// check admits it.
+    @Test func theStopOnlyFetchAsksForTheStopAlone() throws {
+        let presences = ApprovalsInbox<StopPresence>()
+        let fetch = CloudKitReplyRecords.makeStopFetchOperation { presences.put($0) }
+        #expect(fetch.recordIDs == [CloudKitReplyRecords.stopRecordID])
+        #expect(fetch.desiredKeys == nil)
+        #expect(fetch.configuration.qualityOfService == .userInitiated && !fetch.configuration.isLongLived)
+        #expect(fetch.configuration.timeoutIntervalForRequest == LidGuardTuning.requestTimeout)
+        #expect(fetch.configuration.timeoutIntervalForResource == LidGuardTuning.requestTimeout)
+        #expect(ApprovalRecordGuard.admits(fetch))
+        let rows: [(String, DecisionFetchScript.StopAnswer, [DecisionFetchScript.Step], StopPresence)] = [
+            ("absent", .absent, [.batchSucceeded], .absent),
+            ("stopped", .stopped, [.batchSucceeded], .stopped),
+            ("stopped, the batch failed", .stopped, [.batchFailed(DecisionFetchScript.ck(.networkFailure))], .stopped),
+            ("absent, the batch failed", .absent, [.batchFailed(DecisionFetchScript.ck(.networkFailure))], .absent),
+            ("its own error", .failed(DecisionFetchScript.ck(.zoneNotFound)), [.batchSucceeded], .unreached),
+            ("its own permission failure", .failed(DecisionFetchScript.ck(.permissionFailure)), [.batchSucceeded], .unreached),
+            ("no result, the batch succeeded", .silent, [.batchSucceeded], .unreached),
+            ("no result, the batch said unknownItem", .silent, [.batchFailed(DecisionFetchScript.ck(.unknownItem))], .unreached),
+            ("no result, the check refused it", .silent, [.batchFailed(DecisionFetchScript.ck(.invalidArguments))], .unreached),
+            ("the batch result twice", .absent, [.batchSucceeded, .batchFailed(DecisionFetchScript.ck(.networkFailure))], .absent),
+        ]
+        for (name, stop, steps, presence) in rows {
+            let heard = ApprovalsInbox<StopPresence>()
+            DecisionFetchScript(steps, stop: stop).run(on: CloudKitReplyRecords.makeStopFetchOperation { heard.put($0) })
+            #expect(heard.all == [presence], "\(name): once, as its own result reads")
+        }
+    }
 }

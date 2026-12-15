@@ -339,7 +339,7 @@ final class ApprovalsWorld {
                                                                                liveMarker: PairingLiveMarker(medium: FakeTopicStore())),
                                                           toggleOn: { @Sendable in latch.isLatchedOn },
                                                           recordPath: recordPath,
-                                                          remembered: list,
+                                                          remembered: list, stop: StopGates.inMemory(),
                                                           database: { @Sendable in
                                                               asks.put(())
                                                               return scripted

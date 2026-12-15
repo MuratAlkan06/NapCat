@@ -196,11 +196,11 @@ final class ApprovalRecordWriter: Sendable {
     /// IDs (`makeDecisionFetchOperation`), through the database the first
     /// save asked for. `completion` receives the round once, on whatever
     /// queue CloudKit answers on. With no database nothing is submitted and
-    /// the round reads refused for every prompt.
+    /// the round reads refused for every prompt, and the stop unreached.
     func fetchDecisions(of ids: [PromptID], completion: @escaping @Sendable (DecisionRound) -> Void) {
         guard let database = resolvedDatabase() else {
             let refused = ids.reduce(into: [PromptID: DecisionFetchReading]()) { $0[$1] = .refused }
-            return completion(DecisionRound(asked: ids, readings: refused, retryAfter: nil))
+            return completion(DecisionRound(asked: ids, readings: refused, stop: .unreached, retryAfter: nil))
         }
         database.submit(Self.makeDecisionFetchOperation(promptIDs: ids, completion: completion))
     }
@@ -335,14 +335,16 @@ final class ApprovalRecordWriter: Sendable {
 
     /// THE decision fetch, built here so a test can play CloudKit's part on
     /// the real thing: the decision records of the prompts asked about, by
-    /// their IDs alone (`decisionRecordID`), each once, in prompt order;
-    /// every field (the strict reading needs them all); the pairing fetch's
-    /// configuration. Each ID's first result is its own, and `completion`
-    /// receives the round once (`DecisionRound.reading`).
+    /// their IDs alone (`decisionRecordID`), each once, in prompt order, and
+    /// then the stop record by its one ID, once; every field (the strict
+    /// reading needs them all); the pairing fetch's configuration. Each ID's
+    /// first result is its own, and `completion` receives the round once
+    /// (`DecisionRound.reading`), with the stop's presence taken from the
+    /// stop's own result.
     static func makeDecisionFetchOperation(promptIDs: [PromptID], completion: @escaping @Sendable (DecisionRound) -> Void)
         -> CKFetchRecordsOperation {
         let asked = Set(promptIDs).sorted { $0.hex < $1.hex }
-        let operation = CKFetchRecordsOperation(recordIDs: asked.map { decisionRecordID($0) })
+        let operation = CKFetchRecordsOperation(recordIDs: asked.map { decisionRecordID($0) } + [CloudKitReplyRecords.stopRecordID])
         let configuration = CKOperation.Configuration()
         configuration.qualityOfService = .userInitiated
         configuration.isLongLived = false
@@ -350,7 +352,7 @@ final class ApprovalRecordWriter: Sendable {
         configuration.timeoutIntervalForResource = LidGuardTuning.requestTimeout
         operation.configuration = configuration
         let fetched = FetchedDecisions()
-        operation.perRecordResultBlock = { id, result in fetched.note(id.recordName, result) }
+        operation.perRecordResultBlock = { id, result in fetched.note(id, result) }
         operation.fetchRecordsResultBlock = { batch in
             guard let round = fetched.finish(asked: asked, batch: batch) else { return }
             completion(round)
@@ -375,20 +377,26 @@ enum DecisionFetchReading: Equatable, Sendable {
 }
 
 /// One decision fetch's answer (#308): what came of each prompt it asked
-/// about, and the longest pause iCloud asked for. Built in this file alone,
-/// from the fetch's own callbacks or, with no database, as refused.
+/// about, what the stop record's own result read as, and the longest pause
+/// iCloud asked for. Built in this file alone, from the fetch's own
+/// callbacks or, with no database, as refused.
 struct DecisionRound: Sendable {
     /// The prompts asked about, each once, in prompt order.
     let asked: [PromptID]
     /// What came of each.
     let readings: [PromptID: DecisionFetchReading]
+    /// The stop's presence in this round, from its own result alone
+    /// (`CloudKitReplyRecords.stopPresence(in:)`): the record store judges
+    /// it before any decision of the round.
+    let stop: StopPresence
     /// The largest `CKError.retryAfterSeconds` on the batch's error or any
     /// record's (set for `requestRateLimited` and `serviceUnavailable`).
     let retryAfter: Double?
 
-    fileprivate init(asked: [PromptID], readings: [PromptID: DecisionFetchReading], retryAfter: Double?) {
+    fileprivate init(asked: [PromptID], readings: [PromptID: DecisionFetchReading], stop: StopPresence, retryAfter: Double?) {
         self.asked = asked
         self.readings = readings
+        self.stop = stop
         self.retryAfter = retryAfter
     }
 
@@ -401,7 +409,8 @@ struct DecisionRound: Sendable {
     /// - no result of its own, and the batch failed with `invalidArguments`
     ///   (the live database's own check refuses this way) → `refused`;
     /// - no result of its own otherwise → `unreached`.
-    static func reading(asked: [PromptID], results: [String: Result<CKRecord, any Error>],
+    /// `stop` is the stop's presence, as its own result read.
+    static func reading(asked: [PromptID], results: [String: Result<CKRecord, any Error>], stop: StopPresence,
                         batch: Result<Void, any Error>) -> DecisionRound {
         var readings: [PromptID: DecisionFetchReading] = [:]
         for id in asked {
@@ -419,7 +428,7 @@ struct DecisionRound: Sendable {
             return nil
         }
         if case .failure(let error) = batch { errors.append(error) }
-        return DecisionRound(asked: asked, readings: readings,
+        return DecisionRound(asked: asked, readings: readings, stop: stop,
                              retryAfter: errors.compactMap { ($0 as? CKError)?.retryAfterSeconds }.max())
     }
 
@@ -465,6 +474,9 @@ final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
     private let ticks: () -> Int
     /// #312: the prompts whose records the Mac may have written.
     private let remembered: RememberedPromptList
+    /// The stopped fact both directions read at their gates, and the
+    /// handler a stop found runs (`RemoteStopGate`).
+    private let stop: RemoteStopGate
     /// Where each save's outcome goes, from the writer's completion (any
     /// queue): the prompt's ID and what CloudKit answered.
     private let onSaveOutcome: @Sendable (PromptID, ApprovalRecordOutcome) -> Void
@@ -502,11 +514,12 @@ final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
     /// `now`: the wall clock a record states its window in.
     /// `ticks`: the monotonic clock the intake's lifecycles end on.
     /// `remembered`: the prompts whose records the Mac may have written.
+    /// `stop`: the stopped fact and the handler a stop found runs.
     /// `onDecisions`: called once for each decision round, with its answer.
     /// `onWithdrawal`: called once for each deletion, with what it came to.
     /// `onSaveOutcome`: called once for each save, with what it came to.
     init(writer: ApprovalRecordWriter, now: @escaping () -> Date = Date.init, ticks: @escaping () -> Int,
-         remembered: RememberedPromptList,
+         remembered: RememberedPromptList, stop: RemoteStopGate,
          onDecisions: @escaping @Sendable (DecisionRound) -> Void,
          onWithdrawal: @escaping @Sendable (PromptID, ApprovalRecordOutcome) -> Void,
          onSaveOutcome: @escaping @Sendable (PromptID, ApprovalRecordOutcome) -> Void) {
@@ -514,6 +527,7 @@ final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
         self.now = now
         self.ticks = ticks
         self.remembered = remembered
+        self.stop = stop
         self.onDecisions = onDecisions
         self.onWithdrawal = onWithdrawal
         self.onSaveOutcome = onSaveOutcome
@@ -676,20 +690,40 @@ final class CloudKitApprovalRecords: ApprovalRecordSink, @unchecked Sendable {
     /// #308: a round's answer, on the seam's queue (the wiring hands it here
     /// through the host's door). The next round may go out, after any pause
     /// iCloud asked for (at most `longestPause`). A refused prompt is not
-    /// asked about again. Each prompt the store still holds whose decision
-    /// record came back is read once, strictly (`read`), and not asked about
-    /// again whatever the reading came to; a prompt it no longer holds is
-    /// skipped. Returns, in prompt order, each claim's evidence with the
-    /// store's own copy, for the verifier.
+    /// asked about again. THE STOP FIRST: unless the round's stop read
+    /// absent and no stop is in force on this Mac (`stopHold`), no decision
+    /// of the round is read, each prompt stays asked about, one closed code
+    /// is logged, and nothing is returned; a stop found runs the stop gate's
+    /// handler, once, before this returns. Otherwise each prompt the store
+    /// still holds whose decision record came back is read once, strictly
+    /// (`read`), and not asked about again whatever the reading came to; a
+    /// prompt it no longer holds is skipped. Returns, in prompt order, each
+    /// claim's evidence with the store's own copy, for the verifier.
     func arrive(_ round: DecisionRound, audit: (ApprovalRecordAudit) -> Void = ApprovalRecordLog.record)
         -> [(evidence: DecisionEvidence, copy: ForwardedCopy?)] {
         roundInFlight = false
         if let retryAfter = round.retryAfter { quietUntil = ticks() + Self.pause(retryAfter) }
         for id in round.asked where round.readings[id] == .refused { asking.remove(id) }
+        if let hold = Self.stopHold(round.stop, inForce: stop.isStopped) {
+            if hold == .stopped { stop.stopFound() }
+            audit(.roundHeld(hold))
+            return []
+        }
         return round.asked.filter { copies[$0] != nil }.compactMap { id in
             guard case .answered(let record)? = round.readings[id] else { return nil }
             asking.remove(id)
             return read(record, audit: audit)
+        }
+    }
+
+    /// What a stop read keeps on the Mac: nil only when the stop's own
+    /// result read absent and no stop is in force on this Mac. A record
+    /// there is `stopped`; anything not read is `unreached`, never absent.
+    static func stopHold(_ presence: StopPresence, inForce: Bool) -> RemoteStopHold? {
+        switch presence {
+        case .stopped: return .stopped
+        case .unreached: return .unreached
+        case .absent: return inForce ? .inForce : nil
         }
     }
 
@@ -1236,17 +1270,21 @@ private final class FetchedRecord: @unchecked Sendable {
 
 /// #308: holds each decision record's own result, by its name, until the
 /// batch result arrives, then says what the round came to, once
-/// (`DecisionRound.reading`).
+/// (`DecisionRound.reading`). It also holds each result by its full record
+/// ID, so the stop's own result is taken by its ID alone
+/// (`CloudKitReplyRecords.stopPresence(in:)`).
 private final class FetchedDecisions: @unchecked Sendable {
     private let lock = NSLock()
     private var results: [String: Result<CKRecord, any Error>] = [:]
+    private var byID: [CKRecord.ID: Result<CKRecord, any Error>] = [:]
     private var finished = false
 
-    /// Each name's first result is its own.
-    func note(_ name: String, _ result: Result<CKRecord, any Error>) {
+    /// Each name's first result is its own, and each ID's.
+    func note(_ id: CKRecord.ID, _ result: Result<CKRecord, any Error>) {
         lock.lock()
         defer { lock.unlock() }
-        if results[name] == nil { results[name] = result }
+        if results[id.recordName] == nil { results[id.recordName] = result }
+        if byID[id] == nil { byID[id] = result }
     }
 
     func finish(asked: [PromptID], batch: Result<Void, any Error>) -> DecisionRound? {
@@ -1254,17 +1292,29 @@ private final class FetchedDecisions: @unchecked Sendable {
         defer { lock.unlock() }
         guard !finished else { return nil }
         finished = true
-        return DecisionRound.reading(asked: asked, results: results, batch: batch)
+        return DecisionRound.reading(asked: asked, results: results, stop: CloudKitReplyRecords.stopPresence(in: byID), batch: batch)
     }
 }
 
 // MARK: - The audit trail (closed vocabulary)
+
+/// Why the stop rule kept something on the Mac: a closed vocabulary.
+enum RemoteStopHold: String, Equatable, Sendable {
+    /// The stop's own result read a record there.
+    case stopped
+    /// The stop's own result was not read: never taken as absent.
+    case unreached
+    /// A stop found earlier is in force on this Mac.
+    case inForce
+}
 
 /// One record-path log line: the random prompt ID and closed codes, never a
 /// tool name, a preview, a project label or an error's own text.
 enum ApprovalRecordAudit: Equatable, Sendable {
     case prompt(PromptID, ApprovalRecordAction, ApprovalRecordOutcome)
     case decision(DecisionRecordReading)
+    /// A decision round the stop rule kept whole: nothing of it was read.
+    case roundHeld(RemoteStopHold)
 
     var code: String {
         switch self {
@@ -1275,6 +1325,8 @@ enum ApprovalRecordAudit: Equatable, Sendable {
             return "prompt=\(claim.promptID.hex) decision.\(state) claim=\(claim.claimedVerdict.rawValue)"
         case .decision(.malformed(let fault)):
             return "decision.malformed.\(fault.rawValue)"
+        case .roundHeld(let hold):
+            return "decision.round.held.\(hold.rawValue)"
         }
     }
 

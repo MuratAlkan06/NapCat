@@ -54,11 +54,13 @@ final class RoutedIntake {
     let saveOutcomes = ApprovalsInbox<(PromptID, ApprovalRecordOutcome)>()
     lazy var remembered = RememberedPromptList(rememberedStored, now: { Self.wallClock },
                                                write: { [writes = listWrites] in writes.put($0) })
+    /// The stop gate the store reads and sets (in memory).
+    let stop = StopGates.inMemory()
 
     lazy var store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { [database = self.database] in database },
                                                                           audit: { [log = recordLog] in log.audit($0) }),
                                              now: { Self.wallClock }, ticks: { [unowned self] in now + storeClockAhead },
-                                             remembered: remembered,
+                                             remembered: remembered, stop: stop,
                                              onDecisions: { [rounds = self.rounds] in rounds.put($0) },
                                              onWithdrawal: { [withdrawals = self.withdrawals] in withdrawals.put(($0, $1)) },
                                              onSaveOutcome: { [saves = self.saveOutcomes] in saves.put(($0, $1)) })
@@ -139,16 +141,18 @@ final class RoutedIntake {
     var deletionOperations: [CKModifyRecordsOperation] { database.submitted.filter { $0.recordsToSave?.isEmpty ?? true } }
 
     /// #308: the poll's ask step. When it submits a fetch, CloudKit answers
-    /// it with `steps` and the round comes back (`deliver`). Returns what
-    /// the fetch asked for, by record name, or nil when nothing was asked.
+    /// it with `steps` (the stop's own result as `stop` says: absent unless
+    /// the test says otherwise) and the round comes back
+    /// (`deliver`). Returns what the fetch asked for, by decision record
+    /// name, or nil when nothing was asked.
     @discardableResult
-    func poll(_ steps: [DecisionFetchScript.Step]) -> [String]? {
+    func poll(_ steps: [DecisionFetchScript.Step], stop: DecisionFetchScript.StopAnswer = .absent) -> [String]? {
         let before = database.fetched.count
         store.askForDecisions()
         guard database.fetched.count > before, let fetch = database.fetched.last else { return nil }
-        DecisionFetchScript(steps).run(on: fetch)
+        DecisionFetchScript(steps, stop: stop).run(on: fetch)
         deliver()
-        return (fetch.recordIDs ?? []).map(\.recordName)
+        return DecisionFetchScript.decisionNames(fetch)
     }
 
     /// #308: every round handed back so far reaches the store's arrival

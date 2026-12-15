@@ -1875,10 +1875,14 @@ struct ApprovalRecordPathStructureTests {
     /// #365: the reply records' file's CloudKit identifiers, an exact list
     /// matched as whole words, as the record path's: records, record IDs and
     /// zones, the modify operation and its configuration, and the error
-    /// codes. No fetch, query, zone or subscription door.
+    /// codes. No query, zone or subscription door. AMENDED (stop remote
+    /// control, deliberate): widened by exactly the stop-only fetch's door,
+    /// `CKFetchRecordsOperation` (the stop record, by its one ID), which
+    /// goes to the approvals record path's seam through its writer;
+    /// `CloudKitReplyRecordStructureTests` pins where it is built.
     static let replyRecordsCloudKitIdentifiers: Set<String> = [
         "CKRecord", "CKRecordZone", "CKRecordValue", "CKCurrentUserDefaultName",
-        "CKModifyRecordsOperation", "CKOperation", "CKError", "CKErrorDomain",
+        "CKModifyRecordsOperation", "CKOperation", "CKError", "CKErrorDomain", "CKFetchRecordsOperation",
     ]
 
     /// #365: each file that builds CloudKit operations, with its exact list
@@ -2021,8 +2025,10 @@ struct ApprovalRecordPathStructureTests {
                 $0 + "\nfunc f(o: CKModifyRecordsOperation) { OperationQueue().addOperation(o) }" }),
             ("the reply operation pointed at a database", Self.mutate(withFile, reply) {
                 $0 + "\nfunc f(o: CKModifyRecordsOperation, d: Db) { o.database = d }" }),
+            // AMENDED (stop remote control): the stop-only fetch is on the
+            // reply file's list now; another fetch door still fails.
             ("a fetch door in the reply records' file", Self.mutate(withFile, reply) {
-                $0 + "\nlet f = CKFetchRecordsOperation(recordIDs: [])" }),
+                $0 + "\nlet f = CKFetchRecordZonesOperation(recordZoneIDs: [])" }),
             ("a query in the reply records' file", Self.mutate(withFile, reply) { $0 + "\nlet q = CKQueryOperation(query: q)" }),
             ("a zone operation in the reply records' file", Self.mutate(withFile, reply) {
                 $0 + "\nlet z = CKModifyRecordZonesOperation(recordZonesToSave: [], recordZoneIDsToDelete: nil)" }),
@@ -2401,7 +2407,10 @@ struct ApprovalRecordPathStructureTests {
     static let retractionSubmit = "database.submit(Self.makeOperation(saving: [], deleting: doomed, atomic: false) { outcome in"
     static let decisionIDBody = "static func decisionRecordID(_ id: PromptID) -> CKRecord.ID { "
         + "CKRecord.ID(recordName: ApprovalWire.decisionRecordName(for: id), zoneID: zoneID) }"
-    static let decisionFetchConstruction = "let operation = CKFetchRecordsOperation(recordIDs: asked.map { decisionRecordID($0) })"
+    /// AMENDED (stop remote control, deliberate): the decision fetch names
+    /// the stop record by its one ID, once, after the decision records.
+    static let decisionFetchConstruction =
+        "let operation = CKFetchRecordsOperation(recordIDs: asked.map { decisionRecordID($0) } + [CloudKitReplyRecords.stopRecordID])"
     /// Every line naming the deletion's IDs or the decision record's ID.
     static let retractionSites: [(String, [String: Int])] = [
         (#"\bdoomed\b"#, ["static func makeOperation(saving records: [CKRecord], deleting doomed: [CKRecord.ID],": 1,
@@ -2852,7 +2861,8 @@ struct ApprovalRecordPathStructureTests {
             ("the fetch's metatype", file + "\nlet t = CKFetchRecordsOperation.self"),
             ("a fetch by implicit init", file + "\nfunc spare() -> CKFetchRecordsOperation {\n    return .init(recordIDs: [])\n}"),
             ("the decision fetch built off its line", file.replacingOccurrences(
-                of: Self.decisionFetchConstruction, with: "let operation = CKFetchRecordsOperation.init(recordIDs: asked.map { decisionRecordID($0) })")),
+                of: Self.decisionFetchConstruction,
+                with: "let operation = CKFetchRecordsOperation.init(recordIDs: asked.map { decisionRecordID($0) } + [CloudKitReplyRecords.stopRecordID])")),
             ("the decision fetch built twice", file.replacingOccurrences(
                 of: Self.decisionFetchConstruction, with: Self.decisionFetchConstruction + "\n        let spare = CKFetchRecordsOperation(recordIDs: [])")),
         ]
@@ -2945,7 +2955,7 @@ struct ApprovalRecordPathStructureTests {
         "operation.perRecordResultBlock = { _, result in fetched.note(result) }": 1,
         "operation.fetchRecordsResultBlock = { batch in": 2,
         decisionFetchConstruction: 1,
-        "operation.perRecordResultBlock = { id, result in fetched.note(id.recordName, result) }": 1,
+        "operation.perRecordResultBlock = { id, result in fetched.note(id, result) }": 1,
         "return operation": 3,
     ]
     static let operationTypeSites = [

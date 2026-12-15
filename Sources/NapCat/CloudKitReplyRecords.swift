@@ -2,16 +2,21 @@ import CloudKit
 import Foundation
 import NapCatWire
 
-// F4 replies: the Mac's reply records (#365). Unwired: nothing in the app
-// names this file's types, so no reply record is written or read in this
-// build. Design: design/remote-approvals.md, "Replies: the Mac's records".
+// F4 replies: the Mac's reply records (#365). Unwired for replies: no reply
+// record is written or read in this build. Only the stop is read: the
+// approvals record path names `StopPresence` and the stop's members of
+// `CloudKitReplyRecords` (its ID, the selection of its own result, the
+// stop-only fetch), each at a pinned site, and no other type of this file
+// (lint-locked). Design: design/remote-approvals.md, "Replies: the Mac's
+// records" and "Stop remote control".
 //
 // THIRD FILE THAT MAY NAME CLOUDKIT (lint-locked by path, with its own exact
-// list of CloudKit names): records, record IDs and zones, the modify
-// operation and its configuration, and CloudKit's error codes. It holds no
-// container, names no database and runs nothing: each operation built here
-// goes to the reply records' own seam, `ReplyRecordDatabase`, which no app
-// type conforms to.
+// list of CloudKit names): records, record IDs and zones, the modify and
+// fetch operations and their configuration, and CloudKit's error codes. It
+// holds no container, names no database and runs nothing: each reply
+// operation built here goes to the reply records' own seam,
+// `ReplyRecordDatabase`, which no app type conforms to; the stop-only fetch
+// goes to the approvals record path's seam, through its writer.
 //
 // - It BUILDS the offer record and the status record: the wire's fields
 //   (`ReplyWire`), each stored encrypted exactly when the wire lists it,
@@ -26,8 +31,9 @@ import NapCatWire
 //   text 1 to 8,192 bytes and the signature 64, both from the encrypted
 //   values only. Any other key, kind, type, zone or name form is a closed
 //   fault, never a repair. A reading is a claim: the verifier judges it.
-// - It reads the STOP's presence from the stop record's own fetch result, by
-//   its one name: any record there reads as stopped, whatever it holds.
+// - It reads the STOP's presence from the stop record's own fetch result,
+//   taken from a fetch's per-record results by the stop's full record ID at
+//   one site: any record there reads as stopped, whatever it holds.
 //
 // UNPRIVILEGED — no sudo, no privileged command, no subprocess.
 
@@ -299,6 +305,38 @@ enum CloudKitReplyRecords {
         return nsError.domain == CKErrorDomain && nsError.code == CKError.Code.unknownItem.rawValue
     }
 
+    /// THE one place the stop's own result is taken from a fetch's
+    /// per-record results: under the stop's full record ID (its name, its
+    /// zone and that zone's owner), never by position and never by name
+    /// alone, then judged by `stopPresence`. No result under that ID reads
+    /// as unreached, whatever the batch said.
+    static func stopPresence(in results: [CKRecord.ID: Result<CKRecord, any Error>]) -> StopPresence {
+        stopPresence(results[stopRecordID])
+    }
+
+    /// THE stop-only fetch, built here so a test can play CloudKit's part on
+    /// the real thing: the stop record by its one ID and nothing else; the
+    /// record path's request ceiling on both timeouts, user-initiated, not
+    /// long-lived. `completion` receives the stop's presence once, taken
+    /// from the fetch's own per-record results (`stopPresence(in:)`). It
+    /// goes to the approvals record path's seam, through its writer.
+    static func makeStopFetchOperation(completion: @escaping @Sendable (StopPresence) -> Void) -> CKFetchRecordsOperation {
+        let fetch = CKFetchRecordsOperation(recordIDs: [stopRecordID])
+        let configuration = CKOperation.Configuration()
+        configuration.qualityOfService = .userInitiated
+        configuration.isLongLived = false
+        configuration.timeoutIntervalForRequest = LidGuardTuning.requestTimeout
+        configuration.timeoutIntervalForResource = LidGuardTuning.requestTimeout
+        fetch.configuration = configuration
+        let fetched = StopResults()
+        fetch.perRecordResultBlock = { id, result in fetched.note(id, result) }
+        fetch.fetchRecordsResultBlock = { _ in
+            guard let presence = fetched.finish() else { return }
+            completion(presence)
+        }
+        return fetch
+    }
+
     // MARK: The save
 
     /// THE save of one new record, built here so a test can play CloudKit's
@@ -408,5 +446,29 @@ private final class CreateResult: @unchecked Sendable {
         guard !finished else { return nil }
         finished = true
         return CloudKitReplyRecords.saveOutcome(record: record, batch: batch)
+    }
+}
+
+/// Holds the stop-only fetch's per-record results, by full record ID, until
+/// the batch result arrives, then says once what the stop's own result reads
+/// as (`CloudKitReplyRecords.stopPresence(in:)`). Each ID's first result is
+/// its own; nothing of a record handed back is read.
+private final class StopResults: @unchecked Sendable {
+    private let lock = NSLock()
+    private var results: [CKRecord.ID: Result<CKRecord, any Error>] = [:]
+    private var finished = false
+
+    func note(_ id: CKRecord.ID, _ result: Result<CKRecord, any Error>) {
+        lock.lock()
+        defer { lock.unlock() }
+        if results[id] == nil { results[id] = result }
+    }
+
+    func finish() -> StopPresence? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else { return nil }
+        finished = true
+        return CloudKitReplyRecords.stopPresence(in: results)
     }
 }

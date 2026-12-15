@@ -183,6 +183,7 @@ final class RemoteApprovalsController {
         let recordPath: @Sendable () -> Bool = { CloudKitEntitlementProbe.isEntitled }
         let remembered = RememberedPromptList(Self.storedRememberedPrompts(defaults, domain: Bundle.main.bundleIdentifier ?? ""),
                                               write: { @Sendable in UserDefaults.standard.set($0, forKey: DefaultsKey.remoteApprovalsRememberedPrompts) })
+        let stop = RemoteStopGate()
         return RemoteApprovalsController(
             socketPath: SeamPaths.socketPath(home: home),
             latch: latch,
@@ -199,6 +200,7 @@ final class RemoteApprovalsController {
                                           toggleOn: { @Sendable in latch.isLatchedOn },
                                           recordPath: recordPath,
                                           remembered: remembered,
+                                          stop: stop,
                                           database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },
             probe: { ChannelPolicyProbe.probe() })
     }
@@ -270,6 +272,7 @@ final class RemoteApprovalsController {
                                          toggleOn: @escaping @Sendable () -> Bool,
                                          recordPath: @escaping @Sendable () -> Bool,
                                          remembered: RememberedPromptList,
+                                         stop: RemoteStopGate,
                                          database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,
                                          audit: @escaping @Sendable (ApprovalAuditEvent) -> Void = ApprovalAuditLog.record,
                                          peerReader: @escaping @Sendable (Int32) -> SeamPeer? = SeamSocket.peer(of:))
@@ -278,6 +281,7 @@ final class RemoteApprovalsController {
                       secrets: secrets, database: database, audit: audit,
                       keys: keys, toggleOn: toggleOn,
                       remembered: remembered,
+                      stop: stop,
                       promptLifetime: promptLifetime, peerReader: peerReader)
     }
 
@@ -318,6 +322,10 @@ final class RemoteApprovalsController {
     /// while the host listens and a deletion is owed. A released host drops
     /// a late outcome; the stopped host the toggle keeps still takes it, and
     /// schedules nothing.
+    ///
+    /// The stop gate (`stop`) goes to the record store alone: the store
+    /// reads its fact at its own gates, and every decision round names the
+    /// stop, judged before any decision of the round.
     nonisolated static func approvalsHost(socketPath: String, armed: @escaping () -> Bool,
                                           secrets: @escaping @Sendable () -> [String]?,
                                           database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,
@@ -325,6 +333,7 @@ final class RemoteApprovalsController {
                                           keys: PairedKeyStore,
                                           toggleOn: @escaping @Sendable () -> Bool,
                                           remembered: RememberedPromptList,
+                                          stop: RemoteStopGate,
                                           promptLifetime: @escaping @Sendable () -> Int,
                                           now: @escaping @Sendable () -> Int = ApprovalSources.monotonicSeconds,
                                           decisionPollSeconds: Double = ApprovalSeamHost.Limits.standard.decisionPollSeconds,
@@ -338,6 +347,7 @@ final class RemoteApprovalsController {
         let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),
                                               ticks: now,
                                               remembered: remembered,
+                                              stop: stop,
                                               onDecisions: { round in rounds.withLock { $0 }(round) },
                                               onWithdrawal: { id, outcome in withdrawals.withLock { $0 }(id, outcome) },
                                               onSaveOutcome: { id, outcome in outcomes.withLock { $0 }(id, outcome) })

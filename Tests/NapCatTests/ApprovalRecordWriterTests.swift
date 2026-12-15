@@ -334,11 +334,12 @@ struct ApprovalRecordWriterTests {
     }
 
     /// One fetch of exactly the decision records asked for, by ID — each
-    /// once, in prompt order, in this account's approvals zone — every field,
-    /// and the pairing fetch's configuration; the live check admits it.
+    /// once, in prompt order, in this account's approvals zone — then the
+    /// stop record by its one ID, once; every field, and the pairing fetch's
+    /// configuration; the live check admits it.
     @Test func theDecisionFetchAsksForTheDecisionRecordsByID() throws {
         let operation = ApprovalRecordWriter.makeDecisionFetchOperation(promptIDs: [Self.second, Self.first, Self.second]) { _ in }
-        #expect(operation.recordIDs == [Self.decisionID(Self.first), Self.decisionID(Self.second)])
+        #expect(operation.recordIDs == [Self.decisionID(Self.first), Self.decisionID(Self.second), CloudKitReplyRecords.stopRecordID])
         #expect(operation.desiredKeys == nil, "every field: the strict reading needs them all")
         #expect(operation.configuration.qualityOfService == .userInitiated)
         #expect(!operation.configuration.isLongLived)

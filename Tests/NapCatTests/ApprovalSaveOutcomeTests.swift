@@ -70,8 +70,9 @@ final class HeldApprovalDatabase: ApprovalRecordDatabase, @unchecked Sendable {
         return fetchOperations
     }
 
-    /// What each kept fetch asked for, by record name, in order.
-    var fetchedNames: [[String]] { fetches.map { ($0.recordIDs ?? []).map(\.recordName) } }
+    /// What each kept fetch asked for, by decision record name, in order
+    /// (the stop's, which each names once, is checked on its own).
+    var fetchedNames: [[String]] { fetches.map(DecisionFetchScript.decisionNames) }
 
     /// CloudKit answers the `index`th fetch.
     func answer(fetch index: Int, _ steps: [DecisionFetchScript.Step]) {
@@ -235,7 +236,7 @@ final class ArmedApprovals {
                                                         asks.put(())
                                                         return live ? database : nil
                                                     }, audit: audit, keys: keys, toggleOn: { @Sendable in latch.isLatchedOn },
-                                                    remembered: list,
+                                                    remembered: list, stop: StopGates.inMemory(),
                                                     promptLifetime: { @Sendable in cell.currentSeconds },
                                                     now: { @Sendable in clock.now }, decisionPollSeconds: pollSeconds,
                                                     withdrawalSeconds: withdrawalSeconds,
@@ -625,7 +626,7 @@ struct ApprovalSaveOutcomeLifetimeTests {
             socketPath: scratch.socketPath, armed: { true }, secrets: { @Sendable in [] }, database: { @Sendable in database },
             audit: { @Sendable in audits.put($0.code) },
             keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore()), liveMarker: PairingLiveMarker(medium: FakeTopicStore())), toggleOn: { @Sendable in true },
-            remembered: RememberedPromptList(nil, write: { _ in }),
+            remembered: RememberedPromptList(nil, write: { _ in }), stop: StopGates.inMemory(),
             promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds },
             peerReader: SeamSocket.peer(of:))
         weak var watched = host
@@ -649,7 +650,7 @@ struct ApprovalSaveOutcomeLifetimeTests {
         var host: ApprovalSeamHost? = RemoteApprovalsController.approvalsHost(
             socketPath: scratch.socketPath, armed: { true }, secrets: { @Sendable in [] }, database: { @Sendable in database },
             audit: { _ in }, keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore()), liveMarker: PairingLiveMarker(medium: FakeTopicStore())),
-            toggleOn: { @Sendable in true }, remembered: RememberedPromptList(nil, write: { _ in }),
+            toggleOn: { @Sendable in true }, remembered: RememberedPromptList(nil, write: { _ in }), stop: StopGates.inMemory(),
             promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds },
             decisionPollSeconds: period, peerReader: SeamSocket.peer(of:))
         weak var watched = host
@@ -676,7 +677,7 @@ struct ApprovalSaveOutcomeLifetimeTests {
         var host: ApprovalSeamHost? = RemoteApprovalsController.approvalsHost(
             socketPath: scratch.socketPath, armed: { true }, secrets: { @Sendable in [] }, database: { @Sendable in database },
             audit: { _ in }, keys: PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore()), liveMarker: PairingLiveMarker(medium: FakeTopicStore())),
-            toggleOn: { @Sendable in true }, remembered: RememberedPromptList(nil, write: { _ in }),
+            toggleOn: { @Sendable in true }, remembered: RememberedPromptList(nil, write: { _ in }), stop: StopGates.inMemory(),
             promptLifetime: { @Sendable in ApprovalWire.promptTimeToLiveSeconds }, now: { @Sendable in clock.now },
             withdrawalSeconds: period, peerReader: SeamSocket.peer(of:))
         weak var watched = host
@@ -933,7 +934,7 @@ struct ApprovalRecordStoreSettleTests {
         let ids = ApprovalsInbox<PromptID>()
         let store = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: { database }, audit: { _ in }),
                                             ticks: { 0 },
-                                            remembered: RememberedPromptList(nil, write: { _ in }),
+                                            remembered: RememberedPromptList(nil, write: { _ in }), stop: StopGates.inMemory(),
                                             onDecisions: { _ in },
                                             onWithdrawal: { _, _ in },
                                             onSaveOutcome: { id, outcome in
@@ -991,7 +992,7 @@ struct ApprovalDecisionReadTests {
     }
 
     /// One poll fire asks for exactly the forwarded prompt's decision record,
-    /// by its ID; the paired phone's signed answer decides the prompt,
+    /// by its ID, and the stop record by its one ID; the paired phone's signed answer decides the prompt,
     /// verified on the seam's queue (the slot read there, once, the latch
     /// on); the channel server passes the verdict back to Claude Code, once,
     /// for the listed command it marked (#326); the prompt's two records
@@ -1002,7 +1003,8 @@ struct ApprovalDecisionReadTests {
         try armed.pair()
         let (id, prompt) = try armed.forward()
         let fetch: CKFetchRecordsOperation = try #require(armed.nextFetch())
-        #expect(fetch.recordIDs == [CKRecord.ID(recordName: id.hex + "-decision", zoneID: ApprovalRecordWriter.zoneID)])
+        #expect(fetch.recordIDs == [CKRecord.ID(recordName: id.hex + "-decision", zoneID: ApprovalRecordWriter.zoneID),
+                                    CloudKitReplyRecords.stopRecordID])
         #expect(fetch.recordIDs?.first?.zoneID.ownerName == CKCurrentUserDefaultName)
         #expect(fetch.desiredKeys == nil && fetch.configuration.qualityOfService == .userInitiated && !fetch.configuration.isLongLived)
         ArmedApprovals.answer(fetch, [try Routing.phoneDecision(for: prompt, verdict)])
@@ -1126,7 +1128,7 @@ struct ApprovalDecisionReadTests {
         let (second, secondPrompt) = try armed.forward("bcdef")
         let both: [String] = [first.hex + "-decision", second.hex + "-decision"].sorted()
         var round: CKFetchRecordsOperation? = armed.nextFetch()
-        while let fetch = round, (fetch.recordIDs ?? []).map(\.recordName) != both {
+        while let fetch = round, DecisionFetchScript.decisionNames(fetch) != both {
             ArmedApprovals.answer(fetch, Array(repeating: nil, count: fetch.recordIDs?.count ?? 0))
             round = armed.nextFetch()
         }
@@ -1137,7 +1139,7 @@ struct ApprovalDecisionReadTests {
         #expect(armed.world.waitForNote(.verdictRelayed), "one verdict frame, passed back")
         #expect(armed.world.emitted.next() == RelayHarness.verdictLine("bcdef", .deny), "the second prompt's dialog is answered")
         var next: CKFetchRecordsOperation? = armed.nextFetch()
-        while let fetch = next, (fetch.recordIDs ?? []).map(\.recordName) != [first.hex + "-decision"] {
+        while let fetch = next, DecisionFetchScript.decisionNames(fetch) != [first.hex + "-decision"] {
             ArmedApprovals.answer(fetch, Array(repeating: nil, count: fetch.recordIDs?.count ?? 0))
             next = armed.nextFetch()
         }
@@ -1204,7 +1206,7 @@ struct ApprovalDecisionReadTests {
             while latch.isLatchedOn && Date() < deadline { usleep(1_000) }
         }
         var round: CKFetchRecordsOperation? = armed.nextFetch()
-        while let fetch = round, (fetch.recordIDs ?? []).map(\.recordName) != both {
+        while let fetch = round, DecisionFetchScript.decisionNames(fetch) != both {
             ArmedApprovals.answer(fetch, Array(repeating: nil, count: fetch.recordIDs?.count ?? 0))
             round = armed.nextFetch()
         }
