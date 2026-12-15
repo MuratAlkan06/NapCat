@@ -1641,8 +1641,12 @@ struct ApprovalChannelStructureTests {
         for (name, text) in spelled where name != toggleFile && text.contains("CloudKitApprovalRecords(") {
             failures.append("\(name) builds the record store — only the toggle's wiring may")
         }
-        if count("CloudKitApprovalRecords(", in: toggleSpelled) != 1 || count("ApprovalRecordWriter(", in: toggleSpelled) != 1 {
-            failures.append("the wiring builds the record store and its writer once each")
+        // AMENDED (stop remote control, deliberate): the toggle's factory
+        // builds one more writer, the owner's re-arm's own, at its one pinned
+        // line (`ApprovalRecordPathStructureTests.rearmWriter`).
+        if count("CloudKitApprovalRecords(", in: toggleSpelled) != 1 || count("ApprovalRecordWriter(", in: toggleSpelled) != 2
+            || count(ApprovalRecordPathStructureTests.rearmWriter, in: toggleSpelled) != 1 {
+            failures.append("the wiring builds the record store and its writer once each, and the re-arm its own writer once")
         }
         // Nothing in the host, the intake or the policy can send a prompt
         // anywhere; in the toggle (#299) the CloudKit words sit on the
@@ -1778,12 +1782,14 @@ struct ApprovalChannelStructureTests {
     /// the live database through the same factory. AMENDED (#316,
     /// deliberate): and the record path's one fact, the entitlement probe's
     /// read (the process's own entitlements; it sends nothing), which the
-    /// arming check and the toggle are handed.
+    /// arming check and the toggle are handed. AMENDED (stop remote control,
+    /// deliberate): and the re-arm's own writer, over the same factory.
     static let toggleSendTokenSites: [String: Int] = [
         "let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),": 1,
         "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },": 2,
         "withdrawRemembered: { remembered.withdrawAll(database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },": 2,
         "let recordPath: @Sendable () -> Bool = { CloudKitEntitlementProbe.isEntitled }": 1,
+        ApprovalRecordPathStructureTests.rearmWriter: 2,
     ]
 
     /// A construction token however it is spelled: `T.init(` and `T (`

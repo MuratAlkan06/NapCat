@@ -99,6 +99,13 @@ final class RemoteApprovalsController {
     /// Stop remote control: the stopped fact the record store reads and
     /// sets (`RemoteStopGate`); every event this toggle runs reads it first.
     private let stopGate: RemoteStopGate
+    /// The re-arm's two operations, through a record writer of its own: the
+    /// stop record's one deletion, and a stop-only read.
+    private let deleteStop: (@escaping @Sendable (Bool) -> Void) -> Void
+    private let readStop: (@escaping @Sendable (StopPresence) -> Void) -> Void
+    /// Each re-arm's own number: a step that returns under another is
+    /// dropped.
+    private var rearms = 0
     private var changeHandler: (() -> Void)?
 
     private(set) var state = RemoteApprovalsState()
@@ -127,7 +134,8 @@ final class RemoteApprovalsController {
     /// launch pass, run by `withdrawRememberedPrompts` alone. `recordPath`
     /// (#316) is the record path's fact, as the production factory hands it
     /// to the arming check too. `stopGate` is the stopped fact, the one the
-    /// production factory hands the record store.
+    /// production factory hands the record store; `deleteStop` and
+    /// `readStop` are the re-arm's two operations.
     init(socketPath: String, latch: RemoteApprovalsLatch, readStored: @escaping () -> Bool,
          writeStored: @escaping (Bool) -> Void,
          promptLifetime: PromptLifetimeInForce, readPromptLifetime: @escaping () -> Int,
@@ -135,6 +143,8 @@ final class RemoteApprovalsController {
          withdrawRemembered: @escaping () -> Void,
          recordPath: @escaping @Sendable () -> Bool,
          stopGate: RemoteStopGate,
+         deleteStop: @escaping (@escaping @Sendable (Bool) -> Void) -> Void,
+         readStop: @escaping (@escaping @Sendable (StopPresence) -> Void) -> Void,
          makeHost: @escaping HostFactory, probe: @escaping () -> ChannelPolicyFinding,
          audit: @escaping (ApprovalAuditEvent) -> Void = ApprovalAuditLog.record) {
         self.socketPath = socketPath
@@ -147,6 +157,8 @@ final class RemoteApprovalsController {
         self.withdrawRemembered = withdrawRemembered
         self.recordPathFact = recordPath
         self.stopGate = stopGate
+        self.deleteStop = deleteStop
+        self.readStop = readStop
         self.makeHost = makeHost
         self.probe = probe
         self.audit = audit
@@ -182,7 +194,9 @@ final class RemoteApprovalsController {
     /// control: `stop` is the app's one stopped fact, read from its flag,
     /// handed to the host's record store and to the toggle; once a found
     /// stop is persisted and the fact set, its act runs the toggle's kill
-    /// switch on the main actor (`remoteStopFound`).
+    /// switch on the main actor (`remoteStopFound`). The owner's re-arm
+    /// reaches the live database through a record writer of its own (asked
+    /// for on its first operation), for the stop's deletion and read alone.
     static func makeIfEnabled(debugBattery: Bool, lidGuard: LidGuardController?,
                               keys: PairedKeyStore,
                               stop: RemoteStopGate,
@@ -194,6 +208,7 @@ final class RemoteApprovalsController {
         let recordPath: @Sendable () -> Bool = { CloudKitEntitlementProbe.isEntitled }
         let remembered = RememberedPromptList(Self.storedRememberedPrompts(defaults, domain: Bundle.main.bundleIdentifier ?? ""),
                                               write: { @Sendable in UserDefaults.standard.set($0, forKey: DefaultsKey.remoteApprovalsRememberedPrompts) })
+        let stopRecords = ApprovalRecordWriter(database: { CloudKitMessageSender.makeLiveApprovalsDatabase() })
         let controller = RemoteApprovalsController(
             socketPath: SeamPaths.socketPath(home: home),
             latch: latch,
@@ -205,6 +220,8 @@ final class RemoteApprovalsController {
             withdrawRemembered: { remembered.withdrawAll(database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },
             recordPath: recordPath,
             stopGate: stop,
+            deleteStop: { stopRecords.deleteStop(completion: $0) },
+            readStop: { stopRecords.readStop(completion: $0) },
             makeHost: { Self.failDarkHost(socketPath: $0, secrets: { @Sendable in lidGuard.approvalSecrets },
                                           promptLifetime: { @Sendable in lifetime.currentSeconds },
                                           keys: keys,
@@ -411,8 +428,11 @@ final class RemoteApprovalsController {
     /// arming check reads it — for the caption alone.
     var recordPath: Bool { recordPathFact() }
     /// Stop remote control: whether a remote stop keeps the toggle off, as
-    /// the last event this toggle ran found it.
+    /// the last event this toggle ran found it; whether the owner's re-arm
+    /// is out; whether the last one did not confirm the stop gone.
     var stopped: Bool { state.stopped }
+    var rearming: Bool { state.rearming }
+    var rearmFailed: Bool { state.rearmFailed }
 
     /// What a waiting buzz may say about the permission prompts wired
     /// sessions just relayed, and what the alert lane needs to tell whether
@@ -474,7 +494,8 @@ final class RemoteApprovalsController {
     /// so a stored value that disagrees keeps it off (and releases no kept
     /// off); a vetoed on is written back off, so what is stored matches
     /// what the switch shows. With a remote stop in force, on writes
-    /// nothing and stays off.
+    /// nothing and stays off: it asks for the re-arm (`rearm`), which turns
+    /// it on only once the stop record is confirmed gone.
     func setEnabled(_ enabled: Bool) {
         guard enabled else {
             run(.ownerOff)
@@ -541,7 +562,54 @@ final class RemoteApprovalsController {
             audit(.stopped)
         case .probe:
             run(.probed(probe()))
+        case .rearm:
+            rearm()
         }
+    }
+
+    /// THE re-arm (pinned whole), the `.rearm` effect alone, from the
+    /// owner's switch-on at the Mac with a stop in force, once while one is
+    /// out: 1 the stop record's one deletion; 2 on only if the stop's own
+    /// result read deleted or already gone; 3 a stop-only read, begun from
+    /// that result; 4 on only on absent; 5–6 the flag cleared and read back,
+    /// then the fact, at the gate's one clearing site, only if no stop was
+    /// found since the re-arm began; 7 the switch's on written and read
+    /// back, and the toggle turned on as the owner's on would. Every step
+    /// carries the re-arm's own number and the toggle's state: one that
+    /// returns under another number, or after the owner's off, Unpair's
+    /// kill switch, a stop found or the quit, turns nothing on and clears
+    /// nothing. Any other outcome keeps the toggle off, the flag and the
+    /// fact, with one closed code and the failed line. No timer, no retry.
+    private func rearm() {
+        rearms += 1
+        let number = rearms
+        let generation = stopGate.currentGeneration
+        guard stopGate.isStopped else { return rearmEnded(.rearmNotCleared) }
+        deleteStop { gone in Task { @MainActor [weak self] in self?.rearmDeleted(gone, number: number, generation: generation) } }
+    }
+
+    private func rearmDeleted(_ gone: Bool, number: Int, generation: Int) {
+        guard number == rearms, state.rearming else { return }
+        guard gone else { return rearmEnded(.rearmNotDeleted) }
+        readStop { presence in Task { @MainActor [weak self] in self?.rearmRead(presence, number: number, generation: generation) } }
+    }
+
+    private func rearmRead(_ presence: StopPresence, number: Int, generation: Int) {
+        guard number == rearms, state.rearming else { return }
+        guard presence == .absent else { return rearmEnded(presence == .stopped ? .rearmStillThere : .rearmUnreached) }
+        guard stopGate.clear(ifGeneration: generation) else { return rearmEnded(.rearmNotCleared) }
+        stopGate.log(.rearmed)
+        writeStored(true)
+        let readBack = readStored()
+        run(.rearmed(readBack))
+        if !readBack || state.stopped { writeStored(false) }
+    }
+
+    /// A re-arm that did not confirm the stop gone: one closed code, and
+    /// the toggle stays off, the stop in force.
+    private func rearmEnded(_ code: RemoteStopAudit) {
+        stopGate.log(code)
+        run(.rearmFailed)
     }
 
     /// The ONE place the seam host is built and started — only for a

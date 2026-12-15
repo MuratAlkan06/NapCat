@@ -18,6 +18,12 @@ import os
 // actor. A write that does not read back still sets the fact and acts, with
 // a closed code. Nothing here deletes or writes the stop record.
 //
+// ONE CLEARING SITE (`clear`, pinned whole), the owner's re-arm at the Mac
+// alone, once the stop record's deletion and a later read confirmed it gone:
+// the flag cleared and read back clear, then the fact cleared — and only if
+// no stop was found since the re-arm began (`generation`). No read of the
+// store, no launch and no absent read clears anything.
+//
 // UNPRIVILEGED — no sudo, no subprocess, no CloudKit, no keychain.
 
 /// The gate's log lines: a closed vocabulary, never a record or a topic.
@@ -27,6 +33,19 @@ enum RemoteStopAudit: String, Equatable, Sendable {
     /// The switch's off or the flag did not read back: the fact is set and
     /// the kill switch runs all the same.
     case persistUnconfirmed = "remoteStop.persistUnconfirmed"
+    /// The owner's re-arm confirmed the stop record gone and cleared the
+    /// flag and the fact: the normal switch-on follows.
+    case rearmed = "remoteStop.rearmed"
+    /// The re-arm's deletion did not read deleted or already gone: the stop
+    /// stays in force.
+    case rearmNotDeleted = "remoteStop.rearm.notDeleted"
+    /// The re-arm's read found the stop record there: it stays in force.
+    case rearmStillThere = "remoteStop.rearm.stillThere"
+    /// The re-arm's read was not read: the stop stays in force.
+    case rearmUnreached = "remoteStop.rearm.unreached"
+    /// The flag did not read back clear, or a stop was found since the
+    /// re-arm began: the stop stays in force.
+    case rearmNotCleared = "remoteStop.rearm.notCleared"
 }
 
 enum RemoteStopLog {
@@ -49,13 +68,20 @@ final class RemoteStopGate: @unchecked Sendable {
     /// What the handler runs once the fact is set: set once, by the
     /// wiring (`setAction`).
     private var act: @Sendable () -> Void = {}
+    /// How many stops were found: raised by the handler, so a re-arm that
+    /// began before one clears nothing.
+    private var generation = 0
+    /// Clears the flag, then reads it back: true when it reads clear.
+    private let clearFlag: @Sendable () -> Bool
 
     /// `stopped`: the persisted flag as read at launch (`reading`).
     /// `persist`: the switch's off and the flag's write, read back.
-    init(stopped: Bool, persist: @escaping @Sendable () -> Bool,
+    /// `clearFlag`: the flag's clearing, read back.
+    init(stopped: Bool, persist: @escaping @Sendable () -> Bool, clearFlag: @escaping @Sendable () -> Bool,
          audit: @escaping @Sendable (RemoteStopAudit) -> Void = RemoteStopLog.record) {
         self.stopped = stopped
         self.persist = persist
+        self.clearFlag = clearFlag
         self.audit = audit
     }
 
@@ -63,7 +89,8 @@ final class RemoteStopGate: @unchecked Sendable {
     /// (`domain`: its name): the fact read from the flag, and the handler's
     /// write of the switch's off and the flag there, read back.
     static func stored(domain: String) -> RemoteStopGate {
-        RemoteStopGate(stopped: storedFlag(.standard, domain: domain), persist: { persistStop(.standard, domain: domain) })
+        RemoteStopGate(stopped: storedFlag(.standard, domain: domain), persist: { persistStop(.standard, domain: domain) },
+                       clearFlag: { clearStop(.standard, domain: domain) })
     }
 
     /// Whether a stop is in force on this Mac, from any queue; waits on no
@@ -88,10 +115,36 @@ final class RemoteStopGate: @unchecked Sendable {
         lock.lock()
         let kept: Bool = persist()
         stopped = true
+        generation += 1
         let action = act
         lock.unlock()
         audit(kept ? .found : .persistUnconfirmed)
         action()
+    }
+
+    /// How many stops were found so far: what a re-arm reads as it begins.
+    var currentGeneration: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
+
+    /// THE flag's and the fact's one clearing site (pinned whole), the
+    /// owner's re-arm alone, after it confirmed the stop record gone: only
+    /// while a stop is in force and none was found since `expected` was
+    /// read, the flag is cleared and must read back clear, then the fact is
+    /// cleared. False otherwise, and the fact stays.
+    func clear(ifGeneration expected: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard stopped, generation == expected, clearFlag() else { return false }
+        stopped = false
+        return true
+    }
+
+    /// One closed code of the re-arm's.
+    func log(_ event: RemoteStopAudit) {
+        audit(event)
     }
 
     /// The flag as read, failing closed: stopped unless both the app's own
@@ -123,6 +176,13 @@ final class RemoteStopGate: @unchecked Sendable {
         defaults.set(true, forKey: DefaultsKey.remoteControlStopped)
         let own: Any? = defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteControlStopped]
         return !RemoteApprovalsController.storedToggle(defaults, domain: domain) && isTrue(own)
+    }
+
+    /// THE flag's clearing, in the app's own domain: true when, read back,
+    /// it reads clear in the app's own domain and on the search list.
+    static func clearStop(_ defaults: UserDefaults, domain: String) -> Bool {
+        defaults.removeObject(forKey: DefaultsKey.remoteControlStopped)
+        return !storedFlag(defaults, domain: domain)
     }
 
     /// A Bool true (not a number that bridges to one).

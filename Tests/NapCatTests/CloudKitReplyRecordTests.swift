@@ -637,4 +637,52 @@ final class ReplySaveLog: @unchecked Sendable {
             #expect(heard.all == [presence], "\(name): once, as its own result reads")
         }
     }
+
+    /// The stop record's one deletion: exactly the stop's one ID, nothing
+    /// saved, the record path's configuration, not long-lived; the
+    /// approvals live check admits it and the pairing check refuses it.
+    @Test func theStopDeletionDeletesTheStopAlone() {
+        let deletion = CloudKitReplyRecords.makeStopDeletionOperation { _ in }
+        #expect(deletion.recordIDsToDelete == [CloudKitReplyRecords.stopRecordID])
+        #expect(deletion.recordsToSave?.isEmpty ?? true)
+        #expect(deletion.configuration.qualityOfService == .userInitiated && !deletion.configuration.isLongLived)
+        #expect(deletion.configuration.timeoutIntervalForRequest == LidGuardTuning.requestTimeout)
+        #expect(deletion.configuration.timeoutIntervalForResource == LidGuardTuning.requestTimeout)
+        #expect(ApprovalRecordGuard.admits(deletion))
+        #expect(!PairingRecordGuard.admits(deletion))
+    }
+
+    /// The deletion's outcome, once, from the stop's own result alone:
+    /// deleted, or already gone (`unknownItem`), is gone; every other code
+    /// of its own, no result of its own, or a result under another ID, is
+    /// not, whatever the batch said.
+    @Test func theStopDeletionReadsTheStopsOwnResult() {
+        let stopID = CloudKitReplyRecords.stopRecordID
+        let elsewhere = CKRecord.ID(recordName: stopID.recordName,
+                                    zoneID: CKRecordZone.ID(zoneName: "another-zone", ownerName: CKCurrentUserDefaultName))
+        func outcome(_ fire: (CKModifyRecordsOperation) -> Void) -> [Bool] {
+            let heard = ApprovalsInbox<Bool>()
+            let deletion = CloudKitReplyRecords.makeStopDeletionOperation { heard.put($0) }
+            fire(deletion)
+            return heard.all
+        }
+        let ck = { (code: CKError.Code) in ModifyOperationScript.ck(code) }
+        #expect(outcome { ModifyOperationScript([.deleted(0), .batchSucceeded]).run(on: $0) } == [true])
+        #expect(outcome { ModifyOperationScript([.deleted(0), .batchFailed(ck(.networkFailure))]).run(on: $0) } == [true])
+        #expect(outcome { ModifyOperationScript([.deleteFailed(0, ck(.unknownItem)), .batchSucceeded]).run(on: $0) } == [true])
+        #expect(outcome { ModifyOperationScript([.batchSucceeded]).run(on: $0) } == [false], "no result of its own")
+        #expect(outcome { ModifyOperationScript([.batchFailed(ck(.unknownItem))]).run(on: $0) } == [false], "the batch's word is not its own")
+        #expect(outcome {
+            $0.perRecordDeleteBlock?(elsewhere, .success(()))
+            $0.modifyRecordsResultBlock?(.success(()))
+        } == [false], "the stop's name elsewhere is not the stop")
+        #expect(outcome { ModifyOperationScript([.deleted(0), .batchSucceeded, .batchSucceeded]).run(on: $0) } == [true], "once")
+        var checked = 0
+        for raw in 0...64 {
+            guard let code = CKError.Code(rawValue: raw), code != .unknownItem else { continue }
+            checked += 1
+            #expect(outcome { ModifyOperationScript([.deleteFailed(0, ck(code)), .batchSucceeded]).run(on: $0) } == [false], "code \(raw)")
+        }
+        #expect(checked >= 36, "vacuity: the CloudKit code space was enumerated")
+    }
 }

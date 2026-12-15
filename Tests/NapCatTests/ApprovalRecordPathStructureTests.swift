@@ -186,10 +186,14 @@ struct ApprovalRecordPathStructureTests {
     static let rememberedParameter = "remembered: RememberedPromptList,"
     static let wiredStopReads = "let stopReads = OSAllocatedUnfairLock<@Sendable (StopRead) -> Void>(initialState: { _ in })"
     static let wiredStopReadRoad = "onStopRead: { read in stopReads.withLock { $0 }(read) },"
+    /// AMENDED (stop remote control, deliberate): the toggle's factory builds
+    /// a writer of its own for the owner's re-arm (the stop's deletion and
+    /// read alone), over the live database's factory.
+    static let rearmWriter = "let stopRecords = ApprovalRecordWriter(database: { CloudKitMessageSender.makeLiveApprovalsDatabase() })"
     static let recordPathTypeSites: [String: [String: Int]] = [
         ApprovalChannelStructureTests.toggleFile: [wiredDatabaseParameter: 2, wiredStore: 2, wiredRounds: 1,
                                                    rememberedConstruction: 1, rememberedParameter: 2, wiredStopReads: 1,
-                                                   wiredStopReadRoad: 1],
+                                                   wiredStopReadRoad: 1, rearmWriter: 1],
         "CloudKitMessageSender.swift": [liveDatabaseFactoryHead: 1, liveSeamConformer: 1],
     ]
 
@@ -2429,7 +2433,7 @@ struct ApprovalRecordPathStructureTests {
         (#"\bforget\b"#, [recordPathFile: ["remembered.forget(id)": 2, "func forget(_ id: PromptID) {": 1]]),
         (#"\bApprovalRecordWriter\s*(?:\.\s*init\s*)?\("#, [
             recordPathFile: ["let writer = ApprovalRecordWriter(database: database, audit: audit)": 1],
-            ApprovalChannelStructureTests.toggleFile: [wiredStore: 1]]),
+            ApprovalChannelStructureTests.toggleFile: [wiredStore: 1, rearmWriter: 1]]),
     ]
     /// The writer's retraction takes the prompt ID and its completion alone.
     static let writerRetractHead = "func retract(_ id: PromptID, completion: @escaping @Sendable (ApprovalRecordOutcome) -> Void) {"
@@ -2957,6 +2961,10 @@ struct ApprovalRecordPathStructureTests {
     /// AMENDED (stop remote control, deliberate): the writer's third
     /// submit, the stop-only fetch built in the reply records' file.
     static let stopReadSubmit = "database.submit(CloudKitReplyRecords.makeStopFetchOperation(completion: completion))"
+    /// AMENDED (stop remote control, deliberate): the writer's fourth
+    /// submit, the stop record's one deletion, built in the reply records'
+    /// file, for the owner's re-arm alone.
+    static let stopDeletionSubmit = "database.submit(CloudKitReplyRecords.makeStopDeletionOperation(completion: completion))"
     static let decisionFetchHead =
         "static func makeDecisionFetchOperation(promptIDs: [PromptID], completion: @escaping @Sendable (DecisionRound) -> Void)"
     static let factorySites = [
@@ -2974,6 +2982,7 @@ struct ApprovalRecordPathStructureTests {
         pairingFetchSubmit: 1,
         decisionFetchSubmit: 1,
         stopReadSubmit: 1,
+        stopDeletionSubmit: 1,
     ]
     /// Every line naming `operation`: the seams' parameters, then each
     /// factory building, configuring and returning its operation.

@@ -34,6 +34,10 @@ import NapCatWire
 // - It reads the STOP's presence from the stop record's own fetch result,
 //   taken from a fetch's per-record results by the stop's full record ID at
 //   one site: any record there reads as stopped, whatever it holds.
+// - It builds the stop record's one DELETION, the owner's re-arm at the Mac
+//   alone reaches (lint-locked): the stop's one ID, nothing else, nothing
+//   saved. No other operation here deletes, and nothing here saves under
+//   the stop's name.
 //
 // UNPRIVILEGED — no sudo, no privileged command, no subprocess.
 
@@ -337,6 +341,32 @@ enum CloudKitReplyRecords {
         return fetch
     }
 
+    /// THE one deletion of the stop record (pinned whole), the owner's
+    /// re-arm at the Mac alone reaches it: it takes no record ID and no name,
+    /// only a completion; nothing to save and exactly the stop's one ID to
+    /// delete; not long-lived; the record path's request ceiling on both
+    /// timeouts; user-initiated. Never built through the record path's
+    /// operation factory, never queued, sent again or remembered.
+    /// `completion` receives, once, whether the stop's own result read
+    /// deleted or already gone (`unknownItem`); any other result, or none
+    /// of its own, is false.
+    static func makeStopDeletionOperation(completion: @escaping @Sendable (Bool) -> Void) -> CKModifyRecordsOperation {
+        let deletion = CKModifyRecordsOperation(recordsToSave: nil, recordIDsToDelete: [stopRecordID])
+        let configuration = CKOperation.Configuration()
+        configuration.qualityOfService = .userInitiated
+        configuration.isLongLived = false
+        configuration.timeoutIntervalForRequest = LidGuardTuning.requestTimeout
+        configuration.timeoutIntervalForResource = LidGuardTuning.requestTimeout
+        deletion.configuration = configuration
+        let deleted = StopDeletion()
+        deletion.perRecordDeleteBlock = { id, result in deleted.note(id, result) }
+        deletion.modifyRecordsResultBlock = { _ in
+            guard let gone = deleted.finish() else { return }
+            completion(gone)
+        }
+        return deletion
+    }
+
     // MARK: The save
 
     /// THE save of one new record, built here so a test can play CloudKit's
@@ -470,5 +500,32 @@ private final class StopResults: @unchecked Sendable {
         guard !finished else { return nil }
         finished = true
         return CloudKitReplyRecords.stopPresence(in: results)
+    }
+}
+
+/// Holds the stop deletion's own result, under the stop's full record ID,
+/// until the batch result arrives, then says once whether the stop is gone:
+/// its own result read deleted, or `unknownItem` (already gone).
+private final class StopDeletion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Result<Void, any Error>?
+    private var finished = false
+
+    func note(_ id: CKRecord.ID, _ result: Result<Void, any Error>) {
+        lock.lock()
+        defer { lock.unlock() }
+        if id == CloudKitReplyRecords.stopRecordID, self.result == nil { self.result = result }
+    }
+
+    func finish() -> Bool? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else { return nil }
+        finished = true
+        switch result {
+        case .success?: return true
+        case .failure(let error)?: return CloudKitReplyRecords.isMissing(error)
+        case nil: return false
+        }
     }
 }

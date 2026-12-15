@@ -215,9 +215,20 @@ final class ApprovalRecordWriter: Sendable {
         database.submit(CloudKitReplyRecords.makeStopFetchOperation(completion: completion))
     }
 
+    /// Stop remote control, the owner's re-arm at the Mac alone: the stop
+    /// record's one deletion (`CloudKitReplyRecords.makeStopDeletionOperation`),
+    /// submitted once, through the database the first operation asked for,
+    /// and never queued, sent again or remembered. `completion` receives,
+    /// once, whether the stop's own result read deleted or already gone.
+    /// With no database nothing is submitted and it reads false.
+    func deleteStop(completion: @escaping @Sendable (Bool) -> Void) {
+        guard let database = resolvedDatabase() else { return completion(false) }
+        database.submit(CloudKitReplyRecords.makeStopDeletionOperation(completion: completion))
+    }
+
     /// The database, asked for once (as `CloudKitPairingRecords` asks for
-    /// its own): the first write, retraction, fetch or stop read asks, every
-    /// later one reuses the answer, nil included.
+    /// its own): the first write, retraction, fetch, stop read or stop
+    /// deletion asks, every later one reuses the answer, nil included.
     private func resolvedDatabase() -> (any ApprovalRecordDatabase)? {
         let ask = database
         return resolution.withLock { state in

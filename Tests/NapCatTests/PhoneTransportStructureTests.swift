@@ -78,6 +78,10 @@ struct PhoneTransportStructureTests {
     /// factory, behind the same entitlement probe.
     static let approvalsLaunch =
         "withdrawRemembered: { remembered.withdrawAll(database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },"
+    /// AMENDED (stop remote control, deliberate): the factory's third call
+    /// in the toggle, the owner's re-arm's own writer (the stop's deletion
+    /// and read alone), behind the same entitlement probe.
+    static let approvalsRearm = ApprovalRecordPathStructureTests.rearmWriter
     static let toggleFile = "RemoteApprovalsController.swift"
     /// The alert store factory's one caller: the sender's default store.
     static let storeDefault = "makeStore: @escaping @Sendable () -> (any CloudKitAlertStore)? = { CloudKitMessageSender.makeLiveStore() }"
@@ -92,8 +96,10 @@ struct PhoneTransportStructureTests {
          "the alert store's factory is declared once and named once, by the sender's default store"),
         (#"\bmakeLivePairingDatabase\b"#, [cloudKitFile: [pairingFactoryHead: 1], "PairingController.swift": [pairingWiring: 1]],
          "the pairing database's factory is declared once and named once, by the pairing controller's wiring"),
-        (#"\bmakeLiveApprovalsDatabase\b"#, [cloudKitFile: [approvalsFactoryHead: 1], toggleFile: [approvalsWiring: 1, approvalsLaunch: 1]],
-         "the record path's database factory is declared once and named once, by the toggle's production closure"),
+        (#"\bmakeLiveApprovalsDatabase\b"#, [cloudKitFile: [approvalsFactoryHead: 1],
+                                              toggleFile: [approvalsWiring: 1, approvalsLaunch: 1, approvalsRearm: 1]],
+         "the record path's database factory is declared once and named by the toggle's production closure, its launch pass and "
+             + "its re-arm's writer alone"),
     ]
 
     static func factoryWordFailures(_ sources: [(name: String, text: String)]) -> [String] {
@@ -238,10 +244,13 @@ struct PhoneTransportStructureTests {
             Array(repeating: source.name, count: occurrences(of: "makeLiveApprovalsDatabase(", in: source.text))
         }
         let toggleText: String = sources.first { $0.name == toggleFile }?.text ?? ""
-        if approvalsCalls.sorted() != [cloudKitFile, toggleFile, toggleFile]
-            || occurrences(of: approvalsWiring, in: toggleText) != 2 || occurrences(of: approvalsLaunch, in: toggleText) != 1 {
-            failures.append("makeLiveApprovalsDatabase( at \(approvalsCalls) — declared once, called twice, by the toggle's production "
-                            + "closure and its launch pass closure")
+        // AMENDED (stop remote control, deliberate): and once more, by the
+        // re-arm's own writer.
+        if approvalsCalls.sorted() != [cloudKitFile, toggleFile, toggleFile, toggleFile]
+            || occurrences(of: approvalsWiring, in: toggleText) != 2 || occurrences(of: approvalsLaunch, in: toggleText) != 1
+            || occurrences(of: approvalsRearm, in: toggleText) != 1 {
+            failures.append("makeLiveApprovalsDatabase( at \(approvalsCalls) — declared once, called three times, by the toggle's "
+                            + "production closure, its launch pass closure and its re-arm's writer")
         }
         return failures
     }
@@ -742,6 +751,12 @@ struct PhoneTransportStructureTests {
     static let approvalsCheck = "guard ApprovalRecordGuard.admits(operation) else { return ApprovalRecordGuard.refuse(operation) }"
     static let approvalsLimit = "static let decisionFetchLimit = 256"
     static let approvalsFetchIDs = "guard let ids = operation.recordIDs, !ids.isEmpty, Set(ids).count == ids.count else { return false }"
+    /// AMENDED (stop remote control, deliberate): one more modify shape, its
+    /// own, beside the two unchanged: the stop record's deletion — nothing
+    /// saved and exactly the stop's one ID; the retraction's shape has no
+    /// diff.
+    static let approvalsStopDeletion: String = "static func isStopDeletion(_ doomed: [CKRecord.ID]) -> Bool {"
+        + " doomed.count == 1 && isStopRecord(doomed[0]) }"
     static let approvalsStopRecord: String = "static func isStopRecord(_ id: CKRecord.ID) -> Bool {"
         + " isInApprovalsZone(id) && id.recordName == CloudKitReplyRecords.stopRecordID.recordName }"
     static let approvalsDecisionRecord: String = "static func isDecisionRecord(_ id: CKRecord.ID) -> Bool {"
@@ -762,7 +777,9 @@ struct PhoneTransportStructureTests {
         [guardFetchHead, approvalsFetchIDs, "let decisions: [CKRecord.ID] = ids.filter { !isStopRecord($0) }",
          "return decisions.count <= decisionFetchLimit && decisions.allSatisfy(isDecisionRecord) }"].joined(separator: " "),
         [guardDeleteHead, approvalsSaving, approvalsDoomed,
-         "guard doomed.isEmpty else { return saving.isEmpty && isRetraction(doomed) }", approvalsSaveRule, "}"].joined(separator: " "),
+         "guard doomed.isEmpty else { return saving.isEmpty && (isRetraction(doomed) || isStopDeletion(doomed)) }", approvalsSaveRule, "}"]
+            .joined(separator: " "),
+        approvalsStopDeletion,
         approvalsStopRecord,
         ["static func isNewPrompt(_ record: CKRecord) -> Bool {",
          "record.recordType == ApprovalWire.RecordType.prompt.rawValue && record.recordChangeTag == nil",
@@ -876,7 +893,7 @@ struct PhoneTransportStructureTests {
                                      (guardHead, guardBody, "the pairing database's check admits one pairing record each way"),
                                      (approvalsGuardHead, approvalsGuardBody,
                                       "the record path's database's check admits the decision records' fetch (with the stop's, or the "
-                                          + "stop's alone), a prompt's create-only save and its retraction alone")] {
+                                          + "stop's alone), a prompt's create-only save, its retraction and the stop's deletion alone")] {
             guard let found = Self.body(after: head, in: file) else {
                 failures.append("'\(head)' not found in \(cloudKitFile) — \(rule)")
                 continue

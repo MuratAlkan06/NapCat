@@ -30,7 +30,7 @@ struct RemoteStopGateTests {
         let gate = RemoteStopGate(stopped: false, persist: {
             steps.note("persist")
             return readsBack
-        }, audit: { audits.put($0) })
+        }, clearFlag: { true }, audit: { audits.put($0) })
         gate.setAction { steps.note("act, stopped=\(gate.isStopped)") }
         return (gate, steps, audits)
     }
@@ -134,7 +134,7 @@ struct RemoteStopToggleTests {
     /// switch `true` stays off, and the owner's switch-on writes nothing and
     /// turns nothing on.
     @Test func aStopInForceKeepsTheToggleOff() throws {
-        let stop = RemoteStopGate(stopped: true, persist: { true }, audit: { _ in })
+        let stop = RemoteStopGate(stopped: true, persist: { true }, clearFlag: { true }, audit: { _ in })
         let world = try ApprovalsWorld(stop: stop)
         world.stored = true
         world.controller.reconcile()
@@ -152,7 +152,7 @@ struct RemoteStopToggleTests {
     /// switch on the main actor; the latch reads off, the host stops, and
     /// nothing turns it back on.
     @Test func aStopFoundWhileOnRunsTheKillSwitch() throws {
-        let stop = RemoteStopGate(stopped: false, persist: { true }, audit: { _ in })
+        let stop = RemoteStopGate(stopped: false, persist: { true }, clearFlag: { true }, audit: { _ in })
         let world = try ApprovalsWorld(stop: stop)
         world.controller.setEnabled(true)
         #expect(world.controller.phase == .listening && world.latch.isLatchedOn)
@@ -172,7 +172,7 @@ struct RemoteStopToggleTests {
     /// submitted; the toggle still listens. Once the main actor is free, the
     /// gate's act runs the kill switch.
     @Test func aStopFoundClosesTheSeamsQueueBeforeTheMainActorRuns() async throws {
-        let stop = RemoteStopGate(stopped: false, persist: { true }, audit: { _ in })
+        let stop = RemoteStopGate(stopped: false, persist: { true }, clearFlag: { true }, audit: { _ in })
         let armed = try ArmedApprovals(pollSeconds: ApprovalDecisionReadTests.period, stop: stop)
         let controller = try #require(armed.world.controller)
         stop.setAction { [weak controller] in Task { @MainActor in controller?.remoteStopFound() } }
@@ -203,7 +203,7 @@ struct RemoteStopToggleTests {
     /// The fact set on another queue is in force at the toggle's next event,
     /// before its act has run: a refresh with a stored `true` keeps it off.
     @Test func theFactIsReadBeforeEveryEvent() throws {
-        let stop = RemoteStopGate(stopped: false, persist: { true }, audit: { _ in })
+        let stop = RemoteStopGate(stopped: false, persist: { true }, clearFlag: { true }, audit: { _ in })
         let world = try ApprovalsWorld(stop: stop)
         stop.stopFound()
         world.stored = true

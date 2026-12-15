@@ -328,6 +328,8 @@ final class ApprovalsWorld {
         self.latch = latch
         self.lifetime = lifetime
         self.stop = stop
+        let held = database
+        let stopRecords = ApprovalRecordWriter(database: { held }, audit: { _ in })
         let audits = self.audits
         let record: @Sendable (ApprovalAuditEvent) -> Void = { audits.put($0.code) }
         let asks = databaseAsks
@@ -370,6 +372,8 @@ final class ApprovalsWorld {
             withdrawRemembered: { [unowned self] in launchPasses += 1 },
             recordPath: recordPath,
             stopGate: stop,
+            deleteStop: { [stopRecords] in stopRecords.deleteStop(completion: $0) },
+            readStop: { [stopRecords] in stopRecords.readStop(completion: $0) },
             makeHost: factory,
             probe: { [unowned self] in
                 probes += 1

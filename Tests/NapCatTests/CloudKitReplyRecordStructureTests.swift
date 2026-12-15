@@ -16,10 +16,13 @@ import Testing
 ///    fetch, the round's presence, the selection of the stop's own result)
 ///    and the approvals live check's stop ID — and by no other line of the
 ///    four targets, however spelled.
-/// 2. Create-only: two record constructions and one operation, each on its
-///    pinned line, however spelled; one save policy, `.ifServerRecordUnchanged`;
-///    atomic; nothing deleted, and no word of a deletion but the
-///    construction's empty list.
+/// 2. Create-only: two record constructions and one save operation, each on
+///    its pinned line, however spelled; one save policy,
+///    `.ifServerRecordUnchanged`; atomic; nothing deleted, and no word of a
+///    deletion but the save's empty list — AMENDED (stop remote control,
+///    deliberate): and the stop record's one deletion, its builder's and its
+///    result holder's lines alone (its builder pinned whole by
+///    `RemoteStopStructureTests`).
 /// 3. Every operation goes to the seam: the factory is named by its
 ///    declaration and the writer's two submits alone, the seam's `submit` by
 ///    its requirement and those two, and the operation by the factory's own
@@ -54,6 +57,7 @@ struct CloudKitReplyRecordStructureTests {
         ("ReplyRecordWriter", "struct ReplyRecordWriter: Sendable {"),
         ("CreateResult", "private final class CreateResult: @unchecked Sendable {"),
         ("StopResults", "private final class StopResults: @unchecked Sendable {"),
+        ("StopDeletion", "private final class StopDeletion: @unchecked Sendable {"),
     ]
     /// Aliases local to one function of the file: declared there, and no
     /// name another file could reach.
@@ -69,8 +73,9 @@ struct CloudKitReplyRecordStructureTests {
     /// alone, each exactly so often (a line naming two counts two). The
     /// approvals record path: the stop's ID in the decision fetch, the
     /// round's presence, the selection of the stop's own result, the stop
-    /// rule's reading of it, the writer's stop-only read and its answer.
-    /// The approvals live check: the stop's ID.
+    /// rule's reading of it, the writer's stop-only read and its answer, the
+    /// writer's one stop deletion. The approvals live check: the stop's ID.
+    /// The toggle: the re-arm's read of the stop.
     static let stopSites: [String: [String: Int]] = [
         RecordPath.recordPathFile: [
             "let operation = CKFetchRecordsOperation(recordIDs: asked.map { decisionRecordID($0) } + [CloudKitReplyRecords.stopRecordID])": 1,
@@ -82,6 +87,12 @@ struct CloudKitReplyRecordStructureTests {
             "func readStop(completion: @escaping @Sendable (StopPresence) -> Void) {": 1,
             "database.submit(CloudKitReplyRecords.makeStopFetchOperation(completion: completion))": 1,
             "let presence: StopPresence": 1,
+            "database.submit(CloudKitReplyRecords.makeStopDeletionOperation(completion: completion))": 1,
+        ],
+        ApprovalChannelStructureTests.toggleFile: [
+            "private let readStop: (@escaping @Sendable (StopPresence) -> Void) -> Void": 1,
+            "readStop: @escaping (@escaping @Sendable (StopPresence) -> Void) -> Void,": 1,
+            "private func rearmRead(_ presence: StopPresence, number: Int, generation: Int) {": 1,
         ],
         "CloudKitMessageSender.swift": [
             "isInApprovalsZone(id) && id.recordName == CloudKitReplyRecords.stopRecordID.recordName": 1,
@@ -179,10 +190,26 @@ struct CloudKitReplyRecordStructureTests {
     /// declaration here and by the approvals writer's one submit alone.
     static let stopFetchConstruction = "let fetch = CKFetchRecordsOperation(recordIDs: [stopRecordID])"
     static let stopFetchHead = "static func makeStopFetchOperation(completion: @escaping @Sendable (StopPresence) -> Void) -> CKFetchRecordsOperation {"
+    static let stopDeletionConstruction = "let deletion = CKModifyRecordsOperation(recordsToSave: nil, recordIDsToDelete: [stopRecordID])"
     static let constructions: [String: [String: Int]] = [
         "CKRecord": [offerConstruction: 1, statusConstruction: 1],
-        "CKModifyRecordsOperation": [operationConstruction: 1],
+        "CKModifyRecordsOperation": [operationConstruction: 1, stopDeletionConstruction: 1],
         "CKFetchRecordsOperation": [stopFetchConstruction: 1],
+    ]
+    /// Every line of the file with a word of a deletion: the save's empty
+    /// list, and the stop's one deletion (its builder and its result's
+    /// holder), each exactly so often.
+    static let deletionWordSites: [String: Int] = [
+        operationConstruction: 1,
+        RemoteStopStructureTests.deletionHead: 1,
+        stopDeletionConstruction: 2,
+        "deletion.configuration = configuration": 1,
+        "let deleted = StopDeletion()": 2,
+        "deletion.perRecordDeleteBlock = { id, result in deleted.note(id, result) }": 3,
+        "deletion.modifyRecordsResultBlock = { _ in": 1,
+        "guard let gone = deleted.finish() else { return }": 1,
+        "return deletion": 1,
+        "private final class StopDeletion: @unchecked Sendable {": 1,
     ]
     static let savePolicy = "operation.savePolicy = .ifServerRecordUnchanged"
     static let atomic = "operation.isAtomic = true"
@@ -211,8 +238,8 @@ struct CloudKitReplyRecordStructureTests {
                                                 rule: "one save policy: create-only")
             failures += RecordPath.siteFailures(#"\bisAtomic\b"#, in: copy, file: file, allowed: [atomic: 1],
                                                 rule: "the one save is atomic")
-            failures += RecordPath.siteFailures(#"(?i)delet"#, in: copy, file: file, allowed: [operationConstruction: 1],
-                                                rule: "nothing deleted: no word of a deletion but the construction's empty list")
+            failures += RecordPath.siteFailures(#"(?i)delet"#, in: copy, file: file, allowed: deletionWordSites,
+                                                rule: "nothing deleted but the stop, once: no word of a deletion but the save's empty list and the stop's one deletion")
             failures += RecordPath.siteFailures(#"\bmakeCreateOperation\b"#, in: copy, file: file, allowed: factorySites,
                                                 rule: "the save's factory is reached by the writer's two submits alone")
             failures += RecordPath.siteFailures(#"\bsubmit\b"#, in: copy, file: file, allowed: submitSites,
@@ -311,8 +338,8 @@ struct CloudKitReplyRecordStructureTests {
     static let holderLine = "return CloudKitReplyRecords.stopPresence(in: results)"
     /// Every line of the file naming the judgment or the missing check,
     /// each exactly so often: the declarations, the judgment's use of the
-    /// check, the selection, and the stop-only fetch's result holder's
-    /// line.
+    /// check, the selection, and the result holders' lines (the stop-only
+    /// fetch's and the stop deletion's).
     static let presenceSites: [String: Int] = [
         presenceHead: 1,
         "case .failure(let error)?: return isMissing(error) ? .absent : .unreached": 1,
@@ -320,6 +347,7 @@ struct CloudKitReplyRecordStructureTests {
         selectionHead: 1,
         selectionBody: 1,
         holderLine: 1,
+        "case .failure(let error)?: return CloudKitReplyRecords.isMissing(error)": 1,
     ]
     /// Every line of the file returning a presence: the judgment, the
     /// selection and the stop-only fetch's holder.
@@ -381,6 +409,9 @@ struct CloudKitReplyRecordStructureTests {
                 $0.replacingOccurrences(of: Self.holderLine, with: "return results.isEmpty ? .absent : .stopped") }),
             ("a second use of the missing check", changed { $0 + "\nfunc zz(_ e: any Error) -> Bool { CloudKitReplyRecords.isMissing(e) }" }),
             ("a backticked judgment", changed { $0 + "\nlet zz = CloudKitReplyRecords.`stopPresence`(nil)" }),
+            ("the deletion's holder reading another code as gone", changed {
+                $0.replacingOccurrences(of: "return CloudKitReplyRecords.isMissing(error)",
+                                        with: "return CloudKitReplyRecords.isMissing(error) || (error as? CKError)?.code == .zoneNotFound") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
