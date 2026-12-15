@@ -11,9 +11,9 @@ import Testing
 /// over seeded tails. The context is the end of the tail the link claims,
 /// byte for byte, or nothing: the whole tail at most 16 KiB and well-formed
 /// UTF-8, then its longest end on a code point that the phone's own drawn
-/// context rule accepts. No character is judged, refused, hidden, marked or
-/// changed. The label is kept as it stands, or not at all. Every hostile
-/// code point below is written as an escape, never raw.
+/// context rule accepts. Every code point of a well-formed tail is kept
+/// exactly as received. The label is kept as it stands, or not at all. Code
+/// points outside printable ASCII are written below as escapes.
 struct ReplyOfferContextTests {
     typealias Gate = ReplyOfferContext
 
@@ -56,10 +56,8 @@ struct ReplyOfferContextTests {
 
     // MARK: - Shown whole, byte for byte
 
-    /// Every code point is shown as it arrived: controls, invisible ones,
-    /// direction ones, joiners, private use, tags, a byte order mark, a lone
-    /// variation selector, a decomposed letter and each line break, alone
-    /// and among words. A tail within the caps is the context whole.
+    /// A tail within the caps is the context whole, every code point exactly
+    /// as received; each row names one.
     @Test func aTailWithinTheCapsIsShownWholeByteForByte() throws {
         let rows: [(String, String)] = [
             ("words", "All tests pass."),
@@ -251,6 +249,9 @@ struct ReplyOfferContextTests {
         for text in [String(describing: shown), String(reflecting: shown), "\(shown)", dumped] {
             #expect(text.contains("ReplyOfferShown") && !text.contains("neutral") && !text.contains("Neutral") && !text.contains(hex), "\(text)")
         }
+        // Described and debug-described as exactly the type's name.
+        #expect(String(describing: shown) == "ReplyOfferShown")
+        #expect(String(reflecting: shown) == "ReplyOfferShown")
     }
 
     // MARK: - Over seeded tails

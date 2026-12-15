@@ -1418,7 +1418,7 @@ struct PairingStructureTests {
     /// AMENDED (#316, deliberate): the read deadline holds the slot's item,
     /// so it redacts itself, as a type: its declaration and its three
     /// members, pinned whole.
-    static let redactions: [(file: String, block: String)] = [
+    static let pinnedRedactions: [(file: String, block: String)] = [
         (ceremonyFile, redaction("PairingCeremonyState", "PairingCeremonyState(redacted)", structMirror)),
         (ceremonyFile, redaction("PairingEvent", "PairingEvent(redacted)", enumMirror)),
         (sheetFile, redaction("PairingSheetContent", "PairingSheetContent(redacted)", structMirror)),
@@ -1439,12 +1439,21 @@ struct PairingStructureTests {
         (signerFile, redaction("RestoredMacKey", "restored mac key (redacted)", structMirror)),
         // #371: the reply values, each its type's name alone.
         (ApprovalRecordPathStructureTests.replyRecordsFile, redaction("ReplyEvidence", "ReplyEvidence", structMirror)),
-    ] + replyRedaction(signerFile, "struct SlotPairing", "SlotPairing")
-        + replyRedaction(signerFile, "struct ReplyOfferTerms", "ReplyOfferTerms")
-        + replyRedaction(signerFile, "struct ReplyStatusTerms", "ReplyStatusTerms")
-        + replyRedaction(signerFile, "struct SignedReplyOffer", "SignedReplyOffer")
-        + replyRedaction(signerFile, "struct SignedReplyStatus", "SignedReplyStatus")
-        + replyRedaction(replyGateFile, "struct ReplyOfferShown", "ReplyOfferShown")
+    ]
+    /// #371: the reply values redacted on their declarations, each its
+    /// type's name alone: the file, the declaration and the type.
+    static let replyRedactionRows: [(file: String, declaration: String, type: String)] = [
+        (signerFile, "struct SlotPairing", "SlotPairing"), (signerFile, "struct ReplyOfferTerms", "ReplyOfferTerms"),
+        (signerFile, "struct ReplyStatusTerms", "ReplyStatusTerms"), (signerFile, "struct SignedReplyOffer", "SignedReplyOffer"),
+        (signerFile, "struct SignedReplyStatus", "SignedReplyStatus"), (replyGateFile, "struct ReplyOfferShown", "ReplyOfferShown"),
+    ]
+    /// Each reply value's two rows: its declaration, then its members.
+    static let replyRedactions: [(file: String, block: String)] = replyRedactionRows.flatMap { (row) -> [(file: String, block: String)] in
+        replyRedaction(row.file, row.declaration, row.type)
+    }
+    /// Every redaction the lock reads: the pinned rows, then the reply
+    /// values' rows, in that order.
+    static let redactions: [(file: String, block: String)] = pinnedRedactions + replyRedactions
     /// The types that redact themselves, file by file, and the members that
     /// do it: each declared once per type, in its redaction (no other
     /// `description` and the like in their files). AMENDED (#316): and the
@@ -1691,6 +1700,9 @@ struct PairingStructureTests {
     @Test func nothingReflectsAndTheCodeNeverPrints() throws {
         let sources = try ApprovalChannelStructureTests.sources()
         #expect(Self.reflectionFailures(sources).isEmpty, "\(Self.reflectionFailures(sources))")
+        // Every redaction row is read: the 16 pinned, then two for each of
+        // the six reply values.
+        #expect(Self.redactions.count == 28, "\(Self.redactions.count) redaction rows")
         let model = "MenuStateModel.swift"
         let hintAnchor = "                    .accessibilityFocused($titleFocused)\n"
         // The delta check's MN1, as planted (both halves, each alone too).

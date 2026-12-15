@@ -576,6 +576,10 @@ final class ReplySaveLog: @unchecked Sendable {
                 #expect(printed.contains("ReplyEvidence") && !printed.contains("neutral") && !printed.contains("97, 97"), "\(name): \(printed)")
             }
         }
+        // The evidence described and debug-described as exactly its type's
+        // name.
+        #expect(String(describing: evidence) == "ReplyEvidence")
+        #expect(String(reflecting: evidence) == "ReplyEvidence")
     }
 
     // MARK: The stop

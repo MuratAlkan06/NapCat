@@ -59,7 +59,8 @@ struct ReplyOfferSigningTests {
         }
         let digest: [UInt8] = try Self.pairingDigest()
         #expect(offer.pairing == digest, "the slot's own pairing")
-        #expect(offer.slot == Self.slot && offer.kind == .idle && offer.minted == terms.minted && offer.expires == terms.expires)
+        #expect(offer.slot == Self.slot && offer.kind == .idle)
+        #expect(offer.minted == terms.minted && offer.expires == terms.expires)
         #expect(offer.label == terms.shown.label && offer.context == terms.shown.context && offer.contextState == terms.shown.contextState)
         let input = try #require(ReplySigning.offerShownInput(label: offer.label, context: offer.context, contextState: offer.contextState))
         let shown: [UInt8] = Array(SHA256.hash(data: input))
@@ -82,7 +83,8 @@ struct ReplyOfferSigningTests {
                 Issue.record("\(code.token) was not signed")
                 continue
             }
-            #expect(status.pairing == digest && status.slot == Self.slot && status.code == code && status.reply == reply)
+            #expect(status.pairing == digest && status.slot == Self.slot, "\(code.token)")
+            #expect(status.code == code && status.reply == reply, "\(code.token)")
             let message = try #require(ReplySigning.statusMessage(wireVersion: ReplyWire.wireVersion, pairing: status.pairing,
                                                                   slot: status.slot.bytes, code: status.code, time: status.time,
                                                                   replyDigest: status.reply))
