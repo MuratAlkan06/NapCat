@@ -51,6 +51,8 @@ struct PersistenceTests {
         // #268: the outstanding-Unpair record's second copy (a digest or
         // `unknown`, no secret).
         #expect(DefaultsKey.remoteApprovalsUnpairOutstanding == "remoteApprovalsUnpairOutstanding")
+        // Stop remote control: whether a remote stop is in force (a Bool).
+        #expect(DefaultsKey.remoteControlStopped == "remoteControlStopped")
         // The 2026-10-18 redesign's `menuPanelStyle` scaffold is no longer a
         // live key — retired at the design freeze (RetiredDefaultsKey).
     }
@@ -505,6 +507,55 @@ struct PersistenceTests {
 
             defaults.set(value, forKey: key)
             #expect(RemoteApprovalsController.storedRememberedPrompts(defaults, domain: "") == nil, "no domain name: nothing")
+        }
+    }
+
+    /// Stop remote control: the flag reads stopped from the app's own
+    /// domain or from anywhere on the search list (a launch argument, a
+    /// registered default: volatile, and removed again), failing closed;
+    /// only nothing, or a Bool false, reads clear (a number does not, a
+    /// fresh 0 or 1 included); the handler's write lands in the app's own
+    /// domain and reads back.
+    @Test func theStopFlagReadsStoppedFromEitherDomain() {
+        withSuite { defaults, suite in
+            let key: String = DefaultsKey.remoteControlStopped
+            func place(_ value: Any?, in domain: String) {
+                var contents: [String: Any] = defaults.volatileDomain(forName: domain)
+                contents[key] = value
+                defaults.setVolatileDomain(contents, forName: domain)
+            }
+            defer {
+                place(nil, in: UserDefaults.argumentDomain)
+                place(nil, in: UserDefaults.registrationDomain)
+            }
+            #expect(!RemoteStopGate.storedFlag(defaults, domain: suite), "nothing anywhere: clear")
+            defaults.set(false, forKey: key)
+            #expect(!RemoteStopGate.storedFlag(defaults, domain: suite), "a Bool false: clear")
+            // 2, not 0, over the false: a write of an equal value is skipped.
+            defaults.set(2, forKey: key)
+            #expect(RemoteStopGate.storedFlag(defaults, domain: suite), "a number: stopped")
+            defaults.set("no", forKey: key)
+            #expect(RemoteStopGate.storedFlag(defaults, domain: suite), "text: stopped")
+            for number in [0, 1] {
+                defaults.removeObject(forKey: key)
+                defaults.set(number, forKey: key)
+                let stored = defaults.persistentDomain(forName: suite)?[key] as? NSNumber
+                #expect(stored.map { CFGetTypeID($0) != CFBooleanGetTypeID() && $0.intValue == number } == true,
+                        "vacuity: a fresh integer \(number), stored as a number, not a Bool")
+                #expect(RemoteStopGate.storedFlag(defaults, domain: suite), "a fresh integer \(number): stopped")
+            }
+            defaults.removeObject(forKey: key)
+            place(true, in: UserDefaults.registrationDomain)
+            #expect(defaults.object(forKey: key) as? Bool == true, "vacuity: the search list sees the registered default")
+            #expect(RemoteStopGate.storedFlag(defaults, domain: suite), "a value below the app's domain: stopped")
+            #expect(defaults.persistentDomain(forName: suite)?[key] == nil, "and nothing written")
+            place(nil, in: UserDefaults.registrationDomain)
+            place(true, in: UserDefaults.argumentDomain)
+            #expect(RemoteStopGate.storedFlag(defaults, domain: suite), "a launch argument: stopped")
+            place(nil, in: UserDefaults.argumentDomain)
+            #expect(!RemoteStopGate.storedFlag(defaults, domain: suite))
+            #expect(RemoteStopGate.persistStop(defaults, domain: suite))
+            #expect(RemoteStopGate.storedFlag(defaults, domain: suite), "written: stopped")
         }
     }
 

@@ -2115,6 +2115,9 @@ struct SettingsWindowTests {
         "phoneTransportEnabled", "settingsSelectedPane", "updateCheckAutoEnabled", "updateCheckLastAttempt",
         "updateCheckLatestTag", "remoteApprovalsAnswersEnabled", "pairingRecordToDelete", "remoteApprovalsPromptLifetimeSeconds",
         "lidCloseLockEnabled", "remoteApprovalsRememberedPrompts", "remoteApprovalsUnpairOutstanding",
+        // Stop remote control: whether a remote stop is in force (Settings
+        // shows it; the switch's on at the Mac alone clears it).
+        "remoteControlStopped",
     ]
     /// AMENDED (#355): and the pairing v2 item's name.
     static let keychainItems = ["ntfyTopic", "pairedPhone", "pairingV2"]

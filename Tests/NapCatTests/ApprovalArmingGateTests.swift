@@ -339,7 +339,7 @@ final class GatedApprovals {
                                                    promptLifetime: { @Sendable in cell.currentSeconds },
                                                    keys: keys, toggleOn: toggleOn,
                                                    recordPath: { @Sendable in path.read() },
-                                                   remembered: list,
+                                                   remembered: list, stop: StopGates.inMemory(),
                                                    database: { @Sendable in
                                                        asks.put(())
                                                        return database

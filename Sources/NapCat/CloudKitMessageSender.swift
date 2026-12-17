@@ -618,12 +618,14 @@ private final class LivePromptRecordDatabase: ApprovalRecordDatabase, @unchecked
 }
 
 /// The record path's live database's own check (#299). Whatever hands it an
-/// operation, it runs only three:
+/// operation, it runs only these:
 /// - (#308) a fetch of decision records: one to `decisionFetchLimit` IDs,
 ///   all distinct, each in this account's approvals zone and named by a
 ///   decision record's one spelling — the decision name
 ///   (`ApprovalWire.decisionRecordName(for:)`) of the prompt ID its first 32
-///   characters spell, compared whole;
+///   characters spell, compared whole; and beside them, or alone, the stop
+///   record's one ID (`CloudKitReplyRecords.stopRecordID`: its name, this
+///   account's approvals zone), at most once;
 /// - a prompt's save: nothing to delete and exactly one record to save,
 ///   under `.ifServerRecordUnchanged` (create-only: a record that exists is
 ///   refused, never overwritten); a PromptRequest, NEW (no change tag), in
@@ -632,7 +634,9 @@ private final class LivePromptRecordDatabase: ApprovalRecordDatabase, @unchecked
 /// - a prompt's retraction: nothing to save and one or two records to
 ///   delete, all in this account's approvals zone: exactly one named by a
 ///   prompt ID, and the other, if any, that prompt's decision record
-///   (`ApprovalWire.decisionRecordName(for:)`).
+///   (`ApprovalWire.decisionRecordName(for:)`);
+/// - the stop record's deletion (the owner's re-arm at the Mac): nothing to
+///   save and exactly the stop's one ID to delete, nothing beside it.
 /// Anything else is refused: never added to the database, and its own result
 /// block is told `invalidArguments`, which the record path reads as refused.
 /// Pure — unit-tested over the real operations (ApprovalRecordGuardTests) —
@@ -644,17 +648,28 @@ enum ApprovalRecordGuard {
     static let decisionFetchLimit = 256
 
     static func admits(_ operation: CKFetchRecordsOperation) -> Bool {
-        guard let ids = operation.recordIDs, (1...decisionFetchLimit).contains(ids.count), Set(ids).count == ids.count else {
-            return false
-        }
-        return ids.allSatisfy(isDecisionRecord)
+        guard let ids = operation.recordIDs, !ids.isEmpty, Set(ids).count == ids.count else { return false }
+        let decisions: [CKRecord.ID] = ids.filter { !isStopRecord($0) }
+        return decisions.count <= decisionFetchLimit && decisions.allSatisfy(isDecisionRecord)
     }
 
     static func admits(_ operation: CKModifyRecordsOperation) -> Bool {
         let saving: [CKRecord] = operation.recordsToSave ?? []
         let doomed: [CKRecord.ID] = operation.recordIDsToDelete ?? []
-        guard doomed.isEmpty else { return saving.isEmpty && isRetraction(doomed) }
+        guard doomed.isEmpty else { return saving.isEmpty && (isRetraction(doomed) || isStopDeletion(doomed)) }
         return saving.count == 1 && operation.savePolicy == .ifServerRecordUnchanged && isNewPrompt(saving[0])
+    }
+
+    /// The stop record's deletion, its own shape: exactly the stop's one
+    /// ID, nothing else.
+    static func isStopDeletion(_ doomed: [CKRecord.ID]) -> Bool {
+        doomed.count == 1 && isStopRecord(doomed[0])
+    }
+
+    /// The stop record's one ID, whole: this account's approvals zone and
+    /// the stop's name, compared whole.
+    static func isStopRecord(_ id: CKRecord.ID) -> Bool {
+        isInApprovalsZone(id) && id.recordName == CloudKitReplyRecords.stopRecordID.recordName
     }
 
     static func isNewPrompt(_ record: CKRecord) -> Bool {

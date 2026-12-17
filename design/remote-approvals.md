@@ -2792,15 +2792,80 @@ types, so no reply record is written or read live, and nothing is armed.
 - **The stop.** Its presence is read from the stop record's own fetch
   result, by its one name: any record there reads as stopped, whatever
   its type or fields. Only CloudKit's "no record by that ID" reads as
-  absent; any other error, or no result, never does.
+  absent; any other error, or no result, never does. Since #367 the
+  approvals record path reads it (see "Stop remote control, approvals").
 - **Known answer.** The signing vectors' reply, as its record carries it,
   reads into evidence the Mac's verifier accepts.
 - **Fail closed.** A record outside these rules is refused, never
   repaired.
 - **Locks.** The file imports CloudKit by path, with an exact list of
-  CloudKit names; no app source names its types; its save is pinned
-  create-only, with no deletion. The reply wire's names keep one rule
+  CloudKit names; no app source names its types (since #367, the stop's
+  alone, at pinned lines); its save is pinned create-only, with no
+  deletion (since #367, one: the stop record's, the re-arm's alone).
+  The reply wire's names keep one rule
   each: the reply messages on the verifier's message line; the text
   rules on the verifier's text line and the reply text's byte bound; the
   wire's members in the record file from a list; and the offer's and the
   status's messages in no app source.
+
+## Stop remote control, approvals (#367)
+
+#367 gives the Mac its half of Stop remote control for approvals: a stop
+record in the approvals zone keeps remote approvals off on the Mac, and
+only the owner's switch-on at the Mac clears it. Nothing is armed:
+remote approvals stay off by default.
+
+- **Read before every forward.** A forwarded prompt's record is saved
+  only after a read of the stop record, begun after the prompt reached
+  the record store, found no stop record within three seconds of that
+  moment. One read is out at a time, and the order is kept by a counter.
+  A stop found, a read not answered, or no answer in time keeps the
+  prompt on the Mac, with one closed code. A prompt withdrawn while its
+  read is out is never saved. A prompt is remembered for the launch
+  pass only right before its save.
+- **Read with every decision round.** Every decision fetch names the
+  stop record once, by its one ID, and the record store reads the
+  stop's own result before any decision of the round. A stop found, or
+  a stop not read, means no decision of that round is read or applied,
+  with one closed code; its prompts stay asked about.
+- **The stop's own result.** It is taken from the fetch's per-record
+  results by the stop's full ID: its name, the approvals zone and that
+  zone's owner. Any record there reads as stopped, whatever it holds.
+  Only CloudKit's "no record by that ID" reads as absent; any other
+  error, and no result of its own, is never read as absent.
+- **A stop found.** The switch's off and a stop flag
+  (`remoteControlStopped`) are written to NapCat's own preferences and
+  read back; then the stopped fact is set, on the queue that found the
+  stop, so from that moment the record store saves nothing and reads no
+  decision; then the kill switch runs on the main actor. A write that
+  does not read back still sets the fact and runs the kill switch, with
+  a closed code.
+- **Kept off.** While the stop is in force no launch, no stored value
+  and no menu or Settings open turns remote approvals on. The flag reads
+  as stopped for anything but nothing or a false value, in NapCat's own
+  preferences or anywhere on the defaults search list. The panel's
+  Remote approvals row and Settings › Claude say so.
+- **Back on at the Mac.** A stop stays in force until the owner switches
+  remote approvals back on at the Mac; the Mac then removes the stop and
+  confirms it is gone, and stays off if it cannot. The switch-on writes
+  nothing at first. It sends one deletion of the stop record alone;
+  from that deletion's result (deleted, or already gone), one read of
+  the stop; only on "no record by that ID", the flag is cleared and read
+  back, then the stopped fact, then the switch is written on and turned
+  on. Any other outcome keeps the stop in force, with one closed code
+  and a line in the panel and Settings. The owner's off, Unpair, a stop
+  found or quitting NapCat during these steps wins: nothing is cleared
+  and nothing turns on. The deletion is sent once per switch-on: never
+  again, never queued, never remembered.
+- **The live database** runs three more operations: a decision fetch
+  that also names the stop once; a read of the stop alone; the stop's
+  deletion alone. Any other operation naming the stop is refused, a
+  save under its name included.
+- **Locks.** The stop's own result is taken at one site; the handler
+  (persist, then the fact, then act) and the re-arm are pinned whole;
+  the flag is written at one site and cleared at one; the stop's
+  deletion is built at one site, reached by the re-arm alone, which the
+  owner's switch-on alone reaches; no Mac source saves a record under
+  the stop's name.
+- **Fail closed.** Anything about the stop that is not read as absent
+  keeps prompts and answers on the Mac.

@@ -331,7 +331,11 @@ CloudKit):
   short list of commands; see
   [Remote approvals](#remote-approvals-register-the-channel-server-preview)),
   a look every few seconds for that prompt's answer record while it is
-  open, and a deletion of both when it ends. And at launch, whatever
+  open, and a deletion of both when it ends; before each prompt is sent,
+  and with each look for an answer, a look for the stop record (Stop remote
+  control), by its name. When you switch **Remote approvals** back on after
+  a stop: one deletion of the stop record and one look that it is gone.
+  And at launch, whatever
   **Remote approvals** is set to: if NapCat still remembers a
   remote-approval prompt whose records it may have saved, it asks iCloud
   to delete that prompt's two records, by their names.
@@ -977,7 +981,19 @@ update the switch stays off until you switch it on. This build's channel
 server passes an answer back to Claude Code only for a Bash prompt whose
 whole command is one of the short list of build, test and status commands,
 as the server itself reads the prompt Claude Code sent it, and only once
-for each prompt; you answer every other dialog in the terminal. Registering the
+for each prompt; you answer every other dialog in the terminal.
+
+**Stop remote control.** A stop record in Remote approvals' zone of your
+iCloud keeps Remote approvals off on the Mac. NapCat looks for it before
+each prompt it sends and with each look for an answer: while it is there,
+or while a look does not find it gone (for a prompt, within three seconds),
+prompts stay on this Mac and no answer counts. Once found, NapCat switches
+Remote approvals off, notes the stop in its preferences, and the menu and
+**Settings › Claude** say so. A stop stays in force until you switch Remote
+approvals back on at the Mac; the Mac then removes the stop and confirms it
+is gone, and stays off if it cannot.
+
+Registering the
 channel server connects the Claude Code sessions you start with the flag
 below to whatever is listening at NapCat's socket: normally NapCat itself,
 while **Preview: listed prompts to iPhone** in **Settings › Claude** is on,
