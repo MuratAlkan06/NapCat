@@ -295,42 +295,36 @@ final class ReplySaveLog: @unchecked Sendable {
 
     // MARK: Building the offer and the status, from the table
 
-    static let offer = ReplyOfferFields(slot: slotID, kind: .idle, minted: 1_800_000_000, expires: 1_800_000_600,
-                                        pairing: [UInt8](repeating: 0x11, count: 32), label: Array("Project (2)".utf8),
-                                        context: Array("All tests pass.".utf8), contextState: .shown,
-                                        signature: Data(repeating: 0x22, count: 64))
-    static let status = ReplyStatusFields(slot: slotID, time: 1_800_000_300, pairing: [UInt8](repeating: 0x33, count: 32),
-                                          code: .delivered, reply: [UInt8](repeating: 0x44, count: 32),
-                                          signature: Data(repeating: 0x55, count: 64))
-
-    /// The offer with some of its values changed.
-    static func offer(minted: Int? = nil, expires: Int? = nil, pairing: [UInt8]? = nil, label: [UInt8]? = nil,
-                      context: [UInt8]? = nil, contextState: ReplyWire.ContextState? = nil, signature: Data? = nil) -> ReplyOfferFields {
-        ReplyOfferFields(slot: offer.slot, kind: offer.kind, minted: minted ?? offer.minted, expires: expires ?? offer.expires,
-                         pairing: pairing ?? offer.pairing, label: label ?? offer.label, context: context ?? offer.context,
-                         contextState: contextState ?? offer.contextState, signature: signature ?? offer.signature)
+    /// #371: an offer as the Mac signs it, through the gate and the signer
+    /// over a slot paired with the fixture Mac key (software keys, fakes).
+    static func signedOffer(label: [UInt8] = Array("Project (2)".utf8), tail: [UInt8] = Array("All tests pass.".utf8),
+                            minted: Int = 1_800_000_000, expires: Int = 1_800_000_600) throws -> SignedReplyOffer {
+        let shown = try #require(ReplyOfferContext.shown(label: label, tail: tail))
+        let terms = ReplyOfferTerms(slot: slotID, kind: .idle, minted: minted, expires: expires, shown: shown)
+        guard case .signed(let offer) = try MacSignerTests.paired().signer.signOffer(terms) else { throw Unsigned() }
+        return offer
     }
 
-    /// The status with some of its values changed.
-    static func status(time: Int? = nil, pairing: [UInt8]? = nil, code: ReplyWire.StatusCode? = nil, reply: [UInt8]? = nil,
-                       signature: Data? = nil) -> ReplyStatusFields {
-        ReplyStatusFields(slot: status.slot, time: time ?? status.time, pairing: pairing ?? status.pairing, code: code ?? status.code,
-                          reply: reply ?? status.reply, signature: signature ?? status.signature)
+    /// #371: a status as the Mac signs it, through the signer.
+    static func signedStatus(code: ReplyWire.StatusCode = .delivered, reply: [UInt8] = [UInt8](repeating: 0x44, count: 32),
+                             time: Int = 1_800_000_300) throws -> SignedReplyStatus {
+        let terms = ReplyStatusTerms(slot: slotID, code: code, time: time, reply: reply)
+        guard case .signed(let status) = try MacSignerTests.paired().signer.signStatus(terms) else { throw Unsigned() }
+        return status
     }
 
-    /// The record for `type`, with one bytes field set to `bytes` (or none
-    /// changed).
-    static func built(_ type: ReplyWire.RecordType, field: String? = nil, bytes: [UInt8] = []) -> CKRecord? {
+    struct Unsigned: Error {}
+
+    /// The record for `type`, with one field left empty where the table
+    /// spells that by its absence (a label the gate does not keep, an empty
+    /// tail, a status with no reply digest), or none changed.
+    static func built(_ type: ReplyWire.RecordType, emptying field: String? = nil) throws -> CKRecord? {
         switch (type, field) {
-        case (.offer, "pairing"?): CloudKitReplyRecords.makeOfferRecord(offer(pairing: bytes))
-        case (.offer, "label"?): CloudKitReplyRecords.makeOfferRecord(offer(label: bytes))
-        case (.offer, "context"?): CloudKitReplyRecords.makeOfferRecord(offer(context: bytes))
-        case (.offer, "signature"?): CloudKitReplyRecords.makeOfferRecord(offer(signature: Data(bytes)))
-        case (.offer, _): CloudKitReplyRecords.makeOfferRecord(offer)
-        case (.status, "pairing"?): CloudKitReplyRecords.makeStatusRecord(status(pairing: bytes))
-        case (.status, "reply"?): CloudKitReplyRecords.makeStatusRecord(status(reply: bytes))
-        case (.status, "signature"?): CloudKitReplyRecords.makeStatusRecord(status(signature: Data(bytes)))
-        case (.status, _): CloudKitReplyRecords.makeStatusRecord(status)
+        case (.offer, "label"?): CloudKitReplyRecords.makeOfferRecord(try signedOffer(label: Array("a  b".utf8)))
+        case (.offer, "context"?): CloudKitReplyRecords.makeOfferRecord(try signedOffer(tail: []))
+        case (.offer, _): CloudKitReplyRecords.makeOfferRecord(try signedOffer())
+        case (.status, "reply"?): CloudKitReplyRecords.makeStatusRecord(try signedStatus(code: .withdrawn, reply: []))
+        case (.status, _): CloudKitReplyRecords.makeStatusRecord(try signedStatus())
         default: nil
         }
     }
@@ -339,10 +333,10 @@ final class ReplySaveLog: @unchecked Sendable {
     /// says and on no other, as the row's kind (the tokens read back by the
     /// wire, the times whole seconds, bytes within the row's bound); and for
     /// bytes, an empty value left out where the row spells empty by its
-    /// absence, and the record not built where it does not.
+    /// absence, and never held by a signed value where it does not.
     @Test(arguments: ReplyWireContractTests.recordShapes.filter { $0.record == .offer || $0.record == .status })
     func eachFieldIsWrittenAsTheTableSays(_ row: Shape) throws {
-        let record = try #require(Self.built(row.record))
+        let record = try #require(try Self.built(row.record))
         let hidden = Set(record.encryptedValues.allKeys())
         let clear = Set(record.allKeys()).subtracting(hidden)
         #expect(row.encrypted ? hidden.contains(row.field) && !clear.contains(row.field) : clear.contains(row.field) && !hidden.contains(row.field),
@@ -365,73 +359,82 @@ final class ReplySaveLog: @unchecked Sendable {
         case .bytes:
             let count: Int = try #require(value as? Data).count
             #expect(count >= row.least && count <= row.most, "\(count) bytes within the bound")
-            let empty: CKRecord? = Self.built(row.record, field: row.field, bytes: [])
             if row.absentIsEmpty {
-                let left: CKRecord = try #require(empty, "built with the field left out")
+                let left: CKRecord = try #require(try Self.built(row.record, emptying: row.field), "built with the field left out")
                 #expect(!Set(left.allKeys()).union(left.encryptedValues.allKeys()).contains(row.field), "left out")
+            } else if row.field == "pairing" {
+                #expect(!SignedReplyOffer.fits(pairing: [], label: [], context: [], contextState: .suppressed, minted: 0, expires: 1)
+                        && !SignedReplyStatus.fits(pairing: [], code: .withdrawn, time: 0, reply: []), "an empty pairing is never signed")
             } else {
-                #expect(empty == nil, "a required value is never stored empty")
+                #expect(count == ApprovalSigning.signatureByteCount, "the signing path hands out 64 bytes alone")
             }
         }
     }
 
     /// Each record is the wire's, whole: its type, its name from the slot,
     /// the approvals zone, every field of the table and no other key, each
-    /// value as handed.
+    /// value as the Mac signed it.
     @Test func eachRecordIsTheWiresWhole() throws {
-        let offer = try #require(CloudKitReplyRecords.makeOfferRecord(Self.offer))
+        let signed = try Self.signedOffer()
+        let offer = try #require(CloudKitReplyRecords.makeOfferRecord(signed))
         #expect(offer.recordType == ReplyWire.RecordType.offer.rawValue && offer.recordType != ApprovalWire.RecordType.prompt.rawValue)
         #expect(offer.recordID.recordName == Self.slotHex && offer.recordID.zoneID == Self.zone)
         #expect(Set(offer.allKeys()).union(offer.encryptedValues.allKeys()) == Set(ReplyWireContractTests.shapes(of: .offer).map(\.field)))
         #expect(offer["wireVersion"] as? Int == 1 && offer["kind"] as? String == "idle")
         #expect(offer["minted"] as? Date == Date(timeIntervalSince1970: 1_800_000_000) && offer["expires"] as? Date == Date(timeIntervalSince1970: 1_800_000_600))
-        #expect(offer.encryptedValues["pairing"] as? Data == Data(Self.offer.pairing) && offer.encryptedValues["signature"] as? Data == Self.offer.signature)
-        #expect(offer.encryptedValues["label"] as? Data == Data(Self.offer.label) && offer.encryptedValues["context"] as? Data == Data(Self.offer.context))
+        #expect(offer.encryptedValues["pairing"] as? Data == Data(signed.pairing) && offer.encryptedValues["signature"] as? Data == Data(signed.signature))
+        #expect(offer.encryptedValues["label"] as? Data == Data("Project (2)".utf8) && offer.encryptedValues["context"] as? Data == Data("All tests pass.".utf8))
         #expect(offer.encryptedValues["contextState"] as? String == "shown")
-        let status = try #require(CloudKitReplyRecords.makeStatusRecord(Self.status))
+        let signedStatus = try Self.signedStatus()
+        let status = try #require(CloudKitReplyRecords.makeStatusRecord(signedStatus))
         #expect(status.recordType == ReplyWire.RecordType.status.rawValue)
         #expect(status.recordID.recordName == Self.slotHex + "-status" && status.recordID.zoneID == Self.zone)
         #expect(Set(status.allKeys()).union(status.encryptedValues.allKeys()) == Set(ReplyWireContractTests.shapes(of: .status).map(\.field)))
         #expect(status["wireVersion"] as? Int == 1 && status["time"] as? Date == Date(timeIntervalSince1970: 1_800_000_300))
-        #expect(status.encryptedValues["pairing"] as? Data == Data(Self.status.pairing) && status.encryptedValues["code"] as? String == "delivered")
-        #expect(status.encryptedValues["reply"] as? Data == Data(Self.status.reply) && status.encryptedValues["signature"] as? Data == Self.status.signature)
+        #expect(status.encryptedValues["pairing"] as? Data == Data(signedStatus.pairing) && status.encryptedValues["code"] as? String == "delivered")
+        #expect(status.encryptedValues["reply"] as? Data == Data(repeating: 0x44, count: 32)
+                && status.encryptedValues["signature"] as? Data == Data(signedStatus.signature))
         for code in ReplyWire.StatusCode.allCases {
-            let built = try #require(CloudKitReplyRecords.makeStatusRecord(Self.status(code: code)))
+            let reply: [UInt8] = code == .refused ? [] : [UInt8](repeating: 0x44, count: 32)
+            let built = try #require(CloudKitReplyRecords.makeStatusRecord(try Self.signedStatus(code: code, reply: reply)))
             #expect(built.encryptedValues["code"] as? String == code.token)
         }
     }
 
-    /// Every time is written as whole seconds from 0 to 2^53: one outside is
-    /// not written.
+    /// Every time is written as whole seconds, at both ends of 0 to 2^53: a
+    /// time outside is never signed, so never written.
     @Test func timesAreWrittenAsWholeSecondsFrom0To2Pow53() throws {
-        for (seconds, built) in [(0, true), (9_007_199_254_740_992, true), (-1, false), (9_007_199_254_740_993, false), (Int.max, false)] {
-            let offers = [CloudKitReplyRecords.makeOfferRecord(Self.offer(minted: seconds)),
-                          CloudKitReplyRecords.makeOfferRecord(Self.offer(expires: seconds))]
-            #expect(offers.allSatisfy { ($0 != nil) == built }, "offer at \(seconds)")
-            let status = CloudKitReplyRecords.makeStatusRecord(Self.status(time: seconds))
-            #expect((status != nil) == built, "status at \(seconds)")
-            if let status {
-                #expect(status["time"] as? Date == Date(timeIntervalSince1970: TimeInterval(seconds)))
-            }
+        let latest = 9_007_199_254_740_992
+        for (minted, expires) in [(0, 600), (latest - 600, latest)] {
+            let offer = try #require(CloudKitReplyRecords.makeOfferRecord(try Self.signedOffer(minted: minted, expires: expires)))
+            #expect(offer["minted"] as? Date == Date(timeIntervalSince1970: TimeInterval(minted))
+                    && offer["expires"] as? Date == Date(timeIntervalSince1970: TimeInterval(expires)), "offer at \(minted)")
         }
+        for time in [0, latest] {
+            let status = try #require(CloudKitReplyRecords.makeStatusRecord(try Self.signedStatus(time: time)))
+            #expect(status["time"] as? Date == Date(timeIntervalSince1970: TimeInterval(time)), "status at \(time)")
+        }
+        #expect(throws: Unsigned.self) { try Self.signedOffer(minted: latest - 599, expires: latest + 1) }
+        #expect(throws: Unsigned.self) { try Self.signedOffer(minted: -1, expires: 599) }
+        #expect(throws: Unsigned.self) { try Self.signedStatus(time: latest + 1) }
+        #expect(throws: Unsigned.self) { try Self.signedStatus(time: -1) }
     }
 
-    /// A suppressed context is absent: a suppressed offer carrying one is not
-    /// written.
+    /// A suppressed context is absent, its state written: an empty tail
+    /// gives one.
     @Test func aSuppressedContextIsLeftOut() throws {
-        let suppressed = try #require(CloudKitReplyRecords.makeOfferRecord(Self.offer(context: [], contextState: .suppressed)))
+        let suppressed = try #require(CloudKitReplyRecords.makeOfferRecord(try Self.signedOffer(tail: [])))
         #expect(suppressed.encryptedValues["context"] == nil && suppressed.encryptedValues["contextState"] as? String == "suppressed")
-        #expect(CloudKitReplyRecords.makeOfferRecord(Self.offer(contextState: .suppressed)) == nil)
-        for state in [ReplyWire.ContextState.shown, .cut] {
-            #expect(CloudKitReplyRecords.makeOfferRecord(Self.offer(contextState: state)) != nil, "\(state.token)")
-        }
+        let cut = try #require(CloudKitReplyRecords.makeOfferRecord(try Self.signedOffer(tail: Array(String(repeating: "a", count: 1_501).utf8))))
+        #expect(cut.encryptedValues["contextState"] as? String == "cut"
+                && cut.encryptedValues["context"] as? Data == Data(String(repeating: "a", count: 1_500).utf8))
     }
 
     /// The Mac's offer and status are no reply and no decision, though an
     /// offer is named as a prompt is.
     @Test func theMacsRecordsAreNoReplyAndNoDecision() throws {
-        let offer = try #require(CloudKitReplyRecords.makeOfferRecord(Self.offer))
-        let status = try #require(CloudKitReplyRecords.makeStatusRecord(Self.status))
+        let offer = try #require(CloudKitReplyRecords.makeOfferRecord(try Self.signedOffer()))
+        let status = try #require(CloudKitReplyRecords.makeStatusRecord(try Self.signedStatus()))
         let prompt = try #require(ApprovalRecordWriter.makePromptRecord(TestPrompt()))
         #expect(offer.recordID.recordName.count == prompt.recordID.recordName.count && offer.recordType != prompt.recordType,
                 "the same name form as a prompt's, another type")
@@ -446,8 +449,8 @@ final class ReplySaveLog: @unchecked Sendable {
     /// Each save is create-only: one record, none deleted, never an
     /// overwrite, the record path's request ceiling, user-initiated.
     @Test func theSavesAreCreateOnly() throws {
-        let records = [try #require(CloudKitReplyRecords.makeOfferRecord(Self.offer)),
-                       try #require(CloudKitReplyRecords.makeStatusRecord(Self.status))]
+        let records = [try #require(CloudKitReplyRecords.makeOfferRecord(try Self.signedOffer())),
+                       try #require(CloudKitReplyRecords.makeStatusRecord(try Self.signedStatus()))]
         for record in records {
             let operation = CloudKitReplyRecords.makeCreateOperation(record) { _ in }
             #expect(operation.savePolicy == .ifServerRecordUnchanged && operation.isAtomic, "\(record.recordType)")
@@ -462,8 +465,10 @@ final class ReplySaveLog: @unchecked Sendable {
     }
 
     /// What each CloudKit answer to a save means, the record's own result
-    /// first; each save is submitted once and completes once.
-    @Test func eachAnswerToASaveMeansOneOutcome() {
+    /// first; each save is submitted once and completes once. #371: a record
+    /// whose own result said saved, under a batch that failed, may or may
+    /// not have been saved.
+    @Test func eachAnswerToASaveMeansOneOutcome() throws {
         let ck = { (code: CKError.Code) in ModifyOperationScript.ck(code) }
         let timedOut = ModifyOperationScript.ck(.networkFailure, underlying: NSError(domain: NSURLErrorDomain, code: URLError.timedOut.rawValue))
         let rows: [(String, [ModifyOperationScript.Step], ReplyRecordSave)] = [
@@ -482,16 +487,21 @@ final class ReplySaveLog: @unchecked Sendable {
             ("refused by a database's own check", [.batchFailed(ck(.invalidArguments))], .failed),
             ("an error off the table", [.batchFailed(ck(.internalError))], .unconfirmed),
             ("the batch answered twice", [.saved(0), .batchSucceeded, .batchSucceeded], .saved),
+            ("saved, then a batch with nothing saved", [.saved(0), .batchFailed(ck(.networkUnavailable))], .unconfirmed),
+            ("saved, then a batch refused by a check", [.saved(0), .batchFailed(ck(.invalidArguments))], .unconfirmed),
+            ("saved, then the batch's name taken", [.saved(0), .batchFailed(ck(.serverRecordChanged))], .unconfirmed),
         ]
+        let offer = try Self.signedOffer()
+        let status = try Self.signedStatus()
         for (name, steps, outcome) in rows {
             for type in [ReplyWire.RecordType.offer, .status] {
                 let database = ScriptedReplyDatabase(ModifyOperationScript(steps))
                 let log = ReplySaveLog()
                 let writer = ReplyRecordWriter(database: database)
                 if type == .offer {
-                    writer.save(Self.offer) { log.note($0) }
+                    writer.save(offer) { log.note($0) }
                 } else {
-                    writer.save(Self.status) { log.note($0) }
+                    writer.save(status) { log.note($0) }
                 }
                 #expect(log.all == [outcome], "\(name), \(type.rawValue)")
                 #expect(database.submitted.count == 1 && database.submitted.first?.savePolicy == .ifServerRecordUnchanged,
@@ -501,14 +511,75 @@ final class ReplySaveLog: @unchecked Sendable {
         }
     }
 
-    /// A record not fit to build is not submitted, and fails.
-    @Test func aRecordNotFitToBuildIsNotSubmitted() {
-        let database = ScriptedReplyDatabase(ModifyOperationScript([.saved(0), .batchSucceeded]))
-        let log = ReplySaveLog()
-        let writer = ReplyRecordWriter(database: database)
-        writer.save(Self.offer(pairing: [])) { log.note($0) }
-        writer.save(Self.status(signature: Data())) { log.note($0) }
-        #expect(log.all == [.failed, .failed] && database.submitted.isEmpty)
+    /// #371: the record as SUBMITTED, read from the operation the seam was
+    /// handed: each field of the table on its side and on no other, no other
+    /// key, and the label, the context, the state, the pairing and the
+    /// signature on the encrypted side alone.
+    @Test func theSubmittedRecordKeepsEachFieldOnItsSide() throws {
+        let offer = try Self.signedOffer()
+        let status = try Self.signedStatus()
+        for type in [ReplyWire.RecordType.offer, .status] {
+            let database = ScriptedReplyDatabase()
+            let writer = ReplyRecordWriter(database: database)
+            if type == .offer {
+                writer.save(offer) { _ in }
+            } else {
+                writer.save(status) { _ in }
+            }
+            let operation = try #require(database.submitted.first, "\(type.rawValue): one operation submitted")
+            #expect(database.submitted.count == 1 && operation.recordsToSave?.count == 1 && operation.recordIDsToDelete?.isEmpty ?? true)
+            let record = try #require(operation.recordsToSave?.first)
+            let hidden = Set(record.encryptedValues.allKeys())
+            let clear = Set(record.allKeys()).subtracting(hidden)
+            let rows = ReplyWireContractTests.shapes(of: type)
+            #expect(hidden == Set(rows.filter(\.encrypted).map(\.field)), "\(type.rawValue): encrypted exactly as the table says")
+            #expect(clear == Set(rows.filter { !$0.encrypted }.map(\.field)), "\(type.rawValue): in the clear exactly as the table says")
+            #expect(hidden.isDisjoint(with: clear), "\(type.rawValue): no key on both sides")
+        }
+        let secret: Set<String> = ["label", "context", "contextState", "pairing", "signature"]
+        let database = ScriptedReplyDatabase()
+        ReplyRecordWriter(database: database).save(offer) { _ in }
+        let record = try #require(database.submitted.first?.recordsToSave?.first)
+        let hidden = Set(record.encryptedValues.allKeys())
+        let clear = Set(record.allKeys()).subtracting(hidden)
+        #expect(secret.isSubset(of: hidden) && secret.isDisjoint(with: clear) && clear.isSubset(of: ["wireVersion", "kind", "minted", "expires"]),
+                "the offer's label, context, state, pairing and signature are encrypted alone, and nothing else is in the clear")
+        #expect(record.encryptedValues["context"] as? Data == Data(offer.context) && record.encryptedValues["label"] as? Data == Data(offer.label))
+    }
+
+    /// #371: a reply record of another version reads as that version, and
+    /// the verifier refuses it for its version.
+    @Test func aRecordOfAnotherVersionReachesTheVerifierAsItIs() throws {
+        let record = Self.replyRecord { $0["wireVersion"] = 2 as NSNumber }
+        let evidence = try #require(Self.evidence(record))
+        #expect(evidence.wireVersion == 2, "read as stored, never as the wire's")
+        let open = ReplyOpenSlot(id: Self.slotID, shown: [UInt8](repeating: 0x61, count: 32))
+        let paired = try ReplyFixtures.paired()
+        #expect(ReplyVerifier.checks(of: evidence, slot: open, paired: paired) == .refused(.wrongWireVersion))
+        #expect(ReplyVerifier.checks(of: try #require(Self.evidence(Self.replyRecord())), slot: open, paired: paired) != .refused(.wrongWireVersion),
+                "vacuity: the wire's own version passes that check")
+    }
+
+    /// #371: the evidence read out of a reply record, and the reading that
+    /// holds it, print, debug-print, dump and reflect as type names: no byte
+    /// of the text or the signature.
+    @Test func theEvidencePrintsAsItsTypeName() throws {
+        let text: [UInt8] = Array("plain neutral words".utf8)
+        let reading = CloudKitReplyRecords.reading(of: Self.replyRecord { $0.encryptedValues["text"] = Data(text) as NSData })
+        let evidence = try #require(Self.evidence(Self.replyRecord { $0.encryptedValues["text"] = Data(text) as NSData }))
+        #expect(Mirror(reflecting: evidence).children.isEmpty)
+        let values: [(String, Any)] = [("the evidence", evidence), ("the reading", reading)]
+        for (name, value) in values {
+            var dumped = ""
+            dump(value, to: &dumped)
+            for printed in [String(describing: value), String(reflecting: value), "\(value)", dumped] {
+                #expect(printed.contains("ReplyEvidence") && !printed.contains("neutral") && !printed.contains("97, 97"), "\(name): \(printed)")
+            }
+        }
+        // The evidence described and debug-described as exactly its type's
+        // name.
+        #expect(String(describing: evidence) == "ReplyEvidence")
+        #expect(String(reflecting: evidence) == "ReplyEvidence")
     }
 
     // MARK: The stop

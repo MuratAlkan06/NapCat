@@ -255,17 +255,20 @@ struct PairedKeyStoreTests {
 
     /// #355: the signer's read hands out the block on `.paired` alone, from
     /// the same one item read, after the record and the marker; every other
-    /// reading hands out none.
+    /// reading hands out none. #371: with the paired phone that same item
+    /// holds, its two public keys as the slot's own read gives them.
     @Test func theSignersReadHandsOutTheBlockOnPairedAlone() throws {
         let fakes = Fakes()
         #expect(fakes.slot().commit(try Self.phone(), block: PairingV2Fixture.macBlock, selfTest: PairingV2Fixture.selfTest))
         let start = fakes.order.all.count
-        guard case .paired(let block) = fakes.slot().macKeyRead() else {
+        guard case .paired(let block, let phone) = fakes.slot().macKeyRead() else {
             Issue.record("no block on .paired")
             return
         }
         #expect(block.enclaveBlock == PairingV2Fixture.macBlock.enclaveBlock && block.macKey == PairingV2Fixture.macKey)
         #expect(fakes.calls(since: start) == ["record.read", "copy.read", "marker.read", "keychain.read"], "\(fakes.calls(since: start))")
+        #expect(phone == (try Self.phone()) && phone.macKey == block.macKey, "the two public keys of the same item")
+        #expect(fakes.slot().read() == .paired(phone), "the phone the slot's own read gives")
         func unsigned(_ read: MacKeyRead) -> PairedPhoneRead? {
             if case .unsigned(let reading) = read { return reading }
             return nil

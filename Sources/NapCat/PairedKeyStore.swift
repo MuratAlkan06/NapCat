@@ -137,7 +137,8 @@ struct PairedKeyStore: Sendable {
     /// #355: the signer's read, and its alone (`MacSigner`): the slot read
     /// as `read()` reads it — the record, then the marker, then the item,
     /// once — and, on `.paired` alone, the Mac key block that same item
-    /// read holds. Any other reading hands out no block.
+    /// read holds, with (#371) the paired phone that same item holds: its
+    /// two public keys. Any other reading hands out no block.
     func macKeyRead() -> MacKeyRead {
         let outstanding = unpairs.reading()
         let marker = liveMarker.reading()
@@ -146,7 +147,7 @@ struct PairedKeyStore: Sendable {
         switch held {
         case .found(let text):
             guard let pairing = Self.pairing(from: text) else { return .unsigned(.unreadable) }
-            return PairingLiveMarker.names(marker, held) ? .paired(pairing.block) : .unsigned(.notLive)
+            return PairingLiveMarker.names(marker, held) ? .paired(pairing.block, pairing.phone) : .unsigned(.notLive)
         case .notFound: return .unsigned(.notPaired)
         case .failed: return .unsigned(.unreadable)
         }

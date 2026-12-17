@@ -44,11 +44,12 @@ struct CloudKitReplyRecordStructureTests {
     // MARK: - 1. Unwired for replies; the stop at its pinned sites
 
     /// The file's types, each declared once in it: exactly these, private
-    /// ones included (`declaredTypeFailures`).
+    /// ones included (`declaredTypeFailures`). AMENDED (#371, deliberate):
+    /// the offer's and the status's plain field structs are gone; the
+    /// builders take the values the Mac signed (the signing file's, held by
+    /// `ReplyOfferValueStructureTests`).
     static let types: [(name: String, declaration: String)] = [
         ("ReplyRecordDatabase", "protocol ReplyRecordDatabase: AnyObject, Sendable {"),
-        ("ReplyOfferFields", "struct ReplyOfferFields: Sendable {"),
-        ("ReplyStatusFields", "struct ReplyStatusFields: Sendable {"),
         ("ReplyRecordReading", "enum ReplyRecordReading: Sendable {"),
         ("ReplyRecordFault", "enum ReplyRecordFault: String, CaseIterable, Sendable {"),
         ("ReplyRecordSave", "enum ReplyRecordSave: String, Equatable, Sendable {"),
@@ -143,9 +144,9 @@ struct CloudKitReplyRecordStructureTests {
             ("the container's file holds the seam", Self.mutate(sources, "CloudKitMessageSender.swift") {
                 $0 + "\nlet zz: (any ReplyRecordDatabase)? = nil" }),
             ("the record path builds an offer", Self.mutate(sources, RecordPath.recordPathFile) {
-                $0 + "\nfunc zz(_ o: ReplyOfferFields) -> Any? { nil }" }),
-            ("a channel source names a status", Self.mutate(sources, ApprovalChannelStructureTests.serverPath) {
-                $0 + "\nlet zz: ReplyStatusFields? = nil" }),
+                $0 + "\nfunc zz(_ o: SignedReplyOffer) -> Any? { CloudKitReplyRecords.makeOfferRecord(o) }" }),
+            ("a channel source names a reading", Self.mutate(sources, ApprovalChannelStructureTests.serverPath) {
+                $0 + "\nlet zz: ReplyRecordReading? = nil" }),
             ("a backticked writer in the table", Self.mutate(sources, "ReplySlots.swift") { $0 + "\nlet zz = `ReplyRecordWriter`.self" }),
             ("a save outcome in the seam's target", Self.mutate(sources, "Sources/NapCatSeam/SeamSocket.swift") {
                 $0 + "\nlet zz = ReplyRecordSave.saved" }),
