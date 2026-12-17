@@ -51,21 +51,25 @@ struct ScaffoldTests {
     }
 
     /// UI audit M1b (2026-11-19): the status item's button — only the cat
-    /// image, no text — is named "NapCat" for VoiceOver and shows it as a
-    /// tooltip. Headless on a plain NSButton (a test must never add an item
-    /// to the real menu bar); the lint half locks that the controller names
-    /// its real button at creation, before the frame load can bail out to
-    /// the placeholder icon.
-    @Test func statusItemButtonIsNamedForVoiceOverAndHover() throws {
+    /// image, no text — is named "NapCat" for VoiceOver. Issue #375: it
+    /// shows no hover tooltip. Headless on a plain NSButton (a test must
+    /// never add an item to the real menu bar); the lint half locks that the
+    /// controller names its real button at creation, before the frame load
+    /// can bail out to the placeholder icon, and that its code sets no
+    /// tooltip anywhere.
+    @Test func statusItemButtonIsNamedForVoiceOverWithNoTooltip() throws {
         let button = NSButton(image: StatusItemController.placeholderIcon(), target: nil, action: nil)
-        #expect(button.toolTip == nil && button.accessibilityLabel() != "NapCat", "vacuity: an unnamed image button")
+        let unnamedLabel: String? = button.accessibilityLabel()
+        #expect(unnamedLabel != "NapCat", "vacuity: an unnamed image button differs from the named one by its label")
+        #expect(button.toolTip == nil, "vacuity: a plain image button starts with no tooltip")
         StatusItemController.nameButton(button)
         #expect(button.accessibilityLabel() == "NapCat")
-        #expect(button.toolTip == "NapCat")
-        // Every animation frame swaps the image; the name stays.
+        #expect(button.toolTip == nil, "the menu bar icon shows no hover tooltip")
+        // Every animation frame swaps the image; the label stays, and no
+        // tooltip appears.
         button.image = StatusItemController.placeholderIcon()
         #expect(button.accessibilityLabel() == "NapCat")
-        #expect(button.toolTip == "NapCat")
+        #expect(button.toolTip == nil)
 
         let source = LidGuardStructureTests.codeOnly(try String(
             contentsOf: LidGuardStructureTests.sourcesDir().appendingPathComponent("StatusItemController.swift"),
@@ -81,6 +85,8 @@ struct ScaffoldTests {
         #expect(created.upperBound < named.lowerBound && named.upperBound < frames.lowerBound,
                 "named right after creation, before the frame load can fall back to the placeholder")
         #expect(Self.occurrences(of: "Self.nameButton(", in: source) == 1)
+        #expect(source.contains("button.setAccessibilityLabel(statusItemName)"), "the VoiceOver label stays")
+        #expect(!source.contains("toolTip"), "the status item's code sets no tooltip")
     }
 
     /// P3b: the menu is a single view-based item hosting the SwiftUI panel.
