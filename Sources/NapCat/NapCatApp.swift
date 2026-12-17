@@ -134,11 +134,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // host is built and the policy probed only once the stored toggle is
         // on (`reconcile()` below), and a prompt is forwarded only through
         // the toggle's arming check (#316: the switch, this build's iCloud
-        // entitlement and a paired iPhone, read as each prompt opens).
+        // entitlement and a paired iPhone, read as each prompt opens). Stop
+        // remote control: the stopped fact is read from its flag here, once.
         let approvals = RemoteApprovalsController.makeIfEnabled(
             debugBattery: isDebugBattery,
             lidGuard: lidGuard,
             keys: keys,
+            stop: RemoteStopGate.stored(domain: Bundle.main.bundleIdentifier ?? ""),
             defaults: defaults
         )
         remoteApprovals = approvals

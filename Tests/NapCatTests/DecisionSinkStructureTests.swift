@@ -295,9 +295,12 @@ struct DecisionSinkStructureTests {
     static let saveOutcomeLine: String =
         "host?.withIntakeLater { intake in intake.apply(records.settle(outcome, for: id) ? .saveAccepted : .saveFailed, to: id) }"
     static let roundLine: String = "host?.withIntakeLater { intake in"
+    /// AMENDED (stop remote control, deliberate): and its fourth use, the
+    /// wiring of a stop read's answer to the record store's step.
+    static let stopReadLine: String = "host?.withIntakeLater { _ in records.stopAnswered(read) }"
     static let withIntakeLaterSites: [String: [String: Int]] = [
         ApprovalChannelStructureTests.hostFile: ["func withIntakeLater(_ body: @escaping @Sendable (ApprovalIntake) -> Void) {": 1],
-        ApprovalChannelStructureTests.toggleFile: [saveOutcomeLine: 1, roundLine: 1, RecordPath.withdrawalRoute: 1],
+        ApprovalChannelStructureTests.toggleFile: [saveOutcomeLine: 1, roundLine: 1, RecordPath.withdrawalRoute: 1, stopReadLine: 1],
     ]
     /// #299: a save's two events, named at the state machine's own lines and
     /// the one wiring site that applies them (and the pairing ceremony's own

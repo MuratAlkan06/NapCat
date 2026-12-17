@@ -1122,21 +1122,29 @@ struct PairingStructureTests {
         // key's move and retire step, at their four pinned lines — and
         // (#303) by the prompt lifetime's one reader — and (#312) by the
         // remembered prompts' one reader — and (#268) by the outstanding-Unpair
-        // record's second copy's one read.
+        // record's second copy's one read — and (stop remote control) by the
+        // stop flag's one reader and the stop handler's read-back.
         (#"\bpersistentDomain\b"#, [controllerFile: [readRememberedLine: 1],
                                     ApprovalChannelStructureTests.toggleFile: [toggleReadLine: 1, lifetimeReadLine: 1,
                                                                                rememberedPromptsReadLine: 1],
-                                    topicMoveFile: topicMoveReadLines, recordFile: [copyReadLine: 1]],
+                                    topicMoveFile: topicMoveReadLines, recordFile: [copyReadLine: 1],
+                                    stopGateFile: [stopFlagReadLine: 1, stopFlagReadBackLine: 1]],
          "the app's own persistent domain is read by the remembered name's reader, the toggle's, the prompt lifetime's, "
-            + "the remembered prompts', the old topic key's move and retire step and the Unpair record's copy, nothing else"),
+            + "the remembered prompts', the old topic key's move and retire step, the Unpair record's copy and the stop flag's "
+            + "reader and read-back, nothing else"),
         (#"\brememberedName\b"#, [controllerFile: [readRememberedLine: 1,
                                                    "nonisolated static func rememberedName(in domain: [String: Any]?) -> String? {": 1]],
          "the remembered name has one reader, called by makeIfEnabled alone"),
         // #205: the toggle's reader is called by its factory alone, on the
-        // app's own domain name.
-        (#"\bstoredToggle\b"#, [ApprovalChannelStructureTests.toggleFile: [toggleReaderHead: 1, toggleReaderCall: 1]],
-         "the toggle has one reader, called by its factory alone, on the app's own domain"),
+        // app's own domain name. AMENDED (stop remote control, deliberate):
+        // and by the stop handler's read-back of the switch's off.
+        (#"\bstoredToggle\b"#, [ApprovalChannelStructureTests.toggleFile: [toggleReaderHead: 1, toggleReaderCall: 1],
+                                stopGateFile: ["return !RemoteApprovalsController.storedToggle(defaults, domain: domain) && isTrue(own)": 1]],
+         "the toggle has one reader, called by its factory and the stop handler's read-back alone, on the app's own domain"),
     ]
+    static let stopGateFile = "RemoteStopGate.swift"
+    static let stopFlagReadLine = "reading(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteControlStopped],"
+    static let stopFlagReadBackLine = "let own: Any? = defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteControlStopped]"
     static let rememberedNameBody = "nonisolated static func rememberedName(in domain: [String: Any]?) -> String? {"
         + " domain?[DefaultsKey.pairingRecordToDelete] as? String }"
     /// A dynamic type, taken anywhere in the four targets (none takes one).

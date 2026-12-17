@@ -127,6 +127,16 @@ back to Claude Code only
 for a listed command it marked itself (see "The channel server's answers"
 below); every other dialog is answered in the terminal.
 
+A stop record in the same zone (Stop remote control) keeps Remote approvals
+off on the Mac. NapCat reads it before each prompt it sends and with each
+read of answers, by its one name: while it is there, or while it is not
+read as gone within three seconds, nothing is sent and no answer counts.
+Once found, NapCat switches Remote approvals off and keeps one flag in its
+own preferences, `remoteControlStopped`, read back before it acts; any
+value of that flag but a false one keeps Remote approvals off. A stop stays
+in force until you switch Remote approvals back on at the Mac; the Mac then
+removes the stop and confirms it is gone, and stays off if it cannot.
+
 ## The paired iPhone key
 
 Remote approvals (a preview, off by default) pair one iPhone with the Mac.

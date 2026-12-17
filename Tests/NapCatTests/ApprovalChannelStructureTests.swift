@@ -1641,8 +1641,12 @@ struct ApprovalChannelStructureTests {
         for (name, text) in spelled where name != toggleFile && text.contains("CloudKitApprovalRecords(") {
             failures.append("\(name) builds the record store — only the toggle's wiring may")
         }
-        if count("CloudKitApprovalRecords(", in: toggleSpelled) != 1 || count("ApprovalRecordWriter(", in: toggleSpelled) != 1 {
-            failures.append("the wiring builds the record store and its writer once each")
+        // AMENDED (stop remote control, deliberate): the toggle's factory
+        // builds one more writer, the owner's re-arm's own, at its one pinned
+        // line (`ApprovalRecordPathStructureTests.rearmWriter`).
+        if count("CloudKitApprovalRecords(", in: toggleSpelled) != 1 || count("ApprovalRecordWriter(", in: toggleSpelled) != 2
+            || count(ApprovalRecordPathStructureTests.rearmWriter, in: toggleSpelled) != 1 {
+            failures.append("the wiring builds the record store and its writer once each, and the re-arm its own writer once")
         }
         // Nothing in the host, the intake or the policy can send a prompt
         // anywhere; in the toggle (#299) the CloudKit words sit on the
@@ -1690,9 +1694,11 @@ struct ApprovalChannelStructureTests {
     /// AMENDED (#316, deliberate): the one armed literal became the arming
     /// check over the latch's read, the record path and the slot it was
     /// handed; every other argument as it was.
+    /// AMENDED (stop remote control, deliberate): and the stop gate it was
+    /// handed, after the remembered list; every other argument as it was.
     static let failDarkBody: String = "-> ApprovalSeamHost { approvalsHost(socketPath: socketPath, "
         + "armed: armingCheck(toggleOn: toggleOn, recordPath: recordPath, keys: keys), secrets: secrets, "
-        + "database: database, audit: audit, keys: keys, toggleOn: toggleOn, remembered: remembered, "
+        + "database: database, audit: audit, keys: keys, toggleOn: toggleOn, remembered: remembered, stop: stop, "
         + "promptLifetime: promptLifetime, peerReader: peerReader) }"
     /// The wiring, whole: its signature after the head's line, then the
     /// record store over the writer over the database closure, the host
@@ -1714,12 +1720,18 @@ struct ApprovalChannelStructureTests {
     /// weakly; and the timer's period joins the host's limits.
     /// AMENDED (#326): the decision entry is handed the gate too, which
     /// it reads once more after the verifier returned.
+    /// AMENDED (stop remote control, deliberate): the stop gate is a
+    /// parameter, handed to the store alone, on its own line; each stop
+    /// read's answer is handed, from a fourth lock-held road, through the
+    /// host's later door to the store's step, nothing holding the host or
+    /// the store strongly.
     static let wiringHead: String = "nonisolated static func approvalsHost(socketPath: String, armed: @escaping () -> Bool,"
     static let wiringBody: String = [
         "secrets: @escaping @Sendable () -> [String]?,", "database: @escaping @Sendable () -> (any ApprovalRecordDatabase)?,",
         "audit: @escaping @Sendable (ApprovalAuditEvent) -> Void,",
         "keys: PairedKeyStore,", "toggleOn: @escaping @Sendable () -> Bool,",
         "remembered: RememberedPromptList,",
+        "stop: RemoteStopGate,",
         "promptLifetime: @escaping @Sendable () -> Int,",
         "now: @escaping @Sendable () -> Int = ApprovalSources.monotonicSeconds,",
         "decisionPollSeconds: Double = ApprovalSeamHost.Limits.standard.decisionPollSeconds,",
@@ -1728,9 +1740,12 @@ struct ApprovalChannelStructureTests {
         "let outcomes = OSAllocatedUnfairLock<@Sendable (PromptID, ApprovalRecordOutcome) -> Void>(initialState: { _, _ in })",
         "let rounds = OSAllocatedUnfairLock<@Sendable (DecisionRound) -> Void>(initialState: { _ in })",
         "let withdrawals = OSAllocatedUnfairLock<@Sendable (PromptID, ApprovalRecordOutcome) -> Void>(initialState: { _, _ in })",
+        "let stopReads = OSAllocatedUnfairLock<@Sendable (StopRead) -> Void>(initialState: { _ in })",
         "let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),",
         "ticks: now,",
         "remembered: remembered,",
+        "stop: stop,",
+        "onStopRead: { read in stopReads.withLock { $0 }(read) },",
         "onDecisions: { round in rounds.withLock { $0 }(round) },",
         "onWithdrawal: { id, outcome in withdrawals.withLock { $0 }(id, outcome) },",
         "onSaveOutcome: { id, outcome in outcomes.withLock { $0 }(id, outcome) })",
@@ -1748,6 +1763,9 @@ struct ApprovalChannelStructureTests {
         "} }",
         "withdrawals.withLock { $0 = { [weak host, weak records] id, outcome in", "guard let records else { return }",
         "host?.withIntakeLater { _ in records.settleWithdrawal(outcome, for: id) }",
+        "} }",
+        "stopReads.withLock { $0 = { [weak host, weak records] read in", "guard let records else { return }",
+        "host?.withIntakeLater { _ in records.stopAnswered(read) }",
         "} }", "return host",
     ].joined(separator: " ")
     /// The wiring's name in the four targets: its declaration and
@@ -1764,12 +1782,14 @@ struct ApprovalChannelStructureTests {
     /// the live database through the same factory. AMENDED (#316,
     /// deliberate): and the record path's one fact, the entitlement probe's
     /// read (the process's own entitlements; it sends nothing), which the
-    /// arming check and the toggle are handed.
+    /// arming check and the toggle are handed. AMENDED (stop remote control,
+    /// deliberate): and the re-arm's own writer, over the same factory.
     static let toggleSendTokenSites: [String: Int] = [
         "let records = CloudKitApprovalRecords(writer: ApprovalRecordWriter(database: database),": 1,
         "database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },": 2,
         "withdrawRemembered: { remembered.withdrawAll(database: { CloudKitMessageSender.makeLiveApprovalsDatabase() }) },": 2,
         "let recordPath: @Sendable () -> Bool = { CloudKitEntitlementProbe.isEntitled }": 1,
+        ApprovalRecordPathStructureTests.rearmWriter: 2,
     ]
 
     /// A construction token however it is spelled: `T.init(` and `T (`

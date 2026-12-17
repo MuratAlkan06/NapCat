@@ -41,6 +41,11 @@ enum RemoteApprovalsEffect: Equatable, Sendable {
     /// Read the managed-settings channel policy, and report it back as
     /// `.probed(_:)`.
     case probe
+    /// Stop remote control: the owner's re-arm at the Mac — the stop
+    /// record's one deletion, a later read confirming it gone, then the flag
+    /// and the fact cleared — reported back as `.rearmed(_:)` or
+    /// `.rearmFailed`.
+    case rearm
 }
 
 /// What can happen to the toggle.
@@ -65,10 +70,24 @@ enum RemoteApprovalsEvent: Equatable, Sendable {
     case refresh
     /// NapCat is quitting: a hard stop, final.
     case shutdown
+    /// Stop remote control: a stop record was found, or a stop is in force
+    /// on this Mac (`RemoteStopGate`). The kill switch, and the off is kept:
+    /// no read of the stored toggle and no owner's switch-on turns it on
+    /// while the stop is in force; the owner's switch-on asks for the
+    /// re-arm instead.
+    case remoteStop
+    /// A `.rearm` confirmed the stop record gone and cleared the flag and
+    /// the fact, then wrote the switch on: with the store's read-back of
+    /// that write, as `.ownerOn` carries it. A stop found since leaves
+    /// this nothing to do.
+    case rearmed(Bool)
+    /// A `.rearm` did not confirm the stop record gone: the stop stays in
+    /// force.
+    case rearmFailed
 }
 
 /// The toggle's state machine. Default OFF; only a stored `true` turns it on,
-/// and not while the owner's off is kept.
+/// and not while the owner's off is kept or a remote stop is in force.
 struct RemoteApprovalsState: Equatable, Sendable {
     private(set) var phase: RemoteApprovalsPhase = .off
     /// The last policy reading, while on (cleared by the kill switch).
@@ -80,6 +99,17 @@ struct RemoteApprovalsState: Equatable, Sendable {
     /// and no read of the stored toggle turns it on. A stored off never
     /// sets it.
     private(set) var offKept = false
+    /// A remote stop is in force: set by `.remoteStop`, cleared only by a
+    /// re-arm that reports the stop gone. While set, the phase is `.off`,
+    /// and neither a read of the stored toggle nor the owner's switch-on
+    /// turns it on.
+    private(set) var stopped = false
+    /// The owner's re-arm is out: set by the owner's switch-on while a stop
+    /// is in force, cleared by its outcome, the owner's off, a stop found
+    /// and the quit — so a late outcome changes nothing.
+    private(set) var rearming = false
+    /// The last re-arm did not confirm the stop gone.
+    private(set) var rearmFailed = false
 
     var enabled: Bool { phase != .off }
 
@@ -92,8 +122,31 @@ struct RemoteApprovalsState: Equatable, Sendable {
     mutating func apply(_ event: RemoteApprovalsEvent) -> [RemoteApprovalsEffect] {
         guard !shutDown else { return [] }
         switch (event, phase) {
+        case (.remoteStop, _):
+            stopped = true
+            offKept = true
+            rearming = false
+            return apply(.toggle(false))
+        case (.ownerOn, _) where stopped:
+            guard !rearming else { return [] }
+            rearming = true
+            rearmFailed = false
+            return [.rearm]
+        case (.rearmed(let readBack), _):
+            guard rearming, stopped else { return [] }
+            rearming = false
+            stopped = false
+            return apply(.ownerOn(readBack))
+        case (.rearmFailed, _):
+            guard rearming else { return [] }
+            rearming = false
+            rearmFailed = true
+            return []
+        case (.toggle(true), _) where stopped:
+            return []
         case (.ownerOff, _):
             offKept = true
+            rearming = false
             return apply(.toggle(false))
         case (.ownerOn(let readBack), _):
             if readBack { offKept = false }
@@ -128,9 +181,11 @@ struct RemoteApprovalsState: Equatable, Sendable {
             return [.startListening, .probe]
         case (.shutdown, .off):
             shutDown = true
+            rearming = false
             return []
         case (.shutdown, _):
             shutDown = true
+            rearming = false
             return killSwitch()
         }
     }

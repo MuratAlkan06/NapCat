@@ -124,9 +124,12 @@ struct ApprovalRecordPathStructureTests {
     /// The record path's own types. Outside its file, nothing names them —
     /// the record store included (#146), so the app's host cannot be handed
     /// it in this slice.
+    /// AMENDED (stop remote control, deliberate): the stop read's answer and
+    /// the stop rule's reasons joined the list (a tightening); the wiring
+    /// names the answer on one line, its road to the host's door.
     static let recordPathTypes = ["ApprovalRecordWriter", "DecisionRecordReader", "GateApprovedPrompt",
                                   "ApprovalRecordDatabase", "DecisionRecordReading", "CloudKitApprovalRecords",
-                                  "DecisionRound", "DecisionFetchReading", "RememberedPromptList"]
+                                  "DecisionRound", "DecisionFetchReading", "RememberedPromptList", "StopRead", "RemoteStopHold"]
 
     /// The verdict API and everything that leads to it: the seam and its
     /// host, the intake and the lifecycle it drives, the channel's verdict
@@ -181,9 +184,16 @@ struct ApprovalRecordPathStructureTests {
     static let rememberedConstruction =
         "let remembered = RememberedPromptList(Self.storedRememberedPrompts(defaults, domain: Bundle.main.bundleIdentifier ?? \"\"),"
     static let rememberedParameter = "remembered: RememberedPromptList,"
+    static let wiredStopReads = "let stopReads = OSAllocatedUnfairLock<@Sendable (StopRead) -> Void>(initialState: { _ in })"
+    static let wiredStopReadRoad = "onStopRead: { read in stopReads.withLock { $0 }(read) },"
+    /// AMENDED (stop remote control, deliberate): the toggle's factory builds
+    /// a writer of its own for the owner's re-arm (the stop's deletion and
+    /// read alone), over the live database's factory.
+    static let rearmWriter = "let stopRecords = ApprovalRecordWriter(database: { CloudKitMessageSender.makeLiveApprovalsDatabase() })"
     static let recordPathTypeSites: [String: [String: Int]] = [
         ApprovalChannelStructureTests.toggleFile: [wiredDatabaseParameter: 2, wiredStore: 2, wiredRounds: 1,
-                                                   rememberedConstruction: 1, rememberedParameter: 2],
+                                                   rememberedConstruction: 1, rememberedParameter: 2, wiredStopReads: 1,
+                                                   wiredStopReadRoad: 1, rearmWriter: 1],
         "CloudKitMessageSender.swift": [liveDatabaseFactoryHead: 1, liveSeamConformer: 1],
     ]
 
@@ -1875,10 +1885,14 @@ struct ApprovalRecordPathStructureTests {
     /// #365: the reply records' file's CloudKit identifiers, an exact list
     /// matched as whole words, as the record path's: records, record IDs and
     /// zones, the modify operation and its configuration, and the error
-    /// codes. No fetch, query, zone or subscription door.
+    /// codes. No query, zone or subscription door. AMENDED (stop remote
+    /// control, deliberate): widened by exactly the stop-only fetch's door,
+    /// `CKFetchRecordsOperation` (the stop record, by its one ID), which
+    /// goes to the approvals record path's seam through its writer;
+    /// `CloudKitReplyRecordStructureTests` pins where it is built.
     static let replyRecordsCloudKitIdentifiers: Set<String> = [
         "CKRecord", "CKRecordZone", "CKRecordValue", "CKCurrentUserDefaultName",
-        "CKModifyRecordsOperation", "CKOperation", "CKError", "CKErrorDomain",
+        "CKModifyRecordsOperation", "CKOperation", "CKError", "CKErrorDomain", "CKFetchRecordsOperation",
     ]
 
     /// #365: each file that builds CloudKit operations, with its exact list
@@ -2021,8 +2035,10 @@ struct ApprovalRecordPathStructureTests {
                 $0 + "\nfunc f(o: CKModifyRecordsOperation) { OperationQueue().addOperation(o) }" }),
             ("the reply operation pointed at a database", Self.mutate(withFile, reply) {
                 $0 + "\nfunc f(o: CKModifyRecordsOperation, d: Db) { o.database = d }" }),
+            // AMENDED (stop remote control): the stop-only fetch is on the
+            // reply file's list now; another fetch door still fails.
             ("a fetch door in the reply records' file", Self.mutate(withFile, reply) {
-                $0 + "\nlet f = CKFetchRecordsOperation(recordIDs: [])" }),
+                $0 + "\nlet f = CKFetchRecordZonesOperation(recordZoneIDs: [])" }),
             ("a query in the reply records' file", Self.mutate(withFile, reply) { $0 + "\nlet q = CKQueryOperation(query: q)" }),
             ("a zone operation in the reply records' file", Self.mutate(withFile, reply) {
                 $0 + "\nlet z = CKModifyRecordZonesOperation(recordZonesToSave: [], recordZoneIDsToDelete: nil)" }),
@@ -2281,10 +2297,18 @@ struct ApprovalRecordPathStructureTests {
         (#"\bonSaveOutcome\b"#, ["private let onSaveOutcome: @Sendable (PromptID, ApprovalRecordOutcome) -> Void": 1,
                                   "onSaveOutcome: @escaping @Sendable (PromptID, ApprovalRecordOutcome) -> Void) {": 1,
                                   "self.onSaveOutcome = onSaveOutcome": 2, "let report = onSaveOutcome": 1,
-                                  fullListRefusal: 1]),
+                                  fullListRefusal: 1,
+                                  // AMENDED (stop remote control, deliberate): a
+                                  // forward kept by the stop rule reads as not
+                                  // fit to write, through the same handler.
+                                  stopInForceRefusal: 1, "onSaveOutcome(id, .rejected)": 1]),
         (#"\breport\b"#, ["let report = onSaveOutcome": 1, "writer.write(prompt) { report(id, $0) }": 1,
-                         "let report = onWithdrawal": 1, storeDeletion: 1]),
+                         "let report = onWithdrawal": 1, storeDeletion: 1,
+                         // AMENDED (stop remote control, deliberate): the stop
+                         // read's answer, handed on with the arrival count.
+                         "let report = onStopRead": 1, "writer.readStop { report(StopRead(began: began, presence: $0)) }": 1]),
     ]
+    static let stopInForceRefusal = "guard !stop.isStopped else { return onSaveOutcome(id, .rejected) }"
     /// #312: a prompt the full list cannot take reads as not fit to write,
     /// through the same handler, and nothing is submitted.
     static let fullListRefusal = "return onSaveOutcome(id, .rejected)"
@@ -2308,7 +2332,12 @@ struct ApprovalRecordPathStructureTests {
                          "_ = remembered.remember(id, until: RememberedPromptList.wholeSeconds(now()) + max(entry.end - ticks(), 0))": 1,
                          "owed[id]?.sentAt = ticks()": 1,
                          "entry.due = entry.tries <= Self.retryDelays.count ? ticks() + Self.retryDelays[entry.tries - 1] : nil": 1,
-                         "let moment = ticks()": 1]),
+                         "let moment = ticks()": 1,
+                         // AMENDED (stop remote control, deliberate): the stop
+                         // read's bound reads the clock as a forward arrives
+                         // and as its read answers.
+                         "waiting[id] = WaitingForward(prompt: prompt, arrival: arrivals, arrivedAt: createdAt, arrivedTick: ticks())": 1,
+                         "let tick = ticks()": 1]),
         (#"\baddingTimeInterval\b"#, [stampLine: 1]),
     ]
 
@@ -2322,14 +2351,26 @@ struct ApprovalRecordPathStructureTests {
     /// or more after its end, never otherwise.
     static let storeDeletion = "writer.retract(id) { report(id, $0) }"
     static let launchDeletion = "writer.retract(id) { [self] outcome in settleLaunch(outcome, for: id, sentAt: sentAt) }"
-    static let saveTail = "ends[id] = expiresAt guard remembered.remember(id, until: RememberedPromptList.wholeSeconds(prompt.expiresAt)) else "
+    /// AMENDED (stop remote control, deliberate): the save's tail keeps a
+    /// forward at once while a stop is in force, else counts its arrival
+    /// and waits for a stop read; the remember-then-write tail moved,
+    /// unchanged, into the step a read's absent answer runs
+    /// (`forwardBody`).
+    static let saveTail = "ends[id] = expiresAt " + stopInForceRefusal + " arrivals += 1 "
+        + "waiting[id] = WaitingForward(prompt: prompt, arrival: arrivals, arrivedAt: createdAt, arrivedTick: ticks()) readStop() }"
+    static let forwardBody = "private func writeForward(_ prompt: ForwardedPrompt) { let id = prompt.promptID "
+        + "guard remembered.remember(id, until: RememberedPromptList.wholeSeconds(prompt.expiresAt)) else "
         + "{ return onSaveOutcome(id, .rejected) } let report = onSaveOutcome writer.write(prompt) { report(id, $0) } }"
     static let withdrawalBodies: [String] = [
         "func settle(_ outcome: ApprovalRecordOutcome, for id: PromptID) -> Bool { switch outcome { case .confirmed: "
             + "guard copies[id] != nil else { retract(id) return false } if askedOnce.insert(id).inserted { asking.insert(id) } "
             + "return true case .refused, .rejected: copies[id] = nil asking.remove(id) askedOnce.remove(id) ends[id] = nil "
             + "remembered.forget(id) return false case .unconfirmed: retract(id) return false } }",
-        "func retract(_ id: PromptID) { copies[id] = nil asking.remove(id) askedOnce.remove(id) withdraw(id) }",
+        // AMENDED (stop remote control, deliberate): a forward still waiting
+        // for its stop read was never submitted nor remembered: let go,
+        // nothing deleted.
+        "func retract(_ id: PromptID) { guard waiting.removeValue(forKey: id) == nil else { copies[id] = nil ends[id] = nil return } "
+            + "copies[id] = nil asking.remove(id) askedOnce.remove(id) withdraw(id) }",
         "private func withdraw(_ id: PromptID) { var entry = owed[id] ?? OwedWithdrawal(end: ends[id] ?? ticks()) entry.tries = 0 "
             + "entry.due = nil _ = remembered.remember(id, until: RememberedPromptList.wholeSeconds(now()) + max(entry.end - ticks(), 0)) "
             + "if entry.out { entry.again = true owed[id] = entry return } owed[id] = entry sendDeletion(id) }",
@@ -2392,7 +2433,7 @@ struct ApprovalRecordPathStructureTests {
         (#"\bforget\b"#, [recordPathFile: ["remembered.forget(id)": 2, "func forget(_ id: PromptID) {": 1]]),
         (#"\bApprovalRecordWriter\s*(?:\.\s*init\s*)?\("#, [
             recordPathFile: ["let writer = ApprovalRecordWriter(database: database, audit: audit)": 1],
-            ApprovalChannelStructureTests.toggleFile: [wiredStore: 1]]),
+            ApprovalChannelStructureTests.toggleFile: [wiredStore: 1, rearmWriter: 1]]),
     ]
     /// The writer's retraction takes the prompt ID and its completion alone.
     static let writerRetractHead = "func retract(_ id: PromptID, completion: @escaping @Sendable (ApprovalRecordOutcome) -> Void) {"
@@ -2401,7 +2442,10 @@ struct ApprovalRecordPathStructureTests {
     static let retractionSubmit = "database.submit(Self.makeOperation(saving: [], deleting: doomed, atomic: false) { outcome in"
     static let decisionIDBody = "static func decisionRecordID(_ id: PromptID) -> CKRecord.ID { "
         + "CKRecord.ID(recordName: ApprovalWire.decisionRecordName(for: id), zoneID: zoneID) }"
-    static let decisionFetchConstruction = "let operation = CKFetchRecordsOperation(recordIDs: asked.map { decisionRecordID($0) })"
+    /// AMENDED (stop remote control, deliberate): the decision fetch names
+    /// the stop record by its one ID, once, after the decision records.
+    static let decisionFetchConstruction =
+        "let operation = CKFetchRecordsOperation(recordIDs: asked.map { decisionRecordID($0) } + [CloudKitReplyRecords.stopRecordID])"
     /// Every line naming the deletion's IDs or the decision record's ID.
     static let retractionSites: [(String, [String: Int])] = [
         (#"\bdoomed\b"#, ["static func makeOperation(saving records: [CKRecord], deleting doomed: [CKRecord.ID],": 1,
@@ -2465,7 +2509,8 @@ struct ApprovalRecordPathStructureTests {
         if ApprovalChannelStructureTests.count("writer.retract(", in: file) != 2
             || ApprovalChannelStructureTests.count(storeDeletion, in: flat) != 1
             || ApprovalChannelStructureTests.count(launchDeletion, in: flat) != 1
-            || ApprovalChannelStructureTests.count(saveTail, in: flat) != 1 {
+            || ApprovalChannelStructureTests.count(saveTail, in: flat) != 1
+            || ApprovalChannelStructureTests.count(forwardBody, in: flat) != 1 {
             failures.append("the store retracts a prompt once, by the two names its ID derives, and hands on what came of it; "
                             + "the launch pass retracts once per remembered prompt; the prompt is remembered before its save")
         }
@@ -2852,7 +2897,8 @@ struct ApprovalRecordPathStructureTests {
             ("the fetch's metatype", file + "\nlet t = CKFetchRecordsOperation.self"),
             ("a fetch by implicit init", file + "\nfunc spare() -> CKFetchRecordsOperation {\n    return .init(recordIDs: [])\n}"),
             ("the decision fetch built off its line", file.replacingOccurrences(
-                of: Self.decisionFetchConstruction, with: "let operation = CKFetchRecordsOperation.init(recordIDs: asked.map { decisionRecordID($0) })")),
+                of: Self.decisionFetchConstruction,
+                with: "let operation = CKFetchRecordsOperation.init(recordIDs: asked.map { decisionRecordID($0) } + [CloudKitReplyRecords.stopRecordID])")),
             ("the decision fetch built twice", file.replacingOccurrences(
                 of: Self.decisionFetchConstruction, with: Self.decisionFetchConstruction + "\n        let spare = CKFetchRecordsOperation(recordIDs: [])")),
         ]
@@ -2912,6 +2958,13 @@ struct ApprovalRecordPathStructureTests {
     static let pairingFetchSubmit = "database.submit(Self.makeFetchOperation(recordName: recordName) { continuation.resume(returning: $0) })"
     static let fetchFactoryHead = "static func makeFetchOperation(recordName: String, completion: @escaping @Sendable (PairingFetch) -> Void)"
     static let decisionFetchSubmit = "database.submit(Self.makeDecisionFetchOperation(promptIDs: ids, completion: completion))"
+    /// AMENDED (stop remote control, deliberate): the writer's third
+    /// submit, the stop-only fetch built in the reply records' file.
+    static let stopReadSubmit = "database.submit(CloudKitReplyRecords.makeStopFetchOperation(completion: completion))"
+    /// AMENDED (stop remote control, deliberate): the writer's fourth
+    /// submit, the stop record's one deletion, built in the reply records'
+    /// file, for the owner's re-arm alone.
+    static let stopDeletionSubmit = "database.submit(CloudKitReplyRecords.makeStopDeletionOperation(completion: completion))"
     static let decisionFetchHead =
         "static func makeDecisionFetchOperation(promptIDs: [PromptID], completion: @escaping @Sendable (DecisionRound) -> Void)"
     static let factorySites = [
@@ -2928,6 +2981,8 @@ struct ApprovalRecordPathStructureTests {
         pairingDeleteSubmit: 1,
         pairingFetchSubmit: 1,
         decisionFetchSubmit: 1,
+        stopReadSubmit: 1,
+        stopDeletionSubmit: 1,
     ]
     /// Every line naming `operation`: the seams' parameters, then each
     /// factory building, configuring and returning its operation.
@@ -2945,7 +3000,7 @@ struct ApprovalRecordPathStructureTests {
         "operation.perRecordResultBlock = { _, result in fetched.note(result) }": 1,
         "operation.fetchRecordsResultBlock = { batch in": 2,
         decisionFetchConstruction: 1,
-        "operation.perRecordResultBlock = { id, result in fetched.note(id.recordName, result) }": 1,
+        "operation.perRecordResultBlock = { id, result in fetched.note(id, result) }": 1,
         "return operation": 3,
     ]
     static let operationTypeSites = [

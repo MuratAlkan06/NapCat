@@ -301,6 +301,9 @@ final class ApprovalsWorld {
     let serverQueue = DispatchQueue(label: "test.approvals.server")
     private(set) var controller: RemoteApprovalsController!
     private(set) var relay: ChannelRelay!
+    /// Stop remote control: the stopped fact the toggle and (with the
+    /// production factory) its host's record store share.
+    let stop: RemoteStopGate
     private(set) var changes = 0
     /// Every host the toggle had its factory build (its own `host` is
     /// private), oldest first.
@@ -319,10 +322,14 @@ final class ApprovalsWorld {
     init(latch: RemoteApprovalsLatch = RemoteApprovalsLatch(),
          lifetime: PromptLifetimeInForce = PromptLifetimeInForce(RemoteApprovalsPolicy.defaultPromptLifetimeSeconds),
          recordPath: @escaping @Sendable () -> Bool = { false },
+         stop: RemoteStopGate = StopGates.inMemory(),
          makeHost: ((String, @escaping @Sendable (ApprovalAuditEvent) -> Void) -> ApprovalSeamHost)? = nil) throws {
         scratch = try ApprovalsScratch()
         self.latch = latch
         self.lifetime = lifetime
+        self.stop = stop
+        let held = database
+        let stopRecords = ApprovalRecordWriter(database: { held }, audit: { _ in })
         let audits = self.audits
         let record: @Sendable (ApprovalAuditEvent) -> Void = { audits.put($0.code) }
         let asks = databaseAsks
@@ -339,7 +346,7 @@ final class ApprovalsWorld {
                                                                                liveMarker: PairingLiveMarker(medium: FakeTopicStore())),
                                                           toggleOn: { @Sendable in latch.isLatchedOn },
                                                           recordPath: recordPath,
-                                                          remembered: list,
+                                                          remembered: list, stop: stop,
                                                           database: { @Sendable in
                                                               asks.put(())
                                                               return scripted
@@ -364,6 +371,9 @@ final class ApprovalsWorld {
             },
             withdrawRemembered: { [unowned self] in launchPasses += 1 },
             recordPath: recordPath,
+            stopGate: stop,
+            deleteStop: { [stopRecords] in stopRecords.deleteStop(completion: $0) },
+            readStop: { [stopRecords] in stopRecords.readStop(completion: $0) },
             makeHost: factory,
             probe: { [unowned self] in
                 probes += 1
