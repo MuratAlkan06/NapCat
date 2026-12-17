@@ -2692,8 +2692,9 @@ admit list is unchanged, so it runs no reply operation.
 ## Replies on the iPhone, live (#368)
 
 #368 makes the iPhone's half of replies live, behind the phone's own
-Replies switch, and adds Stop Remote Control. The Mac's side is not
-wired, and nothing is armed.
+Replies switch, and adds Stop Remote Control. The Mac's side of replies
+is not wired; the Mac reads the stop for remote approvals (see "Stop
+remote control, approvals"). Nothing is armed.
 
 - **The Replies switch** (Settings › Replies, `RepliesSwitch`). Off by
   default. It takes effect only on a phone with a committed pairing
