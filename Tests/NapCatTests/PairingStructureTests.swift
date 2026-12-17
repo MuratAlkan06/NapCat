@@ -1374,8 +1374,15 @@ struct PairingStructureTests {
     /// AMENDED (#316, deliberate): the read deadline's one redaction line.
     /// AMENDED (#355, deliberate): the signer's three redaction lines — the
     /// Mac key block, the signer's read and a restored key.
+    /// AMENDED (#371, deliberate): the reply values' redactions, each on its
+    /// type's declaration — the signer's five (the slot's pairing digest,
+    /// the offer's and the status's terms, the signed offer and status), the
+    /// gate's shown value — and the reply evidence's, in the reply records'
+    /// file.
     static let mirrorSites: [String: [String: Int]] = [
-        signerFile: [structMirror: 4, enumMirror: 2],
+        signerFile: [structMirror: 14, enumMirror: 2],
+        replyGateFile: [structMirror: 2],
+        ApprovalRecordPathStructureTests.replyRecordsFile: [structMirror: 2],
         ceremonyFile: [structMirror: 2, enumMirror: 2],
         sheetFile: [structMirror: 2, "nonisolated " + structMirror: 2],
         controllerFile: ["nonisolated " + classMirror: 2],
@@ -1391,6 +1398,13 @@ struct PairingStructureTests {
     static let customMirrorSites = mirrorSites.mapValues { lines in lines.mapValues { $0 / 2 } }
     /// #355: the signer's file.
     static let signerFile = "MacSigner.swift"
+    /// #371: the offer's context gate's file.
+    static let replyGateFile = "ReplyOfferContext.swift"
+    /// #371: a reply value's redaction, on its declaration: the conformance
+    /// line, then its three members.
+    static func replyRedaction(_ file: String, _ declaration: String, _ type: String) -> [(file: String, block: String)] {
+        [(file, declaration + ": Sendable, " + redactionConformances + " {"), (file, members(type, structMirror))]
+    }
     static let redactionConformances = "CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable"
     static let conformance = ": " + redactionConformances + " {"
     static func members(_ text: String, _ mirror: String, nonisolated: Bool = false) -> String {
@@ -1412,7 +1426,7 @@ struct PairingStructureTests {
     /// AMENDED (#316, deliberate): the read deadline holds the slot's item,
     /// so it redacts itself, as a type: its declaration and its three
     /// members, pinned whole.
-    static let redactions: [(file: String, block: String)] = [
+    static let pinnedRedactions: [(file: String, block: String)] = [
         (ceremonyFile, redaction("PairingCeremonyState", "PairingCeremonyState(redacted)", structMirror)),
         (ceremonyFile, redaction("PairingEvent", "PairingEvent(redacted)", enumMirror)),
         (sheetFile, redaction("PairingSheetContent", "PairingSheetContent(redacted)", structMirror)),
@@ -1431,13 +1445,31 @@ struct PairingStructureTests {
         (signerFile, redaction("MacKeyBlock", "mac key block (redacted)", structMirror)),
         (signerFile, redaction("MacKeyRead", "mac key read (redacted)", enumMirror)),
         (signerFile, redaction("RestoredMacKey", "restored mac key (redacted)", structMirror)),
+        // #371: the reply values, each its type's name alone.
+        (ApprovalRecordPathStructureTests.replyRecordsFile, redaction("ReplyEvidence", "ReplyEvidence", structMirror)),
     ]
+    /// #371: the reply values redacted on their declarations, each its
+    /// type's name alone: the file, the declaration and the type.
+    static let replyRedactionRows: [(file: String, declaration: String, type: String)] = [
+        (signerFile, "struct SlotPairing", "SlotPairing"), (signerFile, "struct ReplyOfferTerms", "ReplyOfferTerms"),
+        (signerFile, "struct ReplyStatusTerms", "ReplyStatusTerms"), (signerFile, "struct SignedReplyOffer", "SignedReplyOffer"),
+        (signerFile, "struct SignedReplyStatus", "SignedReplyStatus"), (replyGateFile, "struct ReplyOfferShown", "ReplyOfferShown"),
+    ]
+    /// Each reply value's two rows: its declaration, then its members.
+    static let replyRedactions: [(file: String, block: String)] = replyRedactionRows.flatMap { (row) -> [(file: String, block: String)] in
+        replyRedaction(row.file, row.declaration, row.type)
+    }
+    /// Every redaction the lock reads: the pinned rows, then the reply
+    /// values' rows, in that order.
+    static let redactions: [(file: String, block: String)] = pinnedRedactions + replyRedactions
     /// The types that redact themselves, file by file, and the members that
     /// do it: each declared once per type, in its redaction (no other
     /// `description` and the like in their files). AMENDED (#316): and the
     /// read deadline.
+    /// AMENDED (#371): and the signer's five reply values, the gate's
+    /// shown value and the reply evidence.
     static let redactingTypes = [ceremonyFile: 2, sheetFile: 2, controllerFile: 1, slotFile: 1, storeFile: 1, floorFile: 1,
-                                 deadlineFile: 1, signerFile: 3]
+                                 deadlineFile: 1, signerFile: 8, replyGateFile: 1, ApprovalRecordPathStructureTests.replyRecordsFile: 1]
     static let redactionMembers = [#"\bvar\s+description\b"#, #"\bvar\s+debugDescription\b"#, #"\bvar\s+customMirror\b"#]
     static let qrViewSites: [String: [String: Int]] = [
         sheetFile: ["QRCodeView(payload: payload)": 1, "struct QRCodeView: View {": 1, "extension QRCodeView" + conformance: 1],
@@ -1676,6 +1708,9 @@ struct PairingStructureTests {
     @Test func nothingReflectsAndTheCodeNeverPrints() throws {
         let sources = try ApprovalChannelStructureTests.sources()
         #expect(Self.reflectionFailures(sources).isEmpty, "\(Self.reflectionFailures(sources))")
+        // Every redaction row is read: the 16 pinned, then two for each of
+        // the six reply values.
+        #expect(Self.redactions.count == 28, "\(Self.redactions.count) redaction rows")
         let model = "MenuStateModel.swift"
         let hintAnchor = "                    .accessibilityFocused($titleFocused)\n"
         // The delta check's MN1, as planted (both halves, each alone too).
@@ -2035,7 +2070,9 @@ struct PairingStructureTests {
     /// #339: the pane's arm for a stored key no live marker names.
     static let notLivePaneLine = "case .notLive: return running ? .pairing : .notLive"
     /// #355: the signer's read's arm: the block on `.paired` alone.
-    static let signerReadLine = "return PairingLiveMarker.names(marker, held) ? .paired(pairing.block) : .unsigned(.notLive)"
+    /// AMENDED (#371, deliberate): with the paired phone the same item read
+    /// holds (its two public keys, for a reply message's pairing digest).
+    static let signerReadLine = "return PairingLiveMarker.names(marker, held) ? .paired(pairing.block, pairing.phone) : .unsigned(.notLive)"
 
     static func unpairFailures(_ sources: Sources) -> [String] {
         let controller = text(controllerFile, in: sources)
@@ -3210,10 +3247,16 @@ struct PairingStructureTests {
     /// its private text and parse, and the controller's one member and the
     /// two functions that make it. No ceremony value names it.
     static let blockTypeSites: [String: [String: Int]] = [
-        signerPath: ["struct MacKeyBlock: Sendable {": 1, "case paired(MacKeyBlock)": 1, "func makeKey() -> MacKeyBlock?": 1,
+        // AMENDED (#371, deliberate): the signer's read hands out the
+        // paired phone beside the block, and the offer's and the status's
+        // signing paths, each private to the signer and pinned whole
+        // (`ReplyOfferValueStructureTests`), take the block of that read.
+        signerPath: ["struct MacKeyBlock: Sendable {": 1, "case paired(MacKeyBlock, PairedPhone)": 1, "func makeKey() -> MacKeyBlock?": 1,
                      "func restore(_ block: MacKeyBlock) -> RestoredMacKey?": 1,
                      "static func signature(of signable: MacSignable, with block: MacKeyBlock, enclave: any MacEnclave) -> MacSigning {": 1,
                      "static func selfTest(_ block: MacKeyBlock, nonce: [UInt8], enclave: any MacEnclave) -> Bool {": 1,
+                     "private static func offer(_ terms: ReplyOfferTerms, under pairing: SlotPairing?, with block: MacKeyBlock,": 1,
+                     "private static func status(_ terms: ReplyStatusTerms, under pairing: SlotPairing?, with block: MacKeyBlock,": 1,
                      "extension MacKeyBlock: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {": 1],
         enclavePath: ["func makeKey() -> MacKeyBlock? {": 1, "func restore(_ block: MacKeyBlock) -> RestoredMacKey? {": 1,
                       "return MacKeyBlock(enclaveBlock: Array(key.dataRepresentation), macKey: Array(key.publicKey.x963Representation))": 1],
@@ -3264,7 +3307,7 @@ struct PairingStructureTests {
     /// the restored key's public half equal to the block's Mac key, then
     /// the signature.
     static let signerSignWhole = "func sign(_ signable: MacSignable) -> MacSigning { let outcome: MacSigning = switch keys.macKeyRead() {"
-        + " case .paired(let block): Self.signature(of: signable, with: block, enclave: enclave)"
+        + " case .paired(let block, _): Self.signature(of: signable, with: block, enclave: enclave)"
         + " case .unsigned(let reading): .refused(Self.refusal(reading)) }"
         + " if case .refused(let refusal) = outcome { audit(refusal) } return outcome }"
     static let signingPathWhole = "static func signature(of signable: MacSignable, with block: MacKeyBlock, enclave: any MacEnclave) -> MacSigning {"
@@ -3285,8 +3328,12 @@ struct PairingStructureTests {
     /// The calls into the seam and the signer's read, by name, in the four
     /// targets.
     static let seamCallSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
+        // AMENDED (#371, deliberate): and by the signer's offer and status
+        // entries, each reading the slot once per signature.
         (#"\bmacKeyRead\b"#, [slotPath: ["func macKeyRead() -> MacKeyRead {": 1],
-                               signerPath: ["let outcome: MacSigning = switch keys.macKeyRead() {": 1]],
+                               signerPath: ["let outcome: MacSigning = switch keys.macKeyRead() {": 1,
+                                            "let outcome: MacSigned<SignedReplyOffer> = switch keys.macKeyRead() {": 1,
+                                            "let outcome: MacSigned<SignedReplyStatus> = switch keys.macKeyRead() {": 1]],
          "the slot's block is read by the signer alone"),
         (#"\.\s*restore\s*\(|\bfunc\s+restore\b"#, [signerPath: ["func restore(_ block: MacKeyBlock) -> RestoredMacKey?": 1,
                                                                  "guard let key = enclave.restore(block) else { return .refused(.restoreRefused) }": 1],
@@ -3378,7 +3425,8 @@ struct PairingStructureTests {
              "        guard key.publicKey == block.macKey else { return .refused(.keyMismatch) }\n", ""),
             ("the signer signs on any reading", Self.signerPath, "case .unsigned(let reading): .refused(Self.refusal(reading))",
              "case .unsigned: Self.signature(of: signable, with: PairingV2Fixture.macBlock, enclave: enclave)"),
-            ("the block handed out on a reading that is not live", Self.slotPath, Self.signerReadLine, "return .paired(pairing.block)"),
+            ("the block handed out on a reading that is not live", Self.slotPath, Self.signerReadLine,
+             "return .paired(pairing.block, pairing.phone)"),
             ("the signer's read reads the item twice", Self.slotPath,
              "            guard let pairing = Self.pairing(from: text) else { return .unsigned(.unreadable) }\n",
              "            _ = items.read()\n            guard let pairing = Self.pairing(from: text) else { return .unsigned(.unreadable) }\n"),

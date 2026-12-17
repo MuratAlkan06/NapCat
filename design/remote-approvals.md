@@ -2505,7 +2505,8 @@ which never leaves it.
   public half to equal the stored Mac key, signs, and keeps nothing. Any
   other reading signs nothing, with a closed log code
   (`signer.refused.…`). It signs typed messages alone, their bytes from a
-  `PairingV2` builder; in this build, the self-test alone.
+  wire builder; in this build, the self-test alone (#371 adds an offer
+  and a status, which nothing calls).
 - **Unpair.** As before: the kill switch, then the live marker removed,
   then the Unpair recorded, then the one item deleted (the phone's key
   and the Mac's block go together). Unpair asks the enclave for nothing,
@@ -2595,7 +2596,8 @@ or read, no offer is made, and nothing is armed.
   rules refuse, and no pairing. The iPhone takes the same pairing digest
   of the same two keys. A test keeps the reply wire's names in the Mac's
   app targets to the verifier's own lines (since #365, and to the sites
-  the Mac's reply records may name), and the slot table's lifetime
+  the Mac's reply records may name; since #371, and to the offer gate's
+  and the signer's), and the slot table's lifetime
   numbers and status codes are tied to the wire's by tests. Nothing calls
   the verifier.
 
@@ -2694,7 +2696,8 @@ the Mac's third file that imports CloudKit. No app source names its
 types, so no reply record is written or read live, and nothing is armed.
 
 - **Offers and statuses.** The Mac builds the offer and the status
-  records through the wire's tables alone, field for field as the twin
+  records (since #371 from the values the Mac signed, and nothing else)
+  through the wire's tables alone, field for field as the twin
   table `recordShapes` says: under the slot's name in the approvals zone,
   every field encrypted but the version, the times and an offer's kind.
   An empty label, context or reply digest is spelled by leaving the field
@@ -2703,8 +2706,10 @@ types, so no reply record is written or read live, and nothing is armed.
   not built.
 - **Saves.** Each save is create-only: one record, none deleted, never
   an overwrite; a record already there under its name reads as taken.
-  The file builds no container, names no database and runs nothing: its
-  operations go to a seam of its own, which no app type adopts.
+  Since #371, a record whose own result said saved, under a batch that
+  failed, reads as not confirmed. The file builds no container, names no
+  database and runs nothing: its operations go to a seam of its own,
+  which no app type adopts.
 - **The reply.** A reply record is read strictly into the verifier's
   evidence: a `Reply` under a reply's name in the approvals zone, the slot
   from the name alone; the exact field set, each field stored as the wire
@@ -2731,7 +2736,8 @@ types, so no reply record is written or read live, and nothing is armed.
   each: the reply messages on the verifier's message line; the text
   rules on the verifier's text line and the reply text's byte bound; the
   wire's members in the record file from a list; and the offer's and the
-  status's messages in no app source.
+  status's messages in no app source (since #371, on the signer's one
+  line each).
 
 ## Stop remote control, approvals (#367)
 
@@ -2794,3 +2800,56 @@ remote approvals stay off by default.
   the stop's name.
 - **Fail closed.** Anything about the stop that is not read as absent
   keeps prompts and answers on the Mac.
+
+## Replies: the Mac's offer values (#371)
+
+#371 gives the Mac what one reply offer shows, and its signature over an
+offer and over a status. Nothing in the app calls any of it: no offer is
+built, signed or written, and nothing is armed.
+
+- **What an offer shows** (`ReplyOfferContext`). Built from two claims of
+  the session's link and from nothing else: the project label and the end
+  of Claude's last message. The label, the context, the context's state
+  and the shown digest are built together, in one step, as one value.
+- **The label.** Kept only when it is ASCII the label rule admits as it
+  stands; otherwise the offer has no label. It is never repaired or cut.
+- **The context.** The end of Claude's last message, byte for byte, or
+  nothing. The message is read whole: at most 16,384 bytes, well-formed
+  UTF-8 throughout. The context is its longest end that starts on a code
+  point and that the iPhone's own drawn-context rule accepts
+  (`ReplyTextPolicy.shownContextRefusal`: at most 4,096 bytes, 1,500 code
+  points and 30 lines, counted as the wire counts them); that rule is read
+  once more on the end. The state is `shown` when the end is the whole
+  message and `cut` otherwise. A message that is empty, longer, or not
+  well-formed UTF-8 anywhere gives no context (`suppressed`). Nothing is
+  added, replaced, removed or normalised, so an offer carries that end,
+  exactly as written, and the label, and nothing else of the message.
+- **The shown digest.** SHA-256 of the wire's shown input over exactly
+  the label, the context and the state the offer's record carries.
+- **Signing** (`MacSigner`). An offer and a status are signed through the
+  one signing path, each after one read of the pairing slot: the key that
+  signs and the pairing digest the message names come from that same
+  read, and the caller hands in no pairing, key or digest. Before the
+  enclave is asked, each value is held to its bound: a pairing of 32
+  bytes; a label the offer keeps; a context of at most 4,096 bytes, and
+  none when it is suppressed; a shown digest over exactly the record's
+  bytes; a life the iPhone accepts; times from 0 to 2^53; a status's
+  reply digest exactly as its code allows. A value off its bound is never
+  signed. The signed offer and the signed status are built after the
+  signature alone, each at one site, and the record builders take them
+  and nothing else.
+- **The record as submitted.** The offer's label, context, state,
+  pairing and signature are stored on the encrypted side alone, read from
+  the operation the database seam is handed.
+- **Never printed.** The shown value, the terms, the signed values and
+  the reply verifier's evidence print, dump and reflect as their type's
+  name alone.
+- **Fail closed.** A value outside these rules gives no context, no
+  label or no signature; nothing is repaired.
+- **Locks.** The gate imports CryptoKit and NapCatWire alone, names no
+  I/O, log, clock, keychain, CloudKit or character property of the
+  system, and spells no code point, table or cap of the wire: the wire's
+  own context rules judge every byte. The gate, the signer's reply
+  paths, the signed values and the record saves are pinned whole; each
+  value is built at one site; nothing in the app calls the gate, the
+  signer's reply entries or the record builders.

@@ -539,25 +539,74 @@ struct ReplyVerifierTests {
     /// The record file's one line naming the text rules: the reply text's
     /// byte bound, read before anything is hashed.
     static let textBound: String = "text.count <= ReplyTextPolicy.maxByteCount else { return .malformed(.malformedText) }"
-    /// The reply messages: on the verifier's message line alone.
-    static let signingSites: [String: [String: Int]] = [verifierFile: [messageBuilt: 1]]
+    /// AMENDED (#371, deliberate): the signing file and the offer's context
+    /// gate name the wire too, each at its own lines.
+    static let signerFile = "MacSigner.swift"
+    static let gateFile = "ReplyOfferContext.swift"
+    /// The signer's offer and status messages, one line each: the only app
+    /// lines that name either builder.
+    static let offerMessageLine: String =
+        "return ReplySigning.offerMessage(wireVersion: ReplyWire.wireVersion, pairing: pairing.digest, slot: terms.slot.bytes,"
+    static let statusMessageLine: String =
+        "return ReplySigning.statusMessage(wireVersion: ReplyWire.wireVersion, pairing: pairing.digest, slot: terms.slot.bytes,"
+    /// The shown input: the gate's, taken over the values it built, and the
+    /// signed offer's check of that digest against the record's bytes.
+    static let gateShownInputLine: String =
+        "guard let input = ReplySigning.offerShownInput(label: kept, context: end.bytes, contextState: end.state) else { return nil }"
+    static let signerShownInputLine: String =
+        "guard let input = ReplySigning.offerShownInput(label: shown.label, context: shown.context, contextState: shown.contextState),"
+    /// The gate's three lines naming the text rules: the context rule over
+    /// the whole tail, the drawn context's rule at each halving, and once
+    /// more on the end; and the signed offer's byte cap.
+    static let gateWholeTailLine: String = "guard !tail.isEmpty, tail.count <= maxTailByteCount, ReplyTextPolicy.contextRefusal(tail) == nil,"
+    static let gateHalvingLine: String = "if ReplyTextPolicy.shownContextRefusal(Array(tail[starts[middle]...])) == nil {"
+    static let gateEndAgainLine: String =
+        "let end = longestShownEnd(of: tail), ReplyTextPolicy.shownContextRefusal(end) == nil else { return ([], .suppressed) }"
+    static let signerContextCapLine: String =
+        "&& context.count <= ReplyTextPolicy.maxShownContextByteCount && (contextState != .suppressed || context.isEmpty)"
+    /// The reply messages: on the verifier's message line alone; (#371) the
+    /// offer's and the status's on the signer's two lines, the shown input
+    /// on the gate's line and the signed offer's check.
+    static let signingSites: [String: [String: Int]] = [
+        verifierFile: [messageBuilt: 1],
+        signerFile: [offerMessageLine: 1, statusMessageLine: 1, signerShownInputLine: 1],
+        gateFile: [gateShownInputLine: 1],
+    ]
     /// The text rules: on the verifier's text line and the record file's
-    /// byte bound alone.
-    static let textPolicySites: [String: [String: Int]] = [verifierFile: [textRule: 1], recordFile: [textBound: 1]]
+    /// byte bound alone; (#371) the gate's three lines and the signed
+    /// offer's byte cap.
+    static let textPolicySites: [String: [String: Int]] = [
+        verifierFile: [textRule: 1], recordFile: [textBound: 1],
+        gateFile: [gateWholeTailLine: 1, gateHalvingLine: 1, gateEndAgainLine: 1],
+        signerFile: [signerContextCapLine: 1],
+    ]
     /// The wire's records and tokens: on the verifier's three lines; in the
-    /// record file, by member (`recordFileWireMembers`).
+    /// record file, the signing file and the gate's file, by member
+    /// (`wireMemberFiles`).
     static let wireSites: [String: [String: Int]] = [verifierFile: [kindRead: 1, versionCheck: 1, messageBuilt: 1]]
     /// What the record file may name of `ReplyWire`, each as
     /// `ReplyWire.<member>`, and nothing else of it: the record types, the
     /// zone, the version, the field tables and their encrypted lists, the
-    /// tokens, the names and the stop's name.
+    /// reply's kinds, the names and the stop's name. AMENDED (#371,
+    /// deliberate): the offer's kinds, the context's states and the status
+    /// codes left with the plain field structs; the signed values hold them.
     static let recordFileWireMembers: Set<String> = [
         "RecordType", "zoneName", "wireVersion", "OfferField", "ReplyField", "StatusField",
         "encryptedOfferFields", "encryptedReplyFields", "encryptedStatusFields",
-        "OfferKind", "ReplyKind", "ContextState", "StatusCode", "name", "readName", "remoteStopName",
+        "ReplyKind", "name", "readName", "remoteStopName",
     ]
-    /// The offer's and the status's message builders: named by no app source.
+    /// #371: what the signing file may name of `ReplyWire` (the version its
+    /// messages name, the kinds, codes and states its values hold, the
+    /// offer's life rule) and what the gate may (the context's states).
+    static let wireMemberFiles: [String: Set<String>] = [
+        recordFile: recordFileWireMembers,
+        signerFile: ["wireVersion", "OfferKind", "StatusCode", "ContextState", "isOfferLifetimeValid"],
+        gateFile: ["ContextState"],
+    ]
+    /// The offer's and the status's message builders: named by no app source
+    /// but (#371) the signer's one line each.
     static let unsignedBuilders = #"\b(?:offerMessage|statusMessage)\b"#
+    static let unsignedBuilderSites: [String: [String: Int]] = [signerFile: [offerMessageLine: 1, statusMessageLine: 1]]
 
     /// Each `ReplyWire` in `copy` with the member it names (empty: none).
     static func wireMembers(in copy: String) -> [String] {
@@ -571,7 +620,10 @@ struct ReplyVerifierTests {
     /// on the verifier's text line and the record file's byte bound alone;
     /// `ReplyWire` on the verifier's three lines and, in the record file, as
     /// a member on its list alone; the offer's and the status's builders
-    /// nowhere.
+    /// nowhere. AMENDED (#371, deliberate): and in the signing file and the
+    /// gate's file, each name on its pinned lines and `ReplyWire` by listed
+    /// member; the offer's and the status's builders on the signer's one
+    /// line each.
     static func wireNameFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
         for (name, uncut) in sources where !name.hasPrefix(wireTarget) {
@@ -580,23 +632,23 @@ struct ReplyVerifierTests {
                                                     rule: "the app names the reply messages on the reply verifier's message line alone")
                 failures += RecordPath.siteFailures(#"\bReplyTextPolicy\b"#, in: copy, file: name, allowed: textPolicySites[name] ?? [:],
                                                     rule: "the app names the reply text rules on the verifier's text line and the record file's bound alone")
-                failures += RecordPath.siteFailures(unsignedBuilders, in: copy, file: name, allowed: [:],
-                                                    rule: "no app source names the offer's or the status's message")
-                guard name == recordFile else {
+                failures += RecordPath.siteFailures(unsignedBuilders, in: copy, file: name, allowed: unsignedBuilderSites[name] ?? [:],
+                                                    rule: "the app names the offer's and the status's message on the signer's one line each alone")
+                guard let listed = wireMemberFiles[name] else {
                     failures += RecordPath.siteFailures(#"\bReplyWire\b"#, in: copy, file: name, allowed: wireSites[name] ?? [:],
-                                                        rule: "the app names the reply wire on the verifier's pinned lines and in the record file alone")
+                                                        rule: "the app names the reply wire on the verifier's pinned lines and, by member, in its listed files alone")
                     continue
                 }
                 let members: [String] = wireMembers(in: copy)
-                for member in Set(members).subtracting(recordFileWireMembers).sorted() {
-                    failures.append("'ReplyWire\(member.isEmpty ? "" : "." + member)' in \(name) — the record file names the reply wire's listed members alone")
+                for member in Set(members).subtracting(listed).sorted() {
+                    failures.append("'ReplyWire\(member.isEmpty ? "" : "." + member)' in \(name) — this file names the reply wire's listed members alone")
                 }
-                for member in recordFileWireMembers.subtracting(members).sorted() {
+                for member in listed.subtracting(members).sorted() {
                     failures.append("'ReplyWire.\(member)' is listed but unused in \(name) — the list stays exact")
                 }
             }
         }
-        for file in [verifierFile, recordFile] where !sources.contains(where: { $0.name == file }) {
+        for file in [verifierFile, recordFile, signerFile, gateFile] where !sources.contains(where: { $0.name == file }) {
             failures.append("\(file) is not where the reply wire's sites are — the rules would be vacuous")
         }
         return RecordPath.unique(failures)
@@ -787,6 +839,25 @@ struct ReplyVerifierTests {
                 $0 + "\nlet zz: Any = (\\Box.offerMessage)" }),
             ("the status message named in a seam source", Self.mutate(sources, "Sources/NapCatSeam/SeamSocket.swift") {
                 $0 + "\nlet zz = \"x\".statusMessage" }),
+            // #371: the signing file and the gate's file, each at its lines.
+            ("a second offer message in the signer", Self.mutate(sources, Self.signerFile) {
+                $0 + "\nenum ZZ { static let zz = ReplySigning.offerMessage }" }),
+            ("the status message named in the gate", Self.mutate(sources, Self.gateFile) { $0 + "\nlet zz = 0.statusMessage" }),
+            ("the reply message named in the signer", Self.mutate(sources, Self.signerFile) {
+                $0 + "\nenum ZZ { static let zz = ReplySigning.replyMessage }" }),
+            ("a drawn-context cap named in the gate", Self.mutate(sources, Self.gateFile) {
+                $0 + "\nenum ZZ { static let zz = ReplyTextPolicy.maxShownContextScalarCount }" }),
+            ("the line breaks named in the gate", Self.mutate(sources, Self.gateFile) {
+                $0 + "\nenum ZZ { static let zz = ReplyTextPolicy.shownContextLineBreaks }" }),
+            ("the reply rule run in the gate", Self.mutate(sources, Self.gateFile) {
+                $0 + "\nenum ZZ { static let zz = ReplyTextPolicy.replyRefusal([]) }" }),
+            ("a wire member off the gate's list", Self.mutate(sources, Self.gateFile) { $0 + "\nenum ZZ { static let zz = ReplyWire.zoneName }" }),
+            ("a wire member off the signer's list", Self.mutate(sources, Self.signerFile) {
+                $0 + "\nenum ZZ { static let zz = ReplyWire.isSlot([]) }" }),
+            ("a listed member left unused in the signer", Self.mutate(sources, Self.signerFile) {
+                $0.replacingOccurrences(of: "ReplyWire.isOfferLifetimeValid(", with: "isLifeValid(") }),
+            ("the gate's whole-tail rule moved off its line", Self.mutate(sources, Self.gateFile) {
+                $0.replacingOccurrences(of: "ReplyTextPolicy.contextRefusal(tail) == nil,", with: "true,") + "\nlet zz = ReplyTextPolicy.contextRefusal" }),
         ]
         for (name, mutant) in perName {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
