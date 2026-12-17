@@ -45,7 +45,10 @@ import Testing
 ///    verified in the background (the scene triggers pinned, the fixture
 ///    root's and the live root's); the stop is written by Settings' one
 ///    routine, which turns the two switches off, with no biometric match and
-///    no key; the reply sources name no timer.
+///    no key; the Stop button opens its confirmation alone, the
+///    confirmation's destructive button is the one place that runs the
+///    routine (the stop's section pinned whole), and the routine is the one
+///    caller of the model's stop; the reply sources name no timer.
 ///
 /// AMENDED (#368): the board is built at two sites, the fixture's and the
 /// one live site (lock 6); the CloudKit reply writer and the stop writer
@@ -981,6 +984,21 @@ import Testing
         + "return Self.switchesOff(after: outcome)"
     static let switchesOffHead = "nonisolated static func switchesOff(after outcome: StopOutcome) -> Bool {"
     static let switchesOffBody = "switch outcome { case .stopped, .unconfirmed: true case .failed: false }"
+    /// The stop's section in Settings, whole: the Stop button opens its
+    /// confirmation alone, and the confirmation's destructive button is the
+    /// one place that runs the routine.
+    static let stopSectionHead = "private func stopSection(_ stop: RemoteStop) -> some View {"
+    static let stopSectionBody = "Section { Button(role: .destructive, action: { confirmsStop = true }) { Text(Self.stopTitle) } "
+        + ".disabled(stop.phase == .stopping) } header: { header(Self.stopHeader) } footer: { "
+        + "footer(Self.stopLine(stop.phase) ?? Self.stopFooter) } .listRowBackground(theme.surface) "
+        + ".confirmationDialog(Self.stopConfirmTitle, isPresented: $confirmsStop, titleVisibility: .visible) { "
+        + "Button(Self.stopConfirmAction, role: .destructive) { Task { await stopRemoteControl(stop) } } }"
+    /// The model's stop is called by Settings' routine alone, and the stop
+    /// writer by the model's stop alone.
+    static let stopCallSites: [String: [String: Int]] = [
+        "Settings/SettingsScreen.swift": ["guard await stop.stop() else { return }": 1],
+        "Model/RemoteStop.swift": ["let outcome = await writer.stop()": 1],
+    ]
     static let stopRow = "if let stop { stopSection(stop) }"
     static let stopBans: [String] = [#"\b(?:BiometricGate|BiometricMatch|confirm|match|LocalAuthentication\w*|LAContext)\b"#,
                                      #"\b(?:PhoneKeyring|keyring|SigningEnclave|SecureEnclave\w*|KeychainSigningKeyStore)\b"#]
@@ -1012,6 +1030,9 @@ import Testing
         failures += pinned(switchesOffHead, switchesOffBody, in: stopFile, app, what: "the switches off unless nothing was saved")
         failures += sites(#"\bstopRemoteControl\b"#, ["Settings/SettingsScreen.swift": [stopRoutineHead: 1, "Task { await stopRemoteControl(stop) }": 1]],
                           app, rule: "the stop runs from its confirmation alone")
+        failures += pinned(stopSectionHead, stopSectionBody, in: settingsFile, app,
+                           what: "the Stop button opens its confirmation, and the confirmation alone runs the stop")
+        failures += sites(#"\.\s*stop\s*\("#, stopCallSites, app, rule: "the stop is started by Settings' routine alone")
         for copy in CloudKitStructureTests.constructorScanCopies(code) {
             failures += CloudKitStructureTests.appSiteFailures(#"\bRemoteStop\s*(?:\.\s*init\s*)?\("#, in: copy,
                                                                allowed: CloudKitStructureTests.appSites(["Model/RequestInbox.swift": [stopWriterBuilt: 1]]),
@@ -1075,9 +1096,20 @@ import Testing
             ("the stop's row shown with the pairing alone", Self.mutate(app, settings) {
                 $0.replacingOccurrences(of: "                if let stop {\n                    stopSection(stop)\n                }\n", with: "") }),
             ("a second stop built", Self.mutate(app, feed) { $0 + "\nfunc spare(w: any StopWriter) -> RemoteStop { RemoteStop(writer: w) }" }),
+            ("the Stop button stopping without its confirmation", Self.mutate(app, settings) {
+                $0.replacingOccurrences(of: "            Button(role: .destructive, action: { confirmsStop = true }) {\n",
+                                        with: "            Button(role: .destructive, action: {\n                Task { await stopRemoteControl(stop) }\n            }) {\n")
+                    .replacingOccurrences(of: "            Button(Self.stopConfirmAction, role: .destructive) {\n                Task { await stopRemoteControl(stop) }\n",
+                                          with: "            Button(Self.stopConfirmAction, role: .destructive) {\n                confirmsStop = false\n") }),
+            ("the confirmation left out", Self.mutate(app, settings) {
+                $0.replacingOccurrences(of: "action: { confirmsStop = true }", with: "action: { Task { await stopRemoteControl(stop) } }")
+                    .replacingOccurrences(of: "        .confirmationDialog(Self.stopConfirmTitle, isPresented: $confirmsStop, titleVisibility: .visible) {\n"
+                                            + "            Button(Self.stopConfirmAction, role: .destructive) {\n"
+                                            + "                Task { await stopRemoteControl(stop) }\n            }\n        }\n", with: "") }),
+            ("the stop started outside its routine", Self.mutate(app, settings) { $0 + "\nfunc spare(s: RemoteStop) async { _ = await s.stop() }" }),
         ], app, Self.liveFailures)
         #expect(Self.liveFailures(Self.mutate(app, feed) {
-            $0 + "\n/// never repliesEnabled, never RepliesSwitch.storageKey, never stopRemoteControl\nlet spareRepliesOnCount = 1"
+            $0 + "\n/// never repliesEnabled, never RepliesSwitch.storageKey, never stopRemoteControl, never stop.stop()\nlet spareRepliesOnCount = 1"
         }).isEmpty)
     }
 }
