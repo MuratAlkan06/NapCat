@@ -32,6 +32,9 @@ import Testing
         #expect(ReplyWire.replyNameSuffix == "-reply")
         #expect(ReplyWire.statusNameSuffix == "-status")
         #expect(ReplyWire.remoteStopName == "remote-stop")
+        #expect(ReplyWire.offerSubscriptionID == "napcat-offer-created-v1")
+        #expect(ReplyWire.offerSubscriptionID != ApprovalWire.promptSubscriptionID, "its own subscription")
+        #expect(ReplyWire.offerSubscriptionID != AlertWire.subscriptionID, "its own subscription")
     }
 
     // MARK: The offer's lifetime

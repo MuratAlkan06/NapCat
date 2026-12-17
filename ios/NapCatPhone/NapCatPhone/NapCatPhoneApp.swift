@@ -48,6 +48,16 @@ struct NapCatPhoneApp: App {
 /// make a stored on take effect, read at once); the inbox reads the prompts
 /// then (`RequestInbox.syncPrompts`), never on a timer.
 ///
+/// Replies (F4.1, #368): the owner's Replies switch is kept in the app's own
+/// defaults, read here alone, set in Settings, and handed to the live reply
+/// board at launch, on every return to the foreground, on a pull, whenever
+/// it changes and as Settings closes (a pairing made or replaced there); the
+/// board also reads as the inbox's pairing changes (a key committed or
+/// removed in the app) and on an offer push, and drops what it verified as
+/// the app enters the background. Its card on the main screen, or a tapped
+/// offer push, opens the replies as a sheet. Settings' Stop Remote Control
+/// turns both switches off once a stop saved or may have saved.
+///
 /// The pairing screen (F4, slice S-PAIR-B) opens the same way for a
 /// `-NapCatPairing` launch: its fixture ceremony scans the launch's code, if
 /// it has one, as the sheet opens. The live pairing (slice S-PAIR-C1.6)
@@ -63,7 +73,11 @@ struct ReceiverRoot: View {
     @AppStorage(PaletteID.storageKey) private var palette = PaletteID.fallback
     /// The owner's remote-approvals switch (`ApprovalsSwitch`), off unless set.
     @AppStorage(ApprovalsSwitch.storageKey) private var approvals = false
+    /// The owner's Replies switch (`RepliesSwitch`), off unless set (#368).
+    @AppStorage(RepliesSwitch.storageKey) private var repliesOn = false
     @State private var showsSettings: Bool
+    /// Whether the replies sheet is up (#368).
+    @State private var showsReplies = false
     /// The permission prompt shown as a sheet, if any.
     @State private var shownRequest: PendingRequest?
     @State private var showsPairing: Bool
@@ -81,10 +95,12 @@ struct ReceiverRoot: View {
     var body: some View {
         NavigationStack {
             ReceiverScreen(alerts: feed.alerts, connection: feed.connection, fetch: feed.fetch,
-                           requests: inbox.pendingRequests, open: { shownRequest = $0 })
+                           requests: inbox.pendingRequests, open: { shownRequest = $0 },
+                           replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { showsReplies = true })
                 .refreshable {
                     await feed.pullToRefresh()
                     await inbox.syncPrompts(switchedOn: approvals)
+                    await inbox.replies?.sync(switchedOn: repliesOn)
                 }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -94,6 +110,7 @@ struct ReceiverRoot: View {
         }
         .sheet(isPresented: $showsSettings, onDismiss: { Task { await inbox.syncPrompts(switchedOn: approvals) } }) {
             SettingsScreen(palette: $palette, notifications: feed.notificationPermission, pairing: inbox.pairing,
+                           replies: $repliesOn, stop: inbox.stop,
                            approvals: $approvals)
         }
         .sheet(item: $shownRequest) { request in
@@ -104,19 +121,42 @@ struct ReceiverRoot: View {
                 PairingSheet(ceremony: pairing.ceremony, camera: pairing.camera)
             }
         }
+        .sheet(isPresented: $showsReplies) {
+            if let board = inbox.replies {
+                ReplySheet(board: board)
+            }
+        }
         .environment(\.theme, ThemeID.fallback.theme(palette: palette))
         .task { await feed.start() }
         .task {
             if let pairing, let scan = pairing.scan { await pairing.ceremony.scanned(scan) }
         }
         .task { await inbox.syncPrompts(switchedOn: approvals) }
+        .task { await inbox.replies?.sync(switchedOn: repliesOn) }
         .onChange(of: scenePhase) { _, phase in
+            if phase == .background { inbox.replies?.enteredBackground() }
             guard phase == .active else { return }
             Task { await feed.refresh() }
             Task { await inbox.syncPrompts(switchedOn: approvals) }
+            Task { await inbox.replies?.sync(switchedOn: repliesOn) }
         }
         .onChange(of: approvals) { _, on in
             Task { await inbox.syncPrompts(switchedOn: on) }
+        }
+        .onChange(of: repliesOn) { _, on in
+            Task { await inbox.replies?.sync(switchedOn: on) }
+        }
+        .onChange(of: showsSettings) { _, shown in
+            guard !shown else { return }
+            Task { await inbox.replies?.sync(switchedOn: repliesOn) }
+        }
+        .onChange(of: inbox.keyHealth) { _, _ in
+            Task { await inbox.replies?.refresh() }
+        }
+        .onChange(of: inbox.replies?.opening == true, initial: true) { _, opens in
+            guard opens else { return }
+            showsReplies = true
+            inbox.replies?.opened()
         }
         .onChange(of: inbox.opening, initial: true) { _, id in
             guard let id else { return }

@@ -18,6 +18,14 @@ import SwiftUI
 ///   Mac); on an unpaired one it shows off, a stored on included, cannot be
 ///   set, its label dims to the secondary ink as the switch does, and its
 ///   footer says to pair first.
+/// - Replies (F4.1, #368), under Remote approvals and shown with it: the
+///   phone's own Replies switch (`RepliesSwitch`), off by default, following
+///   the phone's pairing exactly as the approvals switch does.
+/// - Remote control (F4.1, #368): Stop Remote Control writes the stop
+///   record (`RemoteStop`), after a confirmation and with no biometric
+///   match, paired or not; shown whenever the launch can reach iCloud. After
+///   a stop that saved or may have saved, it turns the phone's own two
+///   switches off.
 /// - About shows the running build, read from the bundle, and the project
 ///   site.
 ///
@@ -63,6 +71,45 @@ struct SettingsScreen: View {
         ApprovalsSwitch.isCommitted(keyHealth) ? approvalsPairedFooter : approvalsUnpairedFooter
     }
 
+    nonisolated static let repliesHeader = "Replies"
+    nonisolated static let repliesLabel = "Replies on This iPhone"
+    /// What the Replies switch does, on a paired phone.
+    nonisolated static let repliesPairedFooter = "Shows when a Claude session on your Mac is waiting for you, "
+        + "and lets you send it one reply with Face ID or Touch ID."
+    /// On an unpaired phone, whose Replies switch is off and cannot be set.
+    nonisolated static let repliesUnpairedFooter = "Pair this iPhone with your Mac above to reply to its sessions here."
+
+    /// The Replies footer for the phone's pairing as it stands.
+    nonisolated static func repliesFooter(for keyHealth: PhoneKeyring.Health) -> String {
+        ApprovalsSwitch.isCommitted(keyHealth) ? repliesPairedFooter : repliesUnpairedFooter
+    }
+
+    /// The Replies switch as its row shows and sets it, as the approvals
+    /// switch's (`shownSwitch`): the stored choice on a phone with a
+    /// committed key; off on any other, and nothing set there is kept.
+    static func shownRepliesSwitch(_ stored: Binding<Bool>, keyHealth: PhoneKeyring.Health) -> Binding<Bool> {
+        Binding(get: { RepliesSwitch.effective(stored: stored.wrappedValue, keyHealth: keyHealth) },
+                set: { if ApprovalsSwitch.isCommitted(keyHealth) { stored.wrappedValue = $0 } })
+    }
+
+    nonisolated static let stopHeader = "Remote control"
+    nonisolated static let stopTitle = "Stop Remote Control"
+    nonisolated static let stopFooter = "Stops remote approvals and replies at your Mac, from this iPhone, with no Face ID. "
+        + "They stay off until you turn them back on at your Mac."
+    nonisolated static let stopConfirmTitle = "Stop remote control at your Mac?"
+    nonisolated static let stopConfirmAction = "Stop"
+
+    /// What the last stop came to; nil before any.
+    nonisolated static func stopLine(_ phase: RemoteStop.Phase) -> String? {
+        switch phase {
+        case .idle: nil
+        case .stopping: "Stopping…"
+        case .stopped: "Stopped. Turn remote control back on at your Mac."
+        case .failed: "Not stopped — nothing was saved. Try again."
+        case .unconfirmed: "iCloud did not confirm the stop. Try again to be sure."
+        }
+    }
+
     /// The switch as the row shows and sets it: the stored choice on a
     /// phone with a committed key; off on any other, whatever is stored,
     /// and nothing set there is kept (the row is disabled there too).
@@ -79,6 +126,11 @@ struct SettingsScreen: View {
     let notifications: NotificationPermission
     /// The launch's live pairing, if it has one.
     var pairing: LivePairing?
+    /// The owner's Replies switch, as the root keeps it (#368); off and fixed
+    /// where none is handed in (previews).
+    var replies: Binding<Bool> = .constant(false)
+    /// Stop remote control, when the launch can reach iCloud (#368).
+    var stop: RemoteStop?
     /// The owner's remote-approvals switch, as the root keeps it.
     @Binding var approvals: Bool
     var version = AppVersion(bundle: .main)
@@ -89,6 +141,8 @@ struct SettingsScreen: View {
     /// the sheet's item (#178): the sheet is up exactly while there is one,
     /// and its content is handed that ceremony, so it never opens blank.
     @State private var ceremony: PairingCeremony?
+    /// Whether the stop's confirmation is up.
+    @State private var confirmsStop = false
 
     var body: some View {
         NavigationStack {
@@ -98,6 +152,13 @@ struct SettingsScreen: View {
                 if let pairing {
                     pairingSection(pairing)
                     approvalsSection(pairing.health())
+                }
+                // Replies, shown with Pairing too (#368).
+                if let pairing {
+                    repliesSection(pairing.health())
+                }
+                if let stop {
+                    stopSection(stop)
                 }
                 about
             }
@@ -199,6 +260,53 @@ struct SettingsScreen: View {
             footer(Self.approvalsFooter(for: keyHealth))
         }
         .listRowBackground(theme.surface)
+    }
+
+    /// One switch: the phone's own Replies switch (#368), under Remote
+    /// approvals, following the phone's pairing as it stands (`keyHealth`).
+    private func repliesSection(_ keyHealth: PhoneKeyring.Health) -> some View {
+        Section {
+            Toggle(isOn: Self.shownRepliesSwitch(replies, keyHealth: keyHealth)) {
+                Text(Self.repliesLabel)
+                    .foregroundStyle(ApprovalsSwitch.isCommitted(keyHealth) ? theme.ink : theme.inkSecondary)
+            }
+            .disabled(!ApprovalsSwitch.isCommitted(keyHealth))
+        } header: {
+            header(Self.repliesHeader)
+        } footer: {
+            footer(Self.repliesFooter(for: keyHealth))
+        }
+        .listRowBackground(theme.surface)
+    }
+
+    /// One button: Stop Remote Control (#368), after a confirmation, with no
+    /// biometric match; off while a stop is out. Its footer says what the
+    /// last stop came to.
+    private func stopSection(_ stop: RemoteStop) -> some View {
+        Section {
+            Button(role: .destructive, action: { confirmsStop = true }) {
+                Text(Self.stopTitle)
+            }
+            .disabled(stop.phase == .stopping)
+        } header: {
+            header(Self.stopHeader)
+        } footer: {
+            footer(Self.stopLine(stop.phase) ?? Self.stopFooter)
+        }
+        .listRowBackground(theme.surface)
+        .confirmationDialog(Self.stopConfirmTitle, isPresented: $confirmsStop, titleVisibility: .visible) {
+            Button(Self.stopConfirmAction, role: .destructive) {
+                Task { await stopRemoteControl(stop) }
+            }
+        }
+    }
+
+    /// The stop, then, if it saved or may have saved, the phone's own two
+    /// switches off.
+    private func stopRemoteControl(_ stop: RemoteStop) async {
+        guard await stop.stop() else { return }
+        approvals = false
+        replies.wrappedValue = false
     }
 
     private var about: some View {

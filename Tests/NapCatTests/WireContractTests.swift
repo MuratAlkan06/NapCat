@@ -257,17 +257,18 @@ struct WireContractTests {
     }
 
     /// The reply wire's `napcat-` strings are exactly its four domains, each
-    /// one whole literal in `ReplySigning.swift`; its other two files hold
-    /// none.
-    @Test func theReplyFilesHoldExactlyTheFourDomains() throws {
+    /// one whole literal in `ReplySigning.swift`, and (#368) the offer
+    /// subscription's ID, the one in `ReplyWire.swift`; `ReplyTextPolicy.swift`
+    /// holds none.
+    @Test func theReplyFilesHoldTheFourDomainsAndTheOfferSubscriptionAlone() throws {
         let signing = try ApprovalFloorTests.napCatLiterals(in: WireContractTests.wireCode("ReplySigning.swift"))
         #expect(signing == ReplySigning.domains && signing.count == 4, "\(signing)")
-        for file in ["ReplyWire.swift", "ReplyTextPolicy.swift"] {
-            #expect(try ApprovalFloorTests.napCatLiterals(in: WireContractTests.wireCode(file)).isEmpty, "\(file)")
-        }
+        let wire = try ApprovalFloorTests.napCatLiterals(in: WireContractTests.wireCode("ReplyWire.swift"))
+        #expect(wire == [ReplyWire.offerSubscriptionID], "\(wire)")
+        #expect(try ApprovalFloorTests.napCatLiterals(in: WireContractTests.wireCode("ReplyTextPolicy.swift")).isEmpty)
         // The check can fail: one more string added to a file is seen.
         let extra = try ApprovalFloorTests.napCatLiterals(in: WireContractTests.wireCode("ReplyWire.swift") + "\nlet zz = \"napcat-zz-v1\"\n")
-        #expect(extra == ["napcat-zz-v1"], "\(extra)")
+        #expect(extra == [ReplyWire.offerSubscriptionID, "napcat-zz-v1"], "\(extra)")
     }
 
     /// The locks themselves can fail: each catches a planted line.

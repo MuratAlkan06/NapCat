@@ -2,8 +2,9 @@ import SwiftUI
 import UIKit
 
 /// The reply screen's root (#362), the whole screen of a `-NapCatReply`
-/// launch: the board's offers, redrawn at each minute and as an offer ends.
-/// Design: design/remote-approvals.md, "Replies on the iPhone".
+/// launch: the fixture board's offers, redrawn at each minute and as an
+/// offer ends. The live board opens in `ReplySheet` instead (#368). Design:
+/// design/remote-approvals.md, "Replies on the iPhone".
 ///
 /// The board reads its claims as the screen first appears, on a pull and
 /// each time the app becomes active, and checks every one then; it drops
@@ -51,6 +52,54 @@ struct ReplyRoot: View {
             case .background: board.enteredBackground()
             default: break
             }
+        }
+    }
+}
+
+/// The live board's sheet (#368), over the main screen: the board's offers,
+/// redrawn at each minute and as an offer ends, with Done. The main screen
+/// reads the board (`ReceiverRoot`: at launch, on every return to the
+/// foreground, on a pull, as the Replies switch changes, as Settings or the
+/// launch's pairing sheet closes, and as the pairing changes) and drops what
+/// it verified as the app enters the background; a pull here reads it too.
+/// It runs no check itself, as `ReplyRoot`.
+struct ReplySheet: View {
+    nonisolated static let done = "Done"
+
+    let board: ReplyBoard
+    let clock: SheetClock
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.theme) private var theme
+    /// The moment the screen is drawn for, kept current by the clock.
+    @State private var now: Date
+
+    init(board: ReplyBoard, clock: SheetClock = .system) {
+        self.board = board
+        self.clock = clock
+        _now = State(initialValue: clock.now())
+    }
+
+    var body: some View {
+        NavigationStack {
+            ReplyScreen(cards: board.cards(at: now), now: now, biometry: board.biometry,
+                        edit: { slot, text in board.edit(slot, text: text) },
+                        send: { slot in Task { await board.send(slot) } })
+                .refreshable { await board.refresh() }
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        Text(verbatim: ReplyScreen.title)
+                            .font(theme.metaFont)
+                            .foregroundStyle(theme.ink)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(action: { dismiss() }) { Text(verbatim: Self.done) }
+                    }
+                }
+        }
+        .tint(theme.accent)
+        .task(id: board.expiries) {
+            await PendingRequestSheet.follow(clock: clock, closes: { board.nextClose(after: $0) }, redraw: { now = $0 })
         }
     }
 }
@@ -245,8 +294,9 @@ private struct ReplyCardView: View {
 /// The draft's field (#362): a plain UIKit text view with every input trait
 /// that would change what is typed turned off (`configure`): no
 /// autocorrection, no autocapitalisation, no smart quotes, no smart dashes,
-/// no smart insert and delete, no spell checking. It holds plain text only,
-/// and hands every change on as typed.
+/// no smart insert and delete, no spell checking, and (#368) no Writing
+/// Tools and no inline prediction. It holds plain text only, and hands every
+/// change on as typed.
 struct ReplyTextInput: UIViewRepresentable {
     let text: String
     let editable: Bool
@@ -261,6 +311,8 @@ struct ReplyTextInput: UIViewRepresentable {
         view.smartDashesType = .no
         view.smartInsertDeleteType = .no
         view.spellCheckingType = .no
+        view.writingToolsBehavior = .none
+        view.inlinePredictionType = .no
     }
 
     func makeUIView(context: Context) -> UITextView {

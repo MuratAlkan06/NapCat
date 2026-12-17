@@ -9,11 +9,14 @@ import UserNotifications
 /// (`CloudKitAlertSource.pushedPromptID`): a prompt push starts one read of
 /// the prompts (with the owner's switch as last set; off, or not set yet at
 /// a cold launch, nothing is read), and a tap on one opens that prompt once
-/// the inbox holds it, after the root's first sync if need be. An alert
-/// push means what it always has: fetch the record it names, then fetch
-/// again (records are deduped by name, so a repeat costs nothing). The app
-/// declares no background modes, so these run only while the app is open
-/// or being opened from a push.
+/// the inbox holds it, after the root's first sync if need be. Since #368
+/// an offer push (`CloudKitAlertSource.isOfferPush`), tried next, starts one
+/// read of the reply board (with the Replies switch as last set; off, or
+/// not set yet at a cold launch, nothing is read), and a tap on one opens
+/// the replies. An alert push means what it always has: fetch the record it
+/// names, then fetch again (records are deduped by name, so a repeat costs
+/// nothing). The app declares no background modes, so these run only while
+/// the app is open or being opened from a push.
 ///
 /// Every push callback runs on the main actor, start to finish: the system
 /// calls the completion handler behind each `async` callback where the
@@ -72,6 +75,10 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency U
             await inbox.refreshPrompts()
             return .noData
         }
+        if CloudKitAlertSource.isOfferPush(userInfo) {
+            await receiveOffer(opens: false)
+            return .noData
+        }
         guard feed.isLive else { return .noData }
         return await feed.receivePush(recordName: feed.pushedRecordName(in: userInfo)) ? .newData : .noData
     }
@@ -88,6 +95,8 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency U
         let userInfo = notification.request.content.userInfo
         if let prompt = CloudKitAlertSource.pushedPromptID(in: userInfo) {
             await receivePrompt(prompt, opens: false)
+        } else if CloudKitAlertSource.isOfferPush(userInfo) {
+            await receiveOffer(opens: false)
         } else {
             await receivePush(named: feed.pushedRecordName(in: userInfo))
         }
@@ -104,6 +113,8 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency U
         let userInfo = response.notification.request.content.userInfo
         if let prompt = CloudKitAlertSource.pushedPromptID(in: userInfo) {
             await receivePrompt(prompt, opens: true)
+        } else if CloudKitAlertSource.isOfferPush(userInfo) {
+            await receiveOffer(opens: true)
         } else {
             await receivePush(named: feed.pushedRecordName(in: userInfo))
         }
@@ -121,6 +132,15 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency U
     private func receivePrompt(_ id: PromptID, opens: Bool) async {
         if opens { inbox.open(id) }
         await inbox.refreshPrompts()
+    }
+
+    /// An offer push (#368). Tapped, the replies open; either way the board
+    /// reads once. Nothing of the offer is taken from the push.
+    @MainActor
+    private func receiveOffer(opens: Bool) async {
+        guard let board = inbox.replies else { return }
+        if opens { board.open() }
+        await board.refresh()
     }
 }
 

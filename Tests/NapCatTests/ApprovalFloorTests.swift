@@ -160,6 +160,7 @@ struct ApprovalFloorTests {
         row(.fileText, "napcat-pair-confirm-v1", [.ownNames]),
         row(.fileText, "napcat-offer-v1", [.ownNames]),
         row(.connectorArgument, "napcat-offer-shown-v1", [.ownNames]),
+        row(.connectorArgument, "napcat-offer-created-v1", [.ownNames]),
         row(.fileText, "napcat-reply-v1\n", [.ownNames]),
         row(.bashCommand, "echo napcat-status-v1", [.ownNames]),
         // NapCat's connector tools, also as a plugin's.
@@ -1074,6 +1075,8 @@ struct ApprovalFloorTests {
                    source: "the offer domain"),
             Parity(name: "napcat-offer", group: .ownNames, relation: .prefix, definitions: [ReplySigning.offerShownDomain],
                    source: "the offer's shown-copy domain"),
+            Parity(name: "napcat-offer", group: .ownNames, relation: .prefix, definitions: [ReplyWire.offerSubscriptionID],
+                   source: "the offer subscription"),
             Parity(name: "napcat-reply", group: .ownNames, relation: .versioned, definitions: [ReplySigning.replyDomain],
                    source: "the reply domain"),
             Parity(name: "napcat-status", group: .ownNames, relation: .versioned, definitions: [ReplySigning.statusDomain],

@@ -876,8 +876,11 @@ import Testing
 
     /// The reply records' file names exactly these CloudKit identifiers: a
     /// record, a record's value, the modify operation and its
-    /// configuration. Another door fails by default.
-    static let replyRecordsIdentifiers: Set<String> = ["CKModifyRecordsOperation", "CKOperation", "CKRecord", "CKRecordValue"]
+    /// configuration. Another door fails by default. AMENDED (#368): and the
+    /// zone read the reply snapshot is built from, a read that deletes
+    /// nothing (its shape is `RecordPathStructureTests` lock 6f's).
+    static let replyRecordsIdentifiers: Set<String> = ["CKFetchRecordZoneChangesOperation", "CKModifyRecordsOperation", "CKOperation",
+                                                       "CKRecord", "CKRecordValue"]
     /// Named nowhere in the reply records' file: a database, a container's
     /// door, and any way to run an operation (it hands each to the seam).
     static let replyRecordsBans: [String] = [
@@ -1024,7 +1027,12 @@ import Testing
          "the subscription goes only to the one save"),
         (#"\bmakePromptSubscription\b"#, ["static func makePromptSubscription() -> CKQuerySubscription {": 1, promptSubscriptionSave: 1],
          "the prompt subscription goes only to its one save"),
+        (#"\bmakeOfferSubscription\b"#, ["static func makeOfferSubscription() -> CKQuerySubscription {": 1, offerSubscriptionSave: 1],
+         "the offer subscription goes only to its one save"),
     ]
+    /// #368: the offer subscription's one save, its creation's line.
+    static let offerSubscriptionSave =
+        "let change = CKModifySubscriptionsOperation(subscriptionsToSave: [makeOfferSubscription()], subscriptionIDsToDelete: nil)"
 
     /// Named nowhere in the CloudKit file: every other database write, the
     /// other databases, and `add`. AMENDED (S-PAIR-C1.6, #172): `add` moves
@@ -1052,7 +1060,7 @@ import Testing
                                      rule: "the approvals zone is looked up and created at its one site each, and never deleted")
         }
         for (path, text) in receiver where path != cloudKitFile
-            && hits(#"\bmake(?:Prompt)?Subscription\b"#, in: wholeLineCommentsRemoved(text)) {
+            && hits(#"\bmake(?:Prompt|Offer)?Subscription\b"#, in: wholeLineCommentsRemoved(text)) {
             failures.append("\(path) reaches a push subscription — only the CloudKit file saves it")
         }
         for pattern in alertLaneBans where hits(pattern, in: file) {
@@ -1133,6 +1141,13 @@ import Testing
                 $0 + "\nextension LiveCloudKitAlertDatabase {\n    func spare(_ lookup: CKFetchSubscriptionsOperation) {\n"
                     + "        container.privateCloudDatabase.add(lookup)\n    }\n}" }),
             ("a query operation", mutated { $0 + "\nlet spare = CKQueryOperation(query: CloudKitAlertSource.makeQuery())" }),
+            // #368: the offer subscription saved a second time, or built
+            // elsewhere.
+            ("a second offer subscription saved", mutated {
+                $0 + "\nlet spare = CKModifySubscriptionsOperation(subscriptionsToSave: [makeOfferSubscription()], "
+                    + "subscriptionIDsToDelete: nil)" }),
+            ("the offer subscription built elsewhere", receiver.map {
+                $0.path.hasSuffix("LiveReplySource.swift") ? ($0.path, $0.text + "\nlet s = CloudKitAlertSource.makeOfferSubscription()") : $0 }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != receiver.map { $0.text }, "canary '\(name)' did not apply")

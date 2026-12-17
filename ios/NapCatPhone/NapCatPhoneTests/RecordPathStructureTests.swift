@@ -1006,15 +1006,21 @@ import Testing
     /// AMENDED (#194): and the decision's check, the pairing's twin in its
     /// first lines.
     static let decisionCheckHead = "static func isDecisionCreation(_ operation: CKModifyRecordsOperation) -> Bool {"
+    /// AMENDED (#368): and a reply's check and the stop's, the same twins in
+    /// their first lines (each pinned whole by lock 6c).
+    static let replyCheckHead = "static func isReplyCreation(_ operation: CKModifyRecordsOperation) -> Bool {"
+    static let stopCheckHead = "static func isStopCreation(_ operation: CKModifyRecordsOperation) -> Bool {"
     static let checkOperationLines: [String: Int] = [
-        checkHead: 1, decisionCheckHead: 1,
-        "guard operation.savePolicy == .ifServerRecordUnchanged, operation.recordIDsToDelete?.isEmpty ?? true,": 4,
-        "let records = operation.recordsToSave, records.count == 1, let record = records.first,": 2,
+        checkHead: 1, decisionCheckHead: 1, replyCheckHead: 1, stopCheckHead: 1,
+        "guard operation.savePolicy == .ifServerRecordUnchanged, operation.recordIDsToDelete?.isEmpty ?? true,": 8,
+        "let records = operation.recordsToSave, records.count == 1, let record = records.first,": 4,
     ]
     /// AMENDED (#194): the live database admits a decision's creation too.
-    static let liveAdmit = "guard CloudKitAlertSource.isPairingResponseCreation(operation) || CloudKitAlertSource.isDecisionCreation(operation) else {"
+    /// AMENDED (#368): and a reply's and the stop's, the guard on two lines.
+    static let liveAdmit = "guard CloudKitAlertSource.isPairingResponseCreation(operation) || CloudKitAlertSource.isDecisionCreation(operation)"
+    static let liveAdmitReplies = "|| CloudKitAlertSource.isReplyCreation(operation) || CloudKitAlertSource.isStopCreation(operation) else {"
     static let liveOperationLines: [String: Int] = [
-        liveSubmitHead: 1, liveAdmit: 2,
+        liveSubmitHead: 1, liveAdmit: 2, liveAdmitReplies: 2,
         "operation.modifyRecordsResultBlock?(.failure(CKError(.invalidArguments)))": 1,
         "database.add(CloudKitAlertSource.makeApprovalsZoneCreation { database.add(operation) })": 1,
         "database.add(operation)": 1,
@@ -1054,7 +1060,7 @@ import Testing
         (#"\boperation\b"#, operationLines,
          "the two factories build, configure and return their operations; the live database checks and adds one; nothing else"),
         (#"\bCKModifyRecordsOperation\b"#, [seamRequirement: 1, ") -> CKModifyRecordsOperation {": 2, decisionOperation: 2,
-                                            liveSubmitHead: 1, checkHead: 1, decisionCheckHead: 1],
+                                            liveSubmitHead: 1, checkHead: 1, decisionCheckHead: 1, replyCheckHead: 1, stopCheckHead: 1],
          "the operation type is named by the seam, its conformer, the two checks, the two factories and their constructions"),
         (#"\bsubmit\b"#, submitSites,
          "the seam is named only by its requirements, its one conformer and the two writers (#194: and the prompt source, lock 6e)"),
@@ -1159,9 +1165,9 @@ import Testing
             // second seam requirement, a submit of a prompt read from the
             // CloudKit file itself.
             ("a prompt read added before its check", Self.mutate(app, ck) {
-                $0.replacingOccurrences(of: "        guard CloudKitAlertSource.isPromptSnapshot(snapshot) else {\n",
+                $0.replacingOccurrences(of: "        " + Self.snapshotGuard + "\n",
                                         with: "        container.privateCloudDatabase.add(snapshot)\n"
-                                            + "        guard CloudKitAlertSource.isPromptSnapshot(snapshot) else {\n") }),
+                                            + "        " + Self.snapshotGuard + "\n") }),
             ("a second requirement of the seam", Self.mutate(app, ck) {
                 $0.replacingOccurrences(of: "    func submit(_ change: CKModifySubscriptionsOperation)\n}",
                                         with: "    func submit(_ change: CKModifySubscriptionsOperation)\n    func submit(_ query: CKQueryOperation)\n}") }),
@@ -1345,19 +1351,31 @@ import Testing
     /// their own check, each refused unrun on its own result block, each
     /// added on its one line. Every check is pinned whole and named only by
     /// its declaration and its guard.
-    static let liveDatabaseBody = "let container: CKContainer " + liveSubmitHead + " " + liveAdmit + " "
+    ///
+    /// AMENDED (#368): the reply path joins the admit list, each shape by its
+    /// own check, beside the prompt path's on the same guard: a reply's
+    /// create-only save and the stop's (`isReplyCreation`, `isStopCreation`),
+    /// the reply snapshot (`isReplySnapshot`), and the offer subscription's
+    /// lookup and change (`isOfferSubscriptionLookup`,
+    /// `isOfferSubscriptionChange`). None admits a deletion of a record. Each
+    /// new check is pinned whole and named by its declaration and its guard
+    /// alone, as the others.
+    static let snapshotGuard = "guard CloudKitAlertSource.isPromptSnapshot(snapshot) || CloudKitAlertSource.isReplySnapshot(snapshot) else {"
+    static let lookupGuard = "guard CloudKitAlertSource.isPromptSubscriptionLookup(lookup) || CloudKitAlertSource.isOfferSubscriptionLookup(lookup) else {"
+    static let changeGuard = "guard CloudKitAlertSource.isPromptSubscriptionChange(change) || CloudKitAlertSource.isOfferSubscriptionChange(change) else {"
+    static let liveDatabaseBody = "let container: CKContainer " + liveSubmitHead + " " + liveAdmit + " " + liveAdmitReplies + " "
         + "operation.modifyRecordsResultBlock?(.failure(CKError(.invalidArguments))) return } "
         + "let database = container.privateCloudDatabase "
         + "database.add(CloudKitAlertSource.makeApprovalsZoneLookup { missing in if missing { "
         + "database.add(CloudKitAlertSource.makeApprovalsZoneCreation { database.add(operation) }) "
         + "} else { database.add(operation) } }) } "
-        + "func submit(_ snapshot: CKFetchRecordZoneChangesOperation) { guard CloudKitAlertSource.isPromptSnapshot(snapshot) else { "
+        + "func submit(_ snapshot: CKFetchRecordZoneChangesOperation) { " + snapshotGuard + " "
         + "snapshot.fetchRecordZoneChangesResultBlock?(.failure(CKError(.invalidArguments))) return } "
         + CloudKitStructureTests.promptReadAdd + " } "
-        + "func submit(_ lookup: CKFetchSubscriptionsOperation) { guard CloudKitAlertSource.isPromptSubscriptionLookup(lookup) else { "
+        + "func submit(_ lookup: CKFetchSubscriptionsOperation) { " + lookupGuard + " "
         + "lookup.fetchSubscriptionsResultBlock?(.failure(CKError(.invalidArguments))) return } "
         + CloudKitStructureTests.promptLookupAdd + " } "
-        + "func submit(_ change: CKModifySubscriptionsOperation) { guard CloudKitAlertSource.isPromptSubscriptionChange(change) else { "
+        + "func submit(_ change: CKModifySubscriptionsOperation) { " + changeGuard + " "
         + "change.modifySubscriptionsResultBlock?(.failure(CKError(.invalidArguments))) return } "
         + CloudKitStructureTests.promptChangeAdd + " }"
     static let checkBody = "guard operation.savePolicy == .ifServerRecordUnchanged, operation.recordIDsToDelete?.isEmpty ?? true, "
@@ -1402,24 +1420,89 @@ import Testing
         + "info.titleLocalizationArgs?.isEmpty ?? true, info.subtitleLocalizationArgs?.isEmpty ?? true else { return false } "
         + "return info.category == nil && info.collapseIDKey == nil && !info.shouldSendContentAvailable "
         + "&& !info.shouldSendMutableContent"
+    /// #368: the reply path's checks, each whole.
+    static let replyCheckBody: String = "guard operation.savePolicy == .ifServerRecordUnchanged, operation.recordIDsToDelete?.isEmpty ?? true, "
+        + "let records = operation.recordsToSave, records.count == 1, let record = records.first, "
+        + "record.recordType == ReplyWire.RecordType.reply.rawValue, record.recordChangeTag == nil, "
+        + "record.recordID.zoneID == approvalsZoneID, "
+        + "case .reply? = ReplyWire.readName(record.recordID.recordName) else { return false } "
+        + "let hidden: [String] = record.encryptedValues.allKeys() "
+        + "let clear: [String] = record.allKeys().filter { key in !hidden.contains { $0.utf8.elementsEqual(key.utf8) } } "
+        + "let wireHidden: [String] = ReplyWire.encryptedReplyFields.map(\\.rawValue) "
+        + "let wireClear: [String] = ReplyWire.ReplyField.allCases.map(\\.rawValue).filter { key in "
+        + "!wireHidden.contains { $0.utf8.elementsEqual(key.utf8) } } "
+        + "return sameKeys(hidden, wireHidden) && sameKeys(clear, wireClear)"
+    static let stopCheckBody: String = "guard operation.savePolicy == .ifServerRecordUnchanged, operation.recordIDsToDelete?.isEmpty ?? true, "
+        + "let records = operation.recordsToSave, records.count == 1, let record = records.first, "
+        + "record.recordType == ReplyWire.RecordType.remoteStop.rawValue, record.recordChangeTag == nil, "
+        + "record.recordID.zoneID == approvalsZoneID, "
+        + "case .remoteStop? = ReplyWire.readName(record.recordID.recordName) else { return false } "
+        + "return record.allKeys().isEmpty && record.encryptedValues.allKeys().isEmpty"
+    static let sameKeysHead: String = "static func sameKeys(_ keys: [String], _ wire: [String]) -> Bool {"
+    static let sameKeysBody: String = "keys.count == wire.count && wire.allSatisfy { name in keys.contains { $0.utf8.elementsEqual(name.utf8) } }"
+    static let replySnapshotCheckHead: String = "static func isReplySnapshot(_ snapshot: CKFetchRecordZoneChangesOperation) -> Bool {"
+    static let replySnapshotCheckBody: String = "guard snapshot.recordZoneIDs == [approvalsZoneID], snapshot.fetchAllChanges, "
+        + "let zones = snapshot.configurationsByRecordZoneID, zones.count == 1, let zone = zones[approvalsZoneID], "
+        + "zone.previousServerChangeToken == nil, let keys = zone.desiredKeys else { return false } "
+        + "return sameKeys(keys, CloudKitReplyRecords.replyKeys)"
+    static let offerLookupCheckHead: String = "static func isOfferSubscriptionLookup(_ lookup: CKFetchSubscriptionsOperation) -> Bool {"
+    static let offerLookupCheckBody: String = "lookup.subscriptionIDs == [ReplyWire.offerSubscriptionID]"
+    static let offerChangeCheckHead: String = "static func isOfferSubscriptionChange(_ change: CKModifySubscriptionsOperation) -> Bool {"
+    static let offerChangeCheckBody: String = "let saved: [CKSubscription] = change.subscriptionsToSave ?? [] "
+        + "let removed: [CKSubscription.ID] = change.subscriptionIDsToDelete ?? [] "
+        + "if removed.isEmpty { return saved.count == 1 && saved.allSatisfy(isOfferSubscription) } "
+        + "return saved.isEmpty && removed == [ReplyWire.offerSubscriptionID]"
+    static let offerShapeCheckHead: String = "static func isOfferSubscription(_ subscription: CKSubscription) -> Bool {"
+    static let offerShapeCheckBody: String = "guard let query = subscription as? CKQuerySubscription, let info = query.notificationInfo, "
+        + "query.subscriptionID == ReplyWire.offerSubscriptionID, "
+        + "query.recordType == ReplyWire.RecordType.offer.rawValue, query.zoneID == approvalsZoneID, "
+        + "query.querySubscriptionOptions == [.firesOnRecordCreation], "
+        + "query.predicate.predicateFormat == \"TRUEPREDICATE\" else { return false } "
+        + "guard info.title == notificationTitle, info.alertBody == offerNotificationBody, "
+        + "info.soundName == notificationSound, info.alertLocalizationKey == nil, "
+        + "info.desiredKeys?.isEmpty ?? true, info.alertLocalizationArgs?.isEmpty ?? true, "
+        + "info.titleLocalizationArgs?.isEmpty ?? true, info.subtitleLocalizationArgs?.isEmpty ?? true else { return false } "
+        + "return info.category == nil && info.collapseIDKey == nil && !info.shouldSendContentAvailable "
+        + "&& !info.shouldSendMutableContent"
+    /// A subscription found in another shape reads as missing (#368, as the
+    /// prompt's).
+    static let offerLookupItemLine: String = "found.note(item: result.flatMap { isOfferSubscription($0) ? .success(()) "
+        + ": .failure(CKError(.unknownItem)) })"
     static let promptChecks: [(head: String, body: String, what: String)] = [
         (decisionCheckHead, decisionCheckBody, "a decision's create-only save alone"),
         (snapshotCheckHead, snapshotCheckBody, "the approvals zone read from the start for the prompt's six fields alone"),
         (lookupCheckHead, lookupCheckBody, "the prompt subscription looked up by its one ID alone"),
         (changeCheckHead, changeCheckBody, "the prompt subscription saved as made, or deleted, by its one ID alone"),
         (shapeCheckHead, shapeCheckBody, "the prompt subscription's own shape alone: fixed words, no record field"),
+        (replyCheckHead, replyCheckBody, "a reply's create-only save alone: its type and name, the wire's keys each on its side"),
+        (stopCheckHead, stopCheckBody, "the stop's create-only save alone: its type, its one name, no key"),
+        (sameKeysHead, sameKeysBody, "the key comparison: each wire key once, read byte for byte"),
+        (replySnapshotCheckHead, replySnapshotCheckBody, "the approvals zone read from the start for the offer's and status's fields alone"),
+        (offerLookupCheckHead, offerLookupCheckBody, "the offer subscription looked up by its one ID alone"),
+        (offerChangeCheckHead, offerChangeCheckBody, "the offer subscription saved as made, or deleted, by its one ID alone"),
+        (offerShapeCheckHead, offerShapeCheckBody, "the offer subscription's own shape alone: fixed words, no record field"),
     ]
     static let promptCheckSites: [(word: String, sites: [String: Int])] = [
         ("isDecisionCreation", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [decisionCheckHead: 1, liveAdmit: 1]])),
-        ("isPromptSnapshot", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [
-            snapshotCheckHead: 1, "guard CloudKitAlertSource.isPromptSnapshot(snapshot) else {": 1]])),
-        ("isPromptSubscriptionLookup", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [
-            lookupCheckHead: 1, "guard CloudKitAlertSource.isPromptSubscriptionLookup(lookup) else {": 1]])),
-        ("isPromptSubscriptionChange", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [
-            changeCheckHead: 1, "guard CloudKitAlertSource.isPromptSubscriptionChange(change) else {": 1]])),
+        ("isPromptSnapshot", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [snapshotCheckHead: 1, snapshotGuard: 1]])),
+        ("isPromptSubscriptionLookup", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [lookupCheckHead: 1, lookupGuard: 1]])),
+        ("isPromptSubscriptionChange", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [changeCheckHead: 1, changeGuard: 1]])),
         ("isPromptSubscription", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [
             shapeCheckHead: 1, "if removed.isEmpty { return saved.count == 1 && saved.allSatisfy(isPromptSubscription) }": 1,
             promptLookupItemLine: 1]])),
+        ("isReplyCreation", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [replyCheckHead: 1, liveAdmitReplies: 1]])),
+        ("isStopCreation", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [stopCheckHead: 1, liveAdmitReplies: 1]])),
+        ("sameKeys", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [
+            sameKeysHead: 1, "return sameKeys(hidden, wireHidden) && sameKeys(clear, wireClear)": 2,
+            "return sameKeys(keys, CloudKitReplyRecords.replyKeys)": 1]])),
+        ("isReplySnapshot", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [replySnapshotCheckHead: 1, snapshotGuard: 1]])),
+        ("isOfferSubscriptionLookup", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [
+            offerLookupCheckHead: 1, lookupGuard: 1]])),
+        ("isOfferSubscriptionChange", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [
+            offerChangeCheckHead: 1, changeGuard: 1]])),
+        ("isOfferSubscription", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [
+            offerShapeCheckHead: 1, "if removed.isEmpty { return saved.count == 1 && saved.allSatisfy(isOfferSubscription) }": 1,
+            offerLookupItemLine: 1]])),
     ]
 
     static func liveDatabaseFailures(_ app: [Source]) -> [String] {
@@ -1468,13 +1551,32 @@ import Testing
             // hanging, and each check widened.
             ("the decision admitted by the pairing's check alone", Self.mutate(app, ck) {
                 $0.replacingOccurrences(of: Self.liveAdmit, with: "guard CloudKitAlertSource.isDecisionCreation(operation) || true else {") }),
-            ("any read admitted", Self.mutate(app, ck) {
-                $0.replacingOccurrences(of: "guard CloudKitAlertSource.isPromptSnapshot(snapshot) else {", with: "guard true else {") }),
-            ("any lookup admitted", Self.mutate(app, ck) {
-                $0.replacingOccurrences(of: "guard CloudKitAlertSource.isPromptSubscriptionLookup(lookup) else {", with: "guard true else {") }),
+            ("any read admitted", Self.mutate(app, ck) { $0.replacingOccurrences(of: Self.snapshotGuard, with: "guard true else {") }),
+            ("any lookup admitted", Self.mutate(app, ck) { $0.replacingOccurrences(of: Self.lookupGuard, with: "guard true else {") }),
             ("any change admitted", Self.mutate(app, ck) {
-                $0.replacingOccurrences(of: "guard CloudKitAlertSource.isPromptSubscriptionChange(change) else {",
+                $0.replacingOccurrences(of: Self.changeGuard,
                                         with: "guard !CloudKitAlertSource.isPromptSubscriptionChange(change) || true else {") }),
+            // #368: the reply path's checks — a reply's text in the clear, an
+            // upsert, the stop with a field, the stop's deletion, any reply
+            // read, the label in the offer push, a check left off the guard.
+            ("a reply with its keys on any side admitted", Self.mutate(app, ck) {
+                $0.replacingOccurrences(of: "return sameKeys(hidden, wireHidden) && sameKeys(clear, wireClear)",
+                                        with: "return sameKeys(hidden + clear, wireHidden + wireClear)") }),
+            ("a reply upsert admitted", Self.mutate(app, ck) {
+                $0.replacingOccurrences(of: "record.recordType == ReplyWire.RecordType.reply.rawValue, record.recordChangeTag == nil,",
+                                        with: "record.recordType == ReplyWire.RecordType.reply.rawValue,") }),
+            ("a stop with a field admitted", Self.mutate(app, ck) {
+                $0.replacingOccurrences(of: "return record.allKeys().isEmpty && record.encryptedValues.allKeys().isEmpty", with: "return true") }),
+            ("the stop's deletion admitted", Self.mutate(app, ck) {
+                $0.replacingOccurrences(of: "    " + Self.stopCheckHead + "\n",
+                                        with: "    " + Self.stopCheckHead + "\n        if operation.recordsToSave?.isEmpty ?? true { return true }\n") }),
+            ("any reply read admitted", Self.mutate(app, ck) {
+                $0.replacingOccurrences(of: "return sameKeys(keys, CloudKitReplyRecords.replyKeys)", with: "return true") }),
+            ("the label in the offer push admitted", Self.mutate(app, ck) {
+                $0.replacingOccurrences(of: "guard info.title == notificationTitle, info.alertBody == offerNotificationBody,",
+                                        with: "guard info.title == notificationTitle,") }),
+            ("the stop's check left off the guard", Self.mutate(app, ck) {
+                $0.replacingOccurrences(of: " || CloudKitAlertSource.isStopCreation(operation) else {", with: " else {") }),
             ("a refused read added after all", Self.mutate(app, ck) {
                 $0.replacingOccurrences(of: "            snapshot.fetchRecordZoneChangesResultBlock?(.failure(CKError(.invalidArguments)))\n",
                                         with: "            container.privateCloudDatabase.add(snapshot)\n") }),
@@ -1796,8 +1898,10 @@ import Testing
         ("makePromptSnapshot", CloudKitStructureTests.appSites([
             "Live/CloudKitAlertSource.swift": [promptSnapshotHead: 1],
             "Live/LivePromptSource.swift": ["database.submit(CloudKitAlertSource.makePromptSnapshot { continuation.resume(returning: $0) })": 1]])),
+        // AMENDED (#368): the offer subscription's lookup, creation and
+        // removal hold their results in the same holder (lock 6f).
         ("PromptResults", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [
-            resultsHead: 1, "let found = PromptResults()": 1, "let saved = PromptResults()": 1, "let removed = PromptResults()": 1,
+            resultsHead: 1, "let found = PromptResults()": 2, "let saved = PromptResults()": 2, "let removed = PromptResults()": 2,
             "let read = PromptResults()": 1]])),
         ("promptKeys", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [
             promptKeysHead: 1, "zone.desiredKeys = promptKeys": 1, "return keys.count == promptKeys.count && Set(keys) == Set(promptKeys)": 2]])),
@@ -1812,13 +1916,17 @@ import Testing
     /// Every line of the CloudKit file naming a prompt operation's type:
     /// the seam, its conformer, the checks, the factories and their
     /// constructions, nothing else.
+    /// AMENDED (#368): and the reply path's: the reply snapshot's check, and
+    /// the offer subscription's factories, constructions and checks.
     static let promptTypeSites: [(String, [String: Int])] = [
         (#"\bCKFetchRecordZoneChangesOperation\b"#, [promptSnapshotHead: 1, promptZoneLine: 1, promptSnapshotLine: 1, snapshotCheckHead: 1,
-                                                    promptSeamLines[0]: 1, promptSeamLines[0] + " {": 1]),
-        (#"\bCKFetchSubscriptionsOperation\b"#, [promptLookupHead: 1, promptLookupLine: 1, lookupCheckHead: 1,
-                                                promptSeamLines[1]: 1, promptSeamLines[1] + " {": 1]),
+                                                    replySnapshotCheckHead: 1, promptSeamLines[0]: 1, promptSeamLines[0] + " {": 1]),
+        (#"\bCKFetchSubscriptionsOperation\b"#, [promptLookupHead: 1, promptLookupLine: 1, lookupCheckHead: 1, offerLookupHead: 1,
+                                                offerLookupLine: 1, offerLookupCheckHead: 1, promptSeamLines[1]: 1, promptSeamLines[1] + " {": 1]),
         (#"\bCKModifySubscriptionsOperation\b"#, [promptSaveHead: 1, promptRemovalHead: 1, CloudKitStructureTests.promptSubscriptionSave: 1,
-                                                 promptRemovalLine: 1, changeCheckHead: 1, promptSeamLines[2]: 1, promptSeamLines[2] + " {": 1]),
+                                                 promptRemovalLine: 1, changeCheckHead: 1, offerSaveHead: 1, offerRemovalHead: 1,
+                                                 CloudKitStructureTests.offerSubscriptionSave: 1, offerRemovalLine: 1, offerChangeCheckHead: 1,
+                                                 promptSeamLines[2]: 1, promptSeamLines[2] + " {": 1]),
     ]
 
     static func promptPathFailures(_ app: [Source]) -> [String] {
@@ -1933,6 +2041,212 @@ import Testing
         }).isEmpty)
     }
 
+    // MARK: 6f. The reply path: its operations whole, each built and used once (#368)
+
+    /// The reply path (#368), each piece pinned WHOLE, as the prompt path's
+    /// (lock 6e): the offer subscription (fixed words under the app's title,
+    /// no record field, no action, no silent wake); its lookup (missing on
+    /// the server's unknownItem, or when what it finds under the ID is not
+    /// the offer subscription exactly as made), its creation and its
+    /// removal, the one ID each, the removal saving nothing; the offer push's
+    /// reader (the offer subscription's push for an offer's name in the
+    /// approvals zone, nothing taken from it); the reply snapshot, in the
+    /// reply records' file (the approvals zone from the start, the offer's
+    /// and the status's fields, every record read as a claim or dropped, any
+    /// failure failing it all) with its fields and its one result holder;
+    /// and the live reply source, which looks up before it saves and saves
+    /// only what is missing. Each factory is declared once and used once (by
+    /// the source), the holder built by the snapshot alone, and the offer
+    /// subscription's ID named on the CloudKit file's pinned lines alone.
+    /// The live database's half is lock 6c's.
+    static let offerSubscriptionHead: String = "static func makeOfferSubscription() -> CKQuerySubscription {"
+    static let offerSubscriptionBody: String = "let subscription = CKQuerySubscription( recordType: ReplyWire.RecordType.offer.rawValue, predicate: NSPredicate(value: "
+        + "true), subscriptionID: ReplyWire.offerSubscriptionID, options: [.firesOnRecordCreation] ) subscription.zoneID = "
+        + "approvalsZoneID let info = CKSubscription.NotificationInfo() info.title = notificationTitle info.alertBody = "
+        + "offerNotificationBody info.soundName = notificationSound subscription.notificationInfo = info return subscription"
+    static let offerLookupHead: String = "static func makeOfferSubscriptionLookup(then: @escaping @Sendable (SubscriptionLookup) -> Void) -> CKFetchSubscriptionsOperation {"
+    static let offerLookupBody: String = "let lookup = CKFetchSubscriptionsOperation(subscriptionIDs: [ReplyWire.offerSubscriptionID]) lookup.configuration = "
+        + "approvalsZoneConfiguration let found = PromptResults() lookup.perSubscriptionResultBlock = { _, result in "
+        + "found.note(item: result.flatMap { isOfferSubscription($0) ? .success(()) : .failure(CKError(.unknownItem)) }) } "
+        + "lookup.fetchSubscriptionsResultBlock = { batch in guard let result = found.finish(batch: batch) else { return } switch "
+        + "result { case .success(let read): then(read.items == 1 ? .found : .failed) case .failure(let error) where "
+        + "isMissing(error): then(.missing) case .failure(let error): logger.error(\"offer subscription check failed (code "
+        + "\\(code(of: error)))\") then(.failed) } } return lookup"
+    static let offerSaveHead: String = "static func makeOfferSubscriptionSave(then: @escaping @Sendable (Bool) -> Void) -> CKModifySubscriptionsOperation {"
+    static let offerSaveBody: String = "let change = CKModifySubscriptionsOperation(subscriptionsToSave: [makeOfferSubscription()], subscriptionIDsToDelete: "
+        + "nil) change.configuration = approvalsZoneConfiguration let saved = PromptResults() change.perSubscriptionSaveBlock = { "
+        + "_, result in saved.note(item: result.map { _ in () }) } change.modifySubscriptionsResultBlock = { batch in guard let "
+        + "result = saved.finish(batch: batch) else { return } switch result { case .success(let read): then(read.items == 1) "
+        + "case .failure(let error): logger.error(\"offer subscription not created (code \\(code(of: error)))\") then(false) } } "
+        + "return change"
+    static let offerRemovalHead: String = "static func makeOfferSubscriptionRemoval(then: @escaping @Sendable (Bool) -> Void) -> CKModifySubscriptionsOperation {"
+    static let offerRemovalBody: String = "let change = CKModifySubscriptionsOperation(subscriptionsToSave: nil, subscriptionIDsToDelete: "
+        + "[ReplyWire.offerSubscriptionID]) change.configuration = approvalsZoneConfiguration let removed = PromptResults() "
+        + "change.perSubscriptionDeleteBlock = { _, result in removed.note(item: result) } change.modifySubscriptionsResultBlock "
+        + "= { batch in guard let result = removed.finish(batch: batch) else { return } switch result { case .success(let read): "
+        + "then(read.items == 1) case .failure(let error) where isMissing(error): then(true) case .failure(let error): "
+        + "logger.error(\"offer subscription not removed (code \\(code(of: error)))\") then(false) } } return change"
+    static let offerPushHead: String = "static func isOfferPush(_ userInfo: [AnyHashable: Any]) -> Bool {"
+    static let offerPushBody: String = "guard let notification = CKNotification(fromRemoteNotificationDictionary: userInfo) as? CKQueryNotification, "
+        + "notification.subscriptionID == ReplyWire.offerSubscriptionID, let recordID = notification.recordID, "
+        + "recordID.zoneID.zoneName == ReplyWire.zoneName, case .offer? = ReplyWire.readName(recordID.recordName) else { return "
+        + "false } return true"
+    static let replyKeysHead: String = "static var replyKeys: [CKRecord.FieldKey] {"
+    static let replyKeysBody: String = "let offer: [String] = ReplyWire.OfferField.allCases.map(\\.rawValue) let status: [String] = "
+        + "ReplyWire.StatusField.allCases.map(\\.rawValue).filter { key in !offer.contains { $0.utf8.elementsEqual(key.utf8) } } "
+        + "return offer + status"
+    static let replySnapshotHead: String = "static func makeReplySnapshot(then: @escaping @Sendable (ReplyClaims?) -> Void) -> CKFetchRecordZoneChangesOperation {"
+    static let replySnapshotBody: String = "let zone = CKFetchRecordZoneChangesOperation.ZoneConfiguration() zone.desiredKeys = replyKeys let snapshot = "
+        + "CKFetchRecordZoneChangesOperation(recordZoneIDs: [CloudKitAlertSource.approvalsZoneID], configurationsByRecordZoneID: "
+        + "[CloudKitAlertSource.approvalsZoneID: zone]) snapshot.configuration = CloudKitAlertSource.approvalsZoneConfiguration "
+        + "let read = ReplyResults() snapshot.recordWasChangedBlock = { _, result in read.note(result.map { (offerClaim(from: "
+        + "$0), statusClaim(from: $0)) }) } snapshot.recordZoneFetchResultBlock = { _, result in if case .failure(let error) = "
+        + "result { read.note(.failure(error)) } } snapshot.fetchRecordZoneChangesResultBlock = { batch in guard let result = "
+        + "read.finish(batch: batch) else { return } switch result { case .success(let claims): then(claims) case .failure: "
+        + "then(nil) } } return snapshot"
+    static let replyResultsHead: String = "private final class ReplyResults: @unchecked Sendable {"
+    static let replyResultsBody: String = "private let lock = NSLock() private var offers: [ReplyOfferClaim] = [] private var statuses: [ReplyStatusClaim] = [] "
+        + "private var failure: (any Error)? private var finished = false func note(_ result: Result<(ReplyOfferClaim?, "
+        + "ReplyStatusClaim?), any Error>) { lock.lock() defer { lock.unlock() } switch result { case .success(let read): if let "
+        + "offer = read.0 { offers.append(offer) } if let status = read.1 { statuses.append(status) } case .failure(let error): "
+        + "if failure == nil { failure = error } } } func finish(batch: Result<Void, any Error>) -> Result<ReplyClaims, any "
+        + "Error>? { lock.lock() defer { lock.unlock() } guard !finished else { return nil } finished = true if let failure { "
+        + "return .failure(failure) } if case .failure(let error) = batch { return .failure(error) } return "
+        + ".success(ReplyClaims(offers: offers, statuses: statuses)) }"
+    static let replySourceHead: String = "struct LiveReplySource: ReplySource, ReplyPushes {"
+    static let replySourceBody: String = "let database: any CloudKitApprovalDatabase func read() async -> ReplyClaims? { await withCheckedContinuation { "
+        + "continuation in database.submit(CloudKitReplyRecords.makeReplySnapshot { continuation.resume(returning: $0) }) } } "
+        + "func ensureSubscription() async -> Bool { let lookup: CloudKitAlertSource.SubscriptionLookup = await "
+        + "withCheckedContinuation { continuation in database.submit(CloudKitAlertSource.makeOfferSubscriptionLookup { "
+        + "continuation.resume(returning: $0) }) } guard lookup == .missing else { return lookup == .found } return await "
+        + "withCheckedContinuation { continuation in database.submit(CloudKitAlertSource.makeOfferSubscriptionSave { "
+        + "continuation.resume(returning: $0) }) } } func removeSubscription() async -> Bool { await withCheckedContinuation { "
+        + "continuation in database.submit(CloudKitAlertSource.makeOfferSubscriptionRemoval { continuation.resume(returning: $0) "
+        + "}) } }"
+
+    static let offerLookupLine: String = "let lookup = CKFetchSubscriptionsOperation(subscriptionIDs: [ReplyWire.offerSubscriptionID])"
+    static let offerRemovalLine: String = "let change = CKModifySubscriptionsOperation(subscriptionsToSave: nil, "
+        + "subscriptionIDsToDelete: [ReplyWire.offerSubscriptionID])"
+    static let replyRecordsFile: String = "\(appDir)/Live/CloudKitReplyRecords.swift"
+    static let replySourceFile: String = "\(appDir)/Live/LiveReplySource.swift"
+    static let replyPieces: [(file: String, head: String, body: String, what: String)] = [
+        (cloudKitFile, offerSubscriptionHead, offerSubscriptionBody, "the offer subscription: fixed words, no record field, no action"),
+        (cloudKitFile, offerLookupHead, offerLookupBody, "the offer subscription's lookup: missing on unknownItem or another shape"),
+        (cloudKitFile, offerSaveHead, offerSaveBody, "the offer subscription's creation: the one subscription, nothing deleted"),
+        (cloudKitFile, offerRemovalHead, offerRemovalBody, "the offer subscription's removal: the one ID, nothing saved"),
+        (cloudKitFile, offerPushHead, offerPushBody, "the offer push: its subscription, an offer's name, nothing taken from it"),
+        (replyRecordsFile, replyKeysHead, replyKeysBody, "the reply snapshot's fields: the offer's and the status's, each once"),
+        (replyRecordsFile, replySnapshotHead, replySnapshotBody, "the reply snapshot: the zone from the start, claims only, any failure failing it all"),
+        (replyRecordsFile, replyResultsHead, replyResultsBody, "the reply snapshot's result holder: the first failure kept"),
+        (replySourceFile, replySourceHead, replySourceBody, "the live reply source: a lookup before a save, one operation a call"),
+    ]
+    static let replyWordSites: [(word: String, sites: [String: Int])] = [
+        ("makeOfferSubscriptionLookup", CloudKitStructureTests.appSites([
+            "Live/CloudKitAlertSource.swift": [offerLookupHead: 1],
+            "Live/LiveReplySource.swift": ["database.submit(CloudKitAlertSource.makeOfferSubscriptionLookup { continuation.resume(returning: $0) })": 1]])),
+        ("makeOfferSubscriptionSave", CloudKitStructureTests.appSites([
+            "Live/CloudKitAlertSource.swift": [offerSaveHead: 1],
+            "Live/LiveReplySource.swift": ["database.submit(CloudKitAlertSource.makeOfferSubscriptionSave { continuation.resume(returning: $0) })": 1]])),
+        ("makeOfferSubscriptionRemoval", CloudKitStructureTests.appSites([
+            "Live/CloudKitAlertSource.swift": [offerRemovalHead: 1],
+            "Live/LiveReplySource.swift": [
+                "database.submit(CloudKitAlertSource.makeOfferSubscriptionRemoval { continuation.resume(returning: $0) })": 1]])),
+        ("makeReplySnapshot", CloudKitStructureTests.appSites([
+            "Live/CloudKitReplyRecords.swift": [replySnapshotHead: 1],
+            "Live/LiveReplySource.swift": ["database.submit(CloudKitReplyRecords.makeReplySnapshot { continuation.resume(returning: $0) })": 1]])),
+        ("ReplyResults", CloudKitStructureTests.appSites(["Live/CloudKitReplyRecords.swift": [replyResultsHead: 1, "let read = ReplyResults()": 1]])),
+        ("replyKeys", CloudKitStructureTests.appSites([
+            "Live/CloudKitReplyRecords.swift": [replyKeysHead: 1, "zone.desiredKeys = replyKeys": 1],
+            "Live/CloudKitAlertSource.swift": ["return sameKeys(keys, CloudKitReplyRecords.replyKeys)": 1]])),
+        ("offerNotificationBody", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [
+            "static let offerNotificationBody = \"A session is waiting for your reply.\"": 1,
+            "info.alertBody = offerNotificationBody": 1, "guard info.title == notificationTitle, info.alertBody == offerNotificationBody,": 1]])),
+        ("offerSubscriptionID", CloudKitStructureTests.appSites(["Live/CloudKitAlertSource.swift": [
+            "subscriptionID: ReplyWire.offerSubscriptionID,": 1, "query.subscriptionID == ReplyWire.offerSubscriptionID,": 1,
+            "notification.subscriptionID == ReplyWire.offerSubscriptionID,": 1, offerLookupLine: 1, offerRemovalLine: 1,
+            offerLookupCheckBody: 1, "return saved.isEmpty && removed == [ReplyWire.offerSubscriptionID]": 1]])),
+        ("isOfferPush", CloudKitStructureTests.appSites([
+            "Live/CloudKitAlertSource.swift": [offerPushHead: 1],
+            "PhoneAppDelegate.swift": ["if CloudKitAlertSource.isOfferPush(userInfo) {": 1, "} else if CloudKitAlertSource.isOfferPush(userInfo) {": 2]])),
+        ("LiveReplySource", CloudKitStructureTests.appSites([
+            "Live/LiveReplySource.swift": [replySourceHead: 1],
+            "Model/RequestInbox.swift": ["let source = LiveReplySource(database: database)": 1]])),
+    ]
+
+    static func replyPathFailures(_ app: [Source]) -> [String] {
+        var failures: [String] = []
+        for (file, head, pinned, what) in replyPieces {
+            let code = CloudKitStructureTests.codeOnly(app.first { $0.path == file }?.text ?? "")
+            guard let body = CloudKitStructureTests.body(after: head, in: code) else {
+                failures.append("\(what) moved (the lock would be vacuous)")
+                continue
+            }
+            if SettingsReachabilityTests.flat(body) != pinned {
+                failures.append("\(what) — exactly as pinned")
+            }
+        }
+        let stripped: [Source] = app.map { ($0.path, CloudKitStructureTests.codeOnly($0.text)) }
+        for (word, sites) in replyWordSites {
+            failures += CloudKitStructureTests.appSiteFailures(#"\b"# + word + #"\b"#, in: stripped, allowed: sites,
+                                                               rule: "'\(word)' is declared once and used at its pinned sites alone")
+        }
+        return failures
+    }
+
+    @Test func theReplyPathRunsItsPinnedOperationsAlone() throws {
+        let app = try Self.app()
+        #expect(app.contains { $0.path == Self.replySourceFile } && app.contains { $0.path == Self.replyRecordsFile },
+                "vacuity: the scan sees the reply source and the reply records")
+        #expect(Self.replyPathFailures(app).isEmpty, "\(Self.replyPathFailures(app))")
+        let ck = Self.cloudKitFile
+        let records = Self.replyRecordsFile
+        let source = Self.replySourceFile
+        let feed = "\(Self.appDir)/Model/AlertFeed.swift"
+        let mutants: [(String, [Source])] = [
+            ("the label in the offer push", Self.mutate(app, ck) {
+                $0.replacingOccurrences(of: "        info.alertBody = offerNotificationBody\n",
+                                        with: "        info.alertBody = offerNotificationBody\n        info.alertLocalizationArgs = [ReplyWire.OfferField.label.rawValue]\n") }),
+            ("every zone watched for offers", Self.mutate(app, ck) {
+                $0.replacingOccurrences(of: "            options: [.firesOnRecordCreation]\n        )\n        subscription.zoneID = approvalsZoneID\n        let info = CKSubscription.NotificationInfo()\n        info.title = notificationTitle\n        info.alertBody = offerNotificationBody\n",
+                                        with: "            options: [.firesOnRecordCreation]\n        )\n        let info = CKSubscription.NotificationInfo()\n        info.title = notificationTitle\n        info.alertBody = offerNotificationBody\n") }),
+            ("any offer lookup failure read as missing", Self.mutate(app, ck) {
+                $0.replacingOccurrences(of: "case .failure(let error) where isMissing(error): then(.missing)\n            case .failure(let error):\n                logger.error(\"offer",
+                                        with: "case .failure: then(.missing)\n            case .failure(let error):\n                logger.error(\"offer") }),
+            ("an offer save without a lookup", Self.mutate(app, source) {
+                $0.replacingOccurrences(of: "        guard lookup == .missing else { return lookup == .found }\n", with: "") }),
+            ("the offer removal saving the subscription", Self.mutate(app, ck) {
+                $0.replacingOccurrences(of: "CKModifySubscriptionsOperation(subscriptionsToSave: nil, subscriptionIDsToDelete: [ReplyWire.offerSubscriptionID])",
+                                        with: "CKModifySubscriptionsOperation(subscriptionsToSave: [makeOfferSubscription()], subscriptionIDsToDelete: [ReplyWire.offerSubscriptionID])") }),
+            ("the offer push read from another subscription", Self.mutate(app, ck) {
+                $0.replacingOccurrences(of: "              notification.subscriptionID == ReplyWire.offerSubscriptionID,\n", with: "") }),
+            ("the reply read asking another key", Self.mutate(app, records) {
+                $0.replacingOccurrences(of: "        return offer + status\n", with: "        return offer + status + [\"text\"]\n") }),
+            ("a reply read with no fields named", Self.mutate(app, records) {
+                $0.replacingOccurrences(of: "        zone.desiredKeys = replyKeys\n", with: "") }),
+            ("a record's own failure ignored", Self.mutate(app, records) {
+                $0.replacingOccurrences(of: "            if case .failure(let error) = result { read.note(.failure(error)) }\n", with: "") }),
+            ("a partial reply read handed on", Self.mutate(app, records) {
+                $0.replacingOccurrences(of: "        if let failure { return .failure(failure) }\n        if case .failure(let error) = batch { return .failure(error) }\n        return .success(ReplyClaims",
+                                        with: "        return .success(ReplyClaims") }),
+            ("a factory reached elsewhere", Self.mutate(app, feed) { $0 + "\nlet spare = CloudKitReplyRecords.makeReplySnapshot { _ in }" }),
+            ("a second offer lookup in the source", Self.mutate(app, source) {
+                $0.replacingOccurrences(of: "    func removeSubscription() async -> Bool {\n",
+                                        with: "    func removeSubscription() async -> Bool {\n        _ = await withCheckedContinuation { c in "
+                                            + "database.submit(CloudKitAlertSource.makeOfferSubscriptionLookup { c.resume(returning: $0) }) }\n") }),
+            ("the offer ID on another line", Self.mutate(app, feed) { $0 + "\nlet spare = ReplyWire.offerSubscriptionID" }),
+            ("a second live reply source", Self.mutate(app, feed) {
+                $0 + "\nfunc spare(d: any CloudKitApprovalDatabase) -> LiveReplySource { LiveReplySource(database: d) }" }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != app.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.replyPathFailures(mutant).isEmpty, "canary '\(name)' did not bite")
+        }
+        #expect(Self.replyPathFailures(Self.mutate(app, feed) {
+            $0 + "\n/// never makeReplySnapshot or ReplyResults() here, never ReplyWire.offerSubscriptionID\n"
+                + "let replyKeysCount = 12, spareOffers = 1, isOfferPushed = false"
+        }).isEmpty)
+    }
+
     // MARK: 7. One record, one operation, one subscription, however spelled (#153)
 
     /// A construction of `type`, however it is applied: `T(`, `T (`,
@@ -1989,14 +2303,18 @@ import Testing
     /// alert one's line, twice) and each subscription's push settings, its
     /// lookup, its creation and its removal, the snapshot and its zone's
     /// configuration.
+    /// AMENDED (#368): and the offer subscription's — the subscription (the
+    /// same line, a third time) and its push settings, its lookup, its
+    /// creation and its removal.
     static let constructions: [String: [String: Int]] = [
         "CKRecord": ["let record = CKRecord(recordType: ApprovalWire.RecordType.decision.rawValue,": 1,
                      "let record = CKRecord(recordType: ApprovalWire.RecordType.pairingResponse.rawValue,": 1],
         "CKModifyRecordsOperation": [decisionOperation: 2],
-        "CKQuerySubscription": ["let subscription = CKQuerySubscription(": 2],
-        "NotificationInfo": ["let info = CKSubscription.NotificationInfo()": 2],
-        "CKFetchSubscriptionsOperation": [promptLookupLine: 1],
-        "CKModifySubscriptionsOperation": [CloudKitStructureTests.promptSubscriptionSave: 1, promptRemovalLine: 1],
+        "CKQuerySubscription": ["let subscription = CKQuerySubscription(": 3],
+        "NotificationInfo": ["let info = CKSubscription.NotificationInfo()": 3],
+        "CKFetchSubscriptionsOperation": [promptLookupLine: 1, offerLookupLine: 1],
+        "CKModifySubscriptionsOperation": [CloudKitStructureTests.promptSubscriptionSave: 1, promptRemovalLine: 1,
+                                           CloudKitStructureTests.offerSubscriptionSave: 1, offerRemovalLine: 1],
         "CKFetchRecordZoneChangesOperation": [promptSnapshotLine: 1],
         "ZoneConfiguration": [promptZoneLine: 1],
         "CKFetchRecordZonesOperation": ["let lookup = CKFetchRecordZonesOperation(recordZoneIDs: [approvalsZoneID])": 1],
@@ -2065,7 +2383,7 @@ import Testing
                 $0 + "\nlet spare = CKModifySubscriptionsOperation.init(subscriptionsToSave: nil, subscriptionIDsToDelete: nil)" }),
             ("a second read", Self.mutate(app, ck) {
                 $0 + "\nlet spare = CKFetchRecordZoneChangesOperation(recordZoneIDs: [], configurationsByRecordZoneID: nil)" }),
-            ("a third push setting", Self.mutate(app, ck) { $0 + "\nlet spare = CKSubscription.NotificationInfo()" }),
+            ("a fourth push setting", Self.mutate(app, ck) { $0 + "\nlet spare = CKSubscription.NotificationInfo()" }),
             ("an aliased read", Self.mutate(app, ck) {
                 $0 + "\ntypealias Spare = CKFetchRecordZoneChangesOperation\nlet s = Spare(recordZoneIDs: [], configurationsByRecordZoneID: nil)" }),
         ]

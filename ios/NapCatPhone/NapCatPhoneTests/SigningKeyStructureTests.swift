@@ -525,11 +525,17 @@ import Testing
     /// inbox's writer is the one `liveWriter` picks from that same database
     /// and the answer switch, read here (`RecordPathStructureTests` lock 2
     /// pins the function whole, the switch, on, and its one read).
+    /// AMENDED (#368): whole, as extended. The same keyring, gate and
+    /// database also make the live reply board, only when the database was
+    /// reached (`liveReplies`, `ReplyStructureTests` lock 6), and the live
+    /// stop over that database alone.
     static let liveHandOff = NSRegularExpression.escapedPattern(
         for: "let keyring = \(liveKeyring) let database = CloudKitAlertSource.makeLiveApprovalDatabase() "
             + "return RequestInbox(writer: liveWriter(database: database, answersOn: AnswerSwitch.sendsAnswers), "
             + "biometrics: biometrics, keyring: keyring, "
             + "pairing: LivePairing.make(keyring: keyring, biometrics: biometrics, database: database), "
+            + "replies: database.map { liveReplies(keyring: keyring, biometrics: biometrics, database: $0) }, "
+            + "stop: database.map { RemoteStop(writer: CloudKitStopWriter(database: $0)) }, "
             + "prompts: database.map { LivePromptSource(database: $0) }) }")
     static let livePairingMade = CloudKitStructureTests.appSites([
         "Model/RequestInbox.swift": ["pairing: LivePairing.make(keyring: keyring, biometrics: biometrics, database: database),": 1]])
@@ -618,8 +624,15 @@ import Testing
                 $0.replacingOccurrences(of: "biometrics: biometrics, database: database),",
                                         with: "biometrics: biometrics, database: CloudKitAlertSource.makeLiveApprovalDatabase()),") }),
             ("the live prompts left out of the live inbox", Self.mutate(app, Self.inboxFile) {
-                $0.replacingOccurrences(of: "database: database),\n                                prompts: database.map { LivePromptSource(database: $0) })",
-                                        with: "database: database))") }),
+                $0.replacingOccurrences(of: "},\n                                prompts: database.map { LivePromptSource(database: $0) })",
+                                        with: "})") }),
+            // #368: the live board over a fixture key, or the stop's.
+            ("the live board over a fixture key", Self.mutate(app, Self.inboxFile) {
+                $0.replacingOccurrences(of: "replies: database.map { liveReplies(keyring: keyring,",
+                                        with: "replies: database.map { liveReplies(keyring: FixtureRequests.keyring(.paired),") }),
+            ("the live stop left out", Self.mutate(app, Self.inboxFile) {
+                $0.replacingOccurrences(of: "                                stop: database.map { RemoteStop(writer: CloudKitStopWriter(database: $0)) },\n",
+                                        with: "") }),
             ("a second live pairing", Self.mutate(app, "\(Self.appDir)/Model/PhoneKeyring.swift") {
                 $0 + "\nlet spare = LivePairing.make(keyring: k, biometrics: g)" }),
         ]

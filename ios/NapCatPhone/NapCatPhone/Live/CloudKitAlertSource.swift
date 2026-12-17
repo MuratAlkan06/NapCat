@@ -745,6 +745,202 @@ actor CloudKitAlertSource: AlertSource {
         return saved.isEmpty && removed == [ApprovalWire.promptSubscriptionID]
     }
 
+    // MARK: - F4.1 replies, received and written live (#368; run by the live approvals database)
+
+    /// The offer push's words: fixed, the same for every offer. Nothing of
+    /// an offer (its label, its context) reaches the push or the lock
+    /// screen; the app shows it.
+    static let offerNotificationBody = "A session is waiting for your reply."
+
+    /// THE offer subscription (#368), the phone's third: a query subscription
+    /// on ReplyOffer records in the approvals zone, TRUEPREDICATE, on
+    /// creation only, under `ReplyWire.offerSubscriptionID`. Its push is the
+    /// app's title over the fixed words above, with the default sound: no
+    /// record field (no desired keys, no localization arguments), no action
+    /// (no category) and no silent wake. Made only while the phone's Replies
+    /// switch takes effect; as it goes off, a subscription this launch made
+    /// is removed (`ReplyBoard`).
+    static func makeOfferSubscription() -> CKQuerySubscription {
+        let subscription = CKQuerySubscription(
+            recordType: ReplyWire.RecordType.offer.rawValue,
+            predicate: NSPredicate(value: true),
+            subscriptionID: ReplyWire.offerSubscriptionID,
+            options: [.firesOnRecordCreation]
+        )
+        subscription.zoneID = approvalsZoneID
+        let info = CKSubscription.NotificationInfo()
+        info.title = notificationTitle
+        info.alertBody = offerNotificationBody
+        info.soundName = notificationSound
+        subscription.notificationInfo = info
+        return subscription
+    }
+
+    /// Whether `subscription` is the offer subscription exactly as made
+    /// above: its ID, type, zone, trigger and predicate, and a push that
+    /// says the fixed words and carries nothing of a record.
+    static func isOfferSubscription(_ subscription: CKSubscription) -> Bool {
+        guard let query = subscription as? CKQuerySubscription, let info = query.notificationInfo,
+              query.subscriptionID == ReplyWire.offerSubscriptionID,
+              query.recordType == ReplyWire.RecordType.offer.rawValue, query.zoneID == approvalsZoneID,
+              query.querySubscriptionOptions == [.firesOnRecordCreation],
+              query.predicate.predicateFormat == "TRUEPREDICATE" else { return false }
+        guard info.title == notificationTitle, info.alertBody == offerNotificationBody,
+              info.soundName == notificationSound, info.alertLocalizationKey == nil,
+              info.desiredKeys?.isEmpty ?? true, info.alertLocalizationArgs?.isEmpty ?? true,
+              info.titleLocalizationArgs?.isEmpty ?? true, info.subtitleLocalizationArgs?.isEmpty ?? true else { return false }
+        return info.category == nil && info.collapseIDKey == nil && !info.shouldSendContentAvailable
+            && !info.shouldSendMutableContent
+    }
+
+    /// The offer subscription's lookup: by its one ID, as the prompt
+    /// subscription's. One found under the ID but not exactly as made
+    /// (`isOfferSubscription`) reads as missing, so the save that follows
+    /// replaces it with the one this build makes.
+    static func makeOfferSubscriptionLookup(then: @escaping @Sendable (SubscriptionLookup) -> Void) -> CKFetchSubscriptionsOperation {
+        let lookup = CKFetchSubscriptionsOperation(subscriptionIDs: [ReplyWire.offerSubscriptionID])
+        lookup.configuration = approvalsZoneConfiguration
+        let found = PromptResults()
+        lookup.perSubscriptionResultBlock = { _, result in
+            found.note(item: result.flatMap { isOfferSubscription($0) ? .success(()) : .failure(CKError(.unknownItem)) })
+        }
+        lookup.fetchSubscriptionsResultBlock = { batch in
+            guard let result = found.finish(batch: batch) else { return }
+            switch result {
+            case .success(let read): then(read.items == 1 ? .found : .failed)
+            case .failure(let error) where isMissing(error): then(.missing)
+            case .failure(let error):
+                logger.error("offer subscription check failed (code \(code(of: error)))")
+                then(.failed)
+            }
+        }
+        return lookup
+    }
+
+    /// The offer subscription's creation, run only after its lookup found it
+    /// missing: the one subscription, nothing deleted. `then` hears once
+    /// whether it is saved.
+    static func makeOfferSubscriptionSave(then: @escaping @Sendable (Bool) -> Void) -> CKModifySubscriptionsOperation {
+        let change = CKModifySubscriptionsOperation(subscriptionsToSave: [makeOfferSubscription()], subscriptionIDsToDelete: nil)
+        change.configuration = approvalsZoneConfiguration
+        let saved = PromptResults()
+        change.perSubscriptionSaveBlock = { _, result in saved.note(item: result.map { _ in () }) }
+        change.modifySubscriptionsResultBlock = { batch in
+            guard let result = saved.finish(batch: batch) else { return }
+            switch result {
+            case .success(let read): then(read.items == 1)
+            case .failure(let error):
+                logger.error("offer subscription not created (code \(code(of: error)))")
+                then(false)
+            }
+        }
+        return change
+    }
+
+    /// The offer subscription's removal, as the Replies switch goes off: its
+    /// one ID, nothing saved. `then` hears once whether it is gone (a
+    /// subscription that was not there is gone).
+    static func makeOfferSubscriptionRemoval(then: @escaping @Sendable (Bool) -> Void) -> CKModifySubscriptionsOperation {
+        let change = CKModifySubscriptionsOperation(subscriptionsToSave: nil, subscriptionIDsToDelete: [ReplyWire.offerSubscriptionID])
+        change.configuration = approvalsZoneConfiguration
+        let removed = PromptResults()
+        change.perSubscriptionDeleteBlock = { _, result in removed.note(item: result) }
+        change.modifySubscriptionsResultBlock = { batch in
+            guard let result = removed.finish(batch: batch) else { return }
+            switch result {
+            case .success(let read): then(read.items == 1)
+            case .failure(let error) where isMissing(error): then(true)
+            case .failure(let error):
+                logger.error("offer subscription not removed (code \(code(of: error)))")
+                then(false)
+            }
+        }
+        return change
+    }
+
+    /// Whether a push is the offer subscription's: only a query notification
+    /// from `ReplyWire.offerSubscriptionID` for a record in the approvals
+    /// zone whose name is an offer's counts. Nothing of the offer is read
+    /// from the push: it starts one read, and the read's checks decide.
+    static func isOfferPush(_ userInfo: [AnyHashable: Any]) -> Bool {
+        guard let notification = CKNotification(fromRemoteNotificationDictionary: userInfo) as? CKQueryNotification,
+              notification.subscriptionID == ReplyWire.offerSubscriptionID,
+              let recordID = notification.recordID,
+              recordID.zoneID.zoneName == ReplyWire.zoneName,
+              case .offer? = ReplyWire.readName(recordID.recordName) else { return false }
+        return true
+    }
+
+    /// What the live approvals database runs for a reply (#368): a reply's
+    /// create-only save and nothing else. Exactly one record to save and
+    /// none to delete; a Reply, NEW (no change tag), in this account's
+    /// approvals zone, under a reply's name (type and name read together);
+    /// saved under `.ifServerRecordUnchanged`, so a reply saved already is
+    /// refused, never overwritten; and the wire's keys, each on its own side
+    /// (encrypted exactly when the wire lists it), and no other key.
+    static func isReplyCreation(_ operation: CKModifyRecordsOperation) -> Bool {
+        guard operation.savePolicy == .ifServerRecordUnchanged, operation.recordIDsToDelete?.isEmpty ?? true,
+              let records = operation.recordsToSave, records.count == 1, let record = records.first,
+              record.recordType == ReplyWire.RecordType.reply.rawValue, record.recordChangeTag == nil,
+              record.recordID.zoneID == approvalsZoneID,
+              case .reply? = ReplyWire.readName(record.recordID.recordName) else { return false }
+        let hidden: [String] = record.encryptedValues.allKeys()
+        let clear: [String] = record.allKeys().filter { key in !hidden.contains { $0.utf8.elementsEqual(key.utf8) } }
+        let wireHidden: [String] = ReplyWire.encryptedReplyFields.map(\.rawValue)
+        let wireClear: [String] = ReplyWire.ReplyField.allCases.map(\.rawValue).filter { key in
+            !wireHidden.contains { $0.utf8.elementsEqual(key.utf8) }
+        }
+        return sameKeys(hidden, wireHidden) && sameKeys(clear, wireClear)
+    }
+
+    /// What the live approvals database runs for the stop (#368): the stop's
+    /// create-only save and nothing else. Exactly one record to save and none
+    /// to delete; the stop record, NEW (no change tag), in this account's
+    /// approvals zone, under its one name; saved under
+    /// `.ifServerRecordUnchanged`, so a stop saved already is refused, never
+    /// overwritten; and no key on either side. Nothing on the phone deletes
+    /// it.
+    static func isStopCreation(_ operation: CKModifyRecordsOperation) -> Bool {
+        guard operation.savePolicy == .ifServerRecordUnchanged, operation.recordIDsToDelete?.isEmpty ?? true,
+              let records = operation.recordsToSave, records.count == 1, let record = records.first,
+              record.recordType == ReplyWire.RecordType.remoteStop.rawValue, record.recordChangeTag == nil,
+              record.recordID.zoneID == approvalsZoneID,
+              case .remoteStop? = ReplyWire.readName(record.recordID.recordName) else { return false }
+        return record.allKeys().isEmpty && record.encryptedValues.allKeys().isEmpty
+    }
+
+    /// Whether `keys` are exactly `wire`'s, each once, read byte for byte.
+    static func sameKeys(_ keys: [String], _ wire: [String]) -> Bool {
+        keys.count == wire.count && wire.allSatisfy { name in keys.contains { $0.utf8.elementsEqual(name.utf8) } }
+    }
+
+    /// What the live approvals database runs for the reply read (#368): the
+    /// reply snapshot alone (`CloudKitReplyRecords.makeReplySnapshot`). The
+    /// approvals zone only, from the start (no change token), every change
+    /// fetched, asking for exactly the offer's and the status's fields.
+    static func isReplySnapshot(_ snapshot: CKFetchRecordZoneChangesOperation) -> Bool {
+        guard snapshot.recordZoneIDs == [approvalsZoneID], snapshot.fetchAllChanges,
+              let zones = snapshot.configurationsByRecordZoneID, zones.count == 1, let zone = zones[approvalsZoneID],
+              zone.previousServerChangeToken == nil, let keys = zone.desiredKeys else { return false }
+        return sameKeys(keys, CloudKitReplyRecords.replyKeys)
+    }
+
+    /// What the live approvals database runs for the offer subscription's
+    /// lookup (#368): by its one ID.
+    static func isOfferSubscriptionLookup(_ lookup: CKFetchSubscriptionsOperation) -> Bool {
+        lookup.subscriptionIDs == [ReplyWire.offerSubscriptionID]
+    }
+
+    /// What the live approvals database runs for an offer subscription
+    /// change (#368): it saved, exactly as made (`isOfferSubscription`), with
+    /// nothing deleted; or it alone deleted, with nothing saved.
+    static func isOfferSubscriptionChange(_ change: CKModifySubscriptionsOperation) -> Bool {
+        let saved: [CKSubscription] = change.subscriptionsToSave ?? []
+        let removed: [CKSubscription.ID] = change.subscriptionIDsToDelete ?? []
+        if removed.isEmpty { return saved.count == 1 && saved.allSatisfy(isOfferSubscription) }
+        return saved.isEmpty && removed == [ReplyWire.offerSubscriptionID]
+    }
+
     /// Accounts other than `available` cannot receive anything.
     static func availability(_ status: CKAccountStatus) -> AccountAvailability {
         status == .available ? .available : .unavailable
@@ -842,9 +1038,14 @@ protocol CloudKitApprovalDatabase: Sendable {
 /// create-only save (`isDecisionCreation`), the prompts' snapshot
 /// (`isPromptSnapshot`), and the prompt subscription's lookup, save and
 /// removal by its one ID (`isPromptSubscriptionLookup`,
-/// `isPromptSubscriptionChange`). Anything else is never added: its own
-/// result block is told `invalidArguments`, so its caller reads a closed
-/// failure and never hangs.
+/// `isPromptSubscriptionChange`). Since #368, the reply path's too: a
+/// reply's create-only save (`isReplyCreation`), the stop's create-only save
+/// (`isStopCreation`), the reply snapshot (`isReplySnapshot`), and the offer
+/// subscription's lookup, save and removal by its one ID
+/// (`isOfferSubscriptionLookup`, `isOfferSubscriptionChange`). Nothing it
+/// admits deletes a record. Anything else is never added: its own result
+/// block is told `invalidArguments`, so its caller reads a closed failure and
+/// never hangs.
 ///
 /// Before a record save, the approvals zone: looked up, and created only
 /// when missing, the app's one zone creation (zone-exists is success).
@@ -855,7 +1056,8 @@ private struct LiveCloudKitApprovalDatabase: CloudKitApprovalDatabase {
     let container: CKContainer
 
     func submit(_ operation: CKModifyRecordsOperation) {
-        guard CloudKitAlertSource.isPairingResponseCreation(operation) || CloudKitAlertSource.isDecisionCreation(operation) else {
+        guard CloudKitAlertSource.isPairingResponseCreation(operation) || CloudKitAlertSource.isDecisionCreation(operation)
+                || CloudKitAlertSource.isReplyCreation(operation) || CloudKitAlertSource.isStopCreation(operation) else {
             operation.modifyRecordsResultBlock?(.failure(CKError(.invalidArguments)))
             return
         }
@@ -870,7 +1072,7 @@ private struct LiveCloudKitApprovalDatabase: CloudKitApprovalDatabase {
     }
 
     func submit(_ snapshot: CKFetchRecordZoneChangesOperation) {
-        guard CloudKitAlertSource.isPromptSnapshot(snapshot) else {
+        guard CloudKitAlertSource.isPromptSnapshot(snapshot) || CloudKitAlertSource.isReplySnapshot(snapshot) else {
             snapshot.fetchRecordZoneChangesResultBlock?(.failure(CKError(.invalidArguments)))
             return
         }
@@ -878,7 +1080,7 @@ private struct LiveCloudKitApprovalDatabase: CloudKitApprovalDatabase {
     }
 
     func submit(_ lookup: CKFetchSubscriptionsOperation) {
-        guard CloudKitAlertSource.isPromptSubscriptionLookup(lookup) else {
+        guard CloudKitAlertSource.isPromptSubscriptionLookup(lookup) || CloudKitAlertSource.isOfferSubscriptionLookup(lookup) else {
             lookup.fetchSubscriptionsResultBlock?(.failure(CKError(.invalidArguments)))
             return
         }
@@ -886,7 +1088,7 @@ private struct LiveCloudKitApprovalDatabase: CloudKitApprovalDatabase {
     }
 
     func submit(_ change: CKModifySubscriptionsOperation) {
-        guard CloudKitAlertSource.isPromptSubscriptionChange(change) else {
+        guard CloudKitAlertSource.isPromptSubscriptionChange(change) || CloudKitAlertSource.isOfferSubscriptionChange(change) else {
             change.modifySubscriptionsResultBlock?(.failure(CKError(.invalidArguments)))
             return
         }

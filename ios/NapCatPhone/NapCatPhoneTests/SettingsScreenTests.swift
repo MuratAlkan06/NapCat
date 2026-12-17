@@ -168,6 +168,44 @@ import UIKit
         }
     }
 
+    /// #368: the Replies switch's row follows the pairing the same way, and
+    /// takes effect the same way: only a stored on with a committed key.
+    @MainActor
+    @Test func theRepliesSwitchFollowsThePairing() {
+        let healths: [PhoneKeyring.Health] = [.paired, .enrollmentChanged, .unpaired(.neverPaired), .unpaired(.enrollmentChanged),
+                                              .unpaired(.unreadable), .unpaired(.pairAgain)]
+        for health in healths {
+            let committed: Bool = ApprovalsSwitch.isCommitted(health)
+            #expect(!RepliesSwitch.effective(stored: false, keyHealth: health), "off, \(health)")
+            #expect(RepliesSwitch.effective(stored: true, keyHealth: health) == committed, "on, \(health)")
+            for stored in [false, true] {
+                let kept: StoredSwitch = StoredSwitch(stored)
+                let shown: Binding<Bool> = SettingsScreen.shownRepliesSwitch(kept.binding, keyHealth: health)
+                #expect(shown.wrappedValue == (committed && stored), "\(health), stored \(stored)")
+                shown.wrappedValue = !stored
+                #expect(kept.on == (committed ? !stored : stored), "\(health): set from \(stored)")
+            }
+            #expect(SettingsScreen.repliesFooter(for: health) == (committed ? SettingsScreen.repliesPairedFooter
+                                                                           : SettingsScreen.repliesUnpairedFooter))
+        }
+    }
+
+    /// #368: the Replies switch is the phone's own too: kept under
+    /// `RepliesSwitch.storageKey`, off unless set, and reading it writes
+    /// nothing.
+    @MainActor
+    @Test func theRepliesSwitchIsOffUnlessSet() {
+        #expect(RepliesSwitch.storageKey == "repliesEnabled")
+        #expect(RepliesSwitch.storageKey != ApprovalsSwitch.storageKey)
+        PalettePersistenceTests.withSuite { suite in
+            let stored = AppStorage(wrappedValue: false, RepliesSwitch.storageKey, store: suite)
+            #expect(stored.wrappedValue == false)
+            #expect(suite.object(forKey: RepliesSwitch.storageKey) == nil, "reading writes nothing")
+            stored.wrappedValue = true
+            #expect(AppStorage(wrappedValue: false, RepliesSwitch.storageKey, store: suite).wrappedValue)
+        }
+    }
+
     /// The switch is the phone's own: kept under `ApprovalsSwitch.storageKey`
     /// (a throwaway suite here), off unless set, and reading it writes
     /// nothing.
@@ -201,8 +239,13 @@ import UIKit
     static let switchShapes: [String] = [toggleShape, footerSwitchShape,
                                          "private func approvalsSection(_ keyHealth: PhoneKeyring.Health) -> some View {",
                                          "approvalsSection(pairing.health())"]
+    /// AMENDED (#368): Settings holds a second toggle, the Replies switch
+    /// (`ReplyStructureTests` lock 10), and writes the approvals switch at
+    /// one more site, off, after a stop that saved or may have saved (its
+    /// routine pinned whole there).
     static let approvalsSites: [String: Int] = CloudKitStructureTests.appSites([
         "Settings/SettingsScreen.swift": ["@Binding var approvals: Bool": 1, "Toggle(isOn: Self.shownSwitch($approvals, keyHealth: keyHealth)) {": 1,
+                                          "approvals = false": 1,
                                           "SettingsScreen(palette: $palette, notifications: .on, approvals: .constant(false))": 1,
                                           "SettingsScreen(palette: $palette, notifications: .off, approvals: .constant(false))": 1],
         "NapCatPhoneApp.swift": ["@AppStorage(ApprovalsSwitch.storageKey) private var approvals = false": 1, "approvals: $approvals)": 2,
@@ -215,7 +258,9 @@ import UIKit
         var failures: [String] = []
         let screen: String = SettingsReachabilityTests.flat(app.first { $0.path.hasSuffix("/Settings/SettingsScreen.swift") }?.text ?? "")
         for shape in switchShapes where !screen.contains(shape) { failures.append("Settings lost '\(shape)'") }
-        if CloudKitStructureTests.occurrences(of: "Toggle(", in: screen) != 1 { failures.append("Settings holds one toggle, the switch") }
+        if CloudKitStructureTests.occurrences(of: "Toggle(", in: screen) != 2 {
+            failures.append("Settings holds two toggles, the approvals switch and the Replies switch")
+        }
         if CloudKitStructureTests.occurrences(of: "approvalsSection(", in: screen) != 2 {
             failures.append("the switch's row is declared once and drawn once, with the pairing as it stands")
         }
@@ -271,6 +316,9 @@ import UIKit
                 $0 + "\nenum Spare { static let key = ApprovalsSwitch.storageKey }" }),
             ("the root's switch on by default", mutate(root) {
                 $0.replacingOccurrences(of: "private var approvals = false", with: "private var approvals = true") }),
+            // #368: the stop turning the switch on, not off.
+            ("the stop turning the switch on", mutate(settings) {
+                $0.replacingOccurrences(of: "        approvals = false\n", with: "        approvals = true\n") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != app.map { $0.text }, "canary '\(name)' did not apply")
