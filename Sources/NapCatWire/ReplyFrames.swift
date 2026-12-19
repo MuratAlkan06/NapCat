@@ -24,7 +24,7 @@
 // 4. direction: the kind is one the other side sends;
 // 5. length: the line is longer than 512 bytes and carries no text;
 // 6. another protocol version: a `hello` whose `v` is one to four digits
-//    other than this version's; nothing else of it is read;
+//    other than this version's; the answer carries no value of the line;
 // 7. members: the members are not exactly the kind's on this form, or one
 //    is outside its rule;
 // 8. spelling: the line is not, byte for byte, the writer's line for what
@@ -503,7 +503,8 @@ public enum ReplyFrames {
     public enum Reading: Equatable, Sendable {
         /// The line is this frame, in its one spelling.
         case frame(ReplyFrame)
-        /// A `hello` of another protocol version; nothing else of it is read.
+        /// A `hello` of another protocol version; the answer carries no
+        /// value of the line.
         case anotherVersion
         /// The line is refused, for this reason.
         case refused(Refusal)

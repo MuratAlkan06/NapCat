@@ -315,7 +315,9 @@ struct ReplyFramesStructureTests {
                 #expect(!Self.wordHits(line).isEmpty, "'\(line)' must be seen")
             }
             // Over-match controls: words that only contain one.
-            #expect(Self.wordHits("zz" + word + "zz z" + word + " " + word + "z").isEmpty, "\(word)")
+            let inside: String = "zz" + word + "zz z"
+            let joined: String = inside + word + " "
+            #expect(Self.wordHits(joined + word + "z").isEmpty, "\(word)")
         }
     }
 }

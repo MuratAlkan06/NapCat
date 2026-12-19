@@ -93,7 +93,11 @@ import Testing
     }
 
     static func object(_ pairs: [(key: String, value: String)]) -> String {
-        "{" + pairs.map { "\"" + $0.key + "\":" + $0.value }.joined(separator: ",") + "}"
+        let members: [String] = pairs.map { (pair: (key: String, value: String)) -> String in
+            let name: String = "\"" + pair.key + "\":"
+            return name + pair.value
+        }
+        return "{" + members.joined(separator: ",") + "}"
     }
 
     static func hello(v: String, form: Form) -> [(key: String, value: String)] {
@@ -366,23 +370,27 @@ import Testing
         let replyCap: [UInt8] = Array([[UInt8]](repeating: Array("abc".utf8), count: 2_730).joined()) + Array("ab".utf8)
         let slot = try #require(ReplyFrames.Slot(ReplyFramesVectors.slotBytes))
         let replyCapLine: String = ReplyFrames.line(.replyText(slot: slot, text: try #require(ReplyFrames.ReplyText(replyCap))), form: .link)
-        #expect(replyCapLine == "{\"frame\":\"commit\",\"slot\":\"" + Self.slotHex + "\",\"text64\":\"" + String(repeating: "YWJj", count: 2_730)
-            + "YWI\"}")
+        let commitHead: String = "{\"frame\":\"commit\",\"slot\":\"" + Self.slotHex + "\","
+        let replyCapValue: String = String(repeating: "YWJj", count: 2_730) + "YWI\"}"
+        #expect(replyCapLine == commitHead + "\"text64\":\"" + replyCapValue)
         // The escaped form, one line per class.
         let u: String = Self.u
+        let faceHigh: String = u + "d83d"
+        let lastHigh: String = u + "dbff"
         let escapedTexts: [(text: [UInt8], value: String)] = [
             ([0x22], "\\\""), ([0x5C], "\\\\"), ([0x08], "\\b"), ([0x0C], "\\f"), ([0x0A], "\\n"), ([0x0D], "\\r"), ([0x09], "\\t"),
             ([0x1B], u + "001b"), ([0x7F], u + "007f"), (Self.utf8(0xE9), u + "00e9"), (Self.utf8(0x20AC), u + "20ac"),
-            (Self.utf8(0x2028), u + "2028"), (Self.utf8(0x1F600), u + "d83d" + u + "de00"), (Array("a/b c~".utf8), "a/b c~"),
-            (Self.utf8(0xFFFF), u + "ffff"), (Self.utf8(0x10FFFF), u + "dbff" + u + "dfff"),
+            (Self.utf8(0x2028), u + "2028"), (Self.utf8(0x1F600), faceHigh + u + "de00"), (Array("a/b c~".utf8), "a/b c~"),
+            (Self.utf8(0xFFFF), u + "ffff"), (Self.utf8(0x10FFFF), lastHigh + u + "dfff"),
         ]
         for (text, value) in escapedTexts { #expect(try Self.written(text, .escaped) == Self.tailLine(value, .escaped), "\(text)") }
         let controls: [UInt8] = Array(repeating: 0x01, count: 16_384)
         #expect(try Self.written(controls, .escaped) == Self.tailLine(String(repeating: u + "0001", count: 16_384), .escaped))
         let accents: [UInt8] = Array([[UInt8]](repeating: Self.utf8(0xE9), count: 4_096).joined())
         let accentLine: String = ReplyFrames.line(.replyText(slot: slot, text: try #require(ReplyFrames.ReplyText(accents))), form: .escaped)
-        #expect(accentLine == "{\"frame\":\"commit\",\"slot\":\"" + Self.slotHex + "\",\"text\":\"" + String(repeating: u + "00e9", count: 4_096)
-            + "\"}")
+        let accentEscape: String = u + "00e9"
+        let accentValue: String = String(repeating: accentEscape, count: 4_096) + "\"}"
+        #expect(accentLine == commitHead + "\"text\":\"" + accentValue)
     }
 
     @Test func everyLineIsPrintableASCIIWithinItsCaps() throws {
@@ -537,14 +545,21 @@ import Testing
             case .link: textKey = "text64"
             case .escaped: textKey = "text"
             }
+            // Typed values, at most two `+` each: a longer chain is slow to
+            // type-check.
+            let tailFrame: [UInt8] = Array(#"{"frame":"tail","#.utf8) + [quote]
+            let tailKey: [UInt8] = Array(textKey.utf8) + [quote]
+            let head: [UInt8] = tailFrame + tailKey + Array(#":"a"#.utf8)
+            let tabInText: [UInt8] = head + [0x09] + Array(#"b"}"#.utf8)
+            let byteAfterBye: [UInt8] = Array(#"{"frame":"bye""#.utf8) + [0xFF] + Array("}".utf8)
+            let byteInText: [UInt8] = head + [0xFF] + Array(#""}"#.utf8)
+            let overlongInText: [UInt8] = head + [0xC0, 0x80] + Array(#""}"#.utf8)
             let lines: [[UInt8]] = [
                 [], Array("[]".utf8), Array("\"bye\"".utf8), Array(#"{"frame":"bye"}{"frame":"bye"}"#.utf8),
                 Array(#"{"frame":"bye"}x"#.utf8), Array(#"{"frame":"bye","frame":"bye"}"#.utf8), Array(#"{"frame":"bye""#.utf8),
-                Array(#"{"frame":"tail","#.utf8) + [quote] + Array(textKey.utf8) + [quote] + Array(#":"a"#.utf8) + [0x09] + Array(#"b"}"#.utf8),
-                Array(#"{"frame":"bye""#.utf8) + [0xFF] + Array("}".utf8),
-                Array(#"{"frame":"tail","#.utf8) + [quote] + Array(textKey.utf8) + [quote] + Array(#":"a"#.utf8) + [0xFF] + Array(#""}"#.utf8),
-                Array(#"{"frame":"tail","#.utf8) + [quote] + Array(textKey.utf8) + [quote] + Array(#":"a"#.utf8) + [0xC0, 0x80] + Array(#""}"#.utf8),
+                tabInText, byteAfterBye, byteInText, overlongInText,
             ]
+            #expect(lines.count == 11)
             for line in lines {
                 for side in Side.allCases {
                     #expect(Self.read(line, form, side) == .refused(.shape), "\(Self.text(line)) on \(form)")
@@ -627,8 +642,9 @@ import Testing
                      "g" + Self.slotHex.dropFirst()] {
             lines.append(("{\"frame\":\"cancel\",\"slot\":\"" + slot + "\"}", .host, Form.allCases))
         }
+        let prepareHead: String = "{\"frame\":\"prepare\",\"slot\":\"" + Self.slotHex + "\",\"digest\":\""
         for digest in [String(Self.digestHex.dropLast()), Self.digestHex + "0", Self.digestHex.uppercased(), "g" + Self.digestHex.dropFirst()] {
-            lines.append(("{\"frame\":\"prepare\",\"slot\":\"" + Self.slotHex + "\",\"digest\":\"" + digest + "\"}", .host, Form.allCases))
+            lines.append((prepareHead + digest + "\"}", .host, Form.allCases))
         }
         // Session IDs, three of them a raw code point that looks like ASCII.
         for session in ["", String(repeating: "a", count: 129), "a b", "a" + Self.text(Self.utf8(0x212A)), "a" + Self.text(Self.utf8(0x037E)),
@@ -669,7 +685,11 @@ import Testing
     @Test func textsAreHeldToTheirCapsAndForm() throws {
         let u: String = Self.u
         let slot: String = "\"slot\":\"" + Self.slotHex + "\""
-        func reply(_ key: String, _ value: String) -> String { "{\"frame\":\"commit\"," + slot + ",\"" + key + "\":\"" + value + "\"}" }
+        func reply(_ key: String, _ value: String) -> String {
+            let head: String = "{\"frame\":\"commit\"," + slot + ",\""
+            let member: String = key + "\":\"" + value
+            return head + member + "\"}"
+        }
         // The link form.
         let replyOver: String = String(repeating: "YWJj", count: 2_731)
         let tailOver: String = String(repeating: "YWJj", count: 5_461) + "YWI"
@@ -693,7 +713,10 @@ import Testing
             #expect(Self.read(line, .escaped, side) == .refused(.members), "\(line.prefix(80))")
         }
         // Refused one step earlier, by the strict reader.
-        for value in [u + "0000", "a" + u + "d83d", u + "d83d" + "a", u + "de00", u + "de00" + u + "d83d", u + "d83d" + u + "0041"] {
+        let high: String = u + "d83d"
+        let low: String = u + "de00"
+        let strictRefused: [String] = [u + "0000", "a" + high, high + "a", low, low + high, high + u + "0041"]
+        for value in strictRefused {
             #expect(Self.read(Self.tailLine(value, .escaped), .escaped, .session) == .refused(.shape), "\(value)")
         }
         // Controls: a text of exactly the cap on each form, one of them long
@@ -730,8 +753,9 @@ import Testing
                 + #"0070roject"}"#, .link, .session))
         }
         // The escaped form's text: one spelling.
-        for value in ["a\\/b", u + "000a", u + "00E9", u + "0061", u + "0009",
-                      u + "D83D" + u + "DE00"] {
+        let upperHigh: String = u + "D83D"
+        let otherSpellings: [String] = ["a\\/b", u + "000a", u + "00E9", u + "0061", u + "0009", upperHigh + u + "DE00"]
+        for value in otherSpellings {
             lines.append((Self.tailLine(value, .escaped), .escaped, .session))
         }
         let rawAccent: String = Self.tailLine(Self.text(Self.utf8(0xE9)), .escaped)

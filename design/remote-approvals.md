@@ -2898,8 +2898,8 @@ nothing listens, connects or delivers, and nothing is armed.
   number is built only after its digits are counted.
 - **Versions.** Every `hello` carries the protocol version, 1, as `v`. A
   `hello` of at most 512 bytes whose `v` is one to four digits of another
-  version gets an answer of its own, so the host can say `bye`; nothing
-  else of it is read.
+  version gets an answer of its own, so the host can say `bye`; the
+  answer carries no value of the line.
 - **Statements.** Each member is a statement by the side that sent it,
   held to its form. The session ID is compared byte for byte and never
   logged; the file gives it no text.

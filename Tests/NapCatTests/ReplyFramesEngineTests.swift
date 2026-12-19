@@ -16,10 +16,12 @@ import Testing
     /// The one script. Its replace escapes every UTF-16 code unit from
     /// U+007F up as a backslash, `u` and four lowercase hex digits; with no
     /// `u` flag each half of a pair is matched alone.
-    static let script: String = "(function (frame, slot, text) {\n"
-        + "  var s = slot === null ? { frame: frame, text: text } : { frame: frame, slot: slot, text: text };\n"
+    static let script: String = scriptHead
         + "  return JSON.stringify(s).replace(/[\\u007f-\\uffff]/g, c => \"\\\\u\" + c.charCodeAt(0).toString(16).padStart(4, \"0\"));\n"
         + "})"
+    /// The script's first two lines.
+    static let scriptHead: String = "(function (frame, slot, text) {\n"
+        + "  var s = slot === null ? { frame: frame, text: text } : { frame: frame, slot: slot, text: text };\n"
 
     @Test func theEscapedFormIsTheEnginesSpelling() throws {
         #expect(Self.script.utf8.allSatisfy { ($0 >= 0x20 && $0 <= 0x7E) || $0 == 0x0A }, "the script is ASCII")
