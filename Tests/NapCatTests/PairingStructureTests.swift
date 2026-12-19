@@ -211,11 +211,18 @@ struct PairingStructureTests {
     /// phone and the ceremony's Mac key block, with the self-test it runs
     /// over the block as stored (`controllerCommitCase`, pinned whole in lock
     /// 13); the slot's one write takes the block and the self-test.
+    /// AMENDED (#377, deliberate): the reply link's frames spell the token of
+    /// the kind that carries a reply's text once, on its one line; the kind's
+    /// Swift name is another word, so no other line of the frames holds it.
     static let commitSites: [String: [String: Int]] = [
         ceremonyFile: ["case commit(PairingCandidate)": 1, "return [.commit(candidate)]": 1],
         controllerFile: ["case .commit(let candidate):": 1, "return .committed(keys.commit(phone, block: block, selfTest: { kept in": 1],
         slotFile: [slotCommitHead: 1],
+        framesFile: [framesTokenLine: 1],
     ]
+    /// #377: the reply link's frames and their one line spelling the token.
+    static let framesFile = "ReplyFrames.swift"
+    static let framesTokenLine = "case .replyText: \"commit\""
     static let slotCommitHead = "func commit(_ phone: PairedPhone, block: MacKeyBlock, selfTest: (MacKeyBlock) -> Bool) -> Bool {"
 
     static let codesMatchSites: [String: [String: Int]] = [

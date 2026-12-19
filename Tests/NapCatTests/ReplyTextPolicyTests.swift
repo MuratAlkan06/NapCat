@@ -575,13 +575,13 @@ struct ReplyTextPolicyTwinTests {
     }
 }
 
-/// The reply wire's three files read bytes and numbers only (Mac only: it
-/// reads the sources). No file names a character property of the operating
+/// The reply wire's four files read bytes and numbers only (Mac only: it
+/// reads the sources); the link's frames (#377) joined the three. No file names a character property of the operating
 /// system or of Swift's string type, a case or locale mapping, a
 /// normalisation, or a hashed collection, so no verdict, token or name
 /// depends on the system it runs on.
 struct ReplyWireSourceScanTests {
-    static let files = ["ReplyWire.swift", "ReplySigning.swift", "ReplyTextPolicy.swift"]
+    static let files = ["ReplyWire.swift", "ReplySigning.swift", "ReplyTextPolicy.swift", "ReplyFrames.swift"]
 
     /// Character properties, case and locale mappings, normalisation.
     static let propertyTokens = ["Character", "properties", "Properties", "isWhitespace", "isNewline", "isLetter", "isNumber",
@@ -604,7 +604,7 @@ struct ReplyWireSourceScanTests {
             read += code.count
             #expect(Self.hits(code).isEmpty, "\(file): \(Self.hits(code))")
         }
-        #expect(read > 10_000, "vacuity: the three files are read (\(read))")
+        #expect(read > 30_000, "vacuity: the four files are read (\(read))")
         let policy: String = try WireContractTests.wireCode("ReplyTextPolicy.swift")
         #expect(policy.contains("static func decoded(_ bytes: [UInt8]) -> [UInt32]?"), "vacuity: the policy decodes bytes itself")
         // The scan can fail: each token, added to a file, is seen.
