@@ -155,13 +155,16 @@ struct WireContractTests {
     /// PairingV2VectorTests pins it on both devices. The reply wire's core
     /// (#357) joined the same way: its canonical bytes (`ReplySigning.swift`),
     /// its records, names and tokens (`ReplyWire.swift`) and its text rules
-    /// (`ReplyTextPolicy.swift`), each pinned on both devices.
+    /// (`ReplyTextPolicy.swift`), each pinned on both devices. The reply
+    /// link's frames (`ReplyFrames.swift`, #377) joined under the same locks:
+    /// a strict reader and a writer over the wire's own JSON reader, codec
+    /// and decoder; ReplyFramesTests pins them against lines written by hand.
     static let pureFiles = ["ApprovalChannel.swift", "ApprovalChannelPolicy.swift", "ApprovalClassification.swift",
                             "ApprovalDecodedCommand.swift", "ApprovalFloor.swift",
                             "ApprovalForwardingPolicy.swift",
                             "ApprovalPreview.swift", "ApprovalProjectLabel.swift", "ApprovalRiskyNames.swift", "ApprovalSigning.swift",
                             "ApprovalStateMachine.swift", "PairingFingerprint.swift", "PairingV2.swift", "ReplySigning.swift",
-                            "ReplyTextPolicy.swift", "ReplyWire.swift"]
+                            "ReplyFrames.swift", "ReplyTextPolicy.swift", "ReplyWire.swift"]
 
     static func wireDirectory() -> URL {
         LidGuardStructureTests.repoRoot().appendingPathComponent("Sources/NapCatWire")
@@ -229,7 +232,7 @@ struct WireContractTests {
                 #expect(Self.printerSites(copy).isEmpty, "\(file) names a printer: \(Self.printerSites(copy))")
             }
         }
-        #expect(files == 18, "vacuity: every wire file is read (\(files))")
+        #expect(files == 19, "vacuity: every wire file is read (\(files))")
         let fingerprint = try Self.wireCode("PairingFingerprint.swift")
         #expect(fingerprint.contains("PairingFingerprint("), "vacuity: a substring `print(` the whole-word rule passes")
         // The lock can fail: each printer, however it is spelled, is seen.
