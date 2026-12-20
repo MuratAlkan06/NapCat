@@ -2853,3 +2853,70 @@ built, signed or written, and nothing is armed.
   paths, the signed values and the record saves are pinned whole; each
   value is built at one site; nothing in the app calls the gate, the
   signer's reply entries or the record builders.
+
+## Replies: the link's frames (#377)
+
+#377 gives the reply link its language, in one pure file in NapCatWire
+(`ReplyFrames.swift`). No app, seam, channel or phone source names it:
+nothing listens, connects or delivers, and nothing is armed.
+
+- **One line, one spelling.** A frame is one line without its line
+  break: exactly one JSON object, read by the approvals' one strict
+  reader. The reader takes the line as bytes, re-makes it from the value
+  it read with the one writer, and takes it only when the two are equal
+  byte for byte. So the order of the members, the white space, the
+  numbers, the escapes and the base64 form each have one spelling.
+- **Two forms.** Each frame has two spellings. On the link form a text
+  travels as `text64`, unpadded base64url of its bytes, and `hello`
+  carries the project label. On the escaped form a text travels as
+  `text`, a JSON string in which `"`, `\`, U+0008, U+000C, the line
+  feed, the carriage return and the tab take their two-byte escapes and
+  every other UTF-16 code unit below U+0020 or from U+007F up is written
+  as `\u` and four lowercase hex digits; `hello` carries no label. Every
+  byte of every line, on both forms, is printable ASCII, and a text
+  frame or a `hello` of one form is never a frame of the other.
+- **Twenty kinds, two sides.** The link's host sends `tail?`, `prepare`,
+  `commit`, `cancel` and `bye`. The session's side sends `hello`,
+  `turnEnd` (the idle report: a main turn ended with an answer and the
+  session is idle), `state`, `busy`, `local`, `command`, `stop`, `load`,
+  `receive`, `end`, `tail`, `ready`, `notReady`, `result` and `trip`.
+  Each side's reader refuses the other side's kinds. The eight kinds
+  from `state` to `end` are each a token alone, one for each local
+  action and withdrawal the slot table knows; a test ties the two.
+- **Members.** Each kind carries exactly its members, in one order: a
+  slot as 32 lowercase hex digits, not all zero (the offer record's
+  name); a digest as 64; a session ID of 1 to 128 bytes of printable
+  ASCII other than the space, the quote and the backslash; a Claude Code
+  version of three numbers from 0 to 99,999; a label the label rule
+  admits for frames, or none; and closed tokens. A `result` says
+  `started`, or `dropped` with one of nine reasons; a `trip` carries one
+  of four codes; `hello` names the session kind `terminal`.
+- **Caps.** A reply's text is 1 to 8,192 bytes, a tail 0 to 16,384, each
+  well-formed UTF-8 without U+0000. Any other line is at most 512 bytes.
+  The longest line is 21,874 bytes on the link form and 98,330 on the
+  escaped form; a longer line is refused before it is parsed, and a
+  number is built only after its digits are counted.
+- **Versions.** Every `hello` carries the protocol version, 1, as `v`. A
+  `hello` of at most 512 bytes whose `v` is one to four digits of another
+  version gets an answer of its own, so the host can say `bye`; the
+  answer carries no value of the line.
+- **Statements.** Each member is a statement by the side that sent it,
+  held to its form. The session ID is compared byte for byte and never
+  logged; the file gives it no text.
+- **Fail closed.** A line outside these rules is refused with one of six
+  reasons, the first that applies, in this order: `length`, `shape`,
+  `kind`, `direction`, `length` (512 bytes), `members`, `spelling`.
+  Nothing is repaired.
+- **Tests.** `ReplyFramesTests` pins every constant, list and cap, ties
+  the tail cap, the outcomes, the slot and the eight token kinds to the
+  merged reply values, and checks the writer against lines written by
+  hand and the reader against every reason, both forms and both sides,
+  over seeded values and lines. `ReplyFramesEngineTests` builds the
+  escaped form with a JavaScript engine's JSON writer and compares the
+  lines byte for byte. `ReplyFramesStructureTests` keeps every source
+  but the file off its types, pins the strict reader, the codec and the
+  decoder at their lines and the one accepting line right after the
+  comparison, and bans a default arm, an extension and a trap. The file
+  joins the wire's import, I/O and printer scans
+  (`WireContractTests`) and the reply files' bytes-and-numbers scan
+  (`ReplyWireSourceScanTests`).
