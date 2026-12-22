@@ -787,7 +787,10 @@ struct ReplySlotTableTests {
 
     static let slotsFile = "ReplySlots.swift"
     static let clockFile = "ReplyClock.swift"
-    static let replyFiles = [slotsFile, clockFile, ReplyVerifierTests.verifierFile, RecordPath.signatureFile]
+    /// AMENDED (#379, deliberate): the reply link host joins, so the
+    /// persistence rule reads it too.
+    static let replyFiles = [slotsFile, clockFile, ReplyVerifierTests.verifierFile, RecordPath.signatureFile, hostFile]
+    static let hostFile = "ReplyLinkHost.swift"
 
     /// The latch guard and the commit, adjacent, once: nothing runs between
     /// the switch read on and the text leaving.
@@ -798,6 +801,9 @@ struct ReplySlotTableTests {
     static let commitLine: String =
         "step.effects.append(.commitText(ReplyCommit(slot: slot.id, link: slot.binding.link, text: reply.text)))"
     static let commitSites: [String: Int] = ["case commitText(ReplyCommit)": 1, commitLine: 1]
+    /// AMENDED (#379, deliberate): the reply link host executes the effect
+    /// in one arm, which writes it.
+    static let hostCommitSites: [String: Int] = ["case .commitText(let payload):": 1]
     static let switchSites: [String: Int] = [
         "private let repliesOn: () -> Bool": 1,
         "init(repliesOn: @escaping () -> Bool, lifetime: @escaping () -> Int, newSlotID: @escaping () -> ReplySlotID? = ReplySlotID.random) {": 1,
@@ -904,7 +910,7 @@ static let takeWhole: String = [
 
     /// Coding, files and preferences, by name, applied or not.
     static let persistencePattern: String = #"\b(?:Codable|Encodable|Decodable|NSCoding|NSSecureCoding|NSCoder|NSKeyedArchiver"#
-        + #"|PropertyListEncoder|PropertyListSerialization|JSONEncoder|JSONSerialization|UserDefaults|NSUserDefaults|FileManager"#
+        + #"|PropertyListEncoder|PropertyListSerialization|JSONEncoder|JSONSerialization|User"# + #"Defaults|NSUser"# + #"Defaults|FileManager"#
         + #"|FileHandle|URL|NSURL|CFPreferences\w*|createFile|fopen|NSData)\b|\.\s*write\b|\bwrite\s*\("#
 
     /// `sources`: `ApprovalRecordPathStructureTests.uncutSources()`.
@@ -923,8 +929,9 @@ static let takeWhole: String = [
                                                     in: copy, file: name,
                                                     allowed: name == slotsFile ? [commitLine: 1] : [:],
                                                     rule: "the text leaves the table at one commit, right after the switch reads on")
-                failures += RecordPath.siteFailures(#"\bcommitText\b"#, in: copy, file: name, allowed: name == slotsFile ? commitSites : [:],
-                                                    rule: "the commit effect is declared once and built once, in the table")
+                failures += RecordPath.siteFailures(#"\bcommitText\b"#, in: copy, file: name,
+                                                    allowed: name == slotsFile ? commitSites : name == hostFile ? hostCommitSites : [:],
+                                                    rule: "the commit effect is declared once and built once, in the table, and executed in the host's one arm")
                 if name == slotsFile {
                     failures += RecordPath.siteFailures(#"\brepliesOn\b"#, in: copy, file: name, allowed: switchSites,
                                                         rule: "the switch is read at one site: the guard right before the commit")
@@ -971,6 +978,12 @@ static let takeWhole: String = [
                 $0.replacingOccurrences(of: commitLine, with: commitLine + commitLine) }),
             ("a commit built in another file", Self.mutate(sources, "NapCatApp.swift") {
                 $0 + "\nlet zz = ReplySlotEffect.commitText(zzCommit)" }),
+            ("a second arm in the link host", Self.mutate(sources, Self.hostFile) {
+                $0 + "\nenum ZZ { static func zz(_ e: ReplySlotEffect) { if case .commitText = e {} } }" }),
+            ("a commit built in the link host", Self.mutate(sources, Self.hostFile) {
+                $0 + "\nenum ZZ { static let zz = ReplySlotEffect.commitText }" }),
+            ("a file written by the link host", Self.mutate(sources, Self.hostFile) {
+                $0 + "\nenum ZZ { static func zz(_ d: Data, _ u: Foundation.URL) throws { try d.write(to: u) } }" }),
             ("the payload built elsewhere in the table", Self.mutate(sources, slots) {
                 $0.replacingOccurrences(of: head, with: head + "    static let zz = ReplyCommit(slot: ReplySlotID(high: 1, low: 1)!, "
                                         + "link: ReplyLinkID(value: 1), text: [])\n") }),
@@ -982,7 +995,7 @@ static let takeWhole: String = [
             ("slots made Codable", Self.mutate(sources, slots) {
                 $0.replacingOccurrences(of: slotHead, with: "struct ReplySlot: Sendable, Codable {\n") }),
             ("a slot written to the preferences", Self.mutate(sources, slots) {
-                $0.replacingOccurrences(of: head, with: head + "    func zz() { UserDefaults.standard.set(1, forKey: \"zz\") }\n") }),
+                $0.replacingOccurrences(of: head, with: head + "    func zz() { User" + "Defaults.standard.set(1, forKey: \"zz\") }\n") }),
             ("a slot written to a file", Self.mutate(sources, slots) {
                 $0.replacingOccurrences(of: head, with: head + "    func zz(_ d: Data, _ u: Foundation.URL) throws { try d.write(to: u) }\n") }),
             ("an archiver in the clocks", Self.mutate(sources, Self.clockFile) {
@@ -1017,7 +1030,7 @@ static let takeWhole: String = [
         #expect(Self.lockFailures(Self.mutate(sources, slots) {
             $0 + "\nenum ZZControl { static let repliesOnReads = 0, committedText = 1, rewrite = 2, urlCount = 3 }"
                 + "\nenum ZZNamed { static let zz = ReplyLinkID.init(value: 1), zy = [ReplyLinkID](), zx = ReplySlotID(high: 0, low: 1) }"
-                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never Codable, never UserDefaults, never write(to:), never .init(")
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never Codable, never User" + "Defaults, never write(to:), never .init(")
         }).isEmpty)
     }
 

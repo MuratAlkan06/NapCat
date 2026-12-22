@@ -2529,8 +2529,9 @@ which never leaves it.
 
 #357 adds the pure core of replies typed on the paired iPhone, in
 NapCatWire. Since #361 the Mac's reply verifier takes the wire's rules
-from this core, and nothing calls the verifier yet: no record is written
-or read, no offer is made, and nothing is armed.
+from this core. Since #379 the reply link's host is the verifier's one
+caller, and no app source builds a host: no record is written or read, no
+offer is made, and nothing is armed.
 
 - **Records** (`ReplyWire`). Four types in the approvals' zone:
   `ReplyOffer` (Mac to phone), `Reply` (phone to Mac), `ReplyStatus` (Mac
@@ -2598,8 +2599,9 @@ or read, no offer is made, and nothing is armed.
   app targets to the verifier's own lines (since #365, and to the sites
   the Mac's reply records may name; since #371, and to the offer gate's
   and the signer's), and the slot table's lifetime
-  numbers and status codes are tied to the wire's by tests. Nothing calls
-  the verifier.
+  numbers and status codes are tied to the wire's by tests. Since #379
+  the reply link's host alone calls the verifier, and no app source
+  builds a host.
 
 ## Replies on the iPhone (#362)
 
@@ -2920,3 +2922,60 @@ nothing listens, connects or delivers, and nothing is armed.
   joins the wire's import, I/O and printer scans
   (`WireContractTests`) and the reply files' bytes-and-numbers scan
   (`ReplyWireSourceScanTests`).
+
+## Replies: the Mac's link host (#379)
+
+#379 gives the Mac its end of the reply link, in one class
+(`ReplyLinkHost`). No app source builds it: nothing listens, mints a slot
+or writes a frame, and nothing is armed.
+
+- **A second socket.** The host listens on a socket of its own, at the
+  path it is handed, in a folder only this user can enter. Its name,
+  `replies.sock`, is on the never-sent floor's own names.
+- **The peer.** Each peer must run as this user, by its socket
+  credentials and its audit token, before a byte of it is read. A peer
+  that fails, or whose credentials cannot be read, is closed unread. The
+  host reads no field of the peer.
+- **Claims.** Every frame on a link is that link's claim. The session ID
+  a link states is compared, byte for byte, and never logged or written.
+  The link's conversation and episode counters are the host's own.
+- **Limits.** 64 links at once and 8 accepts in any one second; one
+  more is closed unread, and nothing is displaced. A link has 5 seconds
+  to send `hello`. At most 8 replies wait for the verifier or are in it.
+  A link that sends a fourth answer for no live slot since its last
+  offer is closed.
+- **`hello`.** A link's first frame must be `hello`, and only the first.
+  It is admitted with this protocol version, the session kind
+  `terminal` and a Claude Code version, read as three numbers, at or
+  above the lowest version the host compiles in and not on its refused
+  list. A `hello` of another version, or one this rule refuses, gets
+  `bye` as the host's first and only write, and the link closes.
+- **Frames.** Each frame of the closed set is one event of the slot
+  table. A line the reader refuses, a kind sent the wrong way round, a
+  second `hello` or a `tail` ends the link's slot by the bad-frame row,
+  and the link closes. Every link that closes is reported to the table
+  once.
+- **The reply's text.** It leaves in one frame, to the link its slot was
+  minted on, once, right after the switch reads on. `prepare` carries
+  its digest alone. Once the frame is written, neither the host nor the
+  table holds the text.
+- **The paired key** is read on a queue of the host's own, by the reply
+  verifier alone; the result is applied back on the host's queue.
+- **The stop.** A stop turns the switch off, ends every slot, closes
+  every link, stops the ticks and removes the socket, without writing to
+  a peer. A reply that was handed over and whose start is not confirmed
+  in time, or whose link ends first, stops replies: every slot ends and
+  every link closes, as for a tripwire.
+- **Fail closed.** Anything outside these rules closes the link;
+  nothing is repaired.
+- **Locks.** `ReplyLinkHostStructureTests` keeps every source but the
+  host's own file off its name, its imports exact and its file off
+  Security, CloudKit, the signer, coding, files, preferences, processes,
+  the network, the environment and any home; it pins the host's four
+  write lines, the text's one reader, the one table, the switch's two
+  writes, the link's handle, the one logger and its closed codes, the
+  rule that stops replies and its one call, the session ID's one text
+  for the table, the lowest version's one line, and the host's road,
+  whole. The seam's listener lock, the connection lock, the reply
+  verifier's caller lock, the reply path's names and the frames' lock
+  each take the host's lines one by one.

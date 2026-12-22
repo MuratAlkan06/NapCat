@@ -458,7 +458,20 @@ struct ReplyVerifierTests {
     typealias RecordPath = ApprovalRecordPathStructureTests
 
     static let verifierFile = "ReplyVerifier.swift"
-    static let replyFiles = [verifierFile, "ReplySlots.swift", "ReplyClock.swift", RecordPath.signatureFile]
+    /// AMENDED (#379, deliberate): the reply link host joins, so the reply
+    /// path's bans read it too.
+    static let replyFiles = [verifierFile, "ReplySlots.swift", "ReplyClock.swift", RecordPath.signatureFile, hostFile]
+    static let hostFile = "ReplyLinkHost.swift"
+    /// #379: the link host is the seam's: of the bans it is exempt from the
+    /// seam's own word alone, which it names at these lines and no other.
+    static let hostSeamSites: [String: Int] = [
+        "import NapCatSeam": 1, "let connection: SeamConnection": 1, "private let peerReader: (Int32) -> SeamPeer?": 1,
+        "private var listener: SeamListener?": 1,
+        "peerReader: @escaping (Int32) -> SeamPeer? = SeamSocket.peer(of:), limits: Limits = .standard) {": 2,
+        "listener = SeamListener(socketPath: socketPath, queue: queue, peerReader: { [weak self] in self?.screened($0) })": 1,
+        "private func screened(_ descriptor: Int32) -> SeamPeer? {": 1, "private func accept(_ connection: SeamConnection) {": 1,
+        "private func writable(_ id: ReplyLinkID) -> SeamConnection? {": 1,
+    ]
 
     /// The verifier's four lines that name the reply wire, as written: the
     /// kind read, the version check, the text rule and the message.
@@ -684,14 +697,18 @@ struct ReplyVerifierTests {
     /// stands on its own declaration alone, so no source calls it.
     static let verifierName = #"\bReplyVerifier\b"#
     static let verifierDeclared: [String: Int] = ["enum ReplyVerifier {": 1]
+    /// AMENDED (#379, deliberate): the link host's one call of `verify`, on
+    /// its verifier's own queue.
+    static let hostVerifyCall: [String: Int] = ["let result = ReplyVerifier.verify(evidence, slot: slot, keys: keys) { lines.append($0) }": 1]
 
     /// `sources`: `ApprovalRecordPathStructureTests.uncutPathSources()`.
     static func verifierNameFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
         for (name, uncut) in sources {
             for copy in LidGuardStructureTests.constructorScanCopies(uncut) {
-                failures += RecordPath.siteFailures(verifierName, in: copy, file: name, allowed: name == verifierFile ? verifierDeclared : [:],
-                                                    rule: "no source calls the reply verifier: its name stands on its declaration alone")
+                failures += RecordPath.siteFailures(verifierName, in: copy, file: name,
+                                                    allowed: name == verifierFile ? verifierDeclared : name == hostFile ? hostVerifyCall : [:],
+                                                    rule: "no source but the link host calls the reply verifier, once: its name stands there and on its declaration alone")
             }
         }
         return RecordPath.unique(failures)
@@ -721,8 +738,14 @@ struct ReplyVerifierTests {
         failures += verifierNameFailures(sources) + handedRuleFailures(sources) + wireNameFailures(sources)
         for file in replyFiles {
             let code = LidGuardStructureTests.codeOnly(RecordPath.text(file, in: sources))
+            if code.isEmpty { failures.append("\(file) is not read — the reply path's bans would be vacuous") }
             for token in RecordPath.verifierBannedTokens + ["ApprovalDecision", "signatureVerified"] where code.contains(token) {
+                if file == hostFile && token == "Seam" { continue }
                 failures.append("'\(token)' in \(file) — the reply path answers no approval and holds a software public key only")
+            }
+            if file == hostFile {
+                failures += RecordPath.siteFailures("Seam", in: code, file: file, allowed: hostSeamSites,
+                                                    rule: "the link host names the seam at its listener's, its connections' and its peer reader's lines alone")
             }
             if RecordPath.hits(#"\bCK[A-Z]\w*"#, in: code) {
                 failures.append("a CloudKit identifier in \(file) — the reply path reads no record")
@@ -779,6 +802,9 @@ struct ReplyVerifierTests {
                 $0 + "\nlet zz = try? SecureEnclave.P256.Signing.PrivateKey()" }),
             ("the reply path reads a record", Self.mutate(sources, "ReplySlots.swift") { $0 + "\nfunc zz(r: CKRecord) {}" }),
             ("the reply path reaches the intake", Self.mutate(sources, verifier) { $0 + "\nfunc zz(i: ApprovalIntake) {}" }),
+            ("the link host reaches the intake", Self.mutate(sources, Self.hostFile) { $0 + "\nfunc zz(i: ApprovalIntake) {}" }),
+            ("the link host names the seam off its lines", Self.mutate(sources, Self.hostFile) { $0 + "\nlet zz: SeamClient.Type? = nil" }),
+            ("the link host reads a record", Self.mutate(sources, Self.hostFile) { $0 + "\nfunc zz(r: CKRecord) {}" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
@@ -953,6 +979,9 @@ struct ReplyVerifierTests {
                 $0 + "\nenum ZZ { static let zz = ReplyVerifier.signatureByteCount }" }),
             ("the verifier named in a seam source", Self.mutate(sources, "Sources/NapCatSeam/SeamSocket.swift") {
                 $0 + "\nlet zz = \"x\".ReplyVerifier" }),
+            ("a second call in the link host", Self.mutate(sources, Self.hostFile) {
+                $0 + "\nenum ZZ { static func zz(_ e: ReplyEvidence, _ k: PairedKeyStore) -> ReplyVerification { "
+                    + "ReplyVerifier.verify(e, slot: nil, keys: k) { _ in } } }" }),
         ]
         for (name, mutant) in callers {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
@@ -985,6 +1014,17 @@ struct ReplyVerifierTests {
         #"\b(?:ReplyVerifier|ReplySlotTable|ReplyOpenSlot|ReplyEvidence|ReplySlotEvent|ReplyClock|VerifiedReply|ReplyCommit)\b"#
     static let replyHomes: [String] = [verifierFile, "ReplySlots.swift", "ReplyClock.swift"]
     static let replyTypeSites: [String: [String: Int]] = [
+        // AMENDED (#379, deliberate): the link host's lines, one by one: its
+        // one table, its clock's default, the evidence's two doors, the
+        // events it applies, and its one call of the verifier.
+        hostFile: [
+            "private lazy var table: ReplySlotTable = ReplySlotTable(repliesOn: { [weak self] in self?.running == true }, lifetime: lifetime)": 2,
+            "now: @escaping () -> ReplyClockReading = ReplyClock.now,": 1, "func receive(_ evidence: ReplyEvidence) {": 1,
+            "private func hand(_ evidence: ReplyEvidence) {": 1,
+            "private func answered(_ event: ReplySlotEvent, on id: ReplyLinkID, at reading: ReplyClockReading) {": 1,
+            "private func apply(_ event: ReplySlotEvent, at reading: ReplyClockReading, heard code: ReplyFrames.TripCode? = nil) -> ReplySlotStep {": 1,
+            "let result = ReplyVerifier.verify(evidence, slot: slot, keys: keys) { lines.append($0) }": 1,
+        ],
         recordFile: [
             "case evidence(ReplyEvidence)": 1,
             "return .evidence(ReplyEvidence(wireVersion: wireVersion, slot: ApprovalSigning.lowercaseHex(slot), kind: kind.token,": 1,
@@ -1050,6 +1090,10 @@ struct ReplyVerifierTests {
             ("the clock read in the signer", Self.mutate(sources, Self.signerFile) { $0 + "\nenum ZZ { static let zz = ReplyClock.now() }" }),
             ("a listed clock line changed", Self.mutate(sources, Self.recordFile) {
                 $0.replacingOccurrences(of: recordClock, with: "        seconds >= 0 && seconds <= ReplyClock.latestWall + 1\n") }),
+            ("the link host builds an open slot", Self.mutate(sources, Self.hostFile) {
+                $0 + "\nenum ZZ { static func zz(_ s: ReplySlotID) -> Any { ReplyOpenSlot(id: s, shown: []) } }" }),
+            ("a third evidence line in the link host", Self.mutate(sources, Self.hostFile) { $0 + "\nenum ZZ { static let zz: ReplyEvidence? = nil }" }),
+            ("the link host reads the clock itself", Self.mutate(sources, Self.hostFile) { $0 + "\nenum ZZ { static let zz = ReplyClock.now() }" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")

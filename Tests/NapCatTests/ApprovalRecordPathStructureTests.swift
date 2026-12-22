@@ -3325,9 +3325,12 @@ struct ApprovalRecordPathStructureTests {
     /// verifier over an item whose reads it holds. #365 adds the reply
     /// records' suite: it builds and reads records, plays CloudKit's part on
     /// real operations and verifies through a slot over fakes.
+    /// AMENDED (#379, deliberate): and the reply slot table's, the reply
+    /// verifier's and the decision verifier's differential tests.
     static let s3TestFiles = ["ApprovalRecordFakes.swift", "ApprovalRecordWriterTests.swift", "DecisionRecordReaderTests.swift",
                               "ApprovalRecordRoutingTests.swift", "ApprovalSaveOutcomeTests.swift", "ApprovalRecordGuardTests.swift",
-                              "ApprovalArmingGateTests.swift", "KeychainReadDeadlineTests.swift", "CloudKitReplyRecordTests.swift"]
+                              "ApprovalArmingGateTests.swift", "KeychainReadDeadlineTests.swift", "CloudKitReplyRecordTests.swift",
+                              "ReplySlotTableTests.swift", "ReplyVerifierTests.swift", "DecisionVerifierDifferentialTests.swift"]
 
     /// S2's list (defaults, keychain, the real home, processes, the probe,
     /// the toggle's production factory), plus CloudKit's live doors and

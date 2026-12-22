@@ -1693,11 +1693,14 @@ struct RemoteApprovalsStructureTests {
     // MARK: - The S2 tests touch nothing live
 
     /// The S2 test files that run anything (this file only reads sources).
+    /// AMENDED (#379, deliberate): and the reply link host's two, which bind
+    /// and connect under a per-test temporary root alone.
     static let s2TestFiles = ["RemoteApprovalsPolicyTests.swift", "RemoteApprovalsControllerTests.swift",
                               "RemoteApprovalsPresentationTests.swift", "WaitingPromptContextTests.swift",
                               "ApprovalSecretsFailClosedTests.swift", "ApprovalSeamLimitsTests.swift",
                               "ApprovalSeamDeadlineTests.swift", "ChannelPolicyProbeBoundsTests.swift",
-                              "ApprovalSeamHostLifetimeTests.swift", "ApprovalSeamCloseTests.swift"]
+                              "ApprovalSeamHostLifetimeTests.swift", "ApprovalSeamCloseTests.swift",
+                              "ReplyLinkHostTests.swift", "ReplyLinkHostStructureTests.swift"]
 
     /// S1's list (it bans any defaults store at all), plus what S2 could
     /// reach: the toggle's production factory (it resolves the real socket

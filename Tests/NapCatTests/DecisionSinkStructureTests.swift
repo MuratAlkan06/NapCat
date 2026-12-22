@@ -2054,7 +2054,9 @@ struct DecisionSinkStructureTests {
 
     /// Every line naming the connection's type in the four targets: its
     /// declaration and the listener's and the client's lines in its own
-    /// file, the server's conformance, and the host's two lines.
+    /// file, the server's conformance, and the host's two lines. AMENDED
+    /// (#379, deliberate): and the reply link host's three, each its own: a
+    /// link's connection, its accept, and its one write door.
     static let connectionTypeSites: [String: [String: Int]] = [
         ApprovalChannelStructureTests.seamFile: [
             "public final class SeamConnection: @unchecked Sendable {": 1,
@@ -2066,6 +2068,9 @@ struct DecisionSinkStructureTests {
         ApprovalChannelStructureTests.hostFile: [
             "private var connections: [ApprovalIntake.ConnectionKey: SeamConnection] = [:]": 1,
             "private func accept(_ connection: SeamConnection) {": 1],
+        ApprovalChannelStructureTests.replyHostFile: [
+            "let connection: SeamConnection": 1, "private func accept(_ connection: SeamConnection) {": 1,
+            "private func writable(_ id: ReplyLinkID) -> SeamConnection? {": 1],
     ]
 
     /// `sources`: `uncutSources()`.
@@ -2123,6 +2128,12 @@ struct DecisionSinkStructureTests {
             ("the server's conformance given a member", Self.mutate(sources, ApprovalChannelStructureTests.serverFile) {
                 $0.replacingOccurrences(of: "extension SeamConnection: ChannelLink {}",
                                         with: "extension SeamConnection: ChannelLink { func zz() {} }") }),
+            // #379: the reply link host's three lines are its own.
+            ("a fourth line in the reply link host", Self.mutate(sources, ApprovalChannelStructureTests.replyHostFile) {
+                $0.appending("\nenum ZZ { static func zz(_ c: SeamConnection) {} }") }),
+            ("the reply link host's write door widened", Self.mutate(sources, ApprovalChannelStructureTests.replyHostFile) {
+                $0.replacingOccurrences(of: "private func writable(_ id: ReplyLinkID) -> SeamConnection? {",
+                                        with: "func writable(_ id: ReplyLinkID) -> SeamConnection? {") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
@@ -3602,8 +3613,11 @@ struct DecisionSinkStructureTests {
         pins.append(contentsOf: replyPins)
         return pins
     }()
-    /// The reply road's whole pins, as the reply suites hold them.
+    /// The reply road's whole pins, as the reply suites hold them. AMENDED
+    /// (#379, deliberate): and the reply link host's road, as its own
+    /// structure suite holds it.
     static let replyPins: [WholePin] = ReplyVerifierTests.pins + ReplySlotTableTests.pins + ReplySlotTableTests.roadPins
+        + ReplyLinkHostStructureTests.pins
     /// Every pin of this suite that reads the four targets' sources, by
     /// name (the raw-text scalar lock among them: it reads any text).
     static var sourcePins: [(name: String, failures: (Sources) -> [String])] {
@@ -4722,7 +4736,11 @@ struct DecisionSinkStructureTests {
     /// which its redaction's pin names. AMENDED (#379): one hundred and
     /// nine with the reply road's twenty-two, which its whole pins name: the
     /// verifier's, the table's and the clocks' own types, the reply wire's
-    /// four and pairing v2's.
+    /// four and pairing v2's. AMENDED (#379, the link host): one hundred and
+    /// twenty-four with the fifteen its whole pins name: the host's three
+    /// nested types, the table's mint, event and kill cause, the frames'
+    /// eight, and the Unpair record's reading, which shares a name with the
+    /// frames' reading.
     static let homeDeclarations: [String: [String: Int]] = [
         "ReplyVerifier.swift": [
             "enum ReplyVerification": 1, "enum ReplyVerifier": 1, "struct ReplyEvidence": 1, "struct ReplyVerifierAudit": 1,
@@ -4730,7 +4748,16 @@ struct DecisionSinkStructureTests {
         // #379: the reply road's types, which its whole pins name.
         "ReplySlots.swift": [
             "enum ReplyEndCause": 1, "enum ReplyLinkResult": 1, "enum ReplyStatusCode": 1, "struct ReplyCommit": 1, "struct ReplyLinkBinding": 1,
-            "struct ReplyLinkID": 1, "struct ReplyOpenSlot": 1, "struct ReplySlotID": 1, "struct ReplySlotStep": 1],
+            "struct ReplyLinkID": 1, "struct ReplyOpenSlot": 1, "struct ReplySlotID": 1, "struct ReplySlotStep": 1,
+            // #379, the link host: the table's mint, event and kill cause.
+            "enum ReplyKillCause": 1, "enum ReplyMint": 1, "enum ReplySlotEvent": 1],
+        // #379, the link host: its own nested types, and the frames' types
+        // its pins name.
+        "ReplyLinkHost.swift": ["enum Halt": 1, "struct Limits": 1, "struct Link": 1],
+        "ReplyFrames.swift": [
+            "enum Reading": 1, "enum ReplyFrame": 1, "enum ReplyFrames": 1, "enum TripCode": 1, "struct Digest": 1, "struct ReplyText": 1,
+            "struct SessionID": 1, "struct Slot": 1],
+        "UnpairRecord.swift": ["struct Reading": 1],
         "ReplyClock.swift": ["enum ReplyClock": 1, "enum ReplyDeadlineEnd": 1, "struct ReplyClockReading": 1, "struct ReplyDeadline": 1],
         "PairingV2.swift": ["enum PairingV2": 1],
         "ReplySigning.swift": ["enum ReplySigning": 1],
@@ -4843,7 +4870,7 @@ struct DecisionSinkStructureTests {
         // redaction's pin names. AMENDED (#379): one hundred and nine, with
         // the reply road's twenty-two, which its whole pins name.
         let homes: [String] = Self.homeDeclarations.values.flatMap { $0.keys }
-        #expect(homes.count == 109 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
+        #expect(homes.count == 124 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
         let imported: Set<String> = modules.union(["DispatchSource", "DispatchQueue", "P256", "SHA256", "Int32", "Sendable", "Equatable"])
         #expect(homes.allSatisfy { !imported.contains(Self.asciiWords($0).last ?? "") }, "a home borrows an imported name: \(homes.sorted())")
         let intake: String = ApprovalChannelStructureTests.intakeFile
@@ -4924,7 +4951,8 @@ struct DecisionSinkStructureTests {
     /// inside the table is caught too.
     @Test func theReplyRoadJoinsEveryWholePin() throws {
         let sources = try Self.uncutSources()
-        #expect(Self.replyPins.count == 11, "the reply road's pins: \(Self.replyPins.count)")
+        #expect(Self.replyPins.count == 11 + ReplyLinkHostStructureTests.pins.count && ReplyLinkHostStructureTests.pins.count == 26,
+                "the reply road's pins: \(Self.replyPins.count)")
         for pin in Self.replyPins {
             #expect(Self.allWholePins.contains { $0.file == pin.file && $0.declared == pin.declared && $0.whole == pin.whole },
                     "'\(pin.declared)' in \(pin.file) is read with every whole pin")

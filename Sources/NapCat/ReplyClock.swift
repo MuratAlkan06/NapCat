@@ -1,7 +1,7 @@
 import Foundation
 
-// F4 replies: the three clocks a reply slot is held to. Unwired: nothing in
-// the app reads them yet.
+// F4 replies: the three clocks a reply slot is held to. Unwired: the reply
+// link's host is their one reader, and no app source builds a host.
 //
 // - The wall clock, in whole seconds, serves the signed expiry alone: a slot
 //   minted at `minted` is over once the wall clock reads `expires`, so a wall
