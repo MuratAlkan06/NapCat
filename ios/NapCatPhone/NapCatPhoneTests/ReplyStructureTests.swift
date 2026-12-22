@@ -25,7 +25,13 @@ import Testing
 ///    source builds the CloudKit reply writer or the stop writer.
 /// 5. The reply screen draws stored strings alone: every `Text` is
 ///    `Text(verbatim:)`, and it names no localized key, attributed or
-///    Markdown text, link, URL opener, data detector or web view.
+///    Markdown text, link, URL opener, data detector or web view. (#381)
+///    Each status line is drawn with its severity at one pinned site, as
+///    the app's caption (`CaptionLine`, its words through
+///    `Text(verbatim:)`), a good outcome's with its glyph in the accent and
+///    its words in the ink, and each outcome is announced to VoiceOver (the
+///    screen's one change handler and the announcement, pinned whole). The
+///    reply field has its header's words as its name.
 /// 6. The board is built in the fixtures alone, by the one factory pinned
 ///    whole (a recognised `-NapCatReply` value, and no request or pairing
 ///    fixture beside it), and the root shows it alone; no reply name in the
@@ -505,7 +511,7 @@ import Testing
         ]
         var mutants: [(String, [Source])] = plants.map { plant in (plant, Self.mutate(app, Self.screenFile) { $0 + "\n" + plant }) }
         mutants.append(("the context through a localized key", Self.mutate(app, Self.screenFile) {
-            $0.replacingOccurrences(of: "InputDrawing(input: offer.contextText, muted: false).equatable()\n                case .shown:",
+            $0.replacingOccurrences(of: "marked(offer.contextText)\n                case .shown:",
                                     with: "Text(LocalizedStringKey(offer.contextText))\n                case .shown:") }))
         mutants.append(("the label through a key", Self.mutate(app, Self.screenFile) {
             $0.replacingOccurrences(of: "Text(verbatim: offer.label.isEmpty ? ReplyScreen.noLabel : offer.labelText)",
@@ -513,6 +519,115 @@ import Testing
         Self.checkCanaries(mutants, app, Self.screenFailures)
         #expect(Self.screenFailures(Self.mutate(app, Self.screenFile) {
             $0 + "\n/// never Text(\"x\"), never a Link or markdown\nlet spareTextual = Text(verbatim: \"x\")"
+        }).isEmpty)
+    }
+
+    // MARK: 5b. Each status line drawn with its severity, each outcome announced (#381)
+
+    static let captionFile = "\(appDir)/Screen/CaptionLine.swift"
+    /// Every status line the screen draws, each at its one site.
+    static let captionSites: [String: Int] = CloudKitStructureTests.appSites(["Screen/ReplyScreen.swift": [
+        "CaptionLine(line: Self.emptyLine)": 1,
+        "CaptionLine(line: ReplyScreen.suppressedLine)": 1,
+        "CaptionLine(line: ReplyScreen.cutLine)": 1,
+        "CaptionLine(line: ReplyScreen.verdictLine(composer.verdict))": 1,
+        "CaptionLine(line: ReplyScreen.frozenLine)": 1,
+        "CaptionLine(line: ReplyScreen.unavailableLine(biometry.kind))": 1,
+        "CaptionLine(line: write, confirmation: ReplyScreen.confirmationSymbol(card.write))": 1,
+        "CaptionLine(line: ReplyScreen.statusLine(status), confirmation: ReplyScreen.confirmationSymbol(status))": 1,
+    ]])
+    static let writeDrawn = "if let write = ReplyScreen.drawnWriteLine(card) { "
+        + "CaptionLine(line: write, confirmation: ReplyScreen.confirmationSymbol(card.write)) }"
+    /// The caption's glyph and words: a severity's glyph in its tint, a good
+    /// outcome's in the accent with its words in the ink.
+    static let captionDrawn = "if let glyph = line.severity.symbol ?? confirmation { Image(systemName: glyph) "
+        + ".symbolVariant(theme.symbolVariant) .fontWeight(theme.symbolWeight) "
+        + ".foregroundStyle(line.severity.symbol == nil ? theme.accent : theme.tint(for: line.severity)) } "
+        + "Text(verbatim: line.text) .foregroundStyle(confirmation == nil ? theme.inkSecondary : theme.ink)"
+    /// The reply field, named by its header's words.
+    static let fieldNamed = "ReplyTextInput(text: composer.text, editable: !composer.isFrozen, ink: theme.ink, changed: { edit(card.slot, $0) }) "
+        + ".accessibilityLabel(Text(verbatim: ReplyScreen.draftHeader))"
+    static let outcomeAnnouncedHead = ".onChange(of: cards) { old, new in"
+    static let outcomeAnnouncedBody = "guard let text = Self.announcement(from: old, to: new) else { return } "
+        + "AccessibilityNotification.Announcement(outcome: text).post()"
+    static let outcomeSpokenHead = "init(outcome text: String) {"
+    static let outcomeSpokenBody = "var spoken = AttributedString(text) spoken.accessibilitySpeechAnnouncementPriority = .high self.init(spoken)"
+
+    /// The message and the preview, marked, each read by VoiceOver as the
+    /// plain text, and an empty one no element.
+    static let markedHead = "private func marked(_ text: String) -> some View {"
+    static let markedBody = "InputDrawing(input: text, muted: false).equatable() .accessibilityElement(children: .ignore) "
+        + ".accessibilityLabel(Text(verbatim: text)) .accessibilityHidden(text.isEmpty)"
+    static let markedSites: [String: Int] = CloudKitStructureTests.appSites(["Screen/ReplyScreen.swift": [
+        "marked(offer.contextText)": 2, "marked(composer.text)": 1, markedHead: 1,
+    ]])
+
+    static func statusLineFailures(_ app: [Source]) -> [String] {
+        var failures = CloudKitStructureTests.appSiteFailures(#"\bCaptionLine\b"#, in: code(app).filter { $0.path == screenFile },
+                                                              allowed: captionSites, rule: "each status line is drawn with its severity")
+        if !SettingsReachabilityTests.flat(text(screenFile, in: app)).contains(writeDrawn) {
+            failures.append("where the reply stands is drawn from its line")
+        }
+        if CloudKitStructureTests.matchCount(#"\bText\s*\("#, in: text(captionFile, in: app)) != 1
+            || !text(captionFile, in: app).contains("Text(verbatim: line.text)") {
+            failures.append("the caption draws its line's words through one Text(verbatim:)")
+        }
+        if !SettingsReachabilityTests.flat(text(captionFile, in: app)).contains(captionDrawn) {
+            failures.append("the caption draws a severity in its tint and a good outcome in the accent and the ink")
+        }
+        if CloudKitStructureTests.matchCount(#"\bReplyTextInput\s*\("#, in: text(screenFile, in: app)) != 1
+            || !SettingsReachabilityTests.flat(text(screenFile, in: app)).contains(fieldNamed) {
+            failures.append("the one reply field is named by its header's words")
+        }
+        failures += pinned(markedHead, markedBody, in: screenFile, app, what: "the marked text, read plain")
+        failures += CloudKitStructureTests.appSiteFailures(#"\bmarked\s*\("#, in: code(app).filter { $0.path == screenFile }, allowed: markedSites,
+                                                           rule: "the message and the preview are drawn marked and read plain")
+        failures += pinned(outcomeAnnouncedHead, outcomeAnnouncedBody, in: screenFile, app, what: "each outcome announced")
+        failures += pinned(outcomeSpokenHead, outcomeSpokenBody, in: captionFile, app, what: "an outcome spoken over other speech")
+        return failures
+    }
+
+    @Test func eachStatusLineIsDrawnWithItsSeverityAndEachOutcomeAnnounced() throws {
+        let app = try Self.app()
+        #expect(Self.statusLineFailures(app).isEmpty, "\(Self.statusLineFailures(app))")
+        func screen(_ old: String, _ new: String) -> [Source] {
+            Self.mutate(app, Self.screenFile) { $0.replacingOccurrences(of: old, with: new) }
+        }
+        var mutants: [(String, [Source])] = Self.captionSites.keys.sorted().map { site in
+            let drawn = String(site.dropFirst("\(Self.screenFile): ".count))
+            let words = drawn.dropFirst("CaptionLine(line: ".count).dropLast().components(separatedBy: ", confirmation: ")[0]
+            return ("'\(drawn)' as plain words", screen(drawn, "Text(verbatim: \(words).text)"))
+        }
+        mutants += [
+            ("where the reply stands not drawn", screen("if let write = ReplyScreen.drawnWriteLine(card) {", "if let write = ReplyScreen.outcome(card) {")),
+            ("an unconfirmed send warned of twice", screen("if let write = ReplyScreen.drawnWriteLine(card) {",
+                                                          "if let write = ReplyScreen.writeLine(card.write) {")),
+            ("a sent reply drawn as any line", screen("CaptionLine(line: write, confirmation: ReplyScreen.confirmationSymbol(card.write))",
+                                                      "CaptionLine(line: write)")),
+            ("a delivered reply drawn as any line", screen(", confirmation: ReplyScreen.confirmationSymbol(status))", ")")),
+            ("the reply field unnamed", screen("            .accessibilityLabel(Text(verbatim: ReplyScreen.draftHeader))\n", "")),
+            ("the reply field named by the draft", screen(".accessibilityLabel(Text(verbatim: ReplyScreen.draftHeader))",
+                                                          ".accessibilityLabel(Text(verbatim: composer.text))")),
+            ("the marks read aloud", screen("            .accessibilityElement(children: .ignore)\n            .accessibilityLabel(Text(verbatim: text))\n", "")),
+            ("an empty text read as an element", screen("            .accessibilityHidden(text.isEmpty)\n", "")),
+            ("the preview's marks read aloud", screen("        marked(composer.text)\n", "        InputDrawing(input: composer.text, muted: false).equatable()\n")),
+            ("a second reply field", screen("        header(ReplyScreen.previewHeader)\n",
+                                            "        ReplyTextInput(text: composer.text, editable: true, ink: theme.ink, changed: { _ in })\n"
+                                                + "        header(ReplyScreen.previewHeader)\n")),
+            ("an outcome not announced", screen("            AccessibilityNotification.Announcement(outcome: text).post()\n", "")),
+            ("an outcome announced as other speech", screen("Announcement(outcome: text)", "Announcement(text)")),
+            ("an outcome other speech cuts off", Self.mutate(app, Self.captionFile) {
+                $0.replacingOccurrences(of: "accessibilitySpeechAnnouncementPriority = .high", with: "accessibilitySpeechAnnouncementPriority = .low") }),
+            ("a good outcome's words in the quiet ink", Self.mutate(app, Self.captionFile) {
+                $0.replacingOccurrences(of: "confirmation == nil ? theme.inkSecondary : theme.ink", with: "theme.inkSecondary") }),
+            ("a good outcome's glyph not drawn", Self.mutate(app, Self.captionFile) {
+                $0.replacingOccurrences(of: "line.severity.symbol ?? confirmation {", with: "line.severity.symbol {") }),
+            ("the caption's words through a key", Self.mutate(app, Self.captionFile) {
+                $0.replacingOccurrences(of: "Text(verbatim: line.text)", with: "Text(LocalizedStringKey(line.text))") }),
+        ]
+        Self.checkCanaries(mutants, app, Self.statusLineFailures)
+        #expect(Self.statusLineFailures(Self.mutate(app, Self.screenFile) {
+            $0 + "\n/// never a bare CaptionLine here\nlet spareCaptionLines = 1"
         }).isEmpty)
     }
 
