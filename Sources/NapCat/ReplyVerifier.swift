@@ -132,7 +132,7 @@ enum ReplyVerifier {
     }
 
     /// The checks, in order: the first failure wins.
-    static func checks(of evidence: ReplyEvidence, slot: ReplyOpenSlot?, paired: PairedSignature.Paired?) -> ReplyVerification {
+    private static func checks(of evidence: ReplyEvidence, slot: ReplyOpenSlot?, paired: PairedSignature.Paired?) -> ReplyVerification {
         guard let paired,
               let pairingInput = PairingV2.pairingDigestInput(phoneKey: paired.phone.publicKey, macKey: paired.phone.macKey) else {
             return .refused(.noPairedKey)

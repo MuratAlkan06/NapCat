@@ -160,6 +160,17 @@ struct ReplySlotTableTests {
         }
     }
 
+    /// The default source of slot IDs is the system's random source: 64
+    /// draws are all IDs, all distinct, and both halves vary.
+    @Test func freshSlotIDsAreRandom() throws {
+        var drawn: [ReplySlotID] = []
+        for _ in 0..<64 { drawn.append(try #require(ReplySlotID.random())) }
+        #expect(Set(drawn).count == 64, "64 draws, 64 IDs")
+        let highs: Set<UInt64> = Set(drawn.map(\.high))
+        let lows: Set<UInt64> = Set(drawn.map(\.low))
+        #expect(highs.count > 1 && lows.count > 1, "both halves vary")
+    }
+
     /// The lifetime is the setting held to the cap and the ceiling, read
     /// once at the mint; a setting below the floor mints nothing; a later
     /// change of the setting never moves a slot's end.
@@ -660,6 +671,45 @@ struct ReplySlotTableTests {
         #expect(Self.statuses(started).map(\.0) == [.unconfirmed] && started.audit.contains(.lateStart(slot)))
     }
 
+    /// An unverified record moves no window: taken while a slot is
+    /// preparing, the `ready` window still runs from the prepare; taken once
+    /// it is committed, the start window still runs from the commit.
+    @Test func anUnverifiedRecordMovesNoWindow() throws {
+        // Prepared at 1 s, an unverified record at 2.9 s, `ready` at 3.1 s.
+        var preparing = try Self.holding(.preparing)
+        let id = preparing.1
+        let counted = preparing.0.apply(.unverified(id), now: Fixtures.at(2.9))
+        #expect(counted.effects.isEmpty && counted.audit == [.unverifiedCounted(id, 1)], "vacuity: counted inside the ready window")
+        let ready = preparing.0.apply(.ready(id, Self.link(1), sessionID: Self.session), now: Fixtures.at(3.1))
+        #expect(Self.commits(ready).isEmpty && Self.statuses(ready).map(\.0) == [.notDelivered], "\(ready.effects)")
+        #expect(ready.audit.contains(.ended(id, .notDelivered, .readyLate)))
+        // Committed at 1.5 s, an unverified record at 6.4 s, `result started` at 6.6 s.
+        var committed = try Self.holding(.committed)
+        let slot = committed.1
+        let kept = committed.0.apply(.unverified(slot), now: Fixtures.at(6.4))
+        #expect(kept.effects.isEmpty && kept.audit == [.unverifiedCounted(slot, 1)], "vacuity: counted inside the start window")
+        let started = committed.0.apply(.result(slot, link: Self.link1, .started), now: Fixtures.at(6.6))
+        #expect(Self.statuses(started).map(\.0) == [.unconfirmed] && started.audit.contains(.lateStart(slot)), "\(started.effects)")
+    }
+
+    /// A clock that ran backwards counts as over for both windows: a `ready`
+    /// read before the prepare commits nothing and ends the slot
+    /// undelivered; a start read before the commit is never delivered.
+    @Test func aWindowWhoseClockRanBackwardsIsOver() throws {
+        // Prepared at 1 s, `ready` at 0.5 s.
+        var preparing = try Self.holding(.preparing)
+        let id = preparing.1
+        let ready = preparing.0.apply(.ready(id, Self.link(1), sessionID: Self.session), now: Fixtures.at(0.5))
+        #expect(Self.commits(ready).isEmpty && Self.statuses(ready).map(\.0) == [.notDelivered], "\(ready.effects)")
+        #expect(ready.audit.contains(.ended(id, .notDelivered, .readyLate)))
+        // Committed at 1.5 s, `result started` at 1.2 s.
+        var committed = try Self.holding(.committed)
+        let slot = committed.1
+        let started = committed.0.apply(.result(slot, link: Self.link1, .started), now: Fixtures.at(1.2))
+        #expect(Self.statuses(started).map(\.0) == [.unconfirmed] && started.audit.contains(.ended(slot, .unconfirmed, .startLate)),
+                "\(started.effects)")
+    }
+
     // MARK: - Kills
 
     /// A kill ends every slot by its row, reads no clock, and asks for a
@@ -772,8 +822,82 @@ struct ReplySlotTableTests {
         "if now.wall >= expires || continuous >= .seconds(lifetimeSeconds) { return .lifetime }",
         "return nil", "}", "}",
     ].joined(separator: " ")
+    /// The default source of slot IDs, whole: two fresh draws from the
+    /// system's random source.
+    static let randomWhole: String = [
+        "} static func random() -> ReplySlotID? {", "var generator = SystemRandomNumberGenerator()",
+        "return ReplySlotID(high: generator.next(), low: generator.next())", "}",
+    ].joined(separator: " ")
     static let pins: [DecisionSinkStructureTests.WholePin] = [
         (slotsFile, #"\bstruct\s+ReplyCommit\b"#, commitWhole), (clockFile, #"\bstruct\s+ReplyDeadline\b"#, deadlineWhole),
+        (slotsFile, #"\bfunc\s+random\b"#, randomWhole),
+    ]
+
+    /// The table's road, whole (each from the brace before it): a verified
+    /// reply taken, an unverified record counted, `ready`, a link's result
+    /// reported, a slot's end, and its clocks read.
+static let takeWhole: String = [
+        "} private mutating func take(_ reply: VerifiedReply, _ now: ReplyClockReading, _ step: inout ReplySlotStep) {",
+        "guard let index = live(reply.slot, now, &step) else { return step.audit.append(.ignored(reply.slot, .noSlot)) }",
+        "switch slots[index].phase {", "case .open(let unverified):", "slots[index].phase = .preparing(reply, prepared: now, unverified: unverified)",
+        "step.effects.append(.prepare(reply.slot, link: slots[index].binding.link, textDigest: reply.textDigest))",
+        "step.audit.append(.prepared(reply.slot))", "case .preparing, .committed:", "step.audit.append(.ignored(reply.slot, .secondReply))", "}", "}",
+    ].joined(separator: " ")
+    static let countWhole: String = [
+        "} private mutating func count(_ id: ReplySlotID, _ now: ReplyClockReading, _ step: inout ReplySlotStep) {",
+        "guard let index = live(id, now, &step) else { return step.audit.append(.ignored(id, .noSlot)) }", "switch slots[index].phase {",
+        "case .open(let unverified):", "guard unverified + 1 < Self.unverifiedToRefuse else { return end(index, .refused, .thirdUnverified, &step) }",
+        "slots[index].phase = .open(unverified: unverified + 1)", "step.audit.append(.unverifiedCounted(id, unverified + 1))",
+        "case .preparing(let reply, let prepared, let unverified):",
+        "slots[index].phase = .preparing(reply, prepared: prepared, unverified: unverified + 1)",
+        "step.audit.append(.unverifiedCounted(id, unverified + 1))", "case .committed(let textDigest, let committed, let unverified):",
+        "slots[index].phase = .committed(textDigest: textDigest, committed: committed, unverified: unverified + 1)",
+        "step.audit.append(.unverifiedCounted(id, unverified + 1))", "}", "}",
+    ].joined(separator: " ")
+    static let readyWhole: String = [
+        "} private mutating func ready(_ id: ReplySlotID, _ binding: ReplyLinkBinding, _ sessionID: String, _ now: ReplyClockReading,",
+        "_ step: inout ReplySlotStep) {",
+        "guard let index = live(on: binding.link, now, &step) else { return step.audit.append(.ignored(id, .noSlot)) }",
+        "guard case .preparing(let reply, _, let unverified) = slots[index].phase else { return badFrame(index, &step) }", "let slot = slots[index]",
+        "guard id == slot.id else { return end(index, .notDelivered, .readyMismatched, &step) }",
+        "guard binding == slot.binding else { return end(index, .notDelivered, .readyMismatched, &step) }",
+        "guard sessionID.utf8.elementsEqual(slot.sessionID.utf8) else {", "step.effects.append(.closeLink(slot.binding.link))",
+        "return endByLink(index, .sessionMismatch, &step)", "}", "guard repliesOn() else { return end(index, .notDelivered, .latchOff, &step) }",
+        "step.effects.append(.commitText(ReplyCommit(slot: slot.id, link: slot.binding.link, text: reply.text)))",
+        "slots[index].phase = .committed(textDigest: reply.textDigest, committed: now, unverified: unverified)",
+        "step.audit.append(.committed(slot.id))", "}",
+    ].joined(separator: " ")
+    static let reportedWhole: String = [
+        "} private mutating func reported(_ result: ReplyLinkResult, _ id: ReplySlotID, _ link: ReplyLinkID, _ now: ReplyClockReading,",
+        "_ step: inout ReplySlotStep) {",
+        "guard let found = slots.firstIndex(where: { $0.binding.link == link }) else { return step.audit.append(.ignored(id, .noSlot)) }",
+        "guard case .committed(_, let committed, _) = slots[found].phase else {", "guard let index = live(on: link, now, &step) else { return }",
+        "return badFrame(index, &step)", "}", "guard id == slots[found].id else { return badFrame(found, &step) }",
+        "if ReplyClock.isOver(ReplyClock.startWindow, since: committed, at: now) {", "if result == .started { step.audit.append(.lateStart(id)) }",
+        "return end(found, .unconfirmed, .startLate, &step)", "}", "switch result {", "case .started: end(found, .delivered, .started, &step)",
+        "case .dropped: end(found, .notDelivered, .dropped, &step)", "}", "}",
+    ].joined(separator: " ")
+    static let endWhole: String = [
+        "} private mutating func end(_ index: Int, _ code: ReplyStatusCode, _ cause: ReplyEndCause, _ step: inout ReplySlotStep,",
+        "cancel: Bool = true, status: Bool = true) {", "let slot = slots.remove(at: index)", "let reply: [UInt8]", "switch slot.phase {",
+        "case .open:", "reply = []", "case .preparing(let verified, _, _):", "reply = verified.textDigest",
+        "if cancel { step.effects.append(.cancel(slot.id, link: slot.binding.link)) }", "case .committed(let textDigest, _, _):",
+        "reply = textDigest", "}", "if status { step.effects.append(.status(slot.id, code, reply: reply)) }",
+        "step.audit.append(.ended(slot.id, code, cause))", "}",
+    ].joined(separator: " ")
+    static let overWhole: String = [
+        "} private mutating func over(_ index: Int, _ now: ReplyClockReading, _ step: inout ReplySlotStep) -> Bool {", "switch slots[index].phase {",
+        "case .open, .preparing:", "if let end = slots[index].deadline.end(at: now) {",
+        "self.end(index, .expired, end == .slept ? .slept : .lifetime, &step)", "return true", "}",
+        "if case .preparing(_, let prepared, _) = slots[index].phase, ReplyClock.isOver(ReplyClock.readyWindow, since: prepared, at: now) {",
+        "self.end(index, .notDelivered, .readyLate, &step)", "return true", "}", "return false", "case .committed(_, let committed, _):",
+        "guard ReplyClock.isOver(ReplyClock.startWindow, since: committed, at: now) else { return false }",
+        "self.end(index, .unconfirmed, .startLate, &step)", "return true", "}", "}",
+    ].joined(separator: " ")
+    static let roadPins: [DecisionSinkStructureTests.WholePin] = [
+        (slotsFile, #"\bfunc\s+take\b"#, takeWhole), (slotsFile, #"\bfunc\s+count\b"#, countWhole), (slotsFile, #"\bfunc\s+ready\b"#, readyWhole),
+        (slotsFile, #"\bfunc\s+reported\b"#, reportedWhole), (slotsFile, #"\bfunc\s+end\b"#, endWhole),
+        (slotsFile, #"\bfunc\s+over\b"#, overWhole),
     ]
     /// A slot's deadline, as the slot holds it.
     static let slotDeadline: String = "let deadline: ReplyDeadline"
@@ -789,9 +913,12 @@ struct ReplySlotTableTests {
         guard slots.contains("struct ReplySlotTable {"), !RecordPath.text(clockFile, in: sources).isEmpty else {
             return ["the slot table or its clocks are missing — their locks would be vacuous"]
         }
-        var failures: [String] = DecisionSinkStructureTests.wholeFailures(sources, pins)
+        var failures: [String] = DecisionSinkStructureTests.wholeFailures(sources, pins + roadPins)
         for (name, uncut) in sources {
             for copy in LidGuardStructureTests.constructorScanCopies(uncut) {
+                if name == slotsFile && RecordPath.hits(RecordPath.implicitInit, in: copy) {
+                    failures.append("an implicit `.init` in \(slotsFile) — every construction there names its type")
+                }
                 failures += RecordPath.siteFailures(RecordPath.constructionPattern("ReplyCommit") + "|" + RecordPath.indirectConstructionPattern("ReplyCommit"),
                                                     in: copy, file: name,
                                                     allowed: name == slotsFile ? [commitLine: 1] : [:],
@@ -828,6 +955,12 @@ struct ReplySlotTableTests {
         }
         let guardLine: String = "        guard repliesOn() else { return end(index, .notDelivered, .latchOff, &step) }\n"
         let commitLine: String = "        step.effects.append(.commitText(ReplyCommit(slot: slot.id, link: slot.binding.link, text: reply.text)))\n"
+        let randomDraws: String = "        var generator = SystemRandomNumberGenerator()\n"
+            + "        return ReplySlotID(high: generator.next(), low: generator.next())\n"
+        let namedInit: String = "        self.init(high: halves[0], low: halves[1])\n"
+        for anchor in [randomDraws, namedInit] {
+            #expect(RecordPath.text(slots, in: sources).contains(anchor), "vacuity: '\(anchor.prefix(50))' is in \(slots)")
+        }
         let mutants: [(String, Sources)] = [
             ("the commit without the switch", Self.mutate(sources, slots) { $0.replacingOccurrences(of: guardLine, with: "") }),
             ("the switch read after the commit", Self.mutate(sources, slots) {
@@ -866,17 +999,118 @@ struct ReplySlotTableTests {
             ("a deadline extended by a member", Self.mutate(sources, Self.clockFile) {
                 $0.replacingOccurrences(of: "struct ReplyDeadline: Sendable {\n", with: "struct ReplyDeadline: Sendable {\n"
                                         + "    func extended(by s: Int) -> ReplyDeadline { ReplyDeadline(minted: minted, lifetimeSeconds: lifetimeSeconds + s) }\n") }),
+            ("a slot ID that is not random", Self.mutate(sources, slots) {
+                $0.replacingOccurrences(of: randomDraws, with: "        return ReplySlotID(high: 1, low: 1)\n") }),
+            ("a slot ID from another source", Self.mutate(sources, slots) {
+                $0.replacingOccurrences(of: "var generator = SystemRandomNumberGenerator()", with: "var generator = ZZCountingGenerator()") }),
+            ("an implicit init in the table's file", Self.mutate(sources, slots) {
+                $0 + "\nenum ZZSecond {\n    static func make(_ id: ReplySlotID, _ link: ReplyLinkID, _ bytes: [UInt8]) -> ReplyCommit {\n"
+                    + "        let made: ReplyCommit = .init(slot: id, link: link, text: bytes)\n        return made\n    }\n}\n" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
             #expect(!Self.lockFailures(mutant).isEmpty, "canary '\(name)' must fail the lock")
         }
-        // Over-match controls: names that only contain the pinned words, and
-        // a whole-line comment naming them.
+        // Over-match controls: names that only contain the pinned words, a
+        // construction that names its type (beside the file's own
+        // `self.init(`), and a whole-line comment naming them.
         #expect(Self.lockFailures(Self.mutate(sources, slots) {
             $0 + "\nenum ZZControl { static let repliesOnReads = 0, committedText = 1, rewrite = 2, urlCount = 3 }"
-                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never Codable, never UserDefaults, never write(to:)")
+                + "\nenum ZZNamed { static let zz = ReplyLinkID.init(value: 1), zy = [ReplyLinkID](), zx = ReplySlotID(high: 0, low: 1) }"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never Codable, never UserDefaults, never write(to:), never .init(")
         }).isEmpty)
+    }
+
+    /// The table's road is pinned whole: a verified reply taken, an
+    /// unverified record counted, `ready`, a link's result reported, a
+    /// slot's end and its clocks read. A changed line in any of them is
+    /// caught by its own pin, and the road's other pins read it as the
+    /// tree. Whitespace and comments inside, and a body outside every pin,
+    /// are free; every whole pin reads them as the tree.
+    @Test func theTablesRoadIsPinnedWhole() throws {
+        let sources = try RecordPath.uncutSources()
+        let pins: [DecisionSinkStructureTests.WholePin] = Self.roadPins
+        #expect(DecisionSinkStructureTests.wholeFailures(sources, pins).isEmpty, "\(DecisionSinkStructureTests.wholeFailures(sources, pins))")
+        let slots = Self.slotsFile
+        let takePrepared: String = "            slots[index].phase = .preparing(reply, prepared: now, unverified: unverified)\n"
+        let countPreparing: String = "            slots[index].phase = .preparing(reply, prepared: prepared, unverified: unverified + 1)\n"
+        let countCommitted: String =
+            "            slots[index].phase = .committed(textDigest: textDigest, committed: committed, unverified: unverified + 1)\n"
+        let readyBinding: String = "        guard binding == slot.binding else { return end(index, .notDelivered, .readyMismatched, &step) }\n"
+        let readySlot: String = "        let slot = slots[index]\n"
+        let reportedLate: String = "            return end(found, .unconfirmed, .startLate, &step)\n"
+        let endCancel: String = "            if cancel { step.effects.append(.cancel(slot.id, link: slot.binding.link)) }\n"
+        let overReady: String = "ReplyClock.isOver(ReplyClock.readyWindow, since: prepared, at: now) {\n"
+        let notReadyEnd: String = "        end(index, .notDelivered, .notReady, &step)\n"
+        let moveOnEnd: String = "        end(index, code, cause, &step)\n"
+        let constant: String = "    static let hour: Duration = .seconds(3_600)\n"
+        let text: String = RecordPath.text(slots, in: sources)
+        for anchor in [takePrepared, countPreparing, countCommitted, readyBinding, readySlot, reportedLate, endCancel, overReady, notReadyEnd,
+                       moveOnEnd, constant] {
+            #expect(ApprovalChannelStructureTests.count(anchor, in: text) == 1, "vacuity: '\(anchor.prefix(50))' is in \(slots) once")
+        }
+        // A canary per pin, each caught by its own pin alone among the
+        // road's: (index into the road's pins, name, the plant).
+        let decoy: String = constant + "    #if false\n    " + Self.readyWhole + "\n    #endif\n"
+        let canaries: [(Int, String, Sources)] = [
+            (0, "a reply taken with its count reset", Self.mutate(sources, slots) {
+                $0.replacingOccurrences(of: takePrepared, with: takePrepared.replacingOccurrences(of: "unverified: unverified)", with: "unverified: 0)")) }),
+            (1, "an unverified record refreshing the ready window", Self.mutate(sources, slots) {
+                $0.replacingOccurrences(of: countPreparing, with: countPreparing.replacingOccurrences(of: "prepared: prepared", with: "prepared: now")) }),
+            (1, "an unverified record refreshing the start window", Self.mutate(sources, slots) {
+                $0.replacingOccurrences(of: countCommitted, with: countCommitted.replacingOccurrences(of: "committed: committed", with: "committed: now")) }),
+            (2, "a statement added inside ready", Self.mutate(sources, slots) {
+                $0.replacingOccurrences(of: readySlot, with: readySlot + "        zzTap(slot.id)\n") }),
+            (2, "a binding check dropped from ready", Self.mutate(sources, slots) { $0.replacingOccurrences(of: readyBinding, with: "") }),
+            (2, "the pinned ready kept in an inactive block, the real one changed", Self.mutate(sources, slots) {
+                $0.replacingOccurrences(of: readyBinding, with: "").replacingOccurrences(of: constant, with: decoy) }),
+            (3, "a late start reported delivered", Self.mutate(sources, slots) {
+                $0.replacingOccurrences(of: reportedLate, with: "            return end(found, .delivered, .startLate, &step)\n") }),
+            (4, "a cancel never sent", Self.mutate(sources, slots) {
+                $0.replacingOccurrences(of: endCancel, with: endCancel.replacingOccurrences(of: "if cancel {", with: "if false {")) }),
+            (5, "the ready window read as the start window", Self.mutate(sources, slots) {
+                $0.replacingOccurrences(of: overReady, with: "ReplyClock.isOver(ReplyClock.startWindow, since: prepared, at: now) {\n") }),
+        ]
+        for (index, name, mutant) in canaries {
+            let own: [DecisionSinkStructureTests.WholePin] = [pins[index]]
+            let others: [DecisionSinkStructureTests.WholePin] = pins.enumerated().filter { $0.offset != index }.map(\.element)
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!DecisionSinkStructureTests.wholeFailures(mutant, own).isEmpty, "its own pin must catch canary '\(name)'")
+            #expect(DecisionSinkStructureTests.wholeFailures(mutant, others).isEmpty, "canary '\(name)' is its own pin's to catch")
+            #expect(!Self.lockFailures(mutant).isEmpty, "canary '\(name)' must fail the lock")
+        }
+        #expect(Set(canaries.map { $0.0 }) == Set(pins.indices), "every pin of the road has a canary")
+        // Over-match controls: whitespace only and comments only, inside
+        // each of the six bodies, and bodies outside every pin (`notReady`
+        // and the move on): free for these pins, and every whole pin reads
+        // each as the tree.
+        let reflowed: Sources = Self.mutate(sources, slots) {
+            $0.replacingOccurrences(of: takePrepared, with: "\t\t\tslots[index].phase  =  .preparing(reply, prepared: now,\n unverified: unverified)\n")
+                .replacingOccurrences(of: countPreparing, with: "\n" + countPreparing + "\n")
+                .replacingOccurrences(of: readySlot, with: "\n        let slot  =\n            slots[index]\n\n")
+                .replacingOccurrences(of: reportedLate, with: "\t\t\treturn end(found, .unconfirmed,\n .startLate, &step)\n")
+                .replacingOccurrences(of: endCancel, with: "            if cancel {\n step.effects.append(.cancel(slot.id, link: slot.binding.link))\n }\n")
+                .replacingOccurrences(of: overReady, with: "ReplyClock.isOver(ReplyClock.readyWindow,\n\tsince: prepared, at: now) {\n")
+        }
+        let commented: Sources = Self.mutate(sources, slots) {
+            $0.replacingOccurrences(of: takePrepared, with: "            // the text is held until ready\n" + takePrepared)
+                .replacingOccurrences(of: countCommitted, with: countCommitted.replacingOccurrences(of: "\n", with: " // the commit's time, kept\n"))
+                .replacingOccurrences(of: readySlot, with: "        let slot = slots[index] // its binding\n        // the claims next\n")
+                .replacingOccurrences(of: reportedLate, with: "            // logged, never delivered\n" + reportedLate)
+                .replacingOccurrences(of: endCancel, with: endCancel.replacingOccurrences(of: "\n", with: " // unless the link is closing\n"))
+                .replacingOccurrences(of: overReady, with: overReady.replacingOccurrences(of: "\n", with: " // the ready window\n"))
+        }
+        let outside: Sources = Self.mutate(sources, slots) {
+            $0.replacingOccurrences(of: notReadyEnd, with: "        self.end(index, .notDelivered, .notReady, &step)\n")
+                .replacingOccurrences(of: moveOnEnd, with: "        self.end(index, code, cause, &step)\n")
+        }
+        let tree: [String] = DecisionSinkStructureTests.wholeFailures(sources, DecisionSinkStructureTests.allWholePins)
+        for (name, control) in [("whitespace only", reflowed), ("comments only", commented), ("bodies outside the pins", outside)] {
+            #expect(control.map { $0.text } != sources.map { $0.text }, "control '\(name)' did not apply")
+            #expect(DecisionSinkStructureTests.wholeFailures(control, pins).isEmpty
+                        && DecisionSinkStructureTests.wholeFailures(control, DecisionSinkStructureTests.allWholePins) == tree,
+                    "control '\(name)': \(DecisionSinkStructureTests.wholeFailures(control, DecisionSinkStructureTests.allWholePins))")
+        }
     }
 
     static func mutate(_ sources: Sources, _ name: String, _ transform: (String) -> String) -> Sources {

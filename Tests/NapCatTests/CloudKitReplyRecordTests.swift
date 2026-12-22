@@ -554,9 +554,9 @@ final class ReplySaveLog: @unchecked Sendable {
         let evidence = try #require(Self.evidence(record))
         #expect(evidence.wireVersion == 2, "read as stored, never as the wire's")
         let open = ReplyOpenSlot(id: Self.slotID, shown: [UInt8](repeating: 0x61, count: 32))
-        let paired = try ReplyFixtures.paired()
-        #expect(ReplyVerifier.checks(of: evidence, slot: open, paired: paired) == .refused(.wrongWireVersion))
-        #expect(ReplyVerifier.checks(of: try #require(Self.evidence(Self.replyRecord())), slot: open, paired: paired) != .refused(.wrongWireVersion),
+        let keys = try ReplyFixtures.keys()
+        #expect(ReplyVerifier.verify(evidence, slot: open, keys: keys) { _ in } == .refused(.wrongWireVersion))
+        #expect(ReplyVerifier.verify(try #require(Self.evidence(Self.replyRecord())), slot: open, keys: keys) { _ in } != .refused(.wrongWireVersion),
                 "vacuity: the wire's own version passes that check")
     }
 
