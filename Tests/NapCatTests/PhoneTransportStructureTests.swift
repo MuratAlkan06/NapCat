@@ -978,7 +978,7 @@ struct PhoneTransportStructureTests {
     /// each pinned to its exact line (the suite's precedent for a word with
     /// legitimate uses): the ntfy request's four header fields
     /// (`setValue(_:forHTTPHeaderField:)`, a request's header, not key-value
-    /// coding) and the five notification observers (each by selector or by
+    /// coding) and the six notification observers (each by selector or by
     /// block, none by key path).
     static let ntfyHeaderLines: [String: Int] = [
         "request.setValue(LidGuardTuning.ntfyTitleValue, forHTTPHeaderField: LidGuardTuning.ntfyTitleHeader)": 1,
@@ -992,6 +992,7 @@ struct PhoneTransportStructureTests {
         "ChargeLimiter.swift": ["center.addObserver(self, selector: #selector(systemWillSleep(_:)),": 1,
                                 "center.addObserver(self, selector: #selector(systemDidWake(_:)),": 1],
         "SettingsWindowController.swift": [
+            "NotificationCenter.default.addObserver(self, selector: #selector(screensChanged(_:)),": 1,
             "sheetObservers.append(center.addObserver(forName: name, object: sheet, queue: .main) { [weak self] _ in": 1,
         ],
     ]
@@ -1311,12 +1312,13 @@ struct PhoneTransportStructureTests {
     /// a third file and from another target, N8's evaluator in the model, and
     /// each pinned door widened — a fifth header line, a header line changed,
     /// a property set by name beside the headers, an observer by key path, a
-    /// sixth observer. Each is caught; the sender's own ban misses every one.
+    /// seventh observer. Each is caught here; the sender's own ban reads the
+    /// sender alone.
     @Test func keyValueCodingIsBannedInTheFourTargets() throws {
         let sources = try ApprovalChannelStructureTests.sources()
         #expect(Self.appKeyValueCodingFailures(sources).isEmpty, "\(Self.appKeyValueCodingFailures(sources))")
         let pinned: Int = Self.ntfyHeaderLines.count + Self.notificationObserverSites.values.map(\.count).reduce(0, +)
-        #expect(pinned == 9, "vacuity: four header lines and five observers are pinned")
+        #expect(pinned == 10, "vacuity: four header lines and six observers are pinned")
         let model: String = "MenuStateModel.swift"
         let ntfy: String = "NtfyMessageSender.swift"
         let titleLine: String = "request.setValue(LidGuardTuning.ntfyTitleValue, forHTTPHeaderField: LidGuardTuning.ntfyTitleHeader)"
@@ -1326,7 +1328,7 @@ struct PhoneTransportStructureTests {
         let evaluator: String = "\nfunc zz(_ c: Any) -> Any? { NSExpression(forKeyPath: \"zz\").expressionValue(with: c, context: nil) }\n"
         let setByName: String = "\nfunc zz(_ o: NSObject) { o.setValue(nil, forKey: \"zz\") }\n"
         let keyPathObserver: String = "\nfunc zz(_ o: NSObject, _ c: NSObject) { c.addObserver(o, forKeyPath: \"zz\", options: [], context: nil) }\n"
-        let sixthObserver: String = "\nlet zz = NotificationCenter.default.addObserver(forName: nil, object: nil, queue: nil) { _ in }\n"
+        let seventhObserver: String = "\nlet zz = NotificationCenter.default.addObserver(forName: nil, object: nil, queue: nil) { _ in }\n"
         let mutants: [(String, [(name: String, text: String)])] = [
             ("S1g's read, in the model", Self.mutate(sources, model) { $0 + Self.s1gModel }),
             ("S5: a container built and read by name, in the model", Self.mutate(sources, model) { $0 + Self.s5Model }),
@@ -1338,7 +1340,9 @@ struct PhoneTransportStructureTests {
                 $0.replacingOccurrences(of: "request.setValue(headers.tags,", with: "request.setValue(headers.priority,") }),
             ("a property set by name beside the headers", Self.mutate(sources, ntfy) { $0 + setByName }),
             ("an observer by key path", Self.mutate(sources, "ChargeLimiter.swift") { $0 + keyPathObserver }),
-            ("a sixth observer, in the model", Self.mutate(sources, model) { $0 + sixthObserver }),
+            ("a seventh observer, in the model", Self.mutate(sources, model) { $0 + seventhObserver }),
+            ("the Settings window's screen observer by key path", Self.mutate(sources, "SettingsWindowController.swift") {
+                $0.replacingOccurrences(of: "addObserver(self, selector: #selector(screensChanged(_:)),", with: "addObserver(self, forKeyPath: \"zz\",") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")

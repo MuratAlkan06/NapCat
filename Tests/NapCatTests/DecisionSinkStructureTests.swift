@@ -3820,7 +3820,9 @@ struct DecisionSinkStructureTests {
         "status: PanelLine,": 1, "hook: PanelLine,": 1, "hookVersion: PanelLine?,": 1, "awake: PanelLine?,": 1, "paused: Bool,": 1,
         "approvals: (isOn: Bool, status: PanelLine, policy: PanelLine?)? = nil,": 1,
         // #303: the prompt lifetime's one parameter.
-        "promptLifetime: Int? = nil,": 1, "pairing: PairingPaneState? = nil": 1,
+        "promptLifetime: Int? = nil,": 1, "pairing: PairingPaneState? = nil,": 1,
+        // F4 replies: the Replies switch's one parameter.
+        "replies: (isOn: Bool, status: PanelLine, note: PanelLine?)? = nil": 1,
         #"nonisolated static let pairingNotPairedLine = "Not paired — remote answers need a paired iPhone""#: 1,
         "nonisolated static let pairingNotPairedHint =": 1,
         #"nonisolated static let pairingRunningLine = "Pairing — scan the code with your iPhone""#: 1,
@@ -4049,7 +4051,7 @@ struct DecisionSinkStructureTests {
                 $0.replacingOccurrences(of: "    var debugDescription: String { description }\n",
                                         with: "    var debugDescription: String { description }\n    #if DEBUG\n    var zz: Int { 0 }\n    #endif\n") }),
             ("a signature widened on a continuation line", Self.mutate(sources, "SettingsContent.swift") {
-                $0.replacingOccurrences(of: "        pairing: PairingPaneState? = nil\n", with: "        pairing: PairingPaneState? = nil,\n        zz: Int = 0\n") }),
+                $0.replacingOccurrences(of: "        pairing: PairingPaneState? = nil,\n", with: "        pairing: PairingPaneState? = nil,\n        zz: Int = 0,\n") }),
             ("the server's empty conformance given a member", Self.mutate(sources, ApprovalChannelStructureTests.serverFile) {
                 $0.replacingOccurrences(of: "extension SeamConnection: ChannelLink {}", with: "extension SeamConnection: ChannelLink {\n    func zz() {}\n}") }),
             ("a header kept twice", Self.mutate(sources, "ApprovalChannel.swift") { $0.appending("\nlet zz = \"extension ApprovalChannel {\"") }),
@@ -4779,10 +4781,10 @@ struct DecisionSinkStructureTests {
     /// nested types, the table's mint, event and kill cause, the frames'
     /// eight, and the Unpair record's reading, which shares a name with the
     /// frames' reading. AMENDED (the Replies switch): one hundred and
-    /// thirty-three with the nine its whole pins name: the controller's, its
-    /// log's, the armed file's and its effects', the host's own, the
-    /// table's, the approvals toggle's, the key list and the reply socket's
-    /// name.
+    /// thirty-four with the ten its whole pins name: the controller's, its
+    /// log's, the armed file's, its effects' and its note's, the host's own,
+    /// the table's, the approvals toggle's, the key list and the reply
+    /// socket's name.
     static let homeDeclarations: [String: [String: Int]] = [
         "ReplyVerifier.swift": [
             "enum ReplyVerification": 1, "enum ReplyVerifier": 1, "struct ReplyEvidence": 1, "struct ReplyVerifierAudit": 1,
@@ -4798,7 +4800,7 @@ struct DecisionSinkStructureTests {
             "struct ReplySlotTable": 1],
         // The Replies switch's own types, which its whole pins name.
         ReplyLinkHostStructureTests.switchFile: ["class RepliesController": 1, "enum RepliesArmedFile": 1, "enum RepliesLog": 1],
-        ReplyLinkHostStructureTests.policyFile: ["enum RepliesEffect": 1],
+        ReplyLinkHostStructureTests.policyFile: ["enum RepliesEffect": 1, "enum RepliesNote": 1],
         // And the three its factory's pin names: the approvals toggle's own
         // type, the key list and the reply socket's name.
         ApprovalChannelStructureTests.toggleFile: ["class RemoteApprovalsController": 1],
@@ -4923,10 +4925,10 @@ struct DecisionSinkStructureTests {
         // redaction's pin names. AMENDED (#379): one hundred and nine, with
         // the reply road's twenty-two, which its whole pins name; then one
         // hundred and twenty-four, with the link host's fifteen, which the
-        // host's whole pins name; then one hundred and thirty-three, with
-        // the Replies switch's nine, which its whole pins name.
+        // host's whole pins name; then one hundred and thirty-four, with
+        // the Replies switch's ten, which its whole pins name.
         let homes: [String] = Self.homeDeclarations.values.flatMap { $0.keys }
-        #expect(homes.count == 133 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
+        #expect(homes.count == 134 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
         let imported: Set<String> = modules.union(["DispatchSource", "DispatchQueue", "P256", "SHA256", "Int32", "Sendable", "Equatable"])
         #expect(homes.allSatisfy { !imported.contains(Self.asciiWords($0).last ?? "") }, "a home borrows an imported name: \(homes.sorted())")
         let intake: String = ApprovalChannelStructureTests.intakeFile
@@ -5008,7 +5010,7 @@ struct DecisionSinkStructureTests {
     @Test func theReplyRoadJoinsEveryWholePin() throws {
         let sources = try Self.uncutSources()
         #expect(Self.replyPins.count == 11 + ReplyLinkHostStructureTests.pins.count + RepliesStructureTests.pins.count
-                && ReplyLinkHostStructureTests.pins.count == 26 && RepliesStructureTests.pins.count == 15,
+                && ReplyLinkHostStructureTests.pins.count == 26 && RepliesStructureTests.pins.count == 17,
                 "the reply road's pins: \(Self.replyPins.count)")
         for pin in Self.replyPins {
             #expect(Self.allWholePins.contains { $0.file == pin.file && $0.declared == pin.declared && $0.whole == pin.whole },

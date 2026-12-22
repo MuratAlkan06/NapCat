@@ -1,20 +1,24 @@
 import AppKit
 import SwiftUI
 
-/// The pane the Settings window shows. Its own small observable, so a pane
-/// switch re-renders the window content without a model publish.
+/// The pane the Settings window shows, and the most height it may take. Its
+/// own small observable, so a pane switch re-renders the window content
+/// without a model publish.
 @MainActor
 final class SettingsSelection: ObservableObject {
     @Published var pane: SettingsPane
+    /// The content height the window's screen has room for; a taller pane
+    /// scrolls. No limit until the window has a screen to measure.
+    @Published var maxHeight: CGFloat = .infinity
 
     init(pane: SettingsPane) {
         self.pane = pane
     }
 }
 
-/// The Settings window's three AppKit side effects, injectable so a test can
-/// build the window without ever putting it on screen or activating the test
-/// runner.
+/// The Settings window's AppKit side effects and the one screen fact it
+/// reads, injectable so a test can build the window without ever putting it
+/// on screen or activating the test runner, for a screen of any size.
 @MainActor
 struct SettingsWindowHooks {
     /// Runs BEFORE the window is ordered front: an LSUIElement app is not
@@ -29,6 +33,9 @@ struct SettingsWindowHooks {
     /// it off again.
     var beginSheet: (_ window: NSWindow, _ sheet: NSWindow) -> Void = { $0.beginSheet($1) }
     var endSheet: (_ window: NSWindow, _ sheet: NSWindow) -> Void = { $0.endSheet($1) }
+    /// The part of the window's screen the menu bar and the Dock leave free;
+    /// nil without a screen.
+    var visibleFrame: (_ window: NSWindow) -> NSRect? = { ($0.screen ?? NSScreen.main)?.visibleFrame }
 
     static var live: SettingsWindowHooks {
         SettingsWindowHooks(
@@ -52,7 +59,8 @@ struct SettingsWindowHooks {
 /// first, then orders the window front; closing hands focus back
 /// (`SettingsWindowHooks`). The window is not miniaturizable (an accessory
 /// app's minimised window would be a Dock tile with no app behind it) and not
-/// resizable (the width is fixed; the height follows the pane).
+/// resizable (the width is fixed; the height follows the pane, up to what the
+/// screen has room for — `fitToScreen`).
 ///
 /// Built lazily on the first `show()` and kept for reuse — closing only
 /// orders it out. Every time it becomes key, `onBecameKey` runs the owner's
@@ -89,12 +97,15 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
             stored: defaults.object(forKey: DefaultsKey.settingsSelectedPane),
             available: model.settingsPanes))
         super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(screensChanged(_:)),
+                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
 
     /// Opens the window — or brings it back — on the current pane:
     /// activation first, then the window.
     func show() {
         let window = self.window ?? makeWindow()
+        fitToScreen()
         hooks.activate()
         hooks.present(window)
     }
@@ -169,7 +180,36 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         self.window = window
         applyTitle()
         window.center()
+        // Laid out once before the screen's limit is set, and again under
+        // it: a limit set before the first layout would leave the window at
+        // the height it had without one.
+        window.layoutIfNeeded()
+        fitToScreen()
+        window.layoutIfNeeded()
         return window
+    }
+
+    /// Holds the window to its screen: the pane may take what the visible
+    /// frame leaves under the title bar and the toolbar (a taller one
+    /// scrolls), and a window reaching above or below the visible frame
+    /// moves whole into it. Not `moving` while the window changes screen:
+    /// that is the owner's drag.
+    private func fitToScreen(moving: Bool = true) {
+        guard let window else { return }
+        guard let visible = hooks.visibleFrame(window) else {
+            selection.maxHeight = .infinity
+            return
+        }
+        let bars = window.frame.height - window.contentLayoutRect.height
+        let limit = max(0, (visible.height - bars).rounded(.down))
+        if selection.maxHeight != limit { selection.maxHeight = limit }
+        guard moving else { return }
+        let y = min(max(window.frame.minY, visible.minY), visible.maxY - window.frame.height)
+        if window.frame.minY != y { window.setFrameOrigin(NSPoint(x: window.frame.minX, y: y)) }
+    }
+
+    @objc private func screensChanged(_ notification: Notification) {
+        fitToScreen()
     }
 
     private func applyTitle() {
@@ -182,6 +222,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     func windowDidBecomeKey(_ notification: Notification) {
         onBecameKey?()
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        fitToScreen()
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        fitToScreen(moving: false)
     }
 
     func windowWillClose(_ notification: Notification) {

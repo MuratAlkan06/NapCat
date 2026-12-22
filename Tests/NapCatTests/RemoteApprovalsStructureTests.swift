@@ -59,7 +59,7 @@ struct RemoteApprovalsStructureTests {
         let card = flat(layout[alerts])
         let row = "if model.remoteApprovalsVisible { PanelFeature { "
             + "PanelRow(symbol: PanelSymbol.remoteApprovals, title: \"Remote approvals\") { "
-            + "RemoteApprovalsToggle(model: model) } indentedCaption(model.remoteApprovalsStatus) } }"
+            + "RemoteApprovalsToggle(model: model) } indentedCaption(model.remoteApprovalsPanelStatus) } }"
         if let session = card.range(of: "indentedCaption(model.finishAlertStatus)"), let mine = card.range(of: row) {
             if session.upperBound > mine.lowerBound || card[session.upperBound..<mine.lowerBound].contains("PanelRow(") {
                 failures.append("the Remote approvals row must sit directly under Session alerts")
@@ -97,7 +97,9 @@ struct RemoteApprovalsStructureTests {
                 "\(Self.panelFailures(layout: layout, views: views, model: model))")
         let mutants: [(String, String, String, String)] = [
             ("ungated", layout.replacingOccurrences(of: "if model.remoteApprovalsVisible {", with: "if true {"), views, model),
-            ("no caption", layout.replacingOccurrences(of: "indentedCaption(model.remoteApprovalsStatus)", with: ""), views, model),
+            ("no caption", layout.replacingOccurrences(of: "indentedCaption(model.remoteApprovalsPanelStatus)", with: ""), views, model),
+            ("the Settings words in the panel",
+             layout.replacingOccurrences(of: "model.remoteApprovalsPanelStatus", with: "model.remoteApprovalsStatus"), views, model),
             ("rendered twice", layout, views + "\nlet t = RemoteApprovalsToggle(model: model)", model),
             ("bound to the stored intent", layout,
              views.replacingOccurrences(of: "get: { model.remoteApprovalsEnabled }", with: "get: { storedIntent }"), model),
@@ -1724,7 +1726,7 @@ struct RemoteApprovalsStructureTests {
     /// The S2 test files that run anything (this file only reads sources).
     /// AMENDED (#379, deliberate): and the reply link host's two, which bind
     /// and connect under a per-test temporary root alone. AMENDED (the
-    /// Replies switch, deliberate): and its five, likewise.
+    /// Replies switch, deliberate): and its six, likewise.
     static let s2TestFiles = ["RemoteApprovalsPolicyTests.swift", "RemoteApprovalsControllerTests.swift",
                               "RemoteApprovalsPresentationTests.swift", "WaitingPromptContextTests.swift",
                               "ApprovalSecretsFailClosedTests.swift", "ApprovalSeamLimitsTests.swift",
@@ -1732,7 +1734,7 @@ struct RemoteApprovalsStructureTests {
                               "ApprovalSeamHostLifetimeTests.swift", "ApprovalSeamCloseTests.swift",
                               "ReplyLinkHostTests.swift", "ReplyLinkHostStructureTests.swift",
                               "RepliesPolicyTests.swift", "RepliesControllerTests.swift", "RepliesStructureTests.swift",
-                              "RepliesPairingTests.swift", "RepliesStopTests.swift"]
+                              "RepliesPairingTests.swift", "RepliesStopTests.swift", "RepliesPresentationTests.swift"]
 
     /// S1's list (it bans any defaults store at all), plus what S2 could
     /// reach: the toggle's production factory (it resolves the real socket

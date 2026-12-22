@@ -629,6 +629,12 @@ struct MenuPanelStructureTests {
             ("model.remoteApprovalsPolicyLine", claudeTwins),
             // #240: the pairing line, a warning after a refused Unpair.
             ("model.pairingLine", claudeTwins),
+            // F4 replies: what the host's own off left, in the panel's
+            // words, where the switch stands, in them too, and what
+            // Replies do while a re-arm is out.
+            ("model.repliesNotePanelLine", claudeTwins),
+            ("model.repliesPanelStatus", claudeTwins),
+            ("model.repliesRearmPanelLine", claudeTwins),
         ]
         for (accessor, twinHome) in pairs {
             #expect(Self.occurrences(of: accessor, in: views) == 1, "\(accessor) must render exactly once in the panel")

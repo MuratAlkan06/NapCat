@@ -2807,8 +2807,9 @@ struct PairingStructureTests {
         + " return standing == .unrecorded && !liveMarker.removalOwed ? .kept : standing }"
 
     /// The quit: the kill switch, then the try again, adjacent, in the
-    /// shutdown revert.
-    static let quitPair: String = "remoteApprovals?.shutdown() pairing?.keepUnpairRecord()"
+    /// shutdown revert. AMENDED (the Replies switch, deliberate): Replies end
+    /// first.
+    static let quitPair: String = "replies?.shutdown() remoteApprovals?.shutdown() pairing?.keepUnpairRecord()"
 
     /// Every `medium` and `preference` in the record's own file (both are
     /// private to the record, so the compiler keeps every other file off

@@ -98,7 +98,7 @@ struct GroupedCardsPanel: View {
                             PanelRow(symbol: PanelSymbol.remoteApprovals, title: "Remote approvals") {
                                 RemoteApprovalsToggle(model: model)
                             }
-                            indentedCaption(model.remoteApprovalsStatus)
+                            indentedCaption(model.remoteApprovalsPanelStatus)
                         }
                     }
                 }

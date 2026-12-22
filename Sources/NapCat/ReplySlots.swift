@@ -1,8 +1,8 @@
 import Foundation
 
-// F4 replies: the Mac's reply slots, a pure state machine. Unwired: the
-// reply link's host is the table's one owner, and no app source builds a
-// host, so nothing mints a slot or reads an effect yet.
+// F4 replies: the Mac's reply slots, a pure state machine. The reply link's
+// host is the table's one owner, and the app builds a host behind the
+// Replies switch alone (RepliesController).
 //
 // A slot is 128 random bits the Mac mints for one idle episode of one
 // session's link, held in memory only: nothing reads a slot from disk, and

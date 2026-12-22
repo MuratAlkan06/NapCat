@@ -5,9 +5,9 @@
 // frame, and the session's side, which sends fifteen. Each line on the link
 // is one frame: one JSON object, without its line break, in exactly one
 // spelling. This file says what a line may be. Two sources read and write
-// frames, the Mac's link host, which no source builds, and the link's
-// helper, which nothing starts: nothing listens, connects or delivers, and
-// nothing is armed.
+// frames: the Mac's link host, which the app builds behind the Replies
+// switch alone (off by default), and the link's helper, which nothing
+// starts. No offer is made and nothing is delivered.
 //
 // Two forms spell the same frames. On the link form a text travels as
 // `text64`, unpadded base64url of its bytes, and `hello` carries the project

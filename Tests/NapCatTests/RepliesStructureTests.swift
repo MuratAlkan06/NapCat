@@ -24,7 +24,10 @@ import Testing
 /// 8. the stop and the stored switch: the re-arm is asked for, dropped and
 ///    answered at pinned lines, and the stored switch is written by its
 ///    controller and by the stop's own write alone;
-/// 9. the switch's test files touch nothing live.
+/// 9. every call the app makes on the controller is on its line: one
+///    factory call, one owner's switch, one act each for a launch, an
+///    opening, a commit, an Unpair, a stop and a quit;
+/// 10. the switch's test files touch nothing live.
 struct RepliesStructureTests {
     typealias Sources = ApprovalChannelStructureTests.Sources
     typealias RecordPath = ApprovalRecordPathStructureTests
@@ -178,7 +181,19 @@ struct RepliesStructureTests {
         + " return !RemoteApprovalsController.storedToggle(defaults, domain: domain)"
         + " && RepliesController.stored(defaults, domain: domain).readsOff && isTrue(own) }"
     static let stopWriteLine = "defaults.set(false, forKey: DefaultsKey.remoteApprovalsRepliesEnabled)"
+    /// The three fixed lines' one function, whole, with no `default`.
+    static let lineWhole = "nonisolated static func repliesNoteLine(_ note: RepliesNote) -> PanelLine { switch note {"
+        + " case .unconfirmed: PanelLine(text: repliesUnconfirmedText, severity: .warning)"
+        + " case .noWord: PanelLine(text: repliesNoWordText, severity: .warning)"
+        + " case .command: PanelLine(text: repliesCommandText, severity: .warning) } }"
+    /// And their twins' at the panel's top level.
+    static let panelLineWhole = "nonisolated static func repliesNotePanelLine(_ note: RepliesNote) -> PanelLine { switch note {"
+        + " case .unconfirmed: PanelLine(text: repliesUnconfirmedPanelText, severity: .warning)"
+        + " case .noWord: PanelLine(text: repliesNoWordPanelText, severity: .warning)"
+        + " case .command: PanelLine(text: repliesCommandPanelText, severity: .warning) } }"
     static let pins: [WholePin] = [
+        ("MenuStateModel.swift", #"\bfunc\s+repliesNoteLine\b"#, lineWhole),
+        ("MenuStateModel.swift", #"\bfunc\s+repliesNotePanelLine\b"#, panelLineWhole),
         (switchFile, #"\bfunc\s+makeIfEnabled\b"#, factoryWhole), (gateFile, #"\bfunc\s+persistStop\b"#, persistWhole),
         (switchFile, #"\bfunc\s+end\b"#, endWhole), (switchFile, #"\bfunc\s+haltSink\b"#, sinkWhole), (switchFile, #"\bfunc\s+liveHost\b"#, hostWhole),
         (switchFile, #"\bfunc\s+hostEnded\b"#, endedWhole), (switchFile, #"\bfunc\s+listen\b"#, listenWhole),
@@ -212,6 +227,8 @@ struct RepliesStructureTests {
                 $0.replacingOccurrences(of: "case .kept, .late, .mismatch: .unconfirmed", with: "case .kept, .late: .unconfirmed\n        case .mismatch: .command") }),
             ("a default arm in the map", Host.mutate(sources, Self.policyFile) {
                 $0.replacingOccurrences(of: "        case .command: .command\n", with: "        default: .command\n") }),
+            ("a panel line given another note's words", Host.mutate(sources, "MenuStateModel.swift") {
+                $0.replacingOccurrences(of: "case .noWord: PanelLine(text: repliesNoWordPanelText", with: "case .noWord: PanelLine(text: repliesCommandPanelText") }),
             ("the stored off not read back", Self.swapped(sources, "        if !readSwitch().readsOff { audit(.offNotReadBack) }\n", "")),
             ("the armed file made before the answer", Self.swapped(sources, "        let started = host.start()\n",
                                                                    "        _ = RepliesArmedFile.make(at: armedFile)\n        let started = host.start()\n")),
@@ -421,11 +438,59 @@ struct RepliesStructureTests {
         Host.expectCanaries(sources, Self.stopFailures, canaries: canaries, controls: controls)
     }
 
-    // MARK: - 9. The test files that touch nothing live
+    // MARK: - 9. The app's calls
+
+    /// Every call on a Replies controller in the app, by file; the pane's
+    /// own values named `replies` stand with them. A code or a queue's label
+    /// spelled `replies.` is a text.
+    static let callSites: [String: [String: Int]] = [
+        "NapCatApp.swift": ["replies?.reconcile()": 1, "replies?.shutdown()": 1],
+        "PairingController.swift": [PairingStructureTests.killSwitchLine: 1, PairingStructureTests.commitHooksLine: 2],
+        toggleFile: [clearedCall: 1, "replies?.remoteStopArrived()": 1],
+        "MenuContentView.swift": ["replies?.setChangeHandler { [weak self] in": 1, "replies?.reconcile()": 2],
+        "MenuStateModel.swift": ["repliesPhase = replies?.phase ?? .off": 1, "repliesNote = replies?.note": 1,
+                                 "replies?.setReplies(enabled)": 1],
+        "SettingsContent.swift": [
+            "let status: [PanelLine] = replies.isOn || replies.status.severity != .nominal ? [replies.status] : []": 3,
+            ".replies(isOn: replies.isOn, lines: status + [replies.note].compactMap { $0 }, hint: repliesHint),": 2],
+    ]
+    static let factoryCall = "let replies = RepliesController.make"
+        + "IfEnabled(remoteApprovals: approvals, keys: keys, defaults: defaults)"
+    /// `sources`: `uncutPathSources()`.
+    static func callFailures(_ sources: Sources) -> [String] {
+        Host.sites(sources, #"(?<!["\.])\breplies\s*[?!]?\s*\.\s*\w+"#, callSites, "each call on the Replies controller stands on its line")
+            + Host.sites(sources, #"\bRepliesController\s*\.\s*make\w+"#, ["NapCatApp.swift": [factoryCall: 1]],
+                         "the app's wiring alone calls the Replies factory")
+            + Host.sites(sources, #"\bsetReplies(?:Enabled)?\b"#, [
+                "MenuStateModel.swift": ["func setRepliesEnabled(_ enabled: Bool) {": 1, "replies?.setReplies(enabled)": 1],
+                "SettingsPanes.swift": ["set: { model.setRepliesEnabled($0) }": 1], switchFile: ["func setReplies(_ on: Bool) {": 1],
+            ], "the owner's switch in Settings alone turns Replies on or off")
+    }
+
+    @Test func theAppsCallsStandOnTheirLines() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let app = "NapCatApp.swift"
+        let canaries: [(String, Sources)] = [
+            ("a quit without the kill", Host.mutate(sources, app) { $0.replacingOccurrences(of: "        replies?.shutdown()\n", with: "") }),
+            ("Replies turned on at launch", Host.mutate(sources, app) {
+                $0.replacingOccurrences(of: "        replies?.reconcile()\n", with: "        replies?.reconcile()\n        replies?.setReplies(true)\n") }),
+            ("Replies turned on by the menu", Host.appended(sources, "MenuContentView.swift", "\nfunc zz(_ m: MenuStateModel) { m.setRepliesEnabled(true) }")),
+            ("a second factory call", Host.appended(sources, "MenuStateModel.swift", "\nlet zz = RepliesController.make" + "IfEnabled(remoteApprovals: a, keys: k, defaults: d)")),
+            ("a stop told by the menu", Host.appended(sources, "MenuContentView.swift", "\nextension MenuContentView { func zz() { replies?.remoteStopArrived() } }")),
+            ("Unpair without Replies", Host.mutate(sources, "PairingController.swift") { $0.replacingOccurrences(of: "replies?.unpaired(); ", with: "") }),
+        ]
+        let controls: [(String, Sources)] = [
+            ("names that only contain the words", Host.appended(sources, app, "\nenum ZZ { static let repliesCount = 0, zzreplies = 1 }"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never replies?.setReplies(true)"))),
+        ]
+        Host.expectCanaries(sources, Self.callFailures, canaries: canaries, controls: controls)
+    }
+
+    // MARK: - 10. The test files that touch nothing live
 
     @Test func theSwitchsTestFilesJoinTheNothingLiveList() {
         for file in ["RepliesPolicyTests.swift", "RepliesControllerTests.swift", "RepliesStructureTests.swift", "RepliesPairingTests.swift",
-                     "RepliesStopTests.swift"] {
+                     "RepliesStopTests.swift", "RepliesPresentationTests.swift"] {
             #expect(RemoteApprovalsStructureTests.s2TestFiles.contains(file), "\(file) is read by the approvals toggle's list")
         }
     }

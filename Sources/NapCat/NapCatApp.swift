@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// F4 slice S2: the remote-approvals toggle and kill switch; nil in
     /// debugBattery mode. Off (the default), nothing of it runs.
     private var remoteApprovals: RemoteApprovalsController?
+    private var replies: RepliesController?
     /// F4 pairing (#268: kept for the quit, which tries again any write of
     /// the outstanding-Unpair record this run still owes); nil in
     /// debugBattery mode, like the toggle.
@@ -144,7 +145,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defaults: defaults
         )
         remoteApprovals = approvals
-        // F4 slice S-PAIR-C1 (pairing): beside the toggle it stops on
+        // F4 replies: the Replies switch, beside the toggle whose stopped
+        // fact and re-arm it shares, over the same slot. Construction
+        // removes an armed file a past run left; the reply link's host is
+        // built only once the switch is on and an iPhone reads paired.
+        let replies = RepliesController.makeIfEnabled(remoteApprovals: approvals, keys: keys, defaults: defaults)
+        self.replies = replies
+        // F4 slice S-PAIR-C1 (pairing): beside the two switches it stops on
         // Unpair. Construction does no I/O; the paired-key slot is read as
         // Settings opens. A record name a ceremony left behind (NapCat quit
         // or crashed mid-pairing) is deleted by that name now; so are the
@@ -152,7 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // (#312), by their IDs, whatever the toggle says, before it is read.
         let pairing = PairingController.makeIfEnabled(
             remoteApprovals: approvals,
-            replies: nil,
+            replies: replies,
             keys: keys,
             defaults: defaults
         )
@@ -223,6 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             phoneTransport: sender,
             updateCheck: updateCheck,
             remoteApprovals: approvals,
+            replies: replies,
             pairing: pairing,
             lidLock: lidLock,
             defaults: defaults
@@ -240,8 +248,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // decides to lock on reaches the one lock path.
         lidLock?.refreshArming()
         finishAlert?.reconcile()
-        // F4: listen only if the stored toggle is on.
+        // F4: listen only if the stored toggle is on; and Replies the same.
         approvals?.reconcile()
+        replies?.reconcile()
         // After the menu is wired (limiter.onChange set) so the first
         // evaluation is already visible in the UI.
         limiter.start()
@@ -291,7 +300,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // F4: quitting is a hard stop — the kill switch, final: every open
         // prompt withdrawn, every channel server disconnected, the socket
         // removed. Then (#268) any write of the outstanding-Unpair record
-        // this run still owes is tried again; no keychain read.
+        // this run still owes is tried again; no keychain read. Replies
+        // first: every open reply ended, their socket and the armed file
+        // removed, the stored switch kept.
+        replies?.shutdown()
         remoteApprovals?.shutdown()
         pairing?.keepUnpairRecord()
         watchdogController.stop()

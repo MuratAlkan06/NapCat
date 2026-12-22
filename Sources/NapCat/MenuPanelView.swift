@@ -311,6 +311,12 @@ struct ClaudeSurfacedLines: View {
         SurfacedLine(line: model.remoteApprovalsPolicyLine)
         // #240: the pairing line, a warning only after a refused Unpair.
         SurfacedLine(line: model.pairingLine)
+        // F4 replies: what the host's own off left, where the switch stands,
+        // and what Replies do while a re-arm is out; the stop itself shows
+        // on the Remote approvals row.
+        SurfacedLine(line: model.repliesNotePanelLine)
+        SurfacedLine(line: model.repliesPanelStatus)
+        SurfacedLine(line: model.repliesRearmPanelLine)
     }
 }
 

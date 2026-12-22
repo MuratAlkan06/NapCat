@@ -95,6 +95,9 @@ enum SettingsRow: Equatable, Sendable {
     /// F4 slice S2: the remote-approvals switch (the panel row's twin; off is
     /// the kill switch), its status while on, and what it does.
     case remoteApprovals(isOn: Bool, caption: PanelLine?, hint: String)
+    /// F4 replies: the Replies switch, its lines (the stop or where it
+    /// stands, then what the host's own off left), and what it does.
+    case replies(isOn: Bool, lines: [PanelLine], hint: String)
     /// #303: the prompt lifetime popup — the lifetime in force, the rows it
     /// offers and the caption under it. Plain strings, like the run floor's:
     /// no severity, so no gear badge and no panel home.
@@ -288,7 +291,8 @@ extension MenuStateModel {
                             ? (isOn: remoteApprovalsEnabled, status: remoteApprovalsStatus,
                                policy: remoteApprovalsPolicyLine) : nil,
                         promptLifetime: remoteApprovalsLifetimeSeconds,
-                        pairing: pairingPane)
+                        pairing: pairingPane,
+                        replies: repliesStatus.map { (isOn: repliesEnabled, status: repliesStopLine ?? $0, note: repliesNoteLine) })
     }
 
     /// Detection (the Claude status — the footer label's own words — the
@@ -302,7 +306,9 @@ extension MenuStateModel {
     /// the paired code, then its buttons — then (#303, given a lifetime,
     /// whatever the switch and the pairing say) the prompt lifetime popup —
     /// and last (#252), whatever the switch and the pairing say, the
-    /// Advanced section, one constant.
+    /// Advanced section, one constant. Then (F4 replies, while its
+    /// controller exists) the Replies switch, in a group of its own: its
+    /// status while on or not nominal, and what the host's own off left.
     nonisolated static func claudePane(
         status: PanelLine,
         hook: PanelLine,
@@ -311,7 +317,8 @@ extension MenuStateModel {
         paused: Bool,
         approvals: (isOn: Bool, status: PanelLine, policy: PanelLine?)? = nil,
         promptLifetime: Int? = nil,
-        pairing: PairingPaneState? = nil
+        pairing: PairingPaneState? = nil,
+        replies: (isOn: Bool, status: PanelLine, note: PanelLine?)? = nil
     ) -> SettingsPaneContent {
         var detection: [SettingsRow] = [.line(status), .line(hook)]
         if let hookVersion { detection.append(.line(hookVersion)) }
@@ -337,6 +344,12 @@ extension MenuStateModel {
             rows.append(approvalsAdvancedRow)
             sections.append(SettingsSection(title: remoteApprovalsToggleTitle, rows: rows))
         }
+        if let replies {
+            let status: [PanelLine] = replies.isOn || replies.status.severity != .nominal ? [replies.status] : []
+            sections.append(SettingsSection(title: repliesGroupTitle, rows: [
+                .replies(isOn: replies.isOn, lines: status + [replies.note].compactMap { $0 }, hint: repliesHint),
+            ]))
+        }
         return SettingsPaneContent(sections: sections, footnote: nil)
     }
 
@@ -352,7 +365,7 @@ extension MenuStateModel {
     nonisolated static let unpairButtonTitle = "Unpair…"
     nonisolated static let unpairAlertTitle = "Unpair iPhone?"
     nonisolated static let unpairAlertText =
-        "NapCat turns Remote approvals off and asks your keychain to remove this iPhone's key. If the key can't be removed, Settings tells you. Pairing again takes about two minutes."
+        "NapCat turns Remote approvals and Replies off and asks your keychain to remove this iPhone's key. If the key can't be removed, Settings tells you. Pairing again takes about two minutes."
     nonisolated static let unpairAlertConfirm = "Unpair"
     nonisolated static let unpairAlertCancel = "Cancel"
     /// #240: what Settings › Claude says after the keychain refused Unpair's

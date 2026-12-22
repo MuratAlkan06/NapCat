@@ -10,6 +10,9 @@ import SwiftUI
 /// Fixed width (`SettingsMetrics.width`), height fitted to the pane: the form
 /// does not scroll and its ideal height is the window's content height, so a
 /// pane switch or a caption appearing resizes the window (snap — no motion).
+/// Up to what the screen has room for (`SettingsSelection.maxHeight`): a
+/// taller pane takes that height and scrolls (`SettingsPaneHeight`), so its
+/// last row is always in reach.
 /// The window's one motion is a button's press (`SettingsPressButtonStyle`).
 struct SettingsRootView: View {
     @ObservedObject var model: MenuStateModel
@@ -17,7 +20,8 @@ struct SettingsRootView: View {
 
     var body: some View {
         SettingsPaneView(model: model, content: model.settingsContent(for: selection.pane,
-                                                                      now: Date().timeIntervalSince1970))
+                                                                      now: Date().timeIntervalSince1970),
+                         maxHeight: selection.maxHeight)
             // A fresh identity per pane, so no row state carries across tabs.
             .id(selection.pane)
     }
@@ -36,12 +40,43 @@ enum SettingsMetrics {
     static let bezelPadding: CGFloat = 12
 }
 
-/// One pane: its sections in order, the footnote under the last one.
+/// The pane's height: its form's ideal one, up to `limit`, whatever is
+/// proposed. The form stays one view at every height, so an open Advanced
+/// section stays open while the pane crosses the limit.
+struct SettingsPaneHeight: Layout {
+    let limit: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let form = subviews.first else { return .zero }
+        let ideal = form.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: ideal.width, height: min(ideal.height, limit))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+/// One pane: its sections in order, the footnote under the last one. It
+/// scrolls only at `maxHeight`, the most the screen has room for.
 struct SettingsPaneView: View {
     @ObservedObject var model: MenuStateModel
     let content: SettingsPaneContent
+    var maxHeight: CGFloat = .infinity
+    /// The pane's height as laid out.
+    @State private var height: CGFloat = 0
 
     var body: some View {
+        SettingsPaneHeight(limit: maxHeight) {
+            form
+                .formStyle(.grouped)
+                .scrollDisabled(height < maxHeight)
+        }
+        .frame(width: SettingsMetrics.width)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { height = $0 })
+    }
+
+    private var form: some View {
         Form {
             ForEach(Array(content.sections.enumerated()), id: \.offset) { index, section in
                 Section {
@@ -62,10 +97,6 @@ struct SettingsPaneView: View {
                 }
             }
         }
-        .formStyle(.grouped)
-        .scrollDisabled(true)
-        .frame(width: SettingsMetrics.width)
-        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -243,6 +274,21 @@ struct SettingsRowView: View {
                 if let caption {
                     PanelCaptionLine(line: caption)
                 }
+                Text(hint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case let .replies(isOn, lines, hint):
+            // F4 replies: the one switch that turns Replies on; each line
+            // with its icon while it is not nominal.
+            VStack(alignment: .leading, spacing: PanelMetrics.tight) {
+                Toggle(MenuStateModel.repliesToggleTitle, isOn: Binding(
+                    get: { isOn },
+                    set: { model.setRepliesEnabled($0) }
+                ))
+                .toggleStyle(.switch)
+                ForEach(lines, id: \.text) { PanelCaptionLine(line: $0) }
                 Text(hint)
                     .font(.caption)
                     .foregroundStyle(.secondary)
