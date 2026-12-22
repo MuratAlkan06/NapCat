@@ -654,6 +654,14 @@ struct ApprovalSaveOutcomeTests {
 /// The wiring holds nothing it should not: a host released without
 /// `stop()` is gone, and a late answer for one of its saves does nothing.
 struct ApprovalSaveOutcomeLifetimeTests {
+    /// Waits, a bounded time, until `gone` holds: a step already running on
+    /// the host's queue keeps the host until that step has returned.
+    static func released(_ gone: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(ApprovalsInbox<Void>.arrivalSeconds)
+        while !gone() && Date() < deadline { usleep(5_000) }
+        return gone()
+    }
+
     @Test func aReleasedHostDropsALateOutcome() throws {
         let scratch = try ApprovalsScratch()
         let database = HeldApprovalDatabase()
@@ -670,7 +678,7 @@ struct ApprovalSaveOutcomeLifetimeTests {
         let save = try #require(database.handed.next())
         #expect(HeldApprovalDatabase.saves(save), "vacuity: armed, the prompt was saved")
         host = nil
-        #expect(watched == nil, "nothing the wiring handed out keeps the host")
+        #expect(Self.released { watched == nil }, "nothing the wiring handed out keeps the host")
         ModifyOperationScript(ArmedApprovals.saved).run(on: save)
         ModifyOperationScript(ArmedApprovals.timedOut).run(on: save)
         #expect(audits.next(within: 0.5, where: { $0.hasPrefix("prompt=") }) == nil, "no lifecycle hears it")
@@ -696,7 +704,7 @@ struct ApprovalSaveOutcomeLifetimeTests {
         let fetch: CKFetchRecordsOperation = try #require(database.fetchesHanded.next(), "vacuity: the poll asks")
         #expect(host?.isPollingDecisions == true)
         host = nil
-        #expect(watched == nil, "nothing the wiring or the poll holds keeps the host")
+        #expect(Self.released { watched == nil }, "nothing the wiring or the poll holds keeps the host")
         ArmedApprovals.answer(fetch, [nil])
         ArmedApprovals.wait(periods: 20, of: period)
         #expect(database.fetches.count == 1, "nothing is asked for afterwards")
@@ -727,7 +735,7 @@ struct ApprovalSaveOutcomeLifetimeTests {
         #expect(host?.isWithdrawalTimerScheduled == true, "vacuity: a refused deletion scheduled the timer")
         let sent: Int = database.deletions.count
         host = nil
-        #expect(watched == nil, "nothing the wiring or the timer holds keeps the host")
+        #expect(Self.released { watched == nil }, "nothing the wiring or the timer holds keeps the host")
         clock.advance(3_600)
         ArmedApprovals.wait(periods: 20, of: period)
         #expect(database.deletions.count == sent, "no deletion follows")
