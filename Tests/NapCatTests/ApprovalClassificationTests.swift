@@ -765,6 +765,22 @@ struct ApprovalClassificationTests {
         #expect(Self.gate("Bash", Self.bashPreview("ls -l /tmp/elsewhere/" + name)) == Self.floor(.ownNames), "the socket's path")
     }
 
+    /// A listed command whose description names the reply link's helper
+    /// stays on the Mac, as does a command that names its path; the same
+    /// command with a description that only comes near the name forwards.
+    @Test func aPromptThatNamesTheReplyLinksHelperIsKept() {
+        let name: String = "napcat-link"
+        let near: String = name.replacingOccurrences(of: "-", with: "_")
+        #expect(!ApprovalGate.bashCommands.isEmpty && near != name, "vacuity: the listed commands are read")
+        for command in ApprovalGate.bashCommands {
+            let described = Self.object([("command", Self.quote(command)), ("description", Self.quote("Check " + name))])
+            #expect(Self.gate("Bash", described) == Self.floor(.ownNames), "\(command)")
+            let control = Self.object([("command", Self.quote(command)), ("description", Self.quote("Check " + near))])
+            #expect(Self.gate("Bash", control) == Self.forwardBash, "control: \(command)")
+        }
+        #expect(Self.gate("Bash", Self.bashPreview("ls -l /tmp/elsewhere/" + name)) == Self.floor(.ownNames), "the helper's path")
+    }
+
     /// The Reads that forwarded until #231: each passes every check, and each
     /// now stays on the Mac as `localOnly.read`.
     static let ordinaryReads: [Row] = [

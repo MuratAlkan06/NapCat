@@ -1188,7 +1188,7 @@ struct ApprovalRecordPathStructureTests {
         let builders = "extension ApprovalSigning {\n    static func decisionMessage(zz: Int) -> [UInt8]? { nil }\n"
             + "    static func shownDigestInput(zz: Int) -> [UInt8] { [] }\n}\n"
         let namesakes = ApprovalChannelStructureTests.namesakes(of: Self.signingPath)
-        #expect(namesakes.count == 3, "vacuity: a namesake in each other target")
+        #expect(namesakes.count == 5, "vacuity: a namesake in each other target")
         for path in namesakes {
             for (kind, text) in [("the builders and an extension", builders), ("the home's twin", home)] {
                 let mutant = ApprovalChannelStructureTests.inserting(sources, path, text)
@@ -2008,7 +2008,7 @@ struct ApprovalRecordPathStructureTests {
                 && withFile.map { $0.name.split(separator: "/").last.map(String.init) ?? "" } == bare.map { $0.name },
                 "vacuity: lock 4 reads every file of the four targets, as uncutSources() reads it")
         let others = LidGuardStructureTests.networkingOtherTargets
-        #expect(ApprovalChannelStructureTests.directories.count == 4 && others.count == 3, "the four Mac targets")
+        #expect(ApprovalChannelStructureTests.directories.count == 6 && others.count == 5, "the six Mac targets")
         #expect(Set(withFile.filter { $0.name.contains("/") }.map { $0.name.split(separator: "/").dropLast().joined(separator: "/") })
                 == Set(others), "vacuity: every other Mac target is read, each file named by its path")
         #expect(Self.cloudKitFiles.count == 3, "the allow-list is explicit: three names")
@@ -2113,7 +2113,7 @@ struct ApprovalRecordPathStructureTests {
         let withFile = try Self.iCloudSources()
         #expect(Self.text(Self.recordPathFile, in: withFile).contains("        self.database = database\n"),
                 "vacuity: the writer's own seam is the one `.database` the lock lets through")
-        #expect(ApprovalChannelStructureTests.directories.count == 4
+        #expect(ApprovalChannelStructureTests.directories.count == 6
                 && withFile.contains { $0.name == "Sources/NapCatSeam/SeamSocket.swift" },
                 "vacuity: the import scan sees the seam's target, by path")
         let record = Self.recordPathFile
@@ -2185,7 +2185,7 @@ struct ApprovalRecordPathStructureTests {
         let sanctionedNames: [(String, Sources)] = Self.cloudKitFiles.sorted().flatMap { file -> [(String, Sources)] in
             LidGuardStructureTests.networkingOtherTargets.map { added($0 + "/" + file, "import CloudKit\n") }
         }
-        #expect(sanctionedNames.count == 9, "vacuity: three sanctioned names, in each of three other targets")
+        #expect(sanctionedNames.count == 15, "vacuity: three sanctioned names, in each of five other targets")
         for (path, mutant) in forms + sanctionedNames {
             #expect(mutant.map { $0.text } != withFile.map { $0.text }, "canary at \(path) did not apply")
             #expect(Self.iCloudFailures(mutant).contains { $0.hasPrefix(path + " imports CloudKit") },

@@ -7,10 +7,11 @@ import Testing
 /// The reply link's frames (#377) are dark and built one way. Four locks
 /// over the sources, each a pure function over their text that catches its
 /// canaries:
-/// 1. dark: in the four Mac targets the frames' own file, and the reply
-///    link host at its pinned lines, alone name a top-level type the file
-///    declares, however it is spelled, and no source of the phone app
-///    does; the file declares types alone at its top level;
+/// 1. dark: in the Mac targets the frames' own file, and the reply link
+///    host and the link's helper at their pinned lines, alone name a
+///    top-level type the file declares, however it is spelled, and no
+///    source of the phone app does; the file declares types alone at its
+///    top level;
 /// 2. reuse: the file reads JSON with the approvals' one strict reader, at
 ///    one line, and base64url, UTF-8, slots and labels through the wire's
 ///    own rules, each at its pinned lines; it declares no reader type and
@@ -116,6 +117,36 @@ struct ReplyFramesStructureTests {
         "writable(id)?.send(ReplyFrames.line(.cancel(slot: slot), form: .link))": 1,
     ]
 
+    /// AMENDED (the reply link's helper, deliberate): the helper names the
+    /// frames at these lines and no other, each as often as written, its
+    /// files by path. The relay: the types its closed codes and its hold are
+    /// made of, its two readers (the socket's in the link form, the pipe's
+    /// in the escaped form), its two frame switches' heads, its five writes
+    /// and the heads of the text's one site and its refusal. The shell: the
+    /// pipe's longest line.
+    static let linkRelayPath = "Sources/NapCatLink/LinkRelay.swift"
+    static let linkShellPath = "Sources/NapCatLink/LinkShell.swift"
+    static let linkSites: [String: [String: Int]] = [
+        linkRelayPath: [
+            "case refused(LinkHop, ReplyFrames.Refusal)": 1,
+            "case prepared(slot: ReplyFrames.Slot, digest: ReplyFrames.Digest)": 2,
+            "case ready(slot: ReplyFrames.Slot, digest: ReplyFrames.Digest, at: UInt64)": 2,
+            "case spent(slot: ReplyFrames.Slot)": 1,
+            "switch ReplyFrames.read(line, form: .link, sentBy: .host) {": 1,
+            "switch ReplyFrames.read(line, form: .escaped, sentBy: .session) {": 1,
+            "mutating func hostFrame(_ frame: ReplyFrame, now: UInt64) -> LinkStep {": 1,
+            "return .forwardThenEnd(ReplyFrames.line(.bye, form: .escaped), to: .pipe, .bye)": 1,
+            "return .forward(ReplyFrames.line(frame, form: .escaped), to: .pipe, by: nil)": 1,
+            "mutating func sessionFrame(_ frame: ReplyFrame, now: UInt64) -> LinkStep {": 1,
+            "return .forward(ReplyFrames.line(.hello(stamped), form: .link), to: .socket, by: nil)": 1,
+            "return .forward(ReplyFrames.line(frame, form: .link), to: .socket, by: nil)": 1,
+            "mutating func handOn(slot: ReplyFrames.Slot, text: ReplyFrames.ReplyText, now: UInt64) -> LinkStep {": 2,
+            "return .forward(ReplyFrames.line(.replyText(slot: slot, text: text), form: .escaped), to: .pipe,": 1,
+            "static func refusal(_ held: LinkHold, _ slot: ReplyFrames.Slot) -> LinkCommitRefusal {": 1,
+        ],
+        linkShellPath: ["var reader = ChannelLineReader(limit: ReplyFrames.longestEscapedLine)": 1],
+    ]
+
     static func darkFailures(_ sources: Sources, phone: Sources) -> [String] {
         guard let frames = sources.first(where: { $0.name == framesPath }) else {
             return ["\(framesPath) is not read: the lock would be vacuous"]
@@ -126,22 +157,27 @@ struct ReplyFramesStructureTests {
             failures.append("the frames' file declares \(declared) at its top level: types alone, exactly \(topLevelDeclarations)")
         }
         if phone.isEmpty { failures.append("no source of the phone app is read: the lock would be vacuous") }
-        if !sources.contains(where: { $0.name == hostFile }) { failures.append("\(hostFile) is not read: its sites would be vacuous") }
+        for file in [hostFile] + linkSites.keys.sorted() where !sources.contains(where: { $0.name == file }) {
+            failures.append("\(file) is not read: its sites would be vacuous")
+        }
         let pattern: String = #"\b(?:"# + topLevelTypes.joined(separator: "|") + #")\b"#
         for (name, text) in sources + phone where name != framesPath {
             for copy in LidGuardStructureTests.constructorScanCopies(text) {
                 if name == hostFile {
                     failures += RecordPath.siteFailures(pattern, in: copy, file: name, allowed: hostSites,
                                                         rule: "the reply link host names the frames at its pinned lines alone")
+                } else if let sites = linkSites[name] {
+                    failures += RecordPath.siteFailures(pattern, in: copy, file: name, allowed: sites,
+                                                        rule: "the reply link's helper names the frames at its pinned lines alone")
                 } else if RecordPath.hits(pattern, in: copy) {
-                    failures.append("\(name) names the reply link's frames: their own file and the reply link host alone do")
+                    failures.append("\(name) names the reply link's frames: their own file, the reply link host and the link's helper alone do")
                 }
             }
         }
         return RecordPath.unique(failures)
     }
 
-    @Test func theirOwnFileAndTheLinkHostsLinesAloneNameTheFrames() throws {
+    @Test func theirOwnFileAndTheLinksPinnedLinesAloneNameTheFrames() throws {
         let sources: Sources = try RecordPath.uncutPathSources()
         let phone: Sources = try Self.phoneSources()
         let failures: [String] = Self.darkFailures(sources, phone: phone)
@@ -170,6 +206,16 @@ struct ReplyFramesStructureTests {
             ("a link host's line changed", Self.mutate(sources, Self.hostFile) {
                 $0.replacingOccurrences(of: "ReplyFrames.line(.turnEnd(session: claim), form: .link)",
                                         with: "ReplyFrames.line(.turnEnd(session: claim), form: .escaped)") }, phone),
+            ("the link's relay names them off its lines", Self.mutate(sources, Self.linkRelayPath) {
+                $0 + "\nenum ZZ { static let zz = ReplyFrames.protocolVersion }" }, phone),
+            ("the link's relay reads the pipe in the other form", Self.mutate(sources, Self.linkRelayPath) {
+                $0.replacingOccurrences(of: "form: .escaped, sentBy: .session", with: "form: .link, sentBy: .session") }, phone),
+            ("a sixth write in the link's relay", Self.mutate(sources, Self.linkRelayPath) {
+                $0 + "\nenum ZZ { static let zz = ReplyFrames.line(.bye, form: .link) }" }, phone),
+            ("the link's shell reads a frame", Self.mutate(sources, Self.linkShellPath) {
+                $0 + "\nenum ZZ { static let zz = ReplyFrames.read([], form: .link, sentBy: .host) }" }, phone),
+            ("the link helper's main names one", Self.mutate(sources, "Sources/NapCatLinkTool/main.swift") { $0 + "\nlet zz: ReplyFrame? = nil" }, phone),
+            ("a namesake of the link's relay in the app", sources + [(name: "LinkRelay.swift", text: "let zz: ReplyFrame? = nil\n")], phone),
             ("a namesake of the link host in the seam", sources + [(name: "Sources/NapCatSeam/" + Self.hostFile, text: "let zz: ReplyFrame? = nil\n")], phone),
         ]
         for canary in canaries {
