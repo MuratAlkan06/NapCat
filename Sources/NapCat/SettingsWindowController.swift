@@ -193,6 +193,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
             window.contentViewController = NSHostingController(rootView: hosting.rootView)
             applyTitle()
             window.layoutIfNeeded()
+            // The pane's height is final only once it has been laid out; the
+            // window takes it as its constraints are updated again.
+            window.contentView?.needsUpdateConstraints = true
+            window.layoutIfNeeded()
         }
         return window
     }

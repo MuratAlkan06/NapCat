@@ -1360,6 +1360,59 @@ struct SettingsWindowTests {
         RepliesStopTests.finish(approvals, world)
     }
 
+    /// The window keeps to its pane and its screen whichever pane it opened
+    /// on, the one too tall for the screen or the one that fits: each pane
+    /// picked again, then a shorter display and a longer one. Each time it is
+    /// as tall as the pane, or as the screen has room for, lies whole on the
+    /// screen and has the pane's title. Between two changes the main queue
+    /// gets a turn, as it does in the app.
+    @Test(arguments: [SettingsPane.claude, .general])
+    @MainActor func theWindowFollowsPaneAndScreenHoweverItOpened(_ first: SettingsPane) async throws {
+        let (approvals, world, _) = try RepliesStopTests.joined()
+        try await Self.withClaudePane(replies: world.controller, approvals: approvals.controller) { model, defaults in
+            var whole: [SettingsPane: CGFloat] = [:]
+            for pane in [SettingsPane.general, .claude] {
+                let (_, free) = try Self.shownWindow(model, defaults, pane: pane) { nil }
+                defer { free.delegate = nil }
+                Self.settle(free)
+                whole[pane] = free.frame.height
+            }
+            let general: CGFloat = try #require(whole[.general])
+            let claude: CGFloat = try #require(whole[.claude])
+            var room = Self.visibleFrame(ofScreen: 800)
+            #expect(general < room.height - 50 && claude > room.height + 150, "vacuity: one pane fits, one does not — \(general), \(claude)")
+
+            let (controller, window) = try Self.shownWindow(model, defaults, pane: first) { room }
+            defer { window.delegate = nil }
+            @MainActor func expectFit(_ what: String, _ pane: SettingsPane) async {
+                Self.settle(window)
+                await drainMain()
+                let height: CGFloat = min(pane == .general ? general : claude, room.height)
+                #expect(abs(window.frame.height - height) < 1, "\(what): \(window.frame.height) of \(height)")
+                let inside: Bool = window.frame.minY >= room.minY && window.frame.maxY <= room.maxY
+                #expect(inside, "\(what): \(window.frame) in \(room)")
+                let titled: Bool = window.title == pane.title && window.contentViewController?.title == pane.title
+                #expect(titled, "\(what): \(window.title)")
+            }
+            @MainActor func changeDisplay(_ screen: CGFloat) {
+                room = Self.visibleFrame(ofScreen: screen)
+                NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            }
+            await expectFit("opened", first)
+            controller.select(.general)
+            await expectFit("General picked", .general)
+            controller.select(.claude)
+            await expectFit("Claude picked", .claude)
+            changeDisplay(700)
+            await expectFit("a shorter display", .claude)
+            changeDisplay(900)
+            await expectFit("a longer display", .claude)
+            controller.select(.general)
+            await expectFit("General picked again", .general)
+        }
+        RepliesStopTests.finish(approvals, world)
+    }
+
     /// A window that reaches below the visible frame as its pane grows, or
     /// above it, moves whole into it; one that already shows whole stays
     /// where the owner put it, and so does one being dragged to another
