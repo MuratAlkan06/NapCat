@@ -3085,9 +3085,9 @@ registers it, and nothing is armed.
   Makefile line starts the helper.
 - **One place.** The helper acts only from
   `/Applications/NapCat.app/Contents/MacOS/napcat-link`. The kernel's
-  path of its running image, made canonical, must equal that path byte
-  for byte. Any other path, or none, ends it before a socket call, a line
-  read or a log line.
+  path of its running image must be its own canonical form and equal that
+  path byte for byte. Any other path, or none, ends it before a socket
+  call, a line read or a log line.
 - **The peer.** It finds the reply socket under the home folder the user
   database names, and connects through the seam's own client, which
   checks that the listener runs as this user before a line is read from
@@ -3131,12 +3131,14 @@ registers it, and nothing is armed.
 - **Tests and locks.** `LinkRelayTests` holds the relay to each rule
   above, with 10,000 seeded lines a side; `LinkShellTests` runs the shell
   over a listener in a scratch home and pipes. `LinkStructureTests` pins
-  `main`, the text's one site, the path's and the clock's one reader and
-  the log's one line, whole, and keeps the two folders off the
-  environment, arguments, files, preferences, the keychain, sockets of
-  their own, the network, printing and traps. Every lock over the Mac's
-  sources ("the four targets" above) reads the two folders too, and takes
-  the helper's lines one by one where it pins lines: its one connection,
-  its one write toward the session, its error stream's one line and the
-  lines that name the frames. Its `main` is the one file with statements
-  at its top level, and is pinned whole.
+  `main`, the text's one site, the path's and the clock's one reader, the
+  place's one comparison and the log's one line, whole, and each file's
+  imports exactly. It keeps the two folders off the environment,
+  arguments, files, preferences, the keychain, sockets of their own, the
+  network, printing and traps, and lets them spawn no process and load no
+  library by name. Every lock over the Mac's sources ("the four targets"
+  above) reads the two folders too, and takes the helper's lines one by
+  one where it pins lines: its one connection, its one write toward the
+  session, its error stream's one line and the lines that name the
+  frames. Its `main` is the one file with statements at its top level, and
+  is pinned whole.

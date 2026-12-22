@@ -125,7 +125,7 @@ struct LinkShellTests {
 
         @discardableResult
         func start(_ system: LinkSystem) -> LinkShell {
-            let shell = LinkShell(system: system)
+            let shell = LinkShell(given: system)
             self.shell = shell
             shell.start()
             return shell
@@ -303,11 +303,15 @@ struct LinkShellTests {
 
     // MARK: - The production resolver
 
-    /// The kernel's path of this test process's own image: absolute, real,
-    /// and already canonical.
+    /// The path of this test process's own image, as the kernel gives it:
+    /// absolute, real, and its own canonical form.
     @Test func theRunningImagePathIsAbsoluteRealAndCanonical() throws {
         let path = try #require(LinkSystem.runningImagePath())
         #expect(path.hasPrefix("/") && FileManager.default.fileExists(atPath: path), "\(path)")
+        var image = [CChar](repeating: 0, count: LinkSystem.imagePathBufferSize)
+        try #require(proc_pidpath(getpid(), &image, UInt32(image.count)) > 0)
+        let kernels = try #require(LinkSystem.text(image))
+        #expect(path.utf8.elementsEqual(kernels.utf8), "the kernel's own bytes: \(kernels)")
         var canonical = [CChar](repeating: 0, count: Int(PATH_MAX))
         let resolved = try #require(realpath(path, &canonical))
         #expect(String(cString: resolved) == path)
@@ -520,7 +524,7 @@ struct LinkShellTests {
     @Test func aReplysTextKeepsTheEndOfItsWindow() throws {
         let rig = try Rig()
         var reading: UInt64 = 1_000
-        let shell = LinkShell(system: rig.linkSystem(frameTimeout: 10_000_000_000, clock: { reading }))
+        let shell = LinkShell(given: rig.linkSystem(frameTimeout: 10_000_000_000, clock: { reading }))
         let flags = fcntl(rig.output.write, F_GETFL)
         try #require(fcntl(rig.output.write, F_SETFL, flags | O_NONBLOCK) == 0)
         #expect(!shell.pass("commit", to: .pipe, by: 999), "the window had ended")

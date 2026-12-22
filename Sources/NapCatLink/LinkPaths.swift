@@ -5,10 +5,11 @@ import NapCatWire
 // Design: design/remote-approvals.md.
 //
 // Constants only, each defined once, here. The helper acts only when the
-// kernel's path of its own running image is `helper`, byte for byte: a copy
-// anywhere else ends before it reads a frame. NapCat is accepted at one place
-// alone, `/Applications/NapCat.app`, and every other place below is inside
-// it. The reply socket's own name is the wire target's, read by its name.
+// kernel's path of its own running image is its own canonical form and
+// equals `helper`, byte for byte: a copy anywhere else ends before it reads
+// a frame. NapCat is accepted at one place alone,
+// `/Applications/NapCat.app`, and every other place below is inside it. The
+// reply socket's own name is the wire target's, read by its name.
 
 /// Where the reply link's last hop lives.
 public enum LinkPaths {

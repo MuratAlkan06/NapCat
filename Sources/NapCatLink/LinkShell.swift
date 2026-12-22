@@ -10,8 +10,9 @@ import NapCatWire
 // the home folder, the working directory, the peer reader, the clock, the
 // three descriptors, the log and the exit. Every decision is `LinkRelay`'s;
 // this file moves lines. In order, at the start:
-// 1. the kernel's path of the running image must be `LinkPaths.helper`,
-//    byte for byte, before any socket call, frame read or log line;
+// 1. the kernel's path of the running image must be its own canonical form
+//    and equal `LinkPaths.helper`, byte for byte, before any socket call,
+//    frame read or log line;
 // 2. the home folder comes from the user database, never the environment;
 // 3. the label is computed once from the working directory;
 // 4. the reply socket is reached only through the seam's own connect, whose
@@ -74,15 +75,15 @@ public struct LinkSystem {
     /// times the longest path, as libproc's own limit).
     static let imagePathBufferSize = 4 * Int(MAXPATHLEN)
 
-    /// The kernel's path of the running image, made canonical; nil when
-    /// either step fails or the path is not UTF-8. Never argv, never the
-    /// environment.
+    /// The path of the running image, as the kernel gives it; nil when it
+    /// cannot be read, is not its own canonical form or is not UTF-8. Never
+    /// argv, never the environment.
     public static func runningImagePath() -> String? {
         var image = [CChar](repeating: 0, count: imagePathBufferSize)
         guard proc_pidpath(getpid(), &image, UInt32(image.count)) > 0 else { return nil }
         var canonical = [CChar](repeating: 0, count: Int(PATH_MAX))
-        guard realpath(image, &canonical) != nil else { return nil }
-        return text(canonical)
+        guard realpath(image, &canonical) != nil, strcmp(image, canonical) == 0 else { return nil }
+        return text(image)
     }
 
     /// The working directory, from the kernel; nil when it cannot be read.
@@ -113,7 +114,7 @@ public final class LinkShell: @unchecked Sendable {
     /// the seam's own whole-frame deadline, in nanoseconds.
     public static let frameTimeout: UInt64 = UInt64(SeamSocket.sendTimeoutSeconds) * 1_000_000_000
 
-    let system: LinkSystem
+    let given: LinkSystem
     var relay: LinkRelay?
     var connection: SeamConnection?
     var inputSource: DispatchSourceRead?
@@ -123,29 +124,29 @@ public final class LinkShell: @unchecked Sendable {
     var sending = false
     var ended = false
 
-    public init(system: LinkSystem) {
-        self.system = system
+    public init(given: LinkSystem) {
+        self.given = given
     }
 
     /// Starts the helper on its queue.
     public func start() {
-        system.queue.async { [self] in begin() }
+        given.queue.async { [self] in begin() }
     }
 
     func begin() {
-        guard system.ownPath() == LinkPaths.helper else { return end(.place, noted: false) }
-        guard let home = system.home(), !home.isEmpty else { return end(.home) }
-        let relay = LinkRelay(workingDirectory: system.workingDirectory() ?? "")
-        let flags = fcntl(system.output, F_GETFL)
-        guard flags >= 0, fcntl(system.output, F_SETFL, flags | O_NONBLOCK) == 0,
-              fcntl(system.output, F_SETNOSIGPIPE, 1) == 0 else { return end(.output) }
-        guard let connection = SeamClient.connect(socketPath: LinkPaths.socketPath(home: home), queue: system.queue,
-                                                  peerReader: system.peerReader) else { return end(.peer) }
+        guard let path = given.ownPath(), path.utf8.elementsEqual(LinkPaths.helper.utf8) else { return end(.place, noted: false) }
+        guard let home = given.home(), !home.isEmpty else { return end(.home) }
+        let relay = LinkRelay(workingDirectory: given.workingDirectory() ?? "")
+        let flags = fcntl(given.output, F_GETFL)
+        guard flags >= 0, fcntl(given.output, F_SETFL, flags | O_NONBLOCK) == 0,
+              fcntl(given.output, F_SETNOSIGPIPE, 1) == 0 else { return end(.output) }
+        guard let connection = SeamClient.connect(socketPath: LinkPaths.socketPath(home: home), queue: given.queue,
+                                                  peerReader: given.peerReader) else { return end(.peer) }
         self.relay = relay
         self.connection = connection
         connection.start(onLine: { [self] line in fromSocket(line) }, onClose: { [self] in socketClosed() })
-        let source = DispatchSource.makeReadSource(fileDescriptor: system.input, queue: system.queue)
-        let input = system.input
+        let source = DispatchSource.makeReadSource(fileDescriptor: given.input, queue: given.queue)
+        let input = given.input
         source.setEventHandler { [self] in drainInput() }
         source.setCancelHandler { Darwin.close(input) }
         inputSource = source
@@ -154,7 +155,7 @@ public final class LinkShell: @unchecked Sendable {
 
     func fromSocket(_ line: [UInt8]) {
         guard !ended, var relay else { return }
-        let step = relay.fromSocket(line, now: system.clock())
+        let step = relay.fromSocket(line, now: given.clock())
         self.relay = relay
         perform(step)
     }
@@ -162,14 +163,14 @@ public final class LinkShell: @unchecked Sendable {
     func drainInput() {
         guard !ended else { return }
         var buffer = [UInt8](repeating: 0, count: 65_536)
-        let count = read(system.input, &buffer, buffer.count)
+        let count = read(given.input, &buffer, buffer.count)
         if count < 0 && (errno == EINTR || errno == EAGAIN) { return }
         guard count > 0 else { return end(count == 0 ? .inputEnded : .inputFailed) }
         for piece in reader.feed(Array(buffer[0..<count])) {
             guard !ended, var relay else { return }
             switch piece {
             case .line(let line):
-                let step = relay.fromPipe(line, now: system.clock())
+                let step = relay.fromPipe(line, now: given.clock())
                 self.relay = relay
                 perform(step)
             case .overlong:
@@ -203,10 +204,10 @@ public final class LinkShell: @unchecked Sendable {
             defer { sending = false }
             return connection.send(line)
         case .pipe:
-            let now = system.clock()
-            let (frameEnd, overflow) = now.addingReportingOverflow(system.frameTimeout)
+            let now = given.clock()
+            let (frameEnd, overflow) = now.addingReportingOverflow(given.frameTimeout)
             let deadline = min(overflow ? UInt64.max : frameEnd, latest ?? UInt64.max)
-            return Self.writeWhole(line, to: system.output, by: deadline, clock: system.clock)
+            return Self.writeWhole(line, to: given.output, by: deadline, clock: given.clock)
         }
     }
 
@@ -245,11 +246,11 @@ public final class LinkShell: @unchecked Sendable {
         if let inputSource {
             inputSource.cancel()
         } else {
-            Darwin.close(system.input)
+            Darwin.close(given.input)
         }
         inputSource = nil
-        Darwin.close(system.output)
-        if noted { system.note(reason) }
-        system.exit(reason)
+        Darwin.close(given.output)
+        if noted { given.note(reason) }
+        given.exit(reason)
     }
 }

@@ -15,7 +15,7 @@ import os
 // nothing to its error stream. It logs at most one line, the closed code its
 // link ended with, and nothing of what crossed the link.
 if dup2(open("/dev/null", O_WRONLY), STDERR_FILENO) != STDERR_FILENO { exit(1) }
-LinkShell(system: LinkSystem(
+LinkShell(given: LinkSystem(
     ownPath: LinkSystem.runningImagePath, home: SeamPaths.homeDirectory, workingDirectory: LinkSystem.currentDirectory,
     peerReader: SeamSocket.peer(of:), clock: LinkSystem.continuousNanoseconds, input: STDIN_FILENO, output: STDOUT_FILENO,
     errorStream: STDERR_FILENO, frameTimeout: LinkShell.frameTimeout, queue: DispatchQueue(label: "link"),

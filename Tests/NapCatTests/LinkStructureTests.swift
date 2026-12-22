@@ -8,13 +8,16 @@ import Testing
 /// F4 replies: the reply link helper's source, read as TEXT. Its two folders
 /// read no environment, no argument, no preferences and no keychain, write
 /// no file, make no socket call of their own and name no network API, print
-/// nothing and trap nowhere; `main` is pinned whole; the one site that hands
-/// a reply's text on, the resolver and the clock are pinned; the fixed
-/// places are defined once; no test depends on the tool or starts it; and
-/// no source of the other targets names the link. Each lock fails on
-/// mutants of its own. Files are matched by path.
+/// nothing and trap nowhere; each file's imports are pinned, and none spawns
+/// a process or loads a library by name; `main` is pinned whole; the one
+/// site that hands a reply's text on, the resolver, the place's comparison
+/// and the clock are pinned; the fixed places are defined once; no test
+/// depends on the tool or starts it; and no source of the other targets
+/// names the link. Each lock fails on mutants of its own. Files are matched
+/// by path.
 struct LinkStructureTests {
     typealias Sources = [(path: String, text: String)]
+    typealias RecordPath = ApprovalRecordPathStructureTests
 
     static let libraryFolder = "Sources/NapCatLink"
     static let toolFolder = "Sources/NapCatLinkTool"
@@ -151,6 +154,126 @@ struct LinkStructureTests {
         #expect(Self.confinementFailures(controls).isEmpty, "\(Self.confinementFailures(controls))")
     }
 
+    // MARK: - Each file's imports, no process spawned, no library loaded
+
+    /// Each file's imports, exactly, in order, by path.
+    static let pinnedImports: [String: [String]] = [
+        pathsPath: ["import NapCatSeam", "import NapCatWire"],
+        relayPath: ["import CryptoKit", "import NapCatWire"],
+        shellPath: ["import Darwin", "import Dispatch", "import NapCatSeam", "import NapCatWire"],
+        mainPath: ["import Darwin", "import Dispatch", "import NapCatLink", "import NapCatSeam", "import os"],
+    ]
+
+    /// The pinned files that `sources` lacks: a lock would read nothing
+    /// there.
+    static func absent(in sources: Sources) -> [String] {
+        pinnedImports.keys.sorted().filter { path in !sources.contains { $0.path == path } }.map { "\($0) is not read: the lock would be vacuous" }
+    }
+
+    /// Every file of the two folders is a pinned one, and in every scan copy
+    /// of it the lines naming the import keyword are exactly its pinned
+    /// imports (read as the seam's and the channel server's fence reads
+    /// them).
+    static func importFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = absent(in: sources)
+        for (path, text) in sources {
+            guard let pinned = pinnedImports[path] else {
+                failures.append("\(path) is not a pinned file: a new file joins this lock first")
+                continue
+            }
+            for copy in LidGuardStructureTests.constructorScanCopies(LidGuardStructureTests.codeOnly(text)) {
+                let imports: [String] = SeamChannelStructureTests.importLines(copy)
+                if imports != pinned { failures.append("\(path) imports \(imports), not exactly \(pinned)") }
+            }
+        }
+        return RecordPath.unique(failures)
+    }
+
+    /// The seam's and the channel server's spawn pattern, over the two
+    /// folders, in every scan copy, with no allowed site.
+    static func spawnFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = absent(in: sources)
+        for (path, text) in sources {
+            for copy in LidGuardStructureTests.constructorScanCopies(LidGuardStructureTests.wholeLineCommentsRemoved(text)) {
+                failures += RecordPath.siteFailures(SeamChannelStructureTests.spawnPattern, in: copy, file: path, allowed: [:],
+                                                    rule: "the reply link's helper spawns no process and loads no library by name")
+            }
+        }
+        return RecordPath.unique(failures)
+    }
+
+    @Test func eachLinkFileImportsExactlyItsPinnedModules() throws {
+        let sources: Sources = try Self.linkSources()
+        #expect(Self.importFailures(sources).isEmpty, "\(Self.importFailures(sources))")
+        #expect(sources.map(\.path).sorted() == Self.pinnedImports.keys.sorted(), "vacuity: the lock reads its four files, by path")
+        for path in Self.pinnedImports.keys.sorted() {
+            let first: String = try #require(Self.pinnedImports[path]?.first)
+            let edits: [(String, (String) -> String)] = [
+                ("a module added", { "import Foundation\n" + $0 }),
+                ("one declaration imported", { "import struct Foundation.URL\n" + $0 }),
+                ("a submodule imported", { "import Darwin.C\n" + $0 }),
+                ("an import across two lines", { "import\n    Foundation\n" + $0 }),
+                ("an import behind a condition", { "#if canImport(Foundation)\nimport Foundation\n#endif\n" + $0 }),
+                ("a module name backticked", { "import `Foundation`\n" + $0 }),
+                ("a module name behind a block comment", { "import /* x */ Foundation\n" + $0 }),
+                ("an import re-exported", { $0.replacingOccurrences(of: first + "\n", with: "@_exported " + first + "\n") }),
+                ("an import given an access level", { $0.replacingOccurrences(of: first + "\n", with: "public " + first + "\n") }),
+                ("two imports on one line", { $0.replacingOccurrences(of: first + "\n", with: first + "; import Foundation\n") }),
+                ("an import dropped", { $0.replacingOccurrences(of: first + "\n", with: "") }),
+                ("an import twice", { $0.replacingOccurrences(of: first + "\n", with: first + "\n" + first + "\n") }),
+            ]
+            for (name, edit) in edits {
+                let mutant: Sources = Self.mutate(sources, path, edit)
+                #expect(mutant.map(\.text) != sources.map(\.text), "canary setup '\(name)' in \(path)")
+                #expect(Self.importFailures(mutant).contains { $0.contains(path) }, "\(path): '\(name)' must be caught")
+            }
+            let gone: Sources = sources.filter { $0.path != path }
+            #expect(Self.importFailures(gone).contains { $0.contains(path) }, "\(path) gone must be caught")
+            // Over-match controls: whitespace, a trailing comment, and names
+            // that only contain the keyword.
+            let control: Sources = Self.mutate(sources, path) {
+                $0.replacingOccurrences(of: first + "\n", with: first.replacingOccurrences(of: " ", with: "\t") + "  // once\n")
+                    + "\nlet important = 1, reimport = 2, imports = 3\n/// never import Foundation\n"
+            }
+            #expect(control.map(\.text) != sources.map(\.text), "control setup in \(path)")
+            #expect(Self.importFailures(control).isEmpty, "over-match: \(Self.importFailures(control))")
+        }
+        for folder in Self.folders {
+            let added: String = folder + "/ZZNew.swift"
+            #expect(Self.importFailures(sources + [(added, "enum ZZ {}\n")]).contains { $0.contains(added) }, "\(added) must be caught")
+        }
+    }
+
+    @Test func noLinkFileSpawnsAProcessOrLoadsALibrary() throws {
+        let sources: Sources = try Self.linkSources()
+        #expect(Self.spawnFailures(sources).isEmpty, "\(Self.spawnFailures(sources))")
+        #expect(sources.map(\.path).sorted() == Self.pinnedImports.keys.sorted(), "vacuity: the lock reads its four files, by path")
+        let plants: [String] = [
+            "_ = Process()", "_ = Foundation.Process()", "_ = NSTask()", "let spawn = posix_spawn", "let spawn = posix_spawnp",
+            "_ = posix_spawn_file_actions_init", "let exec = execv", "let exec = Darwin.execve", "let split = `fork`", "_ = vfork()",
+            "let run = Darwin./* x */system", "_ = popen(\"zz\", \"r\")", "_ = dlopen(nil, 0)", "let look = dlsym",
+        ]
+        for path in Self.pinnedImports.keys.sorted() {
+            for plant in plants {
+                let mutant: Sources = Self.mutate(sources, path) { $0 + "\nenum ZZ { static func zz() {\n    " + plant + "\n} }\n" }
+                #expect(ApprovalChannelStructureTests.names(Self.spawnFailures(mutant), path), "\(path): '\(plant)' must be caught")
+            }
+            #expect(!Self.spawnFailures(sources.filter { $0.path != path }).isEmpty, "\(path) gone must be caught")
+        }
+        for folder in Self.folders {
+            let added: String = folder + "/ZZSpawn.swift"
+            let mutant: Sources = sources + [(added, "import Darwin\n\nenum ZZSpawn {\n    static let spawn = posix_spawn\n}\n")]
+            #expect(ApprovalChannelStructureTests.names(Self.spawnFailures(mutant), added), "a spawn in \(added) must be caught")
+        }
+        // Over-match controls: names that only contain a word of the
+        // pattern (the log's `subsystem:` and the `LinkSystem` type among
+        // them already), and a whole-line comment naming some.
+        let controls: Sources = Self.mutate(sources, Self.shellPath) {
+            $0 + "\nlet processed = 0, systems = 1, forked = 2, execute = 3, dlopened = 4\n/// never Process(), never posix_spawn, never fork()\n"
+        }
+        #expect(Self.spawnFailures(controls).isEmpty, "over-match: \(Self.spawnFailures(controls))")
+    }
+
     // MARK: - Nothing traps
 
     static let trapPatterns: [(rule: String, pattern: String)] = [
@@ -188,7 +311,7 @@ struct LinkStructureTests {
     static let mainWhole: String = [
         "import Darwin import Dispatch import NapCatLink import NapCatSeam import os",
         #"if dup2(open("/dev/null", O_WRONLY), STDERR_FILENO) != STDERR_FILENO { exit(1) }"#,
-        "LinkShell(system: LinkSystem(",
+        "LinkShell(given: LinkSystem(",
         "ownPath: LinkSystem.runningImagePath, home: SeamPaths.homeDirectory, workingDirectory: LinkSystem.currentDirectory,",
         "peerReader: SeamSocket.peer(of:), clock: LinkSystem.continuousNanoseconds, input: STDIN_FILENO, output: STDOUT_FILENO,",
         #"errorStream: STDERR_FILENO, frameTimeout: LinkShell.frameTimeout, queue: DispatchQueue(label: "link"),"#,
@@ -225,24 +348,27 @@ struct LinkStructureTests {
         "return .forward(ReplyFrames.line(frame, form: .escaped), to: .pipe, by: nil)", "}",
     ].joined(separator: " ")
 
-    /// The resolver, whole: the kernel's path of the running image, made
-    /// canonical, compared nowhere but in the shell.
+    /// The resolver, whole: the path of the running image as the kernel
+    /// gives it, given back only when it is its own canonical form, and
+    /// compared nowhere but in the shell.
     static let resolverWhole: String = [
         "public static func runningImagePath() -> String? {",
         "var image = [CChar](repeating: 0, count: imagePathBufferSize)",
         "guard proc_pidpath(getpid(), &image, UInt32(image.count)) > 0 else { return nil }",
         "var canonical = [CChar](repeating: 0, count: Int(PATH_MAX))",
-        "guard realpath(image, &canonical) != nil else { return nil }",
-        "return text(canonical)", "}",
+        "guard realpath(image, &canonical) != nil, strcmp(image, canonical) == 0 else { return nil }",
+        "return text(image)", "}",
     ].joined(separator: " ")
 
     /// The clock, whole: the one that keeps counting while the Mac sleeps.
     static let clockWhole = "public static func continuousNanoseconds() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) }"
 
-    /// The shell's first steps, whole: the place before anything else.
+    /// The shell's first steps, whole: the place, compared over its bytes,
+    /// before anything else.
     static let beginHead: String = [
-        "func begin() {", "guard system.ownPath() == LinkPaths.helper else { return end(.place, noted: false) }",
-        "guard let home = system.home(), !home.isEmpty else { return end(.home) }",
+        "func begin() {",
+        "guard let path = given.ownPath(), path.utf8.elementsEqual(LinkPaths.helper.utf8) else { return end(.place, noted: false) }",
+        "guard let home = given.home(), !home.isEmpty else { return end(.home) }",
     ].joined(separator: " ")
 
     /// Every pin: the file, then the flattened text it must hold once.
@@ -259,8 +385,8 @@ struct LinkStructureTests {
         }
         let all = sources.map { MenuPanelStructureTests.flat(code($0.text)) }.joined(separator: "\n")
         // One construction of a reply's text, five lines written in all, one
-        // clock and one image-path read.
-        for (token, expected) in [(".replyText(slot:", 1), ("ReplyFrames.line(", 5), ("proc_pidpath(", 1), ("realpath(", 1)] {
+        // clock and one image-path read, held once to its canonical form.
+        for (token, expected) in [(".replyText(slot:", 1), ("ReplyFrames.line(", 5), ("proc_pidpath(", 1), ("realpath(", 1), ("strcmp(", 1)] {
             if ApprovalChannelStructureTests.count(token, in: all) != expected {
                 failures.append("'\(token)' must appear \(expected) time(s), found \(ApprovalChannelStructureTests.count(token, in: all))")
             }
@@ -278,6 +404,11 @@ struct LinkStructureTests {
         let sources = try Self.linkSources()
         #expect(Self.pinFailures(sources).isEmpty, "\(Self.pinFailures(sources))")
     }
+
+    /// The shell's first two steps, as the source spells them.
+    static let placeLine =
+        "        guard let path = given.ownPath(), path.utf8.elementsEqual(LinkPaths.helper.utf8) else { return end(.place, noted: false) }\n"
+    static let homeLine = "        guard let home = given.home(), !home.isEmpty else { return end(.home) }\n"
 
     @Test func thePinsCatchEachMutant() throws {
         let sources = try Self.linkSources()
@@ -299,12 +430,15 @@ struct LinkStructureTests {
             ("a commit through the generic path", Self.relayPath, "        case .replyText(let slot, let text):\n            return handOn(slot: slot, text: text, now: now)\n", ""),
             ("argv as the resolver", Self.shellPath, "guard proc_pidpath(getpid(), &image, UInt32(image.count)) > 0 else { return nil }",
              "guard CommandLine.arguments.count > 0 else { return nil }"),
+            ("the canonical form given back", Self.shellPath, "return text(image)", "return text(canonical)"),
+            ("the canonical form not required", Self.shellPath, "guard realpath(image, &canonical) != nil, strcmp(image, canonical) == 0 else",
+             "guard realpath(image, &canonical) != nil else"),
             ("the suspending clock", Self.shellPath, "CLOCK_MONOTONIC_RAW", "CLOCK_UPTIME_RAW"),
             ("a second clock", Self.relayPath, "hold = .spent(slot: slot)", "hold = .spent(slot: slot); _ = DispatchTime.now()"),
             ("the place after the home", Self.shellPath,
-             "        guard system.ownPath() == LinkPaths.helper else { return end(.place, noted: false) }\n        guard let home = system.home(), !home.isEmpty else { return end(.home) }\n",
-             "        guard let home = system.home(), !home.isEmpty else { return end(.home) }\n        guard system.ownPath() == LinkPaths.helper else { return end(.place, noted: false) }\n"),
-            ("the path rule loosened", Self.shellPath, "system.ownPath() == LinkPaths.helper", "system.ownPath()?.hasSuffix(\"/napcat-link\") == true"),
+             Self.placeLine + Self.homeLine, Self.homeLine + Self.placeLine),
+            ("the path rule loosened", Self.shellPath, "path.utf8.elementsEqual(LinkPaths.helper.utf8)", "path.hasSuffix(\"/napcat-link\")"),
+            ("the path compared as text", Self.shellPath, "path.utf8.elementsEqual(LinkPaths.helper.utf8)", "path == LinkPaths.helper"),
         ]
         for (name, path, target, replacement) in mutants {
             let mutant = Self.mutate(sources, path) { $0.replacingOccurrences(of: target, with: replacement) }
