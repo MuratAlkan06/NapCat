@@ -389,9 +389,11 @@ struct ApprovalDecodedCommandTests {
     // MARK: - Locks
 
     static let decoderPath = "Sources/NapCatWire/ApprovalDecodedCommand.swift"
-    static let macTargets = ["Sources/NapCat", "Sources/NapCatSeam", "Sources/NapCatChannel"]
+    /// AMENDED (the reply link's helper, deliberate): its two folders join
+    /// the list, so neither names the reader.
+    static let macTargets = ["Sources/NapCat", "Sources/NapCatSeam", "Sources/NapCatChannel", "Sources/NapCatLink", "Sources/NapCatLinkTool"]
 
-    /// The three Mac app targets, by path, comment-stripped.
+    /// The Mac targets but the wire's, by path, comment-stripped.
     static func macSources() throws -> [(name: String, text: String)] {
         try LidGuardStructureTests.rawScanSources(macTargets).map { ($0.name, LidGuardStructureTests.codeOnly($0.text)) }
     }
@@ -414,6 +416,8 @@ struct ApprovalDecodedCommandTests {
             ("a use in the relay", relay, "\nlet zz = ApprovalDecodedCommand.decode(toolName: t, inputPreview: p, projectLabel: l)"),
             ("a use in the seam, behind backticks", "Sources/NapCatSeam/SeamSocket.swift", "\nlet zz: `ApprovalDecodedCommand`? = nil"),
             ("a use in the app", "Sources/NapCat/ApprovalIntake.swift", "\nfunc zz(_ d: NapCatWire.ApprovalDecodedCommand) {}"),
+            ("a use in the reply link's relay", "Sources/NapCatLink/LinkRelay.swift", "\nlet zz: ApprovalDecodedCommand? = nil"),
+            ("a use in the link helper's main", "Sources/NapCatLinkTool/main.swift", "\nlet zz: ApprovalDecodedCommand? = nil"),
         ]
         for (name, path, plant) in canaries {
             let mutant: [(name: String, text: String)] = sources.map { $0.name == path ? ($0.name, $0.text + plant) : $0 }

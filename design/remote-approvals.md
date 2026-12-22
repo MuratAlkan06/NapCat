@@ -1471,13 +1471,15 @@ arms anything.
     targets call a C write (`write`, `send` and their kin), and declare a
     function so named, at today's sites alone, and the channel server
     names `write` on its one standard-output line alone; and
-    no other descriptor writer is named in the four targets at all (a stdio
+    no other descriptor writer is named in the four targets (a stdio
     stream, or its unlocked, word, wide-character or locale writers, a
     copied descriptor, a positional, queued, listed or copying write, a Core
     Foundation stream or socket on a descriptor, a file handle made on a
     descriptor or for writing by a call that spells its type or one of the
     listed labels, the standard handles, Dispatch's channel, the
-    printers): a tripwire with no site today, not a wall. Beside it, the
+    printers) but on one line of the reply link's helper, which puts the
+    null device in its error stream's place: a tripwire with that one site
+    today, not a wall. Beside it, the
     file handle's type and the standard handles' names are read as words
     at today's lines alone (the app's process setups), so an alias of the
     type (at its declaration, not where it is used), an implicit standard
@@ -2600,10 +2602,10 @@ offer is made, and nothing is armed.
   of the same two keys. A test keeps the reply wire's names in the Mac's
   app targets to the verifier's own lines (since #365, and to the sites
   the Mac's reply records may name; since #371, and to the offer gate's
-  and the signer's), and the slot table's lifetime
-  numbers and status codes are tied to the wire's by tests. Since #379
-  the reply link's host alone calls the verifier, and no app source
-  builds a host.
+  and the signer's; and to the link helper's one text-rule line), and the
+  slot table's lifetime numbers and status codes are tied to the wire's
+  by tests. Since #379 the reply link's host alone calls the verifier,
+  and no app source builds a host.
 
 ## Replies on the iPhone (#362)
 
@@ -2946,9 +2948,9 @@ built, signed or written, and nothing is armed.
 
 #377 gives the reply link its language, in one pure file in NapCatWire
 (`ReplyFrames.swift`). Since #379 the Mac's link host names it, at pinned
-lines, and no other app, seam, channel or phone source does. No app
-source builds a host: nothing listens, connects or delivers, and nothing
-is armed.
+lines, and so does the link's helper; no other app, seam, channel or
+phone source does. No app source builds a host or starts the helper:
+nothing listens, connects or delivers, and nothing is armed.
 
 - **One line, one spelling.** A frame is one line without its line
   break: exactly one JSON object, read by the approvals' one strict
@@ -3004,12 +3006,13 @@ is armed.
   over seeded values and lines. `ReplyFramesEngineTests` builds the
   escaped form with a JavaScript engine's JSON writer and compares the
   lines byte for byte. `ReplyFramesStructureTests` keeps every source
-  but the file off its types (since #379, but for the link host's pinned
-  lines), pins the strict reader, the codec and the decoder at their
-  lines and the one accepting line right after the comparison, and bans a
-  default arm, an extension and a trap. The file joins the wire's import,
-  I/O and printer scans (`WireContractTests`) and the reply files'
-  bytes-and-numbers scan (`ReplyWireSourceScanTests`).
+  but the file off its types (but for the pinned lines of the link host,
+  since #379, and of the link's helper), pins the strict reader, the
+  codec and the decoder at their lines and the one accepting line right
+  after the comparison, and bans a default arm, an extension and a trap.
+  The file joins the wire's import, I/O and printer scans
+  (`WireContractTests`) and the reply files' bytes-and-numbers scan
+  (`ReplyWireSourceScanTests`).
 
 ## Replies: the Mac's link host (#379)
 
@@ -3067,3 +3070,73 @@ or writes a frame, and nothing is armed.
   whole. The seam's listener lock, the connection lock, the reply
   verifier's caller lock, the reply path's names and the frames' lock
   each take the host's lines one by one.
+
+## Replies: the link's helper
+
+The reply link's last hop is a small helper, `napcat-link`, bundled in
+the app at `Contents/MacOS/napcat-link` and signed with it. It relays the
+link's lines between the session's side, on its own standard input and
+output, and the reply socket. No app source starts it and nothing
+registers it, and nothing is armed.
+
+- **Two targets.** `NapCatLink` holds the helper's logic, tested at
+  injected paths, descriptors and clocks. `NapCatLinkTool` is its `main`
+  alone. No test target depends on the tool, and no test, script or
+  Makefile line starts the helper.
+- **One place.** The helper acts only from
+  `/Applications/NapCat.app/Contents/MacOS/napcat-link`. The kernel's
+  path of its running image, made canonical, must equal that path byte
+  for byte. Any other path, or none, ends it before a socket call, a line
+  read or a log line.
+- **The peer.** It finds the reply socket under the home folder the user
+  database names, and connects through the seam's own client, which
+  checks that the listener runs as this user before a line is read from
+  either side. A listener of another user, or one whose user cannot be
+  read, ends the helper, and no line is read.
+- **No line is copied.** Each line is read strictly, for its hop and its
+  sending side: the host's kinds from the socket in the link form, the
+  session's kinds from standard input in the escaped form. Only the typed
+  value is written on, in the other hop's form.
+- **The label.** Every `hello` it hands on carries the project label the
+  helper computed once, at its start, from its own working directory, by
+  the label rule.
+- **A reply's text** is handed to the session only when each of these
+  holds, checked in this order. It names the slot whose `prepare` and
+  `ready` the helper handed on, and it is the first text for that
+  `ready`. It is read at most two seconds after that `ready`, on a clock
+  that keeps counting while the Mac sleeps. The reply text rules accept
+  its decoded bytes. The SHA-256 of those bytes is the digest its
+  `prepare` named. Its line is then written whole within the same two
+  seconds. The helper keeps a slot, a digest and a time, never a text.
+- **Deadlines.** Every line, in either direction, is written whole within
+  the seam's own deadline of two seconds.
+- **The end.** Either side closing, a `bye` (handed on first), a line the
+  reader refuses, a `hello` of another protocol version, a text the
+  checks refuse, or a write not done in time ends the link: both sides
+  are closed and the process ends, once. Nothing is repaired, retried or
+  reconnected.
+- **What it holds.** No key. It takes no argument, reads no environment
+  and no configuration, writes no file, makes no network call and writes
+  nothing to its error stream. It logs at most one line, under the
+  category `link`: the closed code its link ended with.
+- **The bundle.** `make` signs the helper after the channel server and
+  before the app, as `com.muratalkan.napcat.link`, with no entitlements.
+  The release check refuses a bundle whose link helper is missing, is
+  signed under another identifier or for another team than the app,
+  carries entitlements, or differs from the app in the hardened runtime.
+- **Never-sent floor.** NapCat's own names gain `napcat-link`. A prompt
+  that holds it is never sent (`floor.ownNames`, under every setting). No
+  name is removed or changed, and the floor can only keep a prompt.
+- **Fail closed.** Anything outside these rules ends the link.
+- **Tests and locks.** `LinkRelayTests` holds the relay to each rule
+  above, with 10,000 seeded lines a side; `LinkShellTests` runs the shell
+  over a listener in a scratch home and pipes. `LinkStructureTests` pins
+  `main`, the text's one site, the path's and the clock's one reader and
+  the log's one line, whole, and keeps the two folders off the
+  environment, arguments, files, preferences, the keychain, sockets of
+  their own, the network, printing and traps. Every lock over the Mac's
+  sources ("the four targets" above) reads the two folders too, and takes
+  the helper's lines one by one where it pins lines: its one connection,
+  its one write toward the session, its error stream's one line and the
+  lines that name the frames. Its `main` is the one file with statements
+  at its top level, and is pinned whole.

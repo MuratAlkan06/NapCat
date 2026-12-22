@@ -611,13 +611,20 @@ struct ReplyVerifierTests {
         signerFile: [offerMessageLine: 1, statusMessageLine: 1, signerShownInputLine: 1],
         gateFile: [gateShownInputLine: 1],
     ]
+    /// The link helper's relay, by path, and its one line naming the text
+    /// rules: a reply's text judged on its decoded bytes before it is handed
+    /// on.
+    static let linkRelayPath = "Sources/NapCatLink/LinkRelay.swift"
+    static let linkTextRule: String = "guard ReplyTextPolicy.replyRefusal(text.bytes) == nil else { return end(.reply(.text)) }"
     /// The text rules: on the verifier's text line and the record file's
     /// byte bound alone; (#371) the gate's three lines and the signed
-    /// offer's byte cap.
+    /// offer's byte cap. AMENDED (the reply link's helper, deliberate): and
+    /// the helper's one line, in its relay alone.
     static let textPolicySites: [String: [String: Int]] = [
         verifierFile: [textRule: 1], recordFile: [textBound: 1],
         gateFile: [gateWholeTailLine: 1, gateHalvingLine: 1, gateEndAgainLine: 1],
         signerFile: [signerContextCapLine: 1],
+        linkRelayPath: [linkTextRule: 1],
     ]
     /// The wire's records and tokens: on the verifier's three lines; in the
     /// record file, the signing file and the gate's file, by member
@@ -654,7 +661,7 @@ struct ReplyVerifierTests {
         }
     }
 
-    /// In Sources/NapCat, NapCatSeam and NapCatChannel, one rule per name:
+    /// In every Mac target but the wire's own, one rule per name:
     /// `ReplySigning` on the verifier's message line alone; `ReplyTextPolicy`
     /// on the verifier's text line and the record file's byte bound alone;
     /// `ReplyWire` on the verifier's three lines and, in the record file, as
@@ -662,7 +669,8 @@ struct ReplyVerifierTests {
     /// nowhere. AMENDED (#371, deliberate): and in the signing file and the
     /// gate's file, each name on its pinned lines and `ReplyWire` by listed
     /// member; the offer's and the status's builders on the signer's one
-    /// line each.
+    /// line each. AMENDED (the reply link's helper, deliberate): and in the
+    /// helper's relay, `ReplyTextPolicy` on its one line.
     static func wireNameFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
         for (name, uncut) in sources where !name.hasPrefix(wireTarget) {
@@ -670,7 +678,7 @@ struct ReplyVerifierTests {
                 failures += RecordPath.siteFailures(#"\bReplySigning\b"#, in: copy, file: name, allowed: signingSites[name] ?? [:],
                                                     rule: "the app names the reply messages on the reply verifier's message line alone")
                 failures += RecordPath.siteFailures(#"\bReplyTextPolicy\b"#, in: copy, file: name, allowed: textPolicySites[name] ?? [:],
-                                                    rule: "the app names the reply text rules on the verifier's text line and the record file's bound alone")
+                                                    rule: "the reply text rules are named on the verifier's text line, the record file's bound and the link relay's line alone")
                 failures += RecordPath.siteFailures(unsignedBuilders, in: copy, file: name, allowed: unsignedBuilderSites[name] ?? [:],
                                                     rule: "the app names the offer's and the status's message on the signer's one line each alone")
                 guard let listed = wireMemberFiles[name] else {
@@ -687,7 +695,7 @@ struct ReplyVerifierTests {
                 }
             }
         }
-        for file in [verifierFile, recordFile, signerFile, gateFile] where !sources.contains(where: { $0.name == file }) {
+        for file in [verifierFile, recordFile, signerFile, gateFile, linkRelayPath] where !sources.contains(where: { $0.name == file }) {
             failures.append("\(file) is not where the reply wire's sites are — the rules would be vacuous")
         }
         return RecordPath.unique(failures)
@@ -931,6 +939,16 @@ struct ReplyVerifierTests {
                 $0.replacingOccurrences(of: "ReplyWire.isOfferLifetimeValid(", with: "isLifeValid(") }),
             ("the gate's whole-tail rule moved off its line", Self.mutate(sources, Self.gateFile) {
                 $0.replacingOccurrences(of: "ReplyTextPolicy.contextRefusal(tail) == nil,", with: "true,") + "\nlet zz = ReplyTextPolicy.contextRefusal" }),
+            // The link helper's relay: its one line, there alone.
+            ("a second text-rule line in the link's relay", Self.mutate(sources, Self.linkRelayPath) {
+                $0 + "\nenum ZZ { static let zz = ReplyTextPolicy.replyRefusal([]) }" }),
+            ("the link's text rule gone", Self.mutate(sources, Self.linkRelayPath) { $0.replacingOccurrences(of: Self.linkTextRule, with: "") }),
+            ("the link's text rule run on other bytes", Self.mutate(sources, Self.linkRelayPath) {
+                $0.replacingOccurrences(of: "replyRefusal(text.bytes)", with: "replyRefusal(line)") }),
+            ("the text rule run in the link's shell", Self.mutate(sources, "Sources/NapCatLink/LinkShell.swift") {
+                $0 + "\nenum ZZ { static func zz() { " + Self.linkTextRule + " } }" }),
+            ("the wire's records named in the link's relay", Self.mutate(sources, Self.linkRelayPath) {
+                $0 + "\nenum ZZ { static let zz = ReplyWire.zoneName }" }),
         ]
         for (name, mutant) in perName {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")

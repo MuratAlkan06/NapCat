@@ -23,6 +23,9 @@
 # without a Developer ID signature. The helper check prints nothing unless it
 # fails (the release dry run compares a refusal's whole output) and runs
 # before the ad-hoc refusal, which stays last; the closing summary names it.
+# The bundled reply link helper, Contents/MacOS/napcat-link, is held to the
+# same rules under LINK_IDENTIFIER (the Makefile's), right after the channel
+# server; its check also prints nothing unless it fails.
 #
 # Read-only: it signs, installs and changes nothing. It prints entitlement key
 # names, the plist's own application identifier and the profile's expiry date,
@@ -61,6 +64,10 @@ PROFILE="$APP/Contents/embedded.provisionprofile"
 # in the Makefile (ChannelInstallStructureTests).
 CHANNEL_IDENTIFIER="com.muratalkan.napcat.channel"
 HELPER="$APP/Contents/MacOS/napcat-channel"
+# The reply link helper's signing identifier: byte-identical to
+# LINK_IDENTIFIER in the Makefile (ChannelInstallStructureTests).
+LINK_IDENTIFIER="com.muratalkan.napcat.link"
+LINK_HELPER="$APP/Contents/MacOS/napcat-link"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/napcat-entitlements.XXXXXXXX")"
 cleanup() {
@@ -118,6 +125,36 @@ check_channel_helper() {
         || die "$HELPER is signed with $(runtime_flag "$helper_info"), but $APP with $(runtime_flag "$app_info")."
 }
 check_channel_helper
+
+# The bundled reply link helper, by the channel server's rules. Prints
+# nothing when it passes.
+check_link_helper() {
+    local app_info link_info app_team link_team
+    if [ ! -f "$LINK_HELPER" ] || [ -L "$LINK_HELPER" ]; then
+        die "$APP has no reply link helper at Contents/MacOS/napcat-link."
+    fi
+    codesign --verify --strict "$LINK_HELPER" || die "$LINK_HELPER fails codesign --verify --strict."
+    link_info="$(codesign -d --verbose=2 "$LINK_HELPER" 2>&1)" || die "codesign cannot describe the signature of $LINK_HELPER."
+    app_info="$(codesign -d --verbose=2 "$APP" 2>&1)" || die "codesign cannot describe the signature of $APP."
+    [ "$(signature_field "$link_info" Identifier)" = "$LINK_IDENTIFIER" ] \
+        || die "$LINK_HELPER is not signed as $LINK_IDENTIFIER."
+    codesign -d --entitlements - --xml "$LINK_HELPER" > "$WORK/link.plist" 2> /dev/null \
+        || die "codesign cannot read the entitlements of $LINK_HELPER."
+    if [ -s "$WORK/link.plist" ] \
+        && [ "$(plutil -convert json -o - "$WORK/link.plist" | jq -c .)" != "{}" ]; then
+        die "$LINK_HELPER carries entitlements: $(plutil -convert json -o - "$WORK/link.plist" | jq -r 'keys | join(", ")')."
+    fi
+    app_team="$(signature_field "$app_info" TeamIdentifier)"
+    link_team="$(signature_field "$link_info" TeamIdentifier)"
+    if [ -z "$app_team" ] || [ -z "$link_team" ]; then
+        die "codesign names no team identifier for $APP or $LINK_HELPER."
+    fi
+    [ "$link_team" = "$app_team" ] \
+        || die "$LINK_HELPER is signed for team $link_team, but $APP for team $app_team."
+    [ "$(runtime_flag "$link_info")" = "$(runtime_flag "$app_info")" ] \
+        || die "$LINK_HELPER is signed with $(runtime_flag "$link_info"), but $APP with $(runtime_flag "$app_info")."
+}
+check_link_helper
 
 if [ "$MODE" = "unentitled" ]; then
     if [ -s "$WORK/signed.plist" ] \

@@ -2,6 +2,7 @@
 // Testing` triggers the _Testing_Foundation cross-import overlay, which the
 // CLT frameworks dir does not ship (see PLAN.md decision log 2026-07-09).
 import AppKit
+import NapCatLink
 import Testing
 @testable import NapCat
 @testable import NapCatSeam
@@ -997,6 +998,9 @@ struct ApprovalFloorTests {
         let identifiers = try keychainIdentifiers()
         let watchdog = try repoFile("Sources/NapCat/WatchdogController.swift")
         let executable = manifest.components(separatedBy: ".executable(name: \"").dropFirst().first.map { String($0.prefix { $0 != "\"" }) } ?? ""
+        // The manifest's second executable: the reply link's helper.
+        let linkExecutable = manifest.components(separatedBy: ".executable(name: \"").dropFirst(2).first.map { String($0.prefix { $0 != "\"" }) } ?? ""
+        let fileName = { (path: String) in String(path.split(separator: "/").last ?? "") }
         let smc: [String] = PrivilegedCommand.allCases.map(\.executablePath).filter { $0.hasSuffix("/smc") }
         let sleep: [String] = [PrivilegedCommand.stayAwakeOn, .stayAwakeOff].map { $0.argv.joined(separator: " ") }
         let receipt = { (script: String) in String(shellValue("RECEIPT", script).split(separator: "/").last ?? "") }
@@ -1013,9 +1017,9 @@ struct ApprovalFloorTests {
                                  shellValue("BUNDLE_IDENTIFIER", installChannel)],
                    source: "the keychain service, the bundle ID, the defaults domain"),
             Parity(name: "com.muratalkan.napcat", group: .ownNames, relation: .contains,
-                   definitions: [AlertWire.containerIdentifier, makeValue("CHANNEL_IDENTIFIER", makefile),
+                   definitions: [AlertWire.containerIdentifier, makeValue("CHANNEL_IDENTIFIER", makefile), makeValue("LINK_IDENTIFIER", makefile),
                                  plistString("Resources/NapCat.entitlements", "com.apple.application-identifier")],
-                   source: "the iCloud container, the helper's identifier, the application identifier"),
+                   source: "the iCloud container, the two helpers' identifiers, the application identifier"),
             Parity(name: "ntfy-topic", group: .ownNames, relation: .equal,
                    definitions: [KeychainItemName.ntfyTopic.account, shellValue("KEYCHAIN_ACCOUNT", uninstall)],
                    source: "the topic's keychain account"),
@@ -1036,8 +1040,9 @@ struct ApprovalFloorTests {
                    source: "the helper's product and bundled name"),
             Parity(name: "napcat-channel", group: .ownNames, relation: .prefix, definitions: [ApprovalChannel.serverVersionStampPrefix],
                    source: "the helper's version stamp"),
-            Parity(name: "napcat-link", group: .ownNames, relation: .equal, definitions: [makeValue("LINK", makefile)],
-                   source: "the reply link helper's bundled name"),
+            Parity(name: "napcat-link", group: .ownNames, relation: .equal,
+                   definitions: [makeValue("LINK", makefile), linkExecutable, fileName(LinkPaths.helper)],
+                   source: "the reply link helper's bundled name, its product and the one place it runs from"),
             Parity(name: "napcat.app", group: .ownNames, relation: .equal, definitions: [makeValue("APP_NAME", makefile) + ".app"],
                    source: "the app bundle's name"),
             Parity(name: "support/napcat", group: .ownNames, relation: .contains,
@@ -1089,6 +1094,8 @@ struct ApprovalFloorTests {
                    source: "the offer subscription"),
             Parity(name: "napcat-reply", group: .ownNames, relation: .versioned, definitions: [ReplySigning.replyDomain],
                    source: "the reply domain"),
+            Parity(name: "napcat-reply", group: .ownNames, relation: .prefix, definitions: [fileName(LinkPaths.armedFileRelativePath)],
+                   source: "the file whose presence arms replies"),
             Parity(name: "napcat-status", group: .ownNames, relation: .versioned, definitions: [ReplySigning.statusDomain],
                    source: "the status domain"),
             Parity(name: "mcp__napcat", group: .ownNames, relation: .equal, definitions: [ApprovalGate.mcpPrefix + ApprovalChannel.serverName],
@@ -1339,8 +1346,10 @@ struct ApprovalFloorTests {
 
     /// The source-tree names, read in a checkout in a folder named NapCat,
     /// name real parts of this tree.
-    static let treePaths = ["Sources/NapCat", "Sources/NapCatWire", "Sources/NapCatSeam", "Sources/NapCatChannel", "Tests/NapCatTests",
-                            "ios/NapCatPhone", "third_party/smc", "Resources/NapCat.entitlements", "scripts", "Makefile", "Package.swift"]
+    /// AMENDED (the reply link's helper, deliberate): its two folders join
+    /// the list.
+    static let treePaths = ["Sources/NapCat", "Sources/NapCatWire", "Sources/NapCatSeam", "Sources/NapCatChannel", "Sources/NapCatLink",
+                            "Sources/NapCatLinkTool", "Tests/NapCatTests", "ios/NapCatPhone", "third_party/smc", "Resources/NapCat.entitlements", "scripts", "Makefile", "Package.swift"]
 
     @Test func theSourceTreeNamesAreThisTree() throws {
         let root = LidGuardStructureTests.repoRoot()
@@ -1356,7 +1365,7 @@ struct ApprovalFloorTests {
         #expect(Self.shellValue("SMC_SRC", try Self.repoFile("scripts/setup.sh")).hasSuffix("/dist/smc"))
         // Every target folder starts with the app's name.
         let targets = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Sources").path)
-        #expect(targets.count >= 4 && targets.allSatisfy { Self.groups([.naming("x/Sources/" + $0 + "/y")]).contains(.sourceTree) }, "\(targets)")
+        #expect(targets.count >= 6 && targets.allSatisfy { Self.groups([.naming("x/Sources/" + $0 + "/y")]).contains(.sourceTree) }, "\(targets)")
     }
 
     /// Names that mirror no definition in this repository: Claude Code's

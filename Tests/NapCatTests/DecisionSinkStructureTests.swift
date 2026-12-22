@@ -34,7 +34,7 @@ import Testing
 ///    lifecycle's check among them;
 /// e. the package manifest, whole: the target list (each target's kind,
 ///    dependencies and settings), the products and the settings it names,
-///    so no target outside the four scanned roots, no path or source
+///    so no target outside the scanned roots, no path or source
 ///    override, no package dependency and no new flag can carry code no
 ///    lock reads;
 /// f. (with them, beyond the plan's four) the doors around the sink: the
@@ -376,6 +376,10 @@ struct DecisionSinkStructureTests {
     }
 
     /// The package manifest, comment-stripped and flattened.
+    /// AMENDED (the reply link's helper, deliberate): the product
+    /// `napcat-link`, its library target, its tool target and the tests'
+    /// dependency on the library, each as written. Both targets' folders are
+    /// scanned roots.
     static let packageManifest: String = [
         #"import Foundation import PackageDescription"#,
         #"let cltFrameworksPath = "/Library/Developer/CommandLineTools/Library/Developer/Frameworks""#,
@@ -384,11 +388,14 @@ struct DecisionSinkStructureTests {
         #"let testLinkerSettings: [LinkerSetting] = hasCLTFrameworks ? [.unsafeFlags(["-F", cltFrameworksPath, "-Xlinker", "-rpath","#,
         #""-Xlinker", cltFrameworksPath])] : []"#,
         #"let package = Package( name: "NapCat", platforms: [ .macOS(.v14), .iOS(.v18), ],"#,
-        #"products: [ .library(name: "NapCatWire", targets: ["NapCatWire"]), .executable(name: "napcat-channel", targets: ["NapCatChannel"]), ],"#,
+        #"products: [ .library(name: "NapCatWire", targets: ["NapCatWire"]), .executable(name: "napcat-channel", targets: ["NapCatChannel"]),"#,
+        #".executable(name: "napcat-link", targets: ["NapCatLinkTool"]), ],"#,
         #"targets: [ .target( name: "NapCatWire" ), .executableTarget( name: "NapCat", dependencies: ["NapCatSeam", "NapCatWire"] ),"#,
         #".target( name: "NapCatSeam", dependencies: ["NapCatWire"] ),"#,
         #".executableTarget( name: "NapCatChannel", dependencies: ["NapCatSeam", "NapCatWire"] ),"#,
-        #".testTarget( name: "NapCatTests", dependencies: ["NapCat", "NapCatChannel", "NapCatSeam", "NapCatWire"],"#,
+        #".target( name: "NapCatLink", dependencies: ["NapCatSeam", "NapCatWire"] ),"#,
+        #".executableTarget( name: "NapCatLinkTool", dependencies: ["NapCatLink"] ),"#,
+        #".testTarget( name: "NapCatTests", dependencies: ["NapCat", "NapCatChannel", "NapCatLink", "NapCatSeam", "NapCatWire"],"#,
         #"swiftSettings: testSwiftSettings, linkerSettings: testLinkerSettings ), ] )"#,
     ].joined(separator: " ")
 
@@ -397,7 +404,7 @@ struct DecisionSinkStructureTests {
         let code = LidGuardStructureTests.codeOnly(manifest)
         return LidGuardStructureTests.constructorScanCopies(code).contains { MenuPanelStructureTests.flat($0) != packageManifest }
             ? ["Package.swift is exactly today's targets, products and settings — no target, override, dependency or flag "
-               + "outside the four scanned roots: read '\(MenuPanelStructureTests.flat(code))'"]
+               + "outside the scanned roots: read '\(MenuPanelStructureTests.flat(code))'"]
             : []
     }
 
@@ -2056,7 +2063,9 @@ struct DecisionSinkStructureTests {
     /// declaration and the listener's and the client's lines in its own
     /// file, the server's conformance, and the host's two lines. AMENDED
     /// (#379, deliberate): and the reply link host's three, each its own: a
-    /// link's connection, its accept, and its one write door.
+    /// link's connection, its accept, and its one write door. AMENDED (the
+    /// reply link's helper, deliberate): and the helper's shell's one, the
+    /// connection it opened, which it writes and closes.
     static let connectionTypeSites: [String: [String: Int]] = [
         ApprovalChannelStructureTests.seamFile: [
             "public final class SeamConnection: @unchecked Sendable {": 1,
@@ -2071,6 +2080,7 @@ struct DecisionSinkStructureTests {
         ApprovalChannelStructureTests.replyHostFile: [
             "let connection: SeamConnection": 1, "private func accept(_ connection: SeamConnection) {": 1,
             "private func writable(_ id: ReplyLinkID) -> SeamConnection? {": 1],
+        "LinkShell.swift": ["var connection: SeamConnection?": 1],
     ]
 
     /// `sources`: `uncutSources()`.
@@ -2134,6 +2144,11 @@ struct DecisionSinkStructureTests {
             ("the reply link host's write door widened", Self.mutate(sources, ApprovalChannelStructureTests.replyHostFile) {
                 $0.replacingOccurrences(of: "private func writable(_ id: ReplyLinkID) -> SeamConnection? {",
                                         with: "func writable(_ id: ReplyLinkID) -> SeamConnection? {") }),
+            // The reply link's helper: its shell's one line is its own.
+            ("a second line in the link's shell", Self.mutate(sources, "LinkShell.swift") {
+                $0.appending("\nenum ZZ { static func zz(_ c: SeamConnection) {} }") }),
+            ("the link's relay given the connection", Self.mutate(sources, "LinkRelay.swift") {
+                $0.appending("\nenum ZZ { static var zz: SeamConnection? { nil } }") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
@@ -4241,6 +4256,10 @@ struct DecisionSinkStructureTests {
         // the store protocol requires; its body hands the text to the
         // wrapped store, a method called on a value.
         "KeychainReadDeadline.swift": ["func write(_ text: String) -> Bool {": 1],
+        // AMENDED (the reply link's helper, deliberate): the helper's one C
+        // write, of a line toward the session, to the output its system
+        // names.
+        "LinkShell.swift": ["let written = bytes[offset...].withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, $0.count) }": 1],
     ]
 
     /// The channel server's one line naming `write`, its standard-output
@@ -4338,6 +4357,10 @@ struct DecisionSinkStructureTests {
             ("its arguments on the next line", appended("\nfunc zz() { _ = write\n    (5, \"{}\", 2) }")),
             ("a second write in the channel server", Self.mutate(sources, server) {
                 $0.appending("\nfunc zz() { _ = write(STDOUT_FILENO, \"{}\", 2) }") }),
+            ("a second write in the link's shell", Self.mutate(sources, "LinkShell.swift") {
+                $0.appending("\nenum ZZ { static func zz() { _ = Darwin.write(1, \"{}\", 2) } }") }),
+            ("a write in the link's relay", Self.mutate(sources, "LinkRelay.swift") {
+                $0.appending("\nenum ZZ { static func zz() { _ = write(1, \"{}\", 2) } }") }),
             ("a write declared beside the seam", Self.adding(sources, "ZZSeamWrite.swift",
                 "import Darwin\n\nfunc write(_ fd: Int32, _ buf: UnsafeRawPointer?, _ n: Int) -> Int { n }\n")),
             ("a local named write in the server's writer", Self.mutate(sources, server) {
@@ -4474,11 +4497,19 @@ struct DecisionSinkStructureTests {
         return (heads, stray)
     }
 
+    /// AMENDED (the reply link's helper, deliberate): the one file that is a
+    /// program's start, the link helper's `main`. Its imports and its three
+    /// statements are admitted as `LinkStructureTests` pins them, whole, and
+    /// in no other wording: a byte more or less and the file is read like
+    /// every other.
+    static let topLevelMain: (file: String, whole: String) = ("main.swift", LinkStructureTests.mainWhole)
+
     /// `sources`: `uncutSources()`. In every scan copy of every file.
     static func topLevelFailures(_ sources: Sources) -> [String] {
         var failures: [String] = absent(topLevelAliases.keys, in: sources)
         for (name, text) in sources {
             for copy in LidGuardStructureTests.constructorScanCopies(text) {
+                if name == topLevelMain.file, MenuPanelStructureTests.flat(LidGuardStructureTests.codeOnly(copy)) == topLevelMain.whole { continue }
                 let stray: [String] = readTopLevel(copy, aliases: topLevelAliases[name] ?? []).stray
                 if !stray.isEmpty {
                     failures.append("nothing stands at the top level of \(name) but an import, a type or today's alias — a module-level "
@@ -4587,6 +4618,12 @@ struct DecisionSinkStructureTests {
             ("a function behind a block comment", appended(app, "\n/* x */ func zz() {}")),
             ("a value's word on its own line", appended(ApprovalChannelStructureTests.relayFile, "\nlet\n    zz = 0")),
             ("a header holding a function", appended(app, "\nstruct ZZ: P func zz() {}")),
+            // The link helper's `main`: its own text whole, and nothing else.
+            ("a value beside the helper's statements", appended(Self.topLevelMain.file, "\nlet zz = 0")),
+            ("a function beside the helper's statements", appended(Self.topLevelMain.file, "\nfunc read(_ n: Int) -> Int { n }")),
+            ("the helper's statements in another wording", Self.mutate(sources, Self.topLevelMain.file) {
+                $0.replacingOccurrences(of: "dispatchMain()", with: "dispatchMain( )") }),
+            ("the helper's statements in an app source", appended(app, "\n" + Self.text(Self.topLevelMain.file, in: sources))),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
@@ -4640,7 +4677,7 @@ struct DecisionSinkStructureTests {
         var texts: [String] = [decideBody, wiredBody, verificationType, decisionDeclaration]
         texts.append(contentsOf: allWholePins.map { $0.whole })
         let byFile: [[String: [String: Int]]] = [decideSites, remoteDecisionSites, verifiedSites, withIntakeSites, intakeTypeSites,
-                                                connectionTypeSites, extensionSites, operatorImplementationSites, cWriteSites, fileHandleSites,
+                                                connectionTypeSites, extensionSites, operatorImplementationSites, cWriteSites, fileHandleSites, descriptorWriterSites,
                                                 ApprovalChannelStructureTests.streamWordSites]
         texts.append(contentsOf: byFile.flatMap { $0.values.flatMap { $0.keys } })
         let lines: [[String: Int]] = [hostIntakeSites, intakeDoorSites, frameWriterSites, hostWriteSites, serverWriteWordSites]
@@ -5037,11 +5074,21 @@ struct DecisionSinkStructureTests {
             "watchdog.standardInput = FileHandle.nullDevice": 2, "watchdog.standardOutput = FileHandle.nullDevice": 2],
     ]
 
-    /// `sources`: `uncutSources()`. Today's sites: none.
+    /// Today's one site. AMENDED (the reply link's helper, deliberate): the
+    /// helper's `main` puts the null device in its error stream's place
+    /// before anything else, and exits when that fails, so nothing it prints
+    /// reaches the session.
+    static let descriptorWriterSites: [String: [String: Int]] = [
+        "main.swift": [#"if dup2(open("/dev/null", O_WRONLY), STDERR_FILENO) != STDERR_FILENO { exit(1) }"#: 1],
+    ]
+
+    /// `sources`: `uncutSources()`.
     static func writerNameFailures(_ sources: Sources) -> [String] {
-        PairingStructureTests.appSiteFailures(descriptorWriterPattern, in: sources, allowed: [:],
-                                              rule: "no descriptor writer but today's C writes is named in the four targets — a stdio stream, a "
-                                                  + "copied descriptor or a file handle could write a frame or an answer by another name")
+        absent(descriptorWriterSites.keys, in: sources)
+            + PairingStructureTests.appSiteFailures(descriptorWriterPattern, in: sources, allowed: descriptorWriterSites,
+                                                    rule: "no descriptor writer but today's C writes, and the link helper's one line that closes its error "
+                                                        + "stream, is named in the Mac targets — a stdio stream, a copied descriptor or a file handle could "
+                                                        + "write a frame or an answer by another name")
     }
 
     /// `sources`: `uncutSources()`.
@@ -5052,14 +5099,15 @@ struct DecisionSinkStructureTests {
                                                         + "alias or an implicit member could reach a descriptor by another spelling")
     }
 
-    /// `sources`: `uncutSources()`: the tripwire's names (no site today) and
-    /// the file handle's words (today's lines).
+    /// `sources`: `uncutSources()`: the tripwire's names (one site today, the
+    /// link helper's) and the file handle's words (today's lines).
     static func descriptorWriterFailures(_ sources: Sources) -> [String] {
         writerNameFailures(sources) + fileHandleFailures(sources)
     }
 
-    /// No descriptor writer but today's C writes is named in the four
-    /// targets, today's sites being none (and since #209 the file handle's
+    /// No descriptor writer but today's C writes is named in the Mac
+    /// targets, today's one site being the link helper's line that closes
+    /// its error stream (and since #209 the file handle's
     /// words are read at today's lines alone,
     /// `aFileHandleIsNamedAtTodaysLines`). The second re-check's stdio shape,
     /// as inert text (a stream opened on a copy of a descriptor and written,
@@ -5099,6 +5147,21 @@ struct DecisionSinkStructureTests {
             let mutant: Sources = Self.mutate(sources, file) { $0.appending("\nenum ZZ { static func zz() { _ = " + use + " } }") }
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(use)' did not apply")
             #expect(!Self.descriptorWriterFailures(mutant).isEmpty, "canary '\(use)' in \(file) was NOT caught")
+        }
+        // The link helper's one line is allowed as it stands, once, in its
+        // own file: another stream closed, the line again, another device,
+        // or the line in another file is named.
+        let closed: String = #"if dup2(open("/dev/null", O_WRONLY), STDERR_FILENO) != STDERR_FILENO { exit(1) }"#
+        #expect(Self.descriptorWriterSites["main.swift"] == [closed: 1], "vacuity: the one site is the line below")
+        let lines: [(name: String, mutant: Sources)] = [
+            ("the output closed", Self.mutate(sources, "main.swift") { $0.replacingOccurrences(of: "STDERR_FILENO)", with: "STDOUT_FILENO)") }),
+            ("another device", Self.mutate(sources, "main.swift") { $0.replacingOccurrences(of: "/dev/null", with: "/dev/tty") }),
+            ("the line twice", Self.mutate(sources, "main.swift") { $0 + "\n" + closed + "\n" }),
+            ("the line in the link's shell", Self.mutate(sources, "LinkShell.swift") { $0 + "\nenum ZZ { static func zz() {\n" + closed + "\n} }\n" }),
+        ]
+        for (name, mutant) in lines {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.writerNameFailures(mutant).isEmpty, "canary '\(name)' must be caught")
         }
         // Spelled apart: unapplied and qualified, backticked, behind a block
         // comment, a file handle over lines or behind a trailing comment.

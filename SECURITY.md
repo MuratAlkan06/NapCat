@@ -232,3 +232,8 @@ servers, and removing the registration with
 one. The README's
 [Remote approvals](README.md#remote-approvals-register-the-channel-server-preview)
 section says who can reach the server and what it relays.
+
+NapCat's bundle also holds a second small helper, `napcat-link`, for a
+later version's replies: nothing starts it in this version, and each end
+of its link checks that the other runs as this user before it reads a
+line.

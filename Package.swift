@@ -35,6 +35,9 @@ let package = Package(
         // F4: the channel server Claude Code spawns for a wired session
         // (slice S1). `make` bundles it as Contents/MacOS/napcat-channel.
         .executable(name: "napcat-channel", targets: ["NapCatChannel"]),
+        // F4 replies: the reply link's helper. `make` bundles it as
+        // Contents/MacOS/napcat-link; nothing in the app starts it.
+        .executable(name: "napcat-link", targets: ["NapCatLinkTool"]),
     ],
     targets: [
         // Constants and pure logic only: zero imports, no I/O — so it builds
@@ -57,9 +60,20 @@ let package = Package(
             name: "NapCatChannel",
             dependencies: ["NapCatSeam", "NapCatWire"]
         ),
+        // F4 replies: the reply link helper's logic, tested at injected
+        // paths. macOS only, never linked by the phone app.
+        .target(
+            name: "NapCatLink",
+            dependencies: ["NapCatSeam", "NapCatWire"]
+        ),
+        // The helper's `main` alone. No test target depends on it.
+        .executableTarget(
+            name: "NapCatLinkTool",
+            dependencies: ["NapCatLink"]
+        ),
         .testTarget(
             name: "NapCatTests",
-            dependencies: ["NapCat", "NapCatChannel", "NapCatSeam", "NapCatWire"],
+            dependencies: ["NapCat", "NapCatChannel", "NapCatLink", "NapCatSeam", "NapCatWire"],
             swiftSettings: testSwiftSettings,
             linkerSettings: testLinkerSettings
         ),

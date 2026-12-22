@@ -745,7 +745,7 @@ struct KeychainTopicStoreTests {
         // named by the ban, by its path.
         let storeText = ApprovalChannelStructureTests.text(store, in: sources)
         let namesakes = ApprovalChannelStructureTests.namesakes(of: store)
-        #expect(namesakes.count == 3 && namesakes.allSatisfy { $0.contains("/") }, "vacuity: a namesake in each other target, by path")
+        #expect(namesakes.count == 5 && namesakes.allSatisfy { $0.contains("/") }, "vacuity: a namesake in each other target, by path")
         for path in namesakes {
             for (kind, text) in [("an item call", "let zz = " + prefix + "Delete(q)\n"), ("the store's twin", storeText)] {
                 let mutant = ApprovalChannelStructureTests.inserting(sources, path, text)
