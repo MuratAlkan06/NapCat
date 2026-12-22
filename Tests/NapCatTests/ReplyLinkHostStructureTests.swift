@@ -283,8 +283,10 @@ struct ReplyLinkHostStructureTests {
     static let tableLine: String =
         "private lazy var table: ReplySlotTable = ReplySlotTable(repliesOn: { [weak self] in self?.running == true }, lifetime: lifetime)"
     static let slotsLine = "let holding: Bool = !table.slots.isEmpty"
+    /// The audit's line for an event with no live slot: its code alone.
+    static let noSlotLine = "case .table(.ignored(_, .noSlot)): ReplySlotAudit.ignored(nil, .noSlot).code"
     static let tableSites: [String: Int] = [
-        tableLine: 1, slotsLine: 1, "case table(ReplySlotAudit)": 1, "case .table(let line): line.code": 1,
+        tableLine: 1, slotsLine: 1, "case table(ReplySlotAudit)": 1, "case .table(let line): line.code": 1, noSlotLine: 1,
         "let (answer, step) = table.mint(on: binding, sessionID: Self.claimText(claim), shown: shown, now: reading)": 1,
         "let step = table.apply(event, now: reading)": 1, "for line in step.audit { audit(.table(line)) }": 1,
         "let slot = ReplySlotID(hex: evidence.slot).flatMap { table.openSlot($0) }": 1,
@@ -318,6 +320,7 @@ struct ReplyLinkHostStructureTests {
             ("slots read again", Self.host(sources, tick, tick + "        guard table.slots.count < 9 else { return }\n")),
             ("slots read in the app", Self.appended(sources, "MenuStateModel.swift", "\nfunc zz(_ t: ReplySlotTable) -> Int { t.slots.count }")),
             ("a table built in the app", Self.appended(sources, "NapCatApp.swift", "\nlet zz = ReplySlotTable.init(repliesOn: { true }, lifetime: { 600 })")),
+            ("the line for no live slot given its slot", Self.host(sources, "            " + Self.noSlotLine + "\n", "")),
         ]
         let controls: [(String, Sources)] = [
             ("names that only contain the words", Self.appended(sources, Self.hostFile, "\nenum ZZ { static let tableCount = 0, slotsSeen = 1, zzReplySlotTable = 2 }"

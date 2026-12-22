@@ -137,6 +137,7 @@ final class ReplyLinkHost: @unchecked Sendable {
             case .evidenceFull: "reply.evidence.full"
             case .doorRefused(let reason): "reply.mint.door." + reason.rawValue
             case .halted(let halt): "reply.link.halted." + halt.token
+            case .table(.ignored(_, .noSlot)): ReplySlotAudit.ignored(nil, .noSlot).code
             case .table(let line): line.code
             case .verifier(let line): line.code
             }

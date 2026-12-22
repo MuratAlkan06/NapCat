@@ -613,7 +613,7 @@ struct ReplyLinkHostTests {
                                     .result(slot: stray, dropped: nil)]
         for frame in frames {
             #expect(session.say(frame))
-            #expect(world.audits.next(where: { $0.hasSuffix("reply.slot.ignored.noSlot") }) != nil, "logged")
+            #expect(world.audits.next(where: { $0 == "reply.slot.ignored.noSlot" }) != nil, "logged")
         }
         #expect(session.closes.next(within: Self.short) == nil, "three are kept")
         // A mint starts the count again.
@@ -622,12 +622,24 @@ struct ReplyLinkHostTests {
         #expect(world.audits.next(where: { $0 == World.ended(slot, .withdrawn, "withdrawal.turnStarted") }) != nil)
         for frame in frames {
             #expect(session.say(frame))
-            #expect(world.audits.next(where: { $0.hasSuffix("reply.slot.ignored.noSlot") }) != nil)
+            #expect(world.audits.next(where: { $0 == "reply.slot.ignored.noSlot" }) != nil)
         }
         #expect(session.closes.next(within: Self.short) == nil, "three since the mint are kept")
         #expect(session.say(frames[0]))
         #expect(session.closed(), "the fourth since the last mint closes the link")
         #expect(world.audits.next(where: { $0 == "reply.link.strayFrames" }) != nil)
+    }
+
+    /// A table line for an event with no live slot reaches the audit sink as
+    /// its code alone, whatever slot the event named; every other line is the
+    /// table's own.
+    @Test func aLineForNoLiveSlotIsItsCodeAlone() {
+        let named: ReplySlotID = Fixtures.otherSlotID
+        let noSlot: ReplySlotAudit = .ignored(named, .noSlot)
+        #expect(noSlot.code.contains(named.hex), "vacuity: the table's line names the slot")
+        #expect(ReplyLinkHost.Audit.table(noSlot).code == "reply.slot.ignored.noSlot")
+        let held: ReplySlotAudit = .ignored(named, .resultDecides)
+        #expect(ReplyLinkHost.Audit.table(held).code == held.code && held.code.contains(named.hex), "another reason: the table's own line")
     }
 
     @Test func aDroppedResultsReasonIsLoggedAsItsCode() throws {
@@ -693,7 +705,7 @@ struct ReplyLinkHostTests {
         // logged the frame was handled.
         #expect(session.say(row.frame), "\(name)")
         #expect(session.say(.notReady(slot: World.slot(Fixtures.otherSlotID))), "\(name)")
-        #expect(world.audits.next(where: { $0.hasSuffix("reply.slot.ignored.noSlot") }) != nil, "\(name): the frame was handled")
+        #expect(world.audits.next(where: { $0 == "reply.slot.ignored.noSlot" }) != nil, "\(name): the frame was handled")
         #expect(host.mint(on: id, shown: Fixtures.shown) == nil, "\(name), no slot: the idle report no longer stands")
         #expect(world.audits.next(where: { $0 == "reply.mint.door.notIdle" }) != nil, "\(name), no slot: one closed code")
         // Only a new idle report restores it.
@@ -804,7 +816,7 @@ struct ReplyLinkHostTests {
         #expect(killed.next() != nil, "a stop returns while the read is held")
         let statusesAtKill = world.statuses.all.count
         world.keyReads.release()
-        #expect(world.audits.next(where: { $0 == "slot=" + firstSlot.hex + " reply.slot.ignored.noSlot" }) != nil, "the late result reaches the table")
+        #expect(world.audits.next(where: { $0 == "reply.slot.ignored.noSlot" }) != nil, "the late result reaches the table")
         world.settle()
         #expect(!first.lines.all.contains { $0.contains(#""frame":"prepare""#) }, "no prepare after the stop")
         #expect(world.statuses.all.count == statusesAtKill, "no status after the stop")

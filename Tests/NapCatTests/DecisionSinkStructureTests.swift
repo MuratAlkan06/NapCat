@@ -4868,7 +4868,9 @@ struct DecisionSinkStructureTests {
         // the extension pins name, beside the paired-key check's three.
         // AMENDED (#371): eighty-seven, with the reply evidence's, which its
         // redaction's pin names. AMENDED (#379): one hundred and nine, with
-        // the reply road's twenty-two, which its whole pins name.
+        // the reply road's twenty-two, which its whole pins name; then one
+        // hundred and twenty-four, with the link host's fifteen, which the
+        // host's whole pins name.
         let homes: [String] = Self.homeDeclarations.values.flatMap { $0.keys }
         #expect(homes.count == 124 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
         let imported: Set<String> = modules.union(["DispatchSource", "DispatchQueue", "P256", "SHA256", "Int32", "Sendable", "Equatable"])
