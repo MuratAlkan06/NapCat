@@ -333,7 +333,7 @@ struct RepliesStructureTests {
     // MARK: - 8. The test files that touch nothing live
 
     @Test func theSwitchsTestFilesJoinTheNothingLiveList() {
-        for file in ["RepliesPolicyTests.swift", "RepliesControllerTests.swift", "RepliesStructureTests.swift"] {
+        for file in ["RepliesPolicyTests.swift", "RepliesControllerTests.swift", "RepliesStructureTests.swift", "RepliesPairingTests.swift"] {
             #expect(RemoteApprovalsStructureTests.s2TestFiles.contains(file), "\(file) is read by the approvals toggle's list")
         }
     }

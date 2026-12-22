@@ -495,7 +495,7 @@ struct CloudKitPairingRecordsTests {
             source: CloudKitPairingRecords(database: { GuardedPairingDatabase(database) }), keys: PairedKeyStore(items: items, unpairs: UnpairRecord(medium: FakeTopicStore()),
                                                                                                        liveMarker: PairingLiveMarker(medium: FakeTopicStore())),
             enclave: SoftwareMacEnclave(), readRemembered: { remembered }, writeRemembered: { remembered = $0 }, makeNonce: { PhoneHalf.nonce },
-            clock: { clock }, killSwitch: {}, audit: { _ in }, makeTicker: { _ in ManualPairingTicker({}, cancelled: {}) })
+            clock: { clock }, killSwitch: {}, willCommit: {}, didCommit: {}, audit: { _ in }, makeTicker: { _ in ManualPairingTicker({}, cancelled: {}) })
         controller.begin()
         clock = clock.addingTimeInterval(PairingCeremonyState.pollInterval)
         controller.tick()

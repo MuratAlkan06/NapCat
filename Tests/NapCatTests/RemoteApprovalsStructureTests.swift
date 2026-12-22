@@ -1387,7 +1387,9 @@ struct RemoteApprovalsStructureTests {
             ApprovalChannelStructureTests.toggleFile: [setEnabledHead: 1],
             "MenuStateModel.swift": ["remoteApprovals?.setEnabled(enabled)": 1, "loginItem?.setEnabled(enabled)": 1,
                                      "func setLimitEnabled(_ enabled: Bool) { limiter.setEnabled(enabled) }": 1],
-            "PairingController.swift": ["killSwitch: { [weak remoteApprovals] in remoteApprovals?.setEnabled(false) })": 1],
+            // AMENDED (the Replies switch, deliberate): Unpair's off ends
+            // Replies first, on the same line.
+            "PairingController.swift": [PairingStructureTests.killSwitchLine: 1],
             "MenuContentView.swift": ["lidGuard.setEnabled(enabled)": 1],
             "ChargeLimiter.swift": ["func setEnabled(_ newValue: Bool) {": 1],
             "LidGuardController.swift": ["func setEnabled(_ enabled: Bool) {": 1],
@@ -1695,14 +1697,15 @@ struct RemoteApprovalsStructureTests {
     /// The S2 test files that run anything (this file only reads sources).
     /// AMENDED (#379, deliberate): and the reply link host's two, which bind
     /// and connect under a per-test temporary root alone. AMENDED (the
-    /// Replies switch, deliberate): and its three, likewise.
+    /// Replies switch, deliberate): and its four, likewise.
     static let s2TestFiles = ["RemoteApprovalsPolicyTests.swift", "RemoteApprovalsControllerTests.swift",
                               "RemoteApprovalsPresentationTests.swift", "WaitingPromptContextTests.swift",
                               "ApprovalSecretsFailClosedTests.swift", "ApprovalSeamLimitsTests.swift",
                               "ApprovalSeamDeadlineTests.swift", "ChannelPolicyProbeBoundsTests.swift",
                               "ApprovalSeamHostLifetimeTests.swift", "ApprovalSeamCloseTests.swift",
                               "ReplyLinkHostTests.swift", "ReplyLinkHostStructureTests.swift",
-                              "RepliesPolicyTests.swift", "RepliesControllerTests.swift", "RepliesStructureTests.swift"]
+                              "RepliesPolicyTests.swift", "RepliesControllerTests.swift", "RepliesStructureTests.swift",
+                              "RepliesPairingTests.swift"]
 
     /// S1's list (it bans any defaults store at all), plus what S2 could
     /// reach: the toggle's production factory (it resolves the real socket

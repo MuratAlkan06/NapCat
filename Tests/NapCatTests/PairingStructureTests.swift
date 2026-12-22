@@ -800,7 +800,7 @@ struct PairingStructureTests {
                                     rule: "the toggle hands the app's one slot on, keeps none, and reads it in the arming check alone")
         let controller = text(controllerFile, in: sources)
         if ApprovalChannelStructureTests.count("RemoteApprovalsController", in: controller) != 1
-            || !controller.contains("killSwitch: { [weak remoteApprovals] in remoteApprovals?.setEnabled(false) })") {
+            || !controller.contains(Self.killSwitchLine) {
             failures.append("the pairing reaches the toggle once: Unpair's kill switch (setEnabled(false))")
         }
         return failures
@@ -1049,6 +1049,7 @@ struct PairingStructureTests {
         + " readRemembered: @escaping () -> String?, writeRemembered: @escaping (String?) -> Void,"
         + " " + nonceDefaultLine
         + " clock: @escaping () -> Date = Date.init, killSwitch: @escaping () -> Void,"
+        + " willCommit: @escaping () -> Void, didCommit: @escaping () -> Void,"
         + " audit: @escaping (PairingAudit) -> Void = PairingLog.record,"
         + " makeTicker: @escaping TickerFactory = { TimerPairingTicker($0) }) {"
     /// AMENDED (S-PAIR-C1.5, #170): the record source is the live one
@@ -1056,7 +1057,16 @@ struct PairingStructureTests {
     /// stub is gone), and the remembered name is read from the app's own
     /// persistent domain only — never the defaults search list.
     static let readRememberedLine = "readRemembered: { Self.rememberedName(in: defaults.persistentDomain(forName: domain)) },"
-    static let makeIfEnabledBody = "static func makeIfEnabled(remoteApprovals: RemoteApprovalsController?, keys: PairedKeyStore,"
+    /// AMENDED (the Replies switch, deliberate): the factory takes the
+    /// Replies controller, and hands on two closures more: a commit ends
+    /// every open reply first, and has Replies read again once it returned.
+    /// The kill switch ends Replies, then switches the toggle off.
+    static let killSwitchLine =
+        "killSwitch: { [weak remoteApprovals, weak replies] in replies?.unpaired(); remoteApprovals?.setEnabled(false) },"
+    static let commitHooksLine =
+        "willCommit: { [weak replies] in replies?.pairingReplaced() }, didCommit: { [weak replies] in replies?.reconcile() })"
+    static let makeIfEnabledBody = "static func makeIfEnabled(remoteApprovals: RemoteApprovalsController?,"
+        + " replies: RepliesController?, keys: PairedKeyStore,"
         + " defaults: UserDefaults) -> PairingController? {"
         + " guard let remoteApprovals else { return nil }"
         + " let domain = Bundle.main.bundleIdentifier ?? \"\""
@@ -1066,7 +1076,7 @@ struct PairingStructureTests {
         + " writeRemembered: { name in"
         + " if let name { defaults.set(name, forKey: DefaultsKey.pairingRecordToDelete) }"
         + " else { defaults.removeObject(forKey: DefaultsKey.pairingRecordToDelete) } },"
-        + " killSwitch: { [weak remoteApprovals] in remoteApprovals?.setEnabled(false) }) }"
+        + " " + killSwitchLine + " " + commitHooksLine + " }"
     /// AMENDED (#205): the remote-approvals toggle is read from the app's own
     /// persistent domain too — by its one reader, which its factory alone
     /// calls, on the app's own domain name — so a launch argument, the global
@@ -1198,7 +1208,7 @@ struct PairingStructureTests {
         #expect(Self.freshFailures(sources).isEmpty, "\(Self.freshFailures(sources))")
         let controller = Self.controllerFile
         let toggle: String = ApprovalChannelStructureTests.toggleFile
-        let wiring = "            killSwitch: { [weak remoteApprovals] in"
+        let wiring = "            killSwitch: { [weak remoteApprovals, weak replies] in"
         let mutants: [(String, Sources)] = [
             // The review's M5 and M6, as planted.
             ("M5: nonce entropy cut to 16 bits", Self.mutate(sources, controller) {
@@ -3297,7 +3307,9 @@ struct PairingStructureTests {
     /// handed to the slot's one write with the phone of the candidate's two
     /// keys, the self-test over a fresh system nonce that is not the
     /// ceremony's.
-    static let controllerCommitCase = "case .commit(let candidate): let block = macKeyBlock macKeyBlock = nil"
+    /// AMENDED (the Replies switch, deliberate): every open reply ends
+    /// first, for every commit, before the block is taken and the one write.
+    static let controllerCommitCase = "case .commit(let candidate): willCommit() let block = macKeyBlock macKeyBlock = nil"
         + " guard let block, let phone = PairedPhone(publicKey: candidate.response.publicKey, macKey: candidate.macKey,"
         + " pairedAt: clock()) else { return .committed(false) }"
         + " return .committed(keys.commit(phone, block: block, selfTest: { kept in"
@@ -3442,6 +3454,9 @@ struct PairingStructureTests {
              "            _ = items.read()\n            guard let pairing = Self.pairing(from: text) else { return .unsigned(.unreadable) }\n"),
             ("the controller keeps its copy through the commit", Self.controllerPath,
              "            let block = macKeyBlock\n            macKeyBlock = nil\n", "            let block = macKeyBlock\n"),
+            ("a commit that ends no open reply", Self.controllerPath, "            willCommit()\n", ""),
+            ("open replies ended for a paired slot alone", Self.controllerPath, "            willCommit()\n",
+             "            if case .paired = keys.read() { willCommit() }\n"),
             ("the block outlives the nonce", Self.controllerPath, "        if !state.holdsNonce { macKeyBlock = nil }\n", ""),
             ("the block published", Self.controllerPath, "    private var macKeyBlock: MacKeyBlock?\n",
              "    @Published private var macKeyBlock: MacKeyBlock?\n"),

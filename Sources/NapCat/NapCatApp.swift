@@ -152,6 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // (#312), by their IDs, whatever the toggle says, before it is read.
         let pairing = PairingController.makeIfEnabled(
             remoteApprovals: approvals,
+            replies: nil,
             keys: keys,
             defaults: defaults
         )

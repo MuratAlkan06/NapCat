@@ -112,6 +112,10 @@ final class PairingWorld {
     var remembered: String?
     var clock = Date(timeIntervalSince1970: 1_800_000_000)
     var killSwitches = 0
+    /// F4 replies: what a row hangs on the kill switch and on a commit.
+    var onKillSwitch: () -> Void = {}
+    var onWillCommit: () -> Void = {}
+    var onDidCommit: () -> Void = {}
     /// The kill switch, as it ran among the fakes' calls (`watchOrder()`).
     let order = OrderLog()
     var audits: [PairingAudit] = []
@@ -145,6 +149,13 @@ final class PairingWorld {
             killSwitch: { [unowned self] in
                 killSwitches += 1
                 order.append("killSwitch")
+                onKillSwitch()
+            }, willCommit: { [unowned self] in
+                order.append("willCommit")
+                onWillCommit()
+            }, didCommit: { [unowned self] in
+                order.append("didCommit")
+                onDidCommit()
             }, audit: { [unowned self] in audits.append($0) },
             makeTicker: { [unowned self] fire in
                 liveTickers += 1
@@ -1335,7 +1346,7 @@ struct PairingControllerMacKeyTests {
                                   liveMarker: PairingLiveMarker(medium: markerMedium))
         let controller = PairingController(source: ScriptedPairingRecords(), keys: keys, enclave: SoftwareMacEnclave(),
                                            readRemembered: { nil }, writeRemembered: { _ in }, makeNonce: { nil }, killSwitch: {},
-                                           audit: { _ in }, makeTicker: { fire in ManualPairingTicker(fire) {} })
+                                           willCommit: {}, didCommit: {}, audit: { _ in }, makeTicker: { fire in ManualPairingTicker(fire) {} })
         controller.refreshPaired()
         #expect(controller.paired == .notPaired)
         #expect(controller.paneState == .pairAgain)

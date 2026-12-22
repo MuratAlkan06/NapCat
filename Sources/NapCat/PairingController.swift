@@ -136,6 +136,11 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
     private let makeNonce: () -> [UInt8]?
     private let clock: () -> Date
     private let killSwitch: () -> Void
+    /// F4 replies: what runs before and after every commit. Before the
+    /// slot's one write, whatever the slot holds, every open reply ends;
+    /// once the commit effect has returned, Replies are read again, once.
+    private let willCommit: () -> Void
+    private let didCommit: () -> Void
     private let audit: (PairingAudit) -> Void
     private let makeTicker: TickerFactory
     private var ticker: (any PairingTicker)?
@@ -149,6 +154,7 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
          readRemembered: @escaping () -> String?, writeRemembered: @escaping (String?) -> Void,
          makeNonce: @escaping () -> [UInt8]? = PairingController.secureNonce,
          clock: @escaping () -> Date = Date.init, killSwitch: @escaping () -> Void,
+         willCommit: @escaping () -> Void, didCommit: @escaping () -> Void,
          audit: @escaping (PairingAudit) -> Void = PairingLog.record,
          makeTicker: @escaping TickerFactory = { TimerPairingTicker($0) }) {
         self.source = source
@@ -159,6 +165,8 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
         self.makeNonce = makeNonce
         self.clock = clock
         self.killSwitch = killSwitch
+        self.willCommit = willCommit
+        self.didCommit = didCommit
         self.audit = audit
         self.makeTicker = makeTicker
         now = clock()
@@ -170,8 +178,10 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
     /// built on the record source's first fetch or deletion. The remembered
     /// name is read from the app's own persistent domain only
     /// (`rememberedName`). #355: the enclave seam is this Mac's Secure
-    /// Enclave, built here alone.
-    static func makeIfEnabled(remoteApprovals: RemoteApprovalsController?, keys: PairedKeyStore,
+    /// Enclave, built here alone. F4 replies: Unpair's kill switch ends
+    /// every open reply and switches Replies off, then the toggle; a commit
+    /// ends every open reply first and has Replies read again after.
+    static func makeIfEnabled(remoteApprovals: RemoteApprovalsController?, replies: RepliesController?, keys: PairedKeyStore,
                               defaults: UserDefaults) -> PairingController? {
         guard let remoteApprovals else { return nil }
         let domain = Bundle.main.bundleIdentifier ?? ""
@@ -183,7 +193,8 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
                 if let name { defaults.set(name, forKey: DefaultsKey.pairingRecordToDelete) }
                 else { defaults.removeObject(forKey: DefaultsKey.pairingRecordToDelete) }
             },
-            killSwitch: { [weak remoteApprovals] in remoteApprovals?.setEnabled(false) })
+            killSwitch: { [weak remoteApprovals, weak replies] in replies?.unpaired(); remoteApprovals?.setEnabled(false) },
+            willCommit: { [weak replies] in replies?.pairingReplaced() }, didCommit: { [weak replies] in replies?.reconcile() })
     }
 
     /// The remembered record name as the app's OWN persistent domain holds
@@ -307,9 +318,9 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
     /// The one-second tick (the ticker's; tests call it by hand).
     func tick() { run(.tick(now: clock().timeIntervalSince1970)) }
 
-    /// Unpair, after the owner confirmed it: the remote-approvals toggle
-    /// goes off through its kill switch FIRST (#247), so no refused or slow
-    /// deletion can leave it on; then the slot records the item as the one
+    /// Unpair, after the owner confirmed it: Replies and the remote-approvals
+    /// toggle go off through the kill switch FIRST (#247), so no refused or
+    /// slow deletion can leave either on; then the slot records the item as the one
     /// to remove and asks the keychain to delete it. A refused deletion
     /// leaves the slot reading the Unpair as outstanding (#240, #247), so the
     /// pane says so, across relaunches; one that goes through ends it.
@@ -404,7 +415,10 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
         }
         // #240, #247: a new key written replaces the one Unpair could not
         // remove, and the slot then reads it as the pairing.
-        if slotChanged { paired = keys.read() }
+        if slotChanged {
+            paired = keys.read()
+            didCommit()
+        }
         // #355: the Mac key block lives exactly as long as the nonce.
         if !state.holdsNonce { macKeyBlock = nil }
         let live = state.phase.isLive
@@ -438,6 +452,9 @@ final class PairingController: ObservableObject, CustomStringConvertible, Custom
                 if await source.delete(recordName: name), readRemembered() == name { writeRemembered(nil) }
             })
         case .commit(let candidate):
+            // F4 replies: what this pairing replaces ends first, before the
+            // slot's one write and whatever the slot holds.
+            willCommit()
             // #355: the block goes to the slot's one write, and the shell's
             // copy goes now, whatever the write returns. The slot checks the
             // block was made with the candidate's Mac key, and self-tests it
