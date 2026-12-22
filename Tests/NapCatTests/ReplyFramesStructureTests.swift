@@ -7,9 +7,10 @@ import Testing
 /// The reply link's frames (#377) are dark and built one way. Four locks
 /// over the sources, each a pure function over their text that catches its
 /// canaries:
-/// 1. dark: no source of the four Mac targets but the frames' own file, and
-///    no source of the phone app, names a top-level type the file declares,
-///    however it is spelled; the file declares types alone at its top level;
+/// 1. dark: in the four Mac targets the frames' own file, and the reply
+///    link host at its pinned lines, alone name a top-level type the file
+///    declares, however it is spelled, and no source of the phone app
+///    does; the file declares types alone at its top level;
 /// 2. reuse: the file reads JSON with the approvals' one strict reader, at
 ///    one line, and base64url, UTF-8, slots and labels through the wire's
 ///    own rules, each at its pinned lines; it declares no reader type and
@@ -133,14 +134,14 @@ struct ReplyFramesStructureTests {
                     failures += RecordPath.siteFailures(pattern, in: copy, file: name, allowed: hostSites,
                                                         rule: "the reply link host names the frames at its pinned lines alone")
                 } else if RecordPath.hits(pattern, in: copy) {
-                    failures.append("\(name) names the reply link's frames: no source but their own file does")
+                    failures.append("\(name) names the reply link's frames: their own file and the reply link host alone do")
                 }
             }
         }
         return RecordPath.unique(failures)
     }
 
-    @Test func noSourceButTheirOwnFileNamesTheFrames() throws {
+    @Test func theirOwnFileAndTheLinkHostsLinesAloneNameTheFrames() throws {
         let sources: Sources = try RecordPath.uncutPathSources()
         let phone: Sources = try Self.phoneSources()
         let failures: [String] = Self.darkFailures(sources, phone: phone)

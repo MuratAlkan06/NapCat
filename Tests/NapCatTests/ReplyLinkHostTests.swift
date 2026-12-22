@@ -252,9 +252,11 @@ final class ReplyLinkRawPeer {
 
     init?(_ socketPath: String) {
         guard let address = SeamSocket.address(socketPath), let descriptor = SeamSocket.makeSocket() else { return nil }
+        // The option before the connect: the host may close this peer at any
+        // moment after it, and a socket closed from the far end takes none.
         var on: Int32 = 1
-        guard SeamSocket.connect(descriptor, to: address),
-              setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+        guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0,
+              SeamSocket.connect(descriptor, to: address) else {
             Darwin.close(descriptor)
             return nil
         }
@@ -340,6 +342,21 @@ struct ReplyLinkHostTests {
         let world = try World(peer: { _ in SeamPeer(uid: own, tokenUID: own, pid: 4_242) })
         _ = try world.admitted()
         #expect(world.readerCalls.count == 1, "the injected reader decides the peer, once")
+    }
+
+    /// The limits of a host that is handed none, each by its value, and no
+    /// limit beside them.
+    @Test func theStandardLimitsAreTheDesignedValues() {
+        let standard = ReplyLinkHost.Limits.standard
+        #expect(standard.maxLinks == 64, "links at once")
+        #expect(standard.acceptsPerSecond == 8, "accepts in any one second")
+        #expect(standard.helloSeconds == 5, "seconds a link may take to send hello")
+        #expect(standard.tickInterval == 0.5, "seconds between two ticks")
+        #expect(standard.maxEvidences == 8, "evidences waiting or running")
+        #expect(standard.strayFrames == 3, "frames for no live slot since the link's last mint")
+        let fields: [String] = Mirror(reflecting: standard).children.compactMap(\.label)
+        #expect(fields == ["maxLinks", "acceptsPerSecond", "helloSeconds", "tickInterval", "maxEvidences", "strayFrames"],
+                "every limit is compared above: \(fields)")
     }
 
     @Test func eightAcceptsASecondAndTheNinthIsClosedUnread() throws {

@@ -2945,8 +2945,10 @@ built, signed or written, and nothing is armed.
 ## Replies: the link's frames (#377)
 
 #377 gives the reply link its language, in one pure file in NapCatWire
-(`ReplyFrames.swift`). No app, seam, channel or phone source names it:
-nothing listens, connects or delivers, and nothing is armed.
+(`ReplyFrames.swift`). Since #379 the Mac's link host names it, at pinned
+lines, and no other app, seam, channel or phone source does. No app
+source builds a host: nothing listens, connects or delivers, and nothing
+is armed.
 
 - **One line, one spelling.** A frame is one line without its line
   break: exactly one JSON object, read by the approvals' one strict
@@ -3002,12 +3004,12 @@ nothing listens, connects or delivers, and nothing is armed.
   over seeded values and lines. `ReplyFramesEngineTests` builds the
   escaped form with a JavaScript engine's JSON writer and compares the
   lines byte for byte. `ReplyFramesStructureTests` keeps every source
-  but the file off its types, pins the strict reader, the codec and the
-  decoder at their lines and the one accepting line right after the
-  comparison, and bans a default arm, an extension and a trap. The file
-  joins the wire's import, I/O and printer scans
-  (`WireContractTests`) and the reply files' bytes-and-numbers scan
-  (`ReplyWireSourceScanTests`).
+  but the file off its types (since #379, but for the link host's pinned
+  lines), pins the strict reader, the codec and the decoder at their
+  lines and the one accepting line right after the comparison, and bans a
+  default arm, an extension and a trap. The file joins the wire's import,
+  I/O and printer scans (`WireContractTests`) and the reply files'
+  bytes-and-numbers scan (`ReplyWireSourceScanTests`).
 
 ## Replies: the Mac's link host (#379)
 

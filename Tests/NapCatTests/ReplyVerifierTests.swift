@@ -694,7 +694,8 @@ struct ReplyVerifierTests {
     }
 
     /// The reply verifier's name, as a whole word: in the four targets it
-    /// stands on its own declaration alone, so no source calls it.
+    /// stands on its own declaration and on the link host's one call of
+    /// `verify` alone, so no other source calls it.
     static let verifierName = #"\bReplyVerifier\b"#
     static let verifierDeclared: [String: Int] = ["enum ReplyVerifier {": 1]
     /// AMENDED (#379, deliberate): the link host's one call of `verify`, on
@@ -957,11 +958,12 @@ struct ReplyVerifierTests {
         #expect(Self.wireNameFailures(recordControls).isEmpty, "over-match: \(Self.wireNameFailures(recordControls))")
     }
 
-    /// No source calls the reply verifier: its name stands on its own
-    /// declaration alone in the four targets, so a call, a reference to its
-    /// checks and an alias each fail. Its own file holds no implicit
-    /// `.init`: every construction there names its type.
-    @Test func noSourceCallsTheReplyVerifierAndItsFileNamesEveryConstruction() throws {
+    /// The link host alone calls the reply verifier, once: its name stands
+    /// on its own declaration and on that call alone in the four targets,
+    /// so another call, a reference to its checks and an alias each fail.
+    /// The verifier's file holds no implicit `.init`: every construction
+    /// there names its type.
+    @Test func theLinkHostAloneCallsTheReplyVerifierWhoseFileNamesEveryConstruction() throws {
         let sources = try RecordPath.uncutPathSources()
         #expect(Self.verifierNameFailures(sources).isEmpty, "\(Self.verifierNameFailures(sources))")
         let verifier: String = RecordPath.text(Self.verifierFile, in: sources)
@@ -1007,9 +1009,9 @@ struct ReplyVerifierTests {
 
     /// The reply path's own types: named in the four targets by the three
     /// reply files, and outside them on today's lines alone, each as often
-    /// as written (the record file's reading of the evidence and its
-    /// redaction; the latest wall time where a record or a signed value
-    /// holds a time).
+    /// as written (the link host's; the record file's reading of the
+    /// evidence and its redaction; the latest wall time where a record or a
+    /// signed value holds a time).
     static let replyTypeNames: String =
         #"\b(?:ReplyVerifier|ReplySlotTable|ReplyOpenSlot|ReplyEvidence|ReplySlotEvent|ReplyClock|VerifiedReply|ReplyCommit)\b"#
     static let replyHomes: [String] = [verifierFile, "ReplySlots.swift", "ReplyClock.swift"]
@@ -1056,11 +1058,12 @@ struct ReplyVerifierTests {
         return RecordPath.unique(failures)
     }
 
-    /// No app source builds a table, opens a slot, verifies a reply or
-    /// names the reply path's types but on today's lines: the record file's
-    /// reading of the evidence and its redaction, and the latest wall time
-    /// in the record file and the signer.
-    @Test func theReplyPathsTypesAreNamedInItsOwnFilesAlone() throws {
+    /// Outside the reply path's own files its types are named on today's
+    /// lines alone: the link host's, which build the one table and call the
+    /// verifier once; the record file's reading of the evidence and its
+    /// redaction; and the latest wall time in the record file and the
+    /// signer.
+    @Test func theReplyPathsTypesAreNamedInItsOwnFilesAndOnTodaysLinesAlone() throws {
         let sources = try RecordPath.uncutPathSources()
         #expect(Self.replyTypeNameFailures(sources).isEmpty, "\(Self.replyTypeNameFailures(sources))")
         for (file, lines) in Self.replyTypeSites {
