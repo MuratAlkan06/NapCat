@@ -47,8 +47,11 @@ import Testing
 ///    routine, which turns the two switches off, with no biometric match and
 ///    no key; the Stop button opens its confirmation alone, the
 ///    confirmation's destructive button is the one place that runs the
-///    routine (the stop's section pinned whole), and the routine is the one
-///    caller of the model's stop; the reply sources name no timer.
+///    routine (the stop's section pinned whole: the button in the theme's
+///    error ink, the outcome drawn with its severity), each outcome is
+///    announced to VoiceOver with its severity first (pinned whole), and
+///    the routine is the one caller of the model's stop; the reply sources
+///    name no timer.
 ///
 /// AMENDED (#368): the board is built at two sites, the fixture's and the
 /// one live site (lock 6); the CloudKit reply writer and the stop writer
@@ -986,13 +989,26 @@ import Testing
     static let switchesOffBody = "switch outcome { case .stopped, .unconfirmed: true case .failed: false }"
     /// The stop's section in Settings, whole: the Stop button opens its
     /// confirmation alone, and the confirmation's destructive button is the
-    /// one place that runs the routine.
+    /// one place that runs the routine. The button is drawn in the theme's
+    /// error ink (the secondary ink while a stop is out), and the outcome
+    /// with its severity's glyph and words (`CaptionLine`).
     static let stopSectionHead = "private func stopSection(_ stop: RemoteStop) -> some View {"
-    static let stopSectionBody = "Section { Button(role: .destructive, action: { confirmsStop = true }) { Text(Self.stopTitle) } "
+    static let stopSectionBody = "Section { Button(role: .destructive, action: { confirmsStop = true }) { Text(Self.stopTitle) "
+        + ".foregroundStyle(stop.phase == .stopping ? theme.inkSecondary : theme.error) } "
         + ".disabled(stop.phase == .stopping) } header: { header(Self.stopHeader) } footer: { "
-        + "footer(Self.stopLine(stop.phase) ?? Self.stopFooter) } .listRowBackground(theme.surface) "
+        + "if let line = Self.stopLine(stop.phase) { CaptionLine(line: line) } else { footer(Self.stopFooter) } } "
+        + ".listRowBackground(theme.surface) "
         + ".confirmationDialog(Self.stopConfirmTitle, isPresented: $confirmsStop, titleVisibility: .visible) { "
         + "Button(Self.stopConfirmAction, role: .destructive) { Task { await stopRemoteControl(stop) } } }"
+    /// Each outcome announced to VoiceOver as it comes, its severity first,
+    /// both pieces whole: the screen's one change handler, and the words.
+    static let stopAnnouncedHead = ".onChange(of: stop?.phase) { old, new in"
+    static let stopAnnouncedBody = "guard let old, let new, let text = Self.stopAnnouncement(from: old, to: new) else { return } "
+        + "var spoken = AttributedString(text) spoken.accessibilitySpeechAnnouncementPriority = .high "
+        + "AccessibilityNotification.Announcement(spoken).post()"
+    static let stopAnnouncementHead = "nonisolated static func stopAnnouncement(from old: RemoteStop.Phase, to new: RemoteStop.Phase) -> String? {"
+    static let stopAnnouncementBody = "guard old != new else { return nil } switch new { "
+        + "case .stopped, .failed, .unconfirmed: return stopLine(new)?.spoken case .idle, .stopping: return nil }"
     /// The model's stop is called by Settings' routine alone, and the stop
     /// writer by the model's stop alone.
     static let stopCallSites: [String: [String: Int]] = [
@@ -1032,6 +1048,9 @@ import Testing
                           app, rule: "the stop runs from its confirmation alone")
         failures += pinned(stopSectionHead, stopSectionBody, in: settingsFile, app,
                            what: "the Stop button opens its confirmation, and the confirmation alone runs the stop")
+        failures += pinned(stopAnnouncedHead, stopAnnouncedBody, in: settingsFile, app, what: "each stop's outcome announced")
+        failures += pinned(stopAnnouncementHead, stopAnnouncementBody, in: settingsFile, app,
+                           what: "an outcome announced with its severity, nothing as a stop starts")
         failures += sites(#"\.\s*stop\s*\("#, stopCallSites, app, rule: "the stop is started by Settings' routine alone")
         for copy in CloudKitStructureTests.constructorScanCopies(code) {
             failures += CloudKitStructureTests.appSiteFailures(#"\bRemoteStop\s*(?:\.\s*init\s*)?\("#, in: copy,
@@ -1107,6 +1126,21 @@ import Testing
                                             + "            Button(Self.stopConfirmAction, role: .destructive) {\n"
                                             + "                Task { await stopRemoteControl(stop) }\n            }\n        }\n", with: "") }),
             ("the stop started outside its routine", Self.mutate(app, settings) { $0 + "\nfunc spare(s: RemoteStop) async { _ = await s.stop() }" }),
+            ("the Stop button in the system's red", Self.mutate(app, settings) {
+                $0.replacingOccurrences(of: "                    .foregroundStyle(stop.phase == .stopping ? theme.inkSecondary : theme.error)\n",
+                                        with: "") }),
+            ("the Stop button not dimmed while a stop is out", Self.mutate(app, settings) {
+                $0.replacingOccurrences(of: ".foregroundStyle(stop.phase == .stopping ? theme.inkSecondary : theme.error)",
+                                        with: ".foregroundStyle(theme.error)") }),
+            ("the outcome drawn as plain words", Self.mutate(app, settings) {
+                $0.replacingOccurrences(of: "                CaptionLine(line: line)\n", with: "                footer(line.text)\n") }),
+            ("the outcome not announced", Self.mutate(app, settings) {
+                $0.replacingOccurrences(of: "            AccessibilityNotification.Announcement(spoken).post()\n", with: "") }),
+            ("the outcome announced without its severity", Self.mutate(app, settings) {
+                $0.replacingOccurrences(of: "return stopLine(new)?.spoken", with: "return stopLine(new)?.text") }),
+            ("a stop's start announced", Self.mutate(app, settings) {
+                $0.replacingOccurrences(of: "        case .idle, .stopping: return nil\n",
+                                        with: "        case .idle: return nil\n        case .stopping: return stopLine(new)?.spoken\n") }),
         ], app, Self.liveFailures)
         #expect(Self.liveFailures(Self.mutate(app, feed) {
             $0 + "\n/// never repliesEnabled, never RepliesSwitch.storageKey, never stopRemoteControl, never stop.stop()\nlet spareRepliesOnCount = 1"

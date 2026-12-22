@@ -502,10 +502,28 @@ final class HookedReplySource: ReplySource, @unchecked Sendable {
         #expect(stop.phase == .stopped && writer.stops == 1)
     }
 
-    /// The words of each stop's outcome, and none before a stop.
+    /// The words of each stop's outcome, and none before a stop. A stop
+    /// that saved nothing is an error, one iCloud did not confirm a
+    /// warning; the others are plain words.
     @Test func eachOutcomeHasItsLine() {
         #expect(SettingsScreen.stopLine(.idle) == nil)
-        let lines: [String] = [RemoteStop.Phase.stopping, .stopped, .failed, .unconfirmed].compactMap { SettingsScreen.stopLine($0) }
+        let lines: [String] = [RemoteStop.Phase.stopping, .stopped, .failed, .unconfirmed].compactMap { SettingsScreen.stopLine($0)?.text }
         #expect(lines.count == 4 && Set(lines).count == 4)
+        #expect(SettingsScreen.stopLine(.failed)?.severity == .error)
+        #expect(SettingsScreen.stopLine(.unconfirmed)?.severity == .warning)
+        #expect(SettingsScreen.stopLine(.stopping)?.severity == .nominal)
+        #expect(SettingsScreen.stopLine(.stopped)?.severity == .nominal)
+    }
+
+    /// VoiceOver hears each outcome as it comes, its severity first, and
+    /// nothing as a stop starts or when nothing changed.
+    @Test func eachOutcomeIsAnnouncedWithItsSeverity() {
+        #expect(SettingsScreen.stopAnnouncement(from: .stopping, to: .failed) == "Error: Not stopped — nothing was saved. Try again.")
+        #expect(SettingsScreen.stopAnnouncement(from: .stopping, to: .unconfirmed)
+            == "Warning: iCloud did not confirm the stop. Try again to be sure.")
+        #expect(SettingsScreen.stopAnnouncement(from: .stopping, to: .stopped) == "Stopped. Turn remote control back on at your Mac.")
+        #expect(SettingsScreen.stopAnnouncement(from: .idle, to: .stopping) == nil)
+        #expect(SettingsScreen.stopAnnouncement(from: .failed, to: .stopping) == nil)
+        #expect(SettingsScreen.stopAnnouncement(from: .failed, to: .failed) == nil)
     }
 }

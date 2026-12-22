@@ -226,6 +226,40 @@ import UIKit
         }
     }
 
+    /// #368: the replies card is one VoiceOver element, as a waiting row
+    /// is: its words as its label, with its hint, read as a button; the
+    /// chevron is not read on its own. The card's button, whole, closes the
+    /// replies' block.
+    static let repliesShape: String = "Button { openReplies() } label: { HStack(alignment: .center, spacing: theme.innerGap * 2) { "
+        + "Text(Self.repliesLine(replies)) .font(theme.metaFont) .foregroundStyle(theme.ink) Spacer(minLength: theme.innerGap) "
+        + "Image(systemName: Self.openSymbol) .font(theme.detailFont) .foregroundStyle(theme.inkSecondary) } .themedCard() "
+        + ".frame(minHeight: theme.minTouchTarget) .contentShape(Rectangle()) } .buttonStyle(.plain) "
+        + ".accessibilityElement(children: .ignore) .accessibilityLabel(Self.repliesLine(replies)) "
+        + ".accessibilityHint(Self.repliesHint) .accessibilityAddTraits(.isButton) }"
+
+    static func repliesCardFailures(_ screen: String) -> [String] {
+        SettingsReachabilityTests.flat(screen).contains(repliesShape) ? [] : ["the replies card lost '\(repliesShape)'"]
+    }
+
+    @Test func theRepliesCardIsOneElement() throws {
+        let app: [CloudKitStructureTests.Source] = try CloudKitStructureTests.swiftFiles(under: CloudKitStructureTests.appDir)
+        let screen: String = try #require(app.first { $0.path == ListStateTests.screenFile }).text
+        #expect(Self.repliesCardFailures(screen).isEmpty, "\(Self.repliesCardFailures(screen))")
+        let element: String = "                    .buttonStyle(.plain)\n                    .accessibilityElement(children: .ignore)\n"
+        let mutants: [(String, String)] = [
+            ("the card read in parts", screen.replacingOccurrences(of: element, with: "                    .buttonStyle(.plain)\n")),
+            ("the card without its words", screen.replacingOccurrences(of: "                    .accessibilityLabel(Self.repliesLine(replies))\n",
+                                                                         with: "")),
+            ("the card not read as a button", screen.replacingOccurrences(
+                of: "                    .accessibilityHint(Self.repliesHint)\n                    .accessibilityAddTraits(.isButton)\n",
+                with: "                    .accessibilityHint(Self.repliesHint)\n")),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant != screen, "canary '\(name)' did not apply")
+            #expect(!Self.repliesCardFailures(mutant).isEmpty, "canary '\(name)' did not bite")
+        }
+    }
+
     // MARK: Check again (the pull's single-step twin, WCAG 2.5.1)
 
     /// Offered exactly where the screen says it couldn't get alerts: the

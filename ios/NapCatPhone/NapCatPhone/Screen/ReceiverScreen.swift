@@ -140,7 +140,10 @@ struct ReceiverScreen: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Self.repliesLine(replies))
                     .accessibilityHint(Self.repliesHint)
+                    .accessibilityAddTraits(.isButton)
                 }
                 switch list {
                 case .empty(let hero):

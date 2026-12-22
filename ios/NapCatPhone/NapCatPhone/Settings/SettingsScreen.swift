@@ -99,14 +99,27 @@ struct SettingsScreen: View {
     nonisolated static let stopConfirmTitle = "Stop remote control at your Mac?"
     nonisolated static let stopConfirmAction = "Stop"
 
-    /// What the last stop came to; nil before any.
-    nonisolated static func stopLine(_ phase: RemoteStop.Phase) -> String? {
+    /// What the last stop came to, with its severity; nil before any. A
+    /// stop that saved nothing is an error, one iCloud did not confirm a
+    /// warning; each is drawn with its glyph and its words.
+    nonisolated static func stopLine(_ phase: RemoteStop.Phase) -> PhoneLine? {
         switch phase {
         case .idle: nil
-        case .stopping: "Stopping…"
-        case .stopped: "Stopped. Turn remote control back on at your Mac."
-        case .failed: "Not stopped — nothing was saved. Try again."
-        case .unconfirmed: "iCloud did not confirm the stop. Try again to be sure."
+        case .stopping: PhoneLine(text: "Stopping…", severity: .nominal)
+        case .stopped: PhoneLine(text: "Stopped. Turn remote control back on at your Mac.", severity: .nominal)
+        case .failed: PhoneLine(text: "Not stopped — nothing was saved. Try again.", severity: .error)
+        case .unconfirmed: PhoneLine(text: "iCloud did not confirm the stop. Try again to be sure.", severity: .warning)
+        }
+    }
+
+    /// What VoiceOver hears as a stop comes to an outcome: the outcome's
+    /// line, its severity first ("Error: Not stopped — …"); nothing as a
+    /// stop starts.
+    nonisolated static func stopAnnouncement(from old: RemoteStop.Phase, to new: RemoteStop.Phase) -> String? {
+        guard old != new else { return nil }
+        switch new {
+        case .stopped, .failed, .unconfirmed: return stopLine(new)?.spoken
+        case .idle, .stopping: return nil
         }
     }
 
@@ -176,6 +189,12 @@ struct SettingsScreen: View {
         .tint(theme.accent)
         .sheet(item: $ceremony) { ceremony in
             if let pairing { PairingSheet(ceremony: ceremony, camera: pairing.camera) }
+        }
+        .onChange(of: stop?.phase) { old, new in
+            guard let old, let new, let text = Self.stopAnnouncement(from: old, to: new) else { return }
+            var spoken = AttributedString(text)
+            spoken.accessibilitySpeechAnnouncementPriority = .high
+            AccessibilityNotification.Announcement(spoken).post()
         }
     }
 
@@ -280,18 +299,25 @@ struct SettingsScreen: View {
     }
 
     /// One button: Stop Remote Control (#368), after a confirmation, with no
-    /// biometric match; off while a stop is out. Its footer says what the
-    /// last stop came to.
+    /// biometric match, in the theme's error ink; off while a stop is out,
+    /// its label dimmed to the secondary ink. Its footer says what the last
+    /// stop came to, with its severity (`CaptionLine`), and VoiceOver hears
+    /// each outcome as it comes.
     private func stopSection(_ stop: RemoteStop) -> some View {
         Section {
             Button(role: .destructive, action: { confirmsStop = true }) {
                 Text(Self.stopTitle)
+                    .foregroundStyle(stop.phase == .stopping ? theme.inkSecondary : theme.error)
             }
             .disabled(stop.phase == .stopping)
         } header: {
             header(Self.stopHeader)
         } footer: {
-            footer(Self.stopLine(stop.phase) ?? Self.stopFooter)
+            if let line = Self.stopLine(stop.phase) {
+                CaptionLine(line: line)
+            } else {
+                footer(Self.stopFooter)
+            }
         }
         .listRowBackground(theme.surface)
         .confirmationDialog(Self.stopConfirmTitle, isPresented: $confirmsStop, titleVisibility: .visible) {
