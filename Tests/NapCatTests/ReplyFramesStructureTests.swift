@@ -7,9 +7,10 @@ import Testing
 /// The reply link's frames (#377) are dark and built one way. Four locks
 /// over the sources, each a pure function over their text that catches its
 /// canaries:
-/// 1. dark: no source of the four Mac targets but the frames' own file, and
-///    no source of the phone app, names a top-level type the file declares,
-///    however it is spelled; the file declares types alone at its top level;
+/// 1. dark: in the four Mac targets the frames' own file, and the reply
+///    link host at its pinned lines, alone name a top-level type the file
+///    declares, however it is spelled, and no source of the phone app
+///    does; the file declares types alone at its top level;
 /// 2. reuse: the file reads JSON with the approvals' one strict reader, at
 ///    one line, and base64url, UTF-8, slots and labels through the wire's
 ///    own rules, each at its pinned lines; it declares no reader type and
@@ -85,6 +86,36 @@ struct ReplyFramesStructureTests {
             .map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
     }
 
+    /// AMENDED (#379, deliberate): the reply link host names the frames at
+    /// these lines and no other, each as often as written: its reader's one
+    /// call, its four writes and the claim's one line, the values its writes
+    /// build, its frame switch's head, `hello`'s reading and rule, a trip's
+    /// code, a refusal's and a drop's codes, and the types of its own steps.
+    static let hostFile = "ReplyLinkHost.swift"
+    static let hostSites: [String: Int] = [
+        "static func heard(_ code: ReplyFrames.TripCode) -> Halt {": 1,
+        "case lineRefused(ReplyFrames.Refusal)": 1,
+        "case dropped(ReplyFrames.DropReason)": 1,
+        "var claim: ReplyFrames.SessionID?": 1,
+        "let read = ReplyFrames.read(line, form: .link, sentBy: .session)": 1,
+        "private func greet(_ read: ReplyFrames.Reading, on id: ReplyLinkID, at reading: ReplyClockReading) {": 1,
+        "writable(id)?.send(ReplyFrames.line(.bye, form: .link))": 1,
+        "static func admits(_ hello: ReplyFrames.Hello, lowest: [Int], refused: [[Int]]) -> Bool {": 1,
+        "private func handle(_ frame: ReplyFrame, on id: ReplyLinkID, at reading: ReplyClockReading) {": 1,
+        "private static func claimText(_ claim: ReplyFrames.SessionID) -> String {": 1,
+        "ReplyFrames.line(.turnEnd(session: claim), form: .link)": 1,
+        "private static func slotID(_ slot: ReplyFrames.Slot) -> ReplySlotID? {": 1,
+        "private func apply(_ event: ReplySlotEvent, at reading: ReplyClockReading, heard code: ReplyFrames.TripCode? = nil) -> ReplySlotStep {": 1,
+        "static func repliesOffRule(_ step: ReplySlotStep, heard code: ReplyFrames.TripCode?) -> Halt? {": 1,
+        "private func execute(_ step: ReplySlotStep, at reading: ReplyClockReading, heard code: ReplyFrames.TripCode? = nil) {": 1,
+        "guard let slot = ReplyFrames.Slot(slotID.bytes), let sum = ReplyFrames.Digest(digest) else { unwritable(id, at: reading); continue }": 2,
+        "writable(id)?.send(ReplyFrames.line(.prepare(slot: slot, digest: sum), form: .link))": 1,
+        "guard let slot = ReplyFrames.Slot(payload.slot.bytes), let text = ReplyFrames.ReplyText(payload.text) else {": 2,
+        "writable(payload.link)?.send(ReplyFrames.line(.replyText(slot: slot, text: text), form: .link))": 1,
+        "guard let slot = ReplyFrames.Slot(slotID.bytes) else { unwritable(id, at: reading); continue }": 1,
+        "writable(id)?.send(ReplyFrames.line(.cancel(slot: slot), form: .link))": 1,
+    ]
+
     static func darkFailures(_ sources: Sources, phone: Sources) -> [String] {
         guard let frames = sources.first(where: { $0.name == framesPath }) else {
             return ["\(framesPath) is not read: the lock would be vacuous"]
@@ -95,16 +126,22 @@ struct ReplyFramesStructureTests {
             failures.append("the frames' file declares \(declared) at its top level: types alone, exactly \(topLevelDeclarations)")
         }
         if phone.isEmpty { failures.append("no source of the phone app is read: the lock would be vacuous") }
+        if !sources.contains(where: { $0.name == hostFile }) { failures.append("\(hostFile) is not read: its sites would be vacuous") }
         let pattern: String = #"\b(?:"# + topLevelTypes.joined(separator: "|") + #")\b"#
         for (name, text) in sources + phone where name != framesPath {
-            for copy in LidGuardStructureTests.constructorScanCopies(text) where RecordPath.hits(pattern, in: copy) {
-                failures.append("\(name) names the reply link's frames: no source but their own file does")
+            for copy in LidGuardStructureTests.constructorScanCopies(text) {
+                if name == hostFile {
+                    failures += RecordPath.siteFailures(pattern, in: copy, file: name, allowed: hostSites,
+                                                        rule: "the reply link host names the frames at its pinned lines alone")
+                } else if RecordPath.hits(pattern, in: copy) {
+                    failures.append("\(name) names the reply link's frames: their own file and the reply link host alone do")
+                }
             }
         }
         return RecordPath.unique(failures)
     }
 
-    @Test func noSourceButTheirOwnFileNamesTheFrames() throws {
+    @Test func theirOwnFileAndTheLinkHostsLinesAloneNameTheFrames() throws {
         let sources: Sources = try RecordPath.uncutPathSources()
         let phone: Sources = try Self.phoneSources()
         let failures: [String] = Self.darkFailures(sources, phone: phone)
@@ -128,6 +165,12 @@ struct ReplyFramesStructureTests {
             ("a top-level alias", Self.mutate(sources, Self.framesPath) { $0 + "\npublic typealias ZzLine = String\n" }, phone),
             ("a third top-level type", Self.mutate(sources, Self.framesPath) { $0 + "\npublic struct ZzFrame {}\n" }, phone),
             ("no phone source read", sources, []),
+            ("the link host names them off its lines", Self.mutate(sources, Self.hostFile) {
+                $0 + "\nenum ZZ { static let zz = ReplyFrames.protocolVersion }" }, phone),
+            ("a link host's line changed", Self.mutate(sources, Self.hostFile) {
+                $0.replacingOccurrences(of: "ReplyFrames.line(.turnEnd(session: claim), form: .link)",
+                                        with: "ReplyFrames.line(.turnEnd(session: claim), form: .escaped)") }, phone),
+            ("a namesake of the link host in the seam", sources + [(name: "Sources/NapCatSeam/" + Self.hostFile, text: "let zz: ReplyFrame? = nil\n")], phone),
         ]
         for canary in canaries {
             let applied: Bool = canary.sources.map(\.text) != sources.map(\.text) || canary.phone.map(\.text) != phone.map(\.text)

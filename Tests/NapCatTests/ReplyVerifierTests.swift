@@ -49,12 +49,20 @@ enum ReplyFixtures {
                                       ("shown", shown)])
     }
 
-    /// The paired phone as one read of the slot gives it: `key`'s public
-    /// half, paired with `macKey`.
-    static func paired(_ key: P256.Signing.PrivateKey = phone, macKey: [UInt8] = macKey) throws -> PairedSignature.Paired {
-        let paired: PairedPhone = try #require(PairedPhone(publicKey: Array(key.publicKey.x963Representation), macKey: macKey,
+    /// The paired-key slot over in-memory fakes (never the keychain): `key`'s
+    /// public half paired with `mac`'s, committed as a pairing is; with no
+    /// key, a slot that holds no pairing. The verifier reads it once per
+    /// verification.
+    static func keys(_ key: P256.Signing.PrivateKey? = phone,
+                     mac: P256.Signing.PrivateKey = PairingV2Fixture.macPrivateKey) throws -> PairedKeyStore {
+        let keys = PairedKeyStore(items: FakeTopicStore(), unpairs: UnpairRecord(medium: FakeTopicStore()),
+                                  liveMarker: PairingLiveMarker(medium: FakeTopicStore()))
+        guard let key else { return keys }
+        let block: MacKeyBlock = PairingV2Fixture.block(of: mac)
+        let paired: PairedPhone = try #require(PairedPhone(publicKey: Array(key.publicKey.x963Representation), macKey: block.macKey,
                                                            pairedAt: Date(timeIntervalSince1970: 1_800_000_000)))
-        return PairedSignature.Paired(phone: paired, key: key.publicKey)
+        guard keys.commit(paired, block: block, selfTest: PairingV2Fixture.selfTest) else { throw ReplyFixtureError.notPaired }
+        return keys
     }
 
     /// What the phone does for one reply: the fields it signs over the text
@@ -79,14 +87,18 @@ enum ReplyFixtures {
     static let open = ReplyOpenSlot(id: slotID, shown: shown)
 
     /// A reply the verifier accepted, for `slot` (an open slot's ID and
-    /// shown digest): the one way a test holds a `VerifiedReply`.
+    /// shown digest), through its one door over a fake slot: the one way a
+    /// test holds a `VerifiedReply`.
     static func accepted(_ slot: ReplyOpenSlot = open, text: [UInt8] = text) throws -> VerifiedReply {
-        let result = ReplyVerifier.checks(of: try signed(text: text, slot: slot.id, shown: slot.shown), slot: slot, paired: try paired())
+        let result = ReplyVerifier.verify(try signed(text: text, slot: slot.id, shown: slot.shown), slot: slot, keys: try keys()) { _ in }
         guard case .accepted(let reply) = result else { throw ReplyFixtureError.refused(result) }
         return reply
     }
 
-    enum ReplyFixtureError: Error { case refused(ReplyVerification) }
+    enum ReplyFixtureError: Error {
+        case refused(ReplyVerification)
+        case notPaired
+    }
 
     // MARK: Clocks
 
@@ -112,9 +124,10 @@ enum ReplyFixtures {
 struct ReplyVerifierTests {
     typealias Fixtures = ReplyFixtures
 
-    static func checks(_ evidence: ReplyEvidence, slot: ReplyOpenSlot? = ReplyFixtures.open,
-                       paired: PairedSignature.Paired?) -> ReplyVerification {
-        ReplyVerifier.checks(of: evidence, slot: slot, paired: paired)
+    /// The verifier's one door, over a fake slot: every row reaches the
+    /// checks through it.
+    static func verify(_ evidence: ReplyEvidence, slot: ReplyOpenSlot? = ReplyFixtures.open, keys: PairedKeyStore) -> ReplyVerification {
+        ReplyVerifier.verify(evidence, slot: slot, keys: keys) { _ in }
     }
 
     static func reason(_ result: ReplyVerification) -> ReplyUnverifiedReason? {
@@ -125,7 +138,7 @@ struct ReplyVerifierTests {
     // MARK: - What verifies
 
     @Test func thePairedPhonesSignatureForAnOpenSlotIsAccepted() throws {
-        let result = Self.checks(try Fixtures.signed(), paired: try Fixtures.paired())
+        let result = Self.verify(try Fixtures.signed(), keys: try Fixtures.keys())
         guard case .accepted(let reply) = result else {
             Issue.record("a reply the paired key signed for the open slot must verify: \(result)")
             return
@@ -140,9 +153,10 @@ struct ReplyVerifierTests {
     @Test func theTextIsTakenAsItsBytes() throws {
         let nfc = Array("caf\u{E9}".utf8)
         let nfd = Array("cafe\u{301}".utf8)
+        let keys = try Fixtures.keys()
         var digests: [[UInt8]] = []
         for text in [nfc, nfd, Array("line one\nline two".utf8), Array("@notes and ? and :x:".utf8)] {
-            let result = Self.checks(try Fixtures.signed(text: text), paired: try Fixtures.paired())
+            let result = Self.verify(try Fixtures.signed(text: text), keys: keys)
             guard case .accepted(let reply) = result else {
                 Issue.record("\(text): \(result)")
                 continue
@@ -152,66 +166,71 @@ struct ReplyVerifierTests {
         }
         #expect(digests.count == 4 && digests[0] != digests[1], "NFC and NFD hash differently")
         // Signed over the other form's digest: refused.
-        #expect(Self.checks(try Fixtures.signed(text: nfc, signedText: nfd), paired: try Fixtures.paired()) == .refused(.signatureInvalid))
+        #expect(Self.verify(try Fixtures.signed(text: nfc, signedText: nfd), keys: keys) == .refused(.signatureInvalid))
     }
 
     // MARK: - Every tampered field fails with its own code
 
     @Test func withoutAPairedKeyNothingVerifies() throws {
-        #expect(Self.checks(try Fixtures.signed(), paired: nil) == .refused(.noPairedKey))
+        #expect(Self.verify(try Fixtures.signed(), keys: try Fixtures.keys(nil)) == .refused(.noPairedKey))
     }
 
     @Test func theKindMustBeExactlyTheWires() throws {
         let base = try Fixtures.signed()
+        let keys = try Fixtures.keys()
         for kind in ["", "TEXT", "Text", "text ", " text", "text\n", "te\u{301}xt", "chip", "idle"] {
-            #expect(Self.checks(Fixtures.evidence(base, kind: kind), paired: try Fixtures.paired()) == .refused(.unknownKind), "'\(kind)'")
+            #expect(Self.verify(Fixtures.evidence(base, kind: kind), keys: keys) == .refused(.unknownKind), "'\(kind)'")
         }
     }
 
     @Test func theDecisionTimeMustBeAWholeSecondInRange() throws {
         let base = try Fixtures.signed()
         let signed = TimeInterval(Fixtures.decided)
+        let keys = try Fixtures.keys()
         for fraction in [0.5, 0.001, 0.999, -0.25] {
-            #expect(Self.checks(Fixtures.evidence(base, decided: Date(timeIntervalSince1970: signed + fraction)), paired: try Fixtures.paired())
+            #expect(Self.verify(Fixtures.evidence(base, decided: Date(timeIntervalSince1970: signed + fraction)), keys: keys)
                     == .refused(.fractionalDecided), "+\(fraction)")
         }
         for seconds in [-1, -0.5, .infinity, -.infinity, .nan, ReplyVerifier.latestDecided + 2] {
-            #expect(Self.checks(Fixtures.evidence(base, decided: Date(timeIntervalSince1970: seconds)), paired: try Fixtures.paired())
+            #expect(Self.verify(Fixtures.evidence(base, decided: Date(timeIntervalSince1970: seconds)), keys: keys)
                     == .refused(.decidedOutOfRange), "\(seconds)")
         }
         for seconds in [0, 1, Int(ReplyVerifier.latestDecided)] {
-            #expect(Self.reason(Self.checks(try Fixtures.signed(decided: seconds), paired: try Fixtures.paired())) == nil, "decided \(seconds)")
+            #expect(Self.reason(Self.verify(try Fixtures.signed(decided: seconds), keys: keys)) == nil, "decided \(seconds)")
         }
         // Another whole second: the signature covers it.
-        #expect(Self.checks(Fixtures.evidence(base, decided: Date(timeIntervalSince1970: signed + 1)), paired: try Fixtures.paired())
+        #expect(Self.verify(Fixtures.evidence(base, decided: Date(timeIntervalSince1970: signed + 1)), keys: keys)
                 == .refused(.signatureInvalid))
     }
 
     @Test func theSignatureMustBeExactly64Bytes() throws {
         let base = try Fixtures.signed()
+        let keys = try Fixtures.keys()
         for count in [0, 1, 32, 63, 65, 72, 128] {
             let resized = Data((Array(base.signature) + Array(repeating: 0x30, count: 128)).prefix(count))
-            #expect(Self.checks(Fixtures.evidence(base, signature: resized), paired: try Fixtures.paired()) == .refused(.signatureLength),
+            #expect(Self.verify(Fixtures.evidence(base, signature: resized), keys: keys) == .refused(.signatureLength),
                     "\(count) bytes")
         }
         let der = try P256.Signing.ECDSASignature(rawRepresentation: base.signature).derRepresentation
-        #expect(Self.checks(Fixtures.evidence(base, signature: der), paired: try Fixtures.paired()) == .refused(.signatureLength))
+        #expect(Self.verify(Fixtures.evidence(base, signature: der), keys: keys) == .refused(.signatureLength))
         var flipped = Array(base.signature)
         flipped[40] ^= 0x01
         for wrong in [Data(flipped), Data(count: 64), Data(repeating: 0xff, count: 64)] {
-            #expect(Self.checks(Fixtures.evidence(base, signature: wrong), paired: try Fixtures.paired()) == .refused(.signatureInvalid))
+            #expect(Self.verify(Fixtures.evidence(base, signature: wrong), keys: keys) == .refused(.signatureInvalid))
         }
     }
 
     @Test func theWireVersionMustBeTheWires() throws {
         let base = try Fixtures.signed()
+        let keys = try Fixtures.keys()
         for version in [0, 2, -1, Int.max] {
-            #expect(Self.checks(Fixtures.evidence(base, wireVersion: version), paired: try Fixtures.paired()) == .refused(.wrongWireVersion))
+            #expect(Self.verify(Fixtures.evidence(base, wireVersion: version), keys: keys) == .refused(.wrongWireVersion))
         }
     }
 
     @Test func theSlotHasOneSpelling() throws {
         let base = try Fixtures.signed()
+        let keys = try Fixtures.keys()
         let hex = Fixtures.slotID.hex
         let uppercased: String = hex.uppercased()
         let short: String = String(hex.dropLast())
@@ -221,7 +240,7 @@ struct ReplyVerifierTests {
         let misdigit: String = String(hex.dropLast()) + "g"
         let prefixed: String = "0x" + String(hex.dropFirst(2))
         for spelled in [uppercased, short, long, zeros, padded, misdigit, prefixed, "", hex + "-reply"] {
-            #expect(Self.checks(Fixtures.evidence(base, slot: spelled), paired: try Fixtures.paired()) == .refused(.malformedSlot), "'\(spelled)'")
+            #expect(Self.verify(Fixtures.evidence(base, slot: spelled), keys: keys) == .refused(.malformedSlot), "'\(spelled)'")
         }
         #expect(ReplySlotID(hex: hex) == Fixtures.slotID && Fixtures.slotID.hex == "0123456789abcdeffedcba9876543210")
         #expect(Fixtures.slotID.bytes == [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10])
@@ -231,23 +250,25 @@ struct ReplyVerifierTests {
     /// No open slot with that ID: none at all, or another one.
     @Test func theMacMustHoldThatSlotOpen() throws {
         let base = try Fixtures.signed()
-        #expect(Self.checks(base, slot: nil, paired: try Fixtures.paired()) == .refused(.noOpenSlot))
+        let keys = try Fixtures.keys()
+        #expect(Self.verify(base, slot: nil, keys: keys) == .refused(.noOpenSlot))
         let another = ReplyOpenSlot(id: Fixtures.otherSlotID, shown: Fixtures.shown)
-        #expect(Self.checks(base, slot: another, paired: try Fixtures.paired()) == .refused(.noOpenSlot))
+        #expect(Self.verify(base, slot: another, keys: keys) == .refused(.noOpenSlot))
         // Signed for the other slot, with that slot open: the signature binds it.
         let other = try Fixtures.signed(slot: Fixtures.otherSlotID)
-        #expect(Self.reason(Self.checks(other, slot: another, paired: try Fixtures.paired())) == nil, "vacuity: the other slot's reply verifies")
-        #expect(Self.checks(Fixtures.evidence(other, slot: Fixtures.slotID.hex), paired: try Fixtures.paired()) == .refused(.signatureInvalid))
+        #expect(Self.reason(Self.verify(other, slot: another, keys: keys)) == nil, "vacuity: the other slot's reply verifies")
+        #expect(Self.verify(Fixtures.evidence(other, slot: Fixtures.slotID.hex), keys: keys) == .refused(.signatureInvalid))
     }
 
     /// A text the policy refuses is refused, with a good signature or not,
     /// and never repaired.
     @Test func aTextThePolicyRefusesIsRefused() throws {
+        let keys = try Fixtures.keys()
         for text in ["", " ", "\n", "/clear", "  /clear", "!touch x", "#x", "&x", "a\tb", "a\rb", "\u{1B}[2J", "a\u{7F}"].map({ Array($0.utf8) })
             + [[0xff, 0xfe], [0xc0, 0xaf], [0x61, 0x80]] {
             let signed = try Fixtures.signed(text: text)
-            #expect(Self.checks(signed, paired: try Fixtures.paired()) == .refused(.textRefused), "\(text)")
-            #expect(Self.checks(Fixtures.evidence(signed, signature: Data(count: 64)), paired: try Fixtures.paired()) == .refused(.textRefused),
+            #expect(Self.verify(signed, keys: keys) == .refused(.textRefused), "\(text)")
+            #expect(Self.verify(Fixtures.evidence(signed, signature: Data(count: 64)), keys: keys) == .refused(.textRefused),
                     "\(text): before the signature")
         }
     }
@@ -257,26 +278,27 @@ struct ReplyVerifierTests {
     /// pairing digest from both keys of the slot's pairing. Each changed
     /// field, and another key, fails the signature.
     @Test func everyFieldTheMacRebuildsIsCovered() throws {
-        let paired = try Fixtures.paired()
-        #expect(Self.reason(Self.checks(try Fixtures.signed(), paired: paired)) == nil, "vacuity: it verifies")
+        let paired = try Fixtures.keys()
+        #expect(Self.reason(Self.verify(try Fixtures.signed(), keys: paired)) == nil, "vacuity: it verifies")
         let otherText = Array("please run the tests twice".utf8)
         let otherShown = Array(SHA256.hash(data: Array("another offer".utf8)))
         let stranger = P256.Signing.PrivateKey()
-        let otherMac: [UInt8] = Array(P256.Signing.PrivateKey().publicKey.x963Representation)
-        let cases: [(String, ReplyEvidence, ReplyOpenSlot?, PairedSignature.Paired)] = [
+        let otherMacKey = P256.Signing.PrivateKey()
+        let otherMac: [UInt8] = Array(otherMacKey.publicKey.x963Representation)
+        let cases: [(String, ReplyEvidence, ReplyOpenSlot?, PairedKeyStore)] = [
             ("the text received differs", Fixtures.evidence(try Fixtures.signed(), text: otherText), Fixtures.open, paired),
             ("the phone saw another offer", try Fixtures.signed(shown: otherShown), Fixtures.open, paired),
             ("the Mac's slot showed another offer", try Fixtures.signed(), ReplyOpenSlot(id: Fixtures.slotID, shown: otherShown), paired),
             ("signed under another pairing", try Fixtures.signed(pairedAs: stranger), Fixtures.open, paired),
-            ("the same phone key, another Mac key", try Fixtures.signed(), Fixtures.open, try Fixtures.paired(macKey: otherMac)),
+            ("the same phone key, another Mac key", try Fixtures.signed(), Fixtures.open, try Fixtures.keys(mac: otherMacKey)),
             ("signed under the same phone key with another Mac key", try Fixtures.signed(macKey: otherMac), Fixtures.open, paired),
             ("signed by a stranger", try Fixtures.signed(by: stranger), Fixtures.open, paired),
-            ("the phone's signature, a stranger paired", try Fixtures.signed(), Fixtures.open, try Fixtures.paired(stranger)),
+            ("the phone's signature, a stranger paired", try Fixtures.signed(), Fixtures.open, try Fixtures.keys(stranger)),
             ("another kind signed", Fixtures.evidence(try Fixtures.signed(kind: "chip"), kind: "text"), Fixtures.open, paired),
             ("another wire version signed", Fixtures.evidence(try Fixtures.signed(wireVersion: 2), wireVersion: 1), Fixtures.open, paired),
         ]
         for (name, evidence, slot, key) in cases {
-            #expect(Self.checks(evidence, slot: slot, paired: key) == .refused(.signatureInvalid), "\(name)")
+            #expect(Self.verify(evidence, slot: slot, keys: key) == .refused(.signatureInvalid), "\(name)")
         }
     }
 
@@ -284,6 +306,7 @@ struct ReplyVerifierTests {
     /// above all — never verifies as a reply.
     @Test func nothingElseThePhoneSignsIsAReply() throws {
         let base = try Fixtures.signed()
+        let keys = try Fixtures.keys()
         let digest = SHA256.hash(data: ApprovalSigning.shownDigestInput(toolName: "Bash", inputPreview: "ls", projectLabel: "p"))
         let promptID = try #require(PromptID(hex: Fixtures.slotID.hex))
         let decision = try #require(ApprovalSigning.decisionMessage(wireVersion: 1, promptID: promptID, verdict: .allow,
@@ -302,11 +325,11 @@ struct ReplyVerifierTests {
         ]
         for (name, message) in others {
             let signature = try Fixtures.phone.signature(for: message).rawRepresentation
-            #expect(Self.checks(Fixtures.evidence(base, signature: signature), paired: try Fixtures.paired()) == .refused(.signatureInvalid),
+            #expect(Self.verify(Fixtures.evidence(base, signature: signature), keys: keys) == .refused(.signatureInvalid),
                     "\(name)")
         }
-        #expect(Self.reason(Self.checks(Fixtures.evidence(base, signature: try Fixtures.phone.signature(for: reply).rawRepresentation),
-                                        paired: try Fixtures.paired())) == nil, "vacuity: the reply message itself verifies")
+        #expect(Self.reason(Self.verify(Fixtures.evidence(base, signature: try Fixtures.phone.signature(for: reply).rawRepresentation),
+                                        keys: keys)) == nil, "vacuity: the reply message itself verifies")
     }
 
     // MARK: - Order: the first failure wins
@@ -319,11 +342,11 @@ struct ReplyVerifierTests {
         var evidence = Fixtures.evidence(good, wireVersion: 2, slot: Fixtures.slotID.hex.uppercased(), kind: "chip",
                                          text: Array("/clear".utf8), decided: Date(timeIntervalSince1970: TimeInterval(Fixtures.decided) + 0.5),
                                          signature: good.signature.prefix(63))
-        var paired: PairedSignature.Paired?
+        var keys: PairedKeyStore = try Fixtures.keys(nil)
         var slot: ReplyOpenSlot?
         var seen: [ReplyUnverifiedReason] = []
         let fixes: [() throws -> Void] = [
-            { paired = try Fixtures.paired() },
+            { keys = try Fixtures.keys() },
             { evidence = Fixtures.evidence(evidence, kind: good.kind) },
             { evidence = Fixtures.evidence(evidence, decided: good.decided) },
             { evidence = Fixtures.evidence(evidence, signature: Data(count: 64)) },
@@ -334,12 +357,12 @@ struct ReplyVerifierTests {
             { evidence = Fixtures.evidence(evidence, signature: good.signature) },
         ]
         for fix in fixes {
-            if let reason = Self.reason(ReplyVerifier.checks(of: evidence, slot: slot, paired: paired)) { seen.append(reason) }
+            if let reason = Self.reason(Self.verify(evidence, slot: slot, keys: keys)) { seen.append(reason) }
             try fix()
         }
         #expect(seen == [.noPairedKey, .unknownKind, .fractionalDecided, .signatureLength, .wrongWireVersion, .malformedSlot, .noOpenSlot,
                          .textRefused, .signatureInvalid])
-        #expect(Self.reason(ReplyVerifier.checks(of: evidence, slot: slot, paired: paired)) == nil, "all fixed")
+        #expect(Self.reason(Self.verify(evidence, slot: slot, keys: keys)) == nil, "all fixed")
     }
 
     // MARK: - The audit (closed vocabulary)
@@ -435,7 +458,20 @@ struct ReplyVerifierTests {
     typealias RecordPath = ApprovalRecordPathStructureTests
 
     static let verifierFile = "ReplyVerifier.swift"
-    static let replyFiles = [verifierFile, "ReplySlots.swift", "ReplyClock.swift", RecordPath.signatureFile]
+    /// AMENDED (#379, deliberate): the reply link host joins, so the reply
+    /// path's bans read it too.
+    static let replyFiles = [verifierFile, "ReplySlots.swift", "ReplyClock.swift", RecordPath.signatureFile, hostFile]
+    static let hostFile = "ReplyLinkHost.swift"
+    /// #379: the link host is the seam's: of the bans it is exempt from the
+    /// seam's own word alone, which it names at these lines and no other.
+    static let hostSeamSites: [String: Int] = [
+        "import NapCatSeam": 1, "let connection: SeamConnection": 1, "private let peerReader: (Int32) -> SeamPeer?": 1,
+        "private var listener: SeamListener?": 1,
+        "peerReader: @escaping (Int32) -> SeamPeer? = SeamSocket.peer(of:), limits: Limits = .standard) {": 2,
+        "listener = SeamListener(socketPath: socketPath, queue: queue, peerReader: { [weak self] in self?.screened($0) })": 1,
+        "private func screened(_ descriptor: Int32) -> SeamPeer? {": 1, "private func accept(_ connection: SeamConnection) {": 1,
+        "private func writable(_ id: ReplyLinkID) -> SeamConnection? {": 1,
+    ]
 
     /// The verifier's four lines that name the reply wire, as written: the
     /// kind read, the version check, the text rule and the message.
@@ -461,7 +497,9 @@ struct ReplyVerifierTests {
         "if case .refused(let reason) = result {",
         "audit(ReplyVerifierAudit(slot: ReplySlotID(hex: evidence.slot), reason: reason))", "}",
         "return result", "}",
-        "static func checks(of evidence: ReplyEvidence, slot: ReplyOpenSlot?, paired: PairedSignature.Paired?) -> ReplyVerification {",
+        // AMENDED (#379, deliberate): the checks are private; `verify` is
+        // their one caller.
+        "private static func checks(of evidence: ReplyEvidence, slot: ReplyOpenSlot?, paired: PairedSignature.Paired?) -> ReplyVerification {",
         "guard let paired,",
         "let pairingInput = PairingV2.pairingDigestInput(phoneKey: paired.phone.publicKey, macKey: paired.phone.macKey) else {",
         "return .refused(.noPairedKey)", "}",
@@ -499,12 +537,13 @@ struct ReplyVerifierTests {
 
     /// The paired-key check's callers, by name, in the four targets: the
     /// decision verifier's three lines and the reply verifier's three, and
-    /// its own declaration. No other file reads the paired key.
+    /// its own declaration. No other file reads the paired key. AMENDED
+    /// (#379, deliberate): the reply verifier's checks are private.
     static let signatureSites: [String: [String: Int]] = [
         RecordPath.verifierFile: [RecordPath.slotRead: 1, "guard PairedSignature.isValid(signature, over: message, by: pairedKey) else {": 1,
                                   "if PairedSignature.isValid(signature, over: message, by: pairedKey) { return true }": 1],
         verifierFile: ["let paired = PairedSignature.paired(keys)": 1,
-                       "static func checks(of evidence: ReplyEvidence, slot: ReplyOpenSlot?, paired: PairedSignature.Paired?) -> ReplyVerification {": 1,
+                       "private static func checks(of evidence: ReplyEvidence, slot: ReplyOpenSlot?, paired: PairedSignature.Paired?) -> ReplyVerification {": 1,
                        "guard PairedSignature.isValid(signature, over: message, by: paired.key) else {": 1],
         RecordPath.signatureFile: ["enum PairedSignature {": 1],
     ]
@@ -654,6 +693,28 @@ struct ReplyVerifierTests {
         return RecordPath.unique(failures)
     }
 
+    /// The reply verifier's name, as a whole word: in the four targets it
+    /// stands on its own declaration and on the link host's one call of
+    /// `verify` alone, so no other source calls it.
+    static let verifierName = #"\bReplyVerifier\b"#
+    static let verifierDeclared: [String: Int] = ["enum ReplyVerifier {": 1]
+    /// AMENDED (#379, deliberate): the link host's one call of `verify`, on
+    /// its verifier's own queue.
+    static let hostVerifyCall: [String: Int] = ["let result = ReplyVerifier.verify(evidence, slot: slot, keys: keys) { lines.append($0) }": 1]
+
+    /// `sources`: `ApprovalRecordPathStructureTests.uncutPathSources()`.
+    static func verifierNameFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = []
+        for (name, uncut) in sources {
+            for copy in LidGuardStructureTests.constructorScanCopies(uncut) {
+                failures += RecordPath.siteFailures(verifierName, in: copy, file: name,
+                                                    allowed: name == verifierFile ? verifierDeclared : name == hostFile ? hostVerifyCall : [:],
+                                                    rule: "no source but the link host calls the reply verifier, once: its name stands there and on its declaration alone")
+            }
+        }
+        return RecordPath.unique(failures)
+    }
+
     /// `sources`: `ApprovalRecordPathStructureTests.uncutPathSources()`
     /// (Sources/NapCat by file name, the other three targets by path).
     static func lockFailures(_ sources: Sources) -> [String] {
@@ -670,13 +731,22 @@ struct ReplyVerifierTests {
                                                     rule: "no file reaches the verified reply's initializer unnamed")
                 failures += RecordPath.siteFailures(#"\bPairedSignature\b"#, in: copy, file: name, allowed: signatureSites[name] ?? [:],
                                                     rule: "the paired key is read through the paired-key check by the two verifiers alone")
+                if name == verifierFile && RecordPath.hits(RecordPath.implicitInit, in: copy) {
+                    failures.append("an implicit `.init` in \(verifierFile) — every construction there names its type")
+                }
             }
         }
-        failures += handedRuleFailures(sources) + wireNameFailures(sources)
+        failures += verifierNameFailures(sources) + handedRuleFailures(sources) + wireNameFailures(sources)
         for file in replyFiles {
             let code = LidGuardStructureTests.codeOnly(RecordPath.text(file, in: sources))
+            if code.isEmpty { failures.append("\(file) is not read — the reply path's bans would be vacuous") }
             for token in RecordPath.verifierBannedTokens + ["ApprovalDecision", "signatureVerified"] where code.contains(token) {
+                if file == hostFile && token == "Seam" { continue }
                 failures.append("'\(token)' in \(file) — the reply path answers no approval and holds a software public key only")
+            }
+            if file == hostFile {
+                failures += RecordPath.siteFailures("Seam", in: code, file: file, allowed: hostSeamSites,
+                                                    rule: "the link host names the seam at its listener's, its connections' and its peer reader's lines alone")
             }
             if RecordPath.hits(#"\bCK[A-Z]\w*"#, in: code) {
                 failures.append("a CloudKit identifier in \(file) — the reply path reads no record")
@@ -733,6 +803,9 @@ struct ReplyVerifierTests {
                 $0 + "\nlet zz = try? SecureEnclave.P256.Signing.PrivateKey()" }),
             ("the reply path reads a record", Self.mutate(sources, "ReplySlots.swift") { $0 + "\nfunc zz(r: CKRecord) {}" }),
             ("the reply path reaches the intake", Self.mutate(sources, verifier) { $0 + "\nfunc zz(i: ApprovalIntake) {}" }),
+            ("the link host reaches the intake", Self.mutate(sources, Self.hostFile) { $0 + "\nfunc zz(i: ApprovalIntake) {}" }),
+            ("the link host names the seam off its lines", Self.mutate(sources, Self.hostFile) { $0 + "\nlet zz: SeamClient.Type? = nil" }),
+            ("the link host reads a record", Self.mutate(sources, Self.hostFile) { $0 + "\nfunc zz(r: CKRecord) {}" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
@@ -883,6 +956,160 @@ struct ReplyVerifierTests {
         }
         #expect(recordControls.map { $0.text } != sources.map { $0.text }, "the record file's controls applied")
         #expect(Self.wireNameFailures(recordControls).isEmpty, "over-match: \(Self.wireNameFailures(recordControls))")
+    }
+
+    /// The link host alone calls the reply verifier, once: its name stands
+    /// on its own declaration and on that call alone in the four targets,
+    /// so another call, a reference to its checks and an alias each fail.
+    /// The verifier's file holds no implicit `.init`: every construction
+    /// there names its type.
+    @Test func theLinkHostAloneCallsTheReplyVerifierWhoseFileNamesEveryConstruction() throws {
+        let sources = try RecordPath.uncutPathSources()
+        #expect(Self.verifierNameFailures(sources).isEmpty, "\(Self.verifierNameFailures(sources))")
+        let verifier: String = RecordPath.text(Self.verifierFile, in: sources)
+        #expect(verifier.contains("enum ReplyVerifier {\n"), "vacuity: the declaration is in \(Self.verifierFile)")
+        let callers: [(String, Sources)] = [
+            ("the app calls the verifier", Self.mutate(sources, "NapCatApp.swift") {
+                $0 + "\nenum ZZ { static func zz(_ e: ReplyEvidence, _ k: PairedKeyStore) -> ReplyVerification { "
+                    + "ReplyVerifier.verify(e, slot: nil, keys: k) { _ in } } }" }),
+            ("a call held in a closure", Self.mutate(sources, "MenuStateModel.swift") {
+                $0 + "\nenum ZZ { static func zz(_ e: ReplyEvidence, _ s: ReplyOpenSlot?) -> Bool {\n"
+                    + "    let call = { ReplyVerifier.verify(e, slot: s, keys: $0, audit: { _ in }) }\n    return zy(call)\n} }" }),
+            ("the table names the checks", Self.mutate(sources, "ReplySlots.swift") { $0 + "\nenum ZZ { static let zz = ReplyVerifier.checks }" }),
+            ("an alias of the verifier", Self.mutate(sources, "MenuStateModel.swift") { $0 + "\ntypealias ZZ = ReplyVerifier" }),
+            ("a second mention in its own file", Self.mutate(sources, Self.verifierFile) {
+                $0 + "\nenum ZZ { static let zz = ReplyVerifier.signatureByteCount }" }),
+            ("the verifier named in a seam source", Self.mutate(sources, "Sources/NapCatSeam/SeamSocket.swift") {
+                $0 + "\nlet zz = \"x\".ReplyVerifier" }),
+            ("a second call in the link host", Self.mutate(sources, Self.hostFile) {
+                $0 + "\nenum ZZ { static func zz(_ e: ReplyEvidence, _ k: PairedKeyStore) -> ReplyVerification { "
+                    + "ReplyVerifier.verify(e, slot: nil, keys: k) { _ in } } }" }),
+        ]
+        for (name, mutant) in callers {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.verifierNameFailures(mutant).isEmpty && !Self.lockFailures(mutant).isEmpty, "canary '\(name)' must fail the lock")
+        }
+        // An implicit `.init` in the verifier's file, inside a type: what
+        // it builds is not in the text.
+        let implicit: Sources = Self.mutate(sources, Self.verifierFile) {
+            $0 + "\nenum ZZSecond {\n    static func make(_ id: ReplySlotID, _ bytes: [UInt8]) -> VerifiedReply {\n"
+                + "        let made: VerifiedReply = .init(slot: id, text: bytes, textDigest: [])\n        return made\n    }\n}\n"
+        }
+        #expect(implicit.map { $0.text } != sources.map { $0.text }, "canary 'an implicit .init in the verifier's file' did not apply")
+        #expect(Self.lockFailures(implicit).contains { $0.contains("an implicit `.init`") }, "an implicit .init in the verifier's file must fail")
+        // Over-match controls: names that only contain the verifier's, a
+        // construction that names its type, and a whole-line comment.
+        let controls: Sources = Self.mutate(Self.mutate(sources, "MenuStateModel.swift") {
+            $0 + "\nlet replyVerifierCount = 0, zzReplyVerifier = 1, ReplyVerifierRows = 2"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never ReplyVerifier.verify, never typealias ZZ = ReplyVerifier")
+        }, Self.verifierFile) { $0 + "\nenum ZZ { static let zz = Int.init(0), zy = [Int](repeating: 0, count: 1) }" }
+        #expect(controls.map { $0.text } != sources.map { $0.text }, "the controls applied")
+        #expect(Self.verifierNameFailures(controls).isEmpty && Self.lockFailures(controls).isEmpty, "over-match: \(Self.lockFailures(controls))")
+    }
+
+    /// The reply path's own types: named in the four targets by the three
+    /// reply files, and outside them on today's lines alone, each as often
+    /// as written (the link host's; the record file's reading of the
+    /// evidence and its redaction; the latest wall time where a record or a
+    /// signed value holds a time).
+    static let replyTypeNames: String =
+        #"\b(?:ReplyVerifier|ReplySlotTable|ReplyOpenSlot|ReplyEvidence|ReplySlotEvent|ReplyClock|VerifiedReply|ReplyCommit)\b"#
+    static let replyHomes: [String] = [verifierFile, "ReplySlots.swift", "ReplyClock.swift"]
+    static let replyTypeSites: [String: [String: Int]] = [
+        // AMENDED (#379, deliberate): the link host's lines, one by one: its
+        // one table, its clock's default, the evidence's two doors, the
+        // events it applies, and its one call of the verifier.
+        hostFile: [
+            "private lazy var table: ReplySlotTable = ReplySlotTable(repliesOn: { [weak self] in self?.running == true }, lifetime: lifetime)": 2,
+            "now: @escaping () -> ReplyClockReading = ReplyClock.now,": 1, "func receive(_ evidence: ReplyEvidence) {": 1,
+            "private func hand(_ evidence: ReplyEvidence) {": 1,
+            "private func answered(_ event: ReplySlotEvent, on id: ReplyLinkID, at reading: ReplyClockReading) {": 1,
+            "private func apply(_ event: ReplySlotEvent, at reading: ReplyClockReading, heard code: ReplyFrames.TripCode? = nil) -> ReplySlotStep {": 1,
+            "let result = ReplyVerifier.verify(evidence, slot: slot, keys: keys) { lines.append($0) }": 1,
+        ],
+        recordFile: [
+            "case evidence(ReplyEvidence)": 1,
+            "return .evidence(ReplyEvidence(wireVersion: wireVersion, slot: ApprovalSigning.lowercaseHex(slot), kind: kind.token,": 1,
+            "extension ReplyEvidence: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {": 1,
+            #"var description: String { "ReplyEvidence" }"#: 1,
+            "seconds >= 0 && seconds <= ReplyClock.latestWall": 1,
+            "return seconds.isFinite && seconds >= 0 && seconds <= TimeInterval(ReplyClock.latestWall)": 1,
+        ],
+        signerFile: [
+            "&& ReplyWire.isOfferLifetimeValid(minted: minted, expires: expires) && expires <= ReplyClock.latestWall": 1,
+            "&& time <= ReplyClock.latestWall": 1,
+        ],
+    ]
+
+    /// `sources`: `ApprovalRecordPathStructureTests.uncutPathSources()`
+    /// (Sources/NapCat by file name, the other three targets by path, so a
+    /// reply file's name in another target is no home).
+    static func replyTypeNameFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = []
+        for (name, uncut) in sources where !replyHomes.contains(name) {
+            for copy in LidGuardStructureTests.constructorScanCopies(uncut) {
+                failures += RecordPath.siteFailures(replyTypeNames, in: copy, file: name, allowed: replyTypeSites[name] ?? [:],
+                                                    rule: "the reply path's types are named by its three files, and elsewhere on today's lines alone")
+            }
+        }
+        for file in replyHomes + replyTypeSites.keys.sorted() where !sources.contains(where: { $0.name == file }) {
+            failures.append("\(file) is not where the reply path's types are — the rule would be vacuous")
+        }
+        return RecordPath.unique(failures)
+    }
+
+    /// Outside the reply path's own files its types are named on today's
+    /// lines alone: the link host's, which build the one table and call the
+    /// verifier once; the record file's reading of the evidence and its
+    /// redaction; and the latest wall time in the record file and the
+    /// signer.
+    @Test func theReplyPathsTypesAreNamedInItsOwnFilesAndOnTodaysLinesAlone() throws {
+        let sources = try RecordPath.uncutPathSources()
+        #expect(Self.replyTypeNameFailures(sources).isEmpty, "\(Self.replyTypeNameFailures(sources))")
+        for (file, lines) in Self.replyTypeSites {
+            for line in lines.keys {
+                #expect(RecordPath.text(file, in: sources).contains(line), "vacuity: '\(line.prefix(50))' is in \(file)")
+            }
+        }
+        let recordClock: String = "        seconds >= 0 && seconds <= ReplyClock.latestWall\n"
+        #expect(RecordPath.text(Self.recordFile, in: sources).contains(recordClock), "vacuity: the record file's clock line is where its canary plants")
+        let mutants: [(String, Sources)] = [
+            ("the app builds a table", Self.mutate(sources, "ConnectivitySimulator.swift") {
+                $0 + "\nenum ZZTable {\n    static func run(_ link: ReplyLinkBinding, _ shown: [UInt8]) -> ReplyMint {\n"
+                    + "        var table = ReplySlotTable(repliesOn: { true }, lifetime: { 600 })\n"
+                    + "        return table.mint(on: link, sessionID: \"\", shown: shown, now: ReplyClock.now()).0\n    }\n}\n" }),
+            ("the app verifies under a key of its own", Self.mutate(sources, "ConnectivitySimulator.swift") {
+                $0 + "\nenum ZZOwnKey {\n    static func run(_ e: ReplyEvidence, _ id: ReplySlotID, _ k: PairedKeyStore) -> ReplyVerification {\n"
+                    + "        ReplyVerifier.verify(e, slot: .init(id: id, shown: []), keys: k) { _ in }\n    }\n}\n" }),
+            ("an open slot built in the app", Self.mutate(sources, "MenuStateModel.swift") {
+                $0 + "\nenum ZZ { static func zz(_ s: ReplySlotID) -> Any { ReplyOpenSlot(id: s, shown: []) } }" }),
+            ("a verified reply taken as a parameter", Self.mutate(sources, "MenuStateModel.swift") { $0 + "\nfunc zz(_ r: VerifiedReply?) {}" }),
+            ("a commit's payload named in the app", Self.mutate(sources, "NapCatApp.swift") { $0 + "\nlet zz: [ReplyCommit] = []" }),
+            ("an event named in a seam source", Self.mutate(sources, "Sources/NapCatSeam/SeamSocket.swift") { $0 + "\nlet zz: ReplySlotEvent? = nil" }),
+            ("a reply file's name in the wire's target",
+             sources + [(name: "Sources/NapCatWire/ReplySlots.swift", text: "enum ZZ { static let zz: ReplySlotTable? = nil }\n")]),
+            ("a third evidence line in the record file", Self.mutate(sources, Self.recordFile) {
+                $0 + "\nenum ZZ { static let zz: ReplyEvidence? = nil }" }),
+            ("the clock read in the signer", Self.mutate(sources, Self.signerFile) { $0 + "\nenum ZZ { static let zz = ReplyClock.now() }" }),
+            ("a listed clock line changed", Self.mutate(sources, Self.recordFile) {
+                $0.replacingOccurrences(of: recordClock, with: "        seconds >= 0 && seconds <= ReplyClock.latestWall + 1\n") }),
+            ("the link host builds an open slot", Self.mutate(sources, Self.hostFile) {
+                $0 + "\nenum ZZ { static func zz(_ s: ReplySlotID) -> Any { ReplyOpenSlot(id: s, shown: []) } }" }),
+            ("a third evidence line in the link host", Self.mutate(sources, Self.hostFile) { $0 + "\nenum ZZ { static let zz: ReplyEvidence? = nil }" }),
+            ("the link host reads the clock itself", Self.mutate(sources, Self.hostFile) { $0 + "\nenum ZZ { static let zz = ReplyClock.now() }" }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.replyTypeNameFailures(mutant).isEmpty, "canary '\(name)' must fail the rule")
+        }
+        // Over-match controls: names that only contain the reply types',
+        // the types named inside the reply files, and a whole-line comment.
+        let controls: Sources = Self.mutate(Self.mutate(sources, "MenuStateModel.swift") {
+            $0 + "\nlet replyClockCount = 0, zzReplyEvidence = 1, ReplySlotTableRows = 2, verifiedReplyNote = 3, ReplyCommitted = 4"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never ReplySlotTable(, never ReplyVerifier.verify, never ReplyClock.now()")
+        }, "ReplySlots.swift") { $0 + "\nenum ZZ { static let zz: [ReplyEvidence] = [], zy = ReplyClock.readyWindow }" }
+        #expect(controls.map { $0.text } != sources.map { $0.text }, "the controls applied")
+        #expect(Self.replyTypeNameFailures(controls).isEmpty, "over-match: \(Self.replyTypeNameFailures(controls))")
     }
 
     static func mutate(_ sources: Sources, _ name: String, _ transform: (String) -> String) -> Sources {

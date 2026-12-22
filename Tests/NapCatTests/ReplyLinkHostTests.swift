@@ -1,0 +1,1323 @@
+// AppKit, not Foundation: an explicit `import Foundation` next to `import
+// Testing` triggers the _Testing_Foundation cross-import overlay, which the
+// CLT frameworks dir does not ship.
+import AppKit
+import CryptoKit
+@testable import NapCatWire
+import Testing
+@testable import NapCat
+@testable import NapCatSeam
+
+/// A link host over a socket under its own temporary root, a paired-key
+/// store over in-memory fakes whose reads are recorded (and can be held), a
+/// clock the test moves by hand, and every sink recorded. Nothing here
+/// reaches a real folder, the keychain, a preference or a process.
+final class ReplyLinkWorld: @unchecked Sendable {
+    typealias Fixtures = ReplyFixtures
+
+    /// The host's clock, moved by hand.
+    final class Clock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seconds: Double = 0
+        private var slept: Double = 0
+
+        func reading() -> ReplyClockReading { lock.withLock { Fixtures.at(seconds, slept: slept) } }
+        func set(_ value: Double, slept: Double = 0) { lock.withLock { seconds = value; self.slept = slept } }
+    }
+
+    /// Calls of the injected peer reader.
+    final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func bump() { lock.withLock { value += 1 } }
+    }
+
+    /// The key store's reads: where each ran, and a gate that can hold them.
+    final class KeyReads: @unchecked Sendable {
+        private let lock = NSLock()
+        private var onHostQueue: [Bool] = []
+        private var holding = false
+        private var waiting = 0
+        private let released = DispatchSemaphore(value: 0)
+        let started = ApprovalsInbox<Void>()
+
+        var count: Int { lock.withLock { onHostQueue.count } }
+        var anyOnHostQueue: Bool { lock.withLock { onHostQueue.contains(true) } }
+
+        func hold() { lock.withLock { holding = true } }
+
+        /// Lets every held read go, and the later ones through.
+        func release() {
+            let held: Int = lock.withLock {
+                holding = false
+                defer { waiting = 0 }
+                return waiting
+            }
+            for _ in 0..<held { released.signal() }
+        }
+
+        func record(onHostQueue: Bool) {
+            let held: Bool = lock.withLock {
+                self.onHostQueue.append(onHostQueue)
+                if holding { waiting += 1 }
+                return holding
+            }
+            started.put(())
+            if held { released.wait() }
+        }
+    }
+
+    /// A status as the sink got it.
+    struct Status: Equatable {
+        let slot: ReplySlotID
+        let code: ReplyStatusCode
+        let reply: [UInt8]
+    }
+
+    static let hostKey = DispatchSpecificKey<Bool>()
+
+    let root: URL
+    let socketPath: String
+    let clock = Clock()
+    let audits = ApprovalsInbox<String>()
+    let statuses = ApprovalsInbox<Status>()
+    let halts = ApprovalsInbox<ReplyLinkHost.Halt>()
+    let idles = ApprovalsInbox<ReplyLinkID>()
+    let readerCalls = Counter()
+    let keyReads = KeyReads()
+    let items = FakeTopicStore()
+    let keys: PairedKeyStore
+    var host: ReplyLinkHost?
+
+    /// A started host. `peer`: what the injected reader answers (the real
+    /// credentials when nil).
+    init(limits: ReplyLinkHost.Limits = ReplyLinkWorld.slow, peer: ((Int32) -> SeamPeer?)? = nil, start: Bool = true) throws {
+        root = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("rlh-" + UUID().uuidString.prefix(8).lowercased(), isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        socketPath = root.path + "/link/link.sock"
+        precondition(socketPath.utf8.count < 104, "the scratch path must fit sun_path: \(socketPath)")
+        keys = PairedKeyStore(items: items, unpairs: UnpairRecord(medium: FakeTopicStore()), liveMarker: PairingLiveMarker(medium: FakeTopicStore()))
+        let block: MacKeyBlock = PairingV2Fixture.block(of: PairingV2Fixture.macPrivateKey)
+        let paired: PairedPhone = try #require(PairedPhone(publicKey: Array(Fixtures.phone.publicKey.x963Representation), macKey: block.macKey,
+                                                           pairedAt: Date(timeIntervalSince1970: 1_800_000_000)))
+        guard keys.commit(paired, block: block, selfTest: PairingV2Fixture.selfTest) else { throw WorldError.notPaired }
+        let reads = keyReads
+        items.setObserver { call in
+            if call == "read" { reads.record(onHostQueue: DispatchQueue.getSpecific(key: ReplyLinkWorld.hostKey) == true) }
+        }
+        let (audits, statuses, halts, idles, clock, calls) = (audits, statuses, halts, idles, clock, readerCalls)
+        let reader: (Int32) -> SeamPeer? = peer ?? SeamSocket.peer(of:)
+        let host = ReplyLinkHost(socketPath: socketPath, keys: keys, lifetime: { 600 }, idle: { idles.put($0) },
+                                 status: { statuses.put(Status(slot: $0, code: $1, reply: $2)) }, halted: { halts.put($0) },
+                                 audit: { audits.put($0.code) }, now: { clock.reading() },
+                                 peerReader: { calls.bump(); return reader($0) }, limits: limits)
+        host.queue.setSpecific(key: Self.hostKey, value: true)
+        self.host = host
+        if start { precondition(host.start(), "the scratch host must listen") }
+    }
+
+    deinit {
+        host?.kill(.quit)
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    enum WorldError: Error { case notPaired, refused }
+
+    /// Ticks and the hello limit far outside any row, unless a row sets them.
+    static let slow = ReplyLinkHost.Limits(maxLinks: 64, acceptsPerSecond: 1_000, helloSeconds: 600, tickInterval: 3_600,
+                                           maxEvidences: 8, strayFrames: 3)
+
+    var started: ReplyLinkHost { host! }
+
+    var socketExists: Bool { FileManager.default.fileExists(atPath: socketPath) }
+
+    /// What the scratch folder holds.
+    var folderEntries: [String] { (try? FileManager.default.contentsOfDirectory(atPath: root.path + "/link")) ?? [] }
+
+    func session() -> ReplyLinkSession { ReplyLinkSession(socketPath) }
+
+    /// A session whose `hello` the host admitted.
+    func admitted(_ claim: String = ReplyLinkWorld.claimText) throws -> ReplyLinkSession {
+        let session = self.session()
+        try #require(session.connection != nil, "the session connects")
+        session.claim = claim
+        #expect(session.say(Self.hello(claim)))
+        #expect(audits.next(where: { $0 == "reply.link.admitted" }) != nil, "the hello is admitted")
+        return session
+    }
+
+    /// A session admitted and reported idle: it and the host's handle for it.
+    func idle(_ claim: String = ReplyLinkWorld.claimText) throws -> (ReplyLinkSession, ReplyLinkID) {
+        let session = try admitted(claim)
+        #expect(session.say(.turnEnd(session: Self.claim(claim))))
+        return (session, try #require(idles.next()))
+    }
+
+    /// A slot minted on `id`.
+    func mint(_ id: ReplyLinkID) throws -> ReplySlotID {
+        guard case .minted(let slot, _, _)? = started.mint(on: id, shown: Fixtures.shown) else { throw WorldError.refused }
+        return slot
+    }
+
+    /// A slot minted on `id` and the phone's reply for it handed in: the
+    /// `prepare` line the session got.
+    func prepared(_ session: ReplyLinkSession, _ id: ReplyLinkID, text: [UInt8] = Fixtures.text) throws -> (ReplySlotID, String) {
+        let slot = try mint(id)
+        started.receive(try Fixtures.signed(text: text, slot: slot, shown: Fixtures.shown))
+        let line = try #require(session.lines.next(where: { $0.contains(#""frame":"prepare""#) }))
+        return (slot, line)
+    }
+
+    /// A slot prepared on `id`, then `ready` from its session: the text
+    /// line the session got.
+    func committed(_ session: ReplyLinkSession, _ id: ReplyLinkID, text: [UInt8] = Fixtures.text,
+                   claim: String? = nil) throws -> (ReplySlotID, String) {
+        let (slot, _) = try prepared(session, id, text: text)
+        #expect(session.say(.ready(slot: Self.slot(slot), session: Self.claim(claim ?? session.claim))))
+        let line = try #require(session.lines.next(where: { $0.contains(#""frame":"commit""#) }))
+        return (slot, line)
+    }
+
+    /// Waits until the host's queue has run everything handed to it so far.
+    func settle() { started.queue.sync {} }
+
+    // MARK: Frames
+
+    static let claimText = "zz-claim-0001"
+
+    static func claim(_ text: String) -> ReplyFrames.SessionID { ReplyFrames.SessionID(Array(text.utf8))! }
+
+    static func version(_ parts: [Int]) -> ReplyFrames.ClaudeVersion {
+        ReplyFrames.ClaudeVersion(major: parts[0], minor: parts[1], patch: parts[2])!
+    }
+
+    static func hello(_ claim: String = claimText, version parts: [Int] = ReplyLinkHost.lowestVersion) -> ReplyFrame {
+        .hello(ReplyFrames.Hello(kind: .terminal, session: Self.claim(claim), claude: version(parts)))
+    }
+
+    static func slot(_ id: ReplySlotID) -> ReplyFrames.Slot { ReplyFrames.Slot(id.bytes)! }
+
+    /// The host's frame on a line, read as the host's.
+    static func frame(_ line: String) -> ReplyFrame? {
+        guard case .frame(let frame) = ReplyFrames.read(Array(line.utf8), form: .link, sentBy: .host) else { return nil }
+        return frame
+    }
+
+    /// The table's end line for `slot`, as the audit carries it.
+    static func ended(_ slot: ReplySlotID, _ code: ReplyStatusCode, _ cause: String) -> String {
+        "slot=" + slot.hex + " reply.slot.ended." + code.rawValue + "." + cause
+    }
+}
+
+/// A session's side of one link: its lines from the host and its close.
+final class ReplyLinkSession: @unchecked Sendable {
+    let queue = DispatchQueue(label: "test.replylink.session")
+    let lines = ApprovalsInbox<String>()
+    let closes = ApprovalsInbox<Void>()
+    let connection: SeamConnection?
+    /// The session ID this side claims (set by the world as it says `hello`).
+    var claim: String = ReplyLinkWorld.claimText
+
+    init(_ socketPath: String) {
+        let queue = self.queue
+        let lines = self.lines
+        let closes = self.closes
+        connection = queue.sync {
+            let connection = SeamClient.connect(socketPath: socketPath, queue: queue)
+            connection?.start(onLine: { lines.put(String(decoding: $0, as: UTF8.self)) }, onClose: { closes.put(()) })
+            return connection
+        }
+    }
+
+    deinit { queue.sync { connection?.close() } }
+
+    @discardableResult
+    func say(_ frame: ReplyFrame) -> Bool { line(ReplyFrames.line(frame, form: .link)) }
+
+    @discardableResult
+    func line(_ text: String) -> Bool { queue.sync { connection?.send(text) ?? false } }
+
+    func close() { queue.sync { connection?.close() } }
+
+    /// Whether the host closed the link within `seconds`.
+    func closed(within seconds: Double = ApprovalsInbox<Void>.arrivalSeconds) -> Bool { closes.next(within: seconds) != nil }
+}
+
+/// A bare socket to the host that reads nothing unless asked: a peer that
+/// does not read, and a peer the host may refuse.
+final class ReplyLinkRawPeer {
+    let descriptor: Int32
+
+    init?(_ socketPath: String) {
+        guard let address = SeamSocket.address(socketPath), let descriptor = SeamSocket.makeSocket() else { return nil }
+        // The option before the connect: the host may close this peer at any
+        // moment after it, and a socket closed from the far end takes none.
+        var on: Int32 = 1
+        guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0,
+              SeamSocket.connect(descriptor, to: address) else {
+            Darwin.close(descriptor)
+            return nil
+        }
+        self.descriptor = descriptor
+    }
+
+    deinit { Darwin.close(descriptor) }
+
+    func write(_ text: String) -> Bool {
+        let bytes = Array((text + "\n").utf8)
+        return bytes.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, $0.count) } == bytes.count
+    }
+
+    /// Everything the host wrote until it closed the link, or nil when it
+    /// did not close within `seconds`.
+    func readToEnd(within seconds: Double) -> [UInt8]? {
+        let deadline = Date().addingTimeInterval(seconds)
+        var bytes: [UInt8] = []
+        while deadline.timeIntervalSinceNow > 0 {
+            var poller = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&poller, 1, Int32(max(1, deadline.timeIntervalSinceNow * 1000)))
+            guard ready > 0 else { continue }
+            var buffer = [UInt8](repeating: 0, count: 65_536)
+            let count = read(descriptor, &buffer, buffer.count)
+            if count == 0 { return bytes }
+            if count < 0 {
+                if errno == EINTR || errno == EAGAIN { continue }
+                return bytes
+            }
+            bytes += buffer[0..<count]
+        }
+        return nil
+    }
+}
+
+/// The reply link host: the peer check and the limits, `hello`, the frames,
+/// the mint door, the road to the reply's text, the verify hop, the ticks,
+/// the stop and the Replies-off rule, over real sockets under a temporary
+/// root, with a clock the test moves.
+struct ReplyLinkHostTests {
+    typealias World = ReplyLinkWorld
+    typealias Fixtures = ReplyFixtures
+
+    static let short: Double = 0.4
+
+    // MARK: - Listening, the peer check, the limits
+
+    @Test func startListensAndAStopRemovesTheSocket() throws {
+        let world = try World()
+        #expect(world.socketExists, "listening at the injected path")
+        let session = try world.admitted()
+        world.started.kill(.quit)
+        #expect(session.closed(), "the link ends")
+        #expect(!world.socketExists, "after a stop the socket file is gone")
+        // A path the seam refuses: false, nothing listening, the switch off.
+        let refused = try World(start: false)
+        try FileManager.default.createDirectory(atPath: refused.socketPath, withIntermediateDirectories: true)
+        #expect(!refused.started.start(), "a directory where the socket goes is refused")
+        #expect(refused.started.mint(on: ReplyLinkID(value: 1), shown: Fixtures.shown) == nil, "the switch stays off")
+        #expect(refused.audits.all.contains("reply.mint.door.notRunning"))
+    }
+
+    @Test(arguments: ["another user", "another token user", "no credentials"])
+    func aPeerOfAnotherUserIsClosedBeforeAFrameIsRead(_ row: String) throws {
+        let own = geteuid()
+        let answer: SeamPeer? = switch row {
+        case "another user": SeamPeer(uid: own + 1, tokenUID: own, pid: 1)
+        case "another token user": SeamPeer(uid: own, tokenUID: own + 1, pid: 1)
+        default: nil
+        }
+        let world = try World(peer: { _ in answer })
+        let peer = try #require(ReplyLinkRawPeer(world.socketPath))
+        _ = peer.write(ReplyFrames.line(World.hello(), form: .link))
+        #expect(peer.readToEnd(within: ApprovalsInbox<Void>.arrivalSeconds) == [], "closed, nothing written")
+        #expect(world.audits.next(where: { $0 == "reply.link.peerRefused" }) != nil, "one closed code")
+        world.settle()
+        #expect(world.audits.all == ["reply.link.peerRefused"], "what it wrote reached no handler: \(world.audits.all)")
+        #expect(world.idles.all.isEmpty && world.readerCalls.count == 1)
+    }
+
+    @Test func theReadersAnswerIsPassedThroughUnchanged() throws {
+        let own = geteuid()
+        let world = try World(peer: { _ in SeamPeer(uid: own, tokenUID: own, pid: 4_242) })
+        _ = try world.admitted()
+        #expect(world.readerCalls.count == 1, "the injected reader decides the peer, once")
+    }
+
+    /// The limits of a host that is handed none, each by its value, and no
+    /// limit beside them.
+    @Test func theStandardLimitsAreTheDesignedValues() {
+        let standard = ReplyLinkHost.Limits.standard
+        #expect(standard.maxLinks == 64, "links at once")
+        #expect(standard.acceptsPerSecond == 8, "accepts in any one second")
+        #expect(standard.helloSeconds == 5, "seconds a link may take to send hello")
+        #expect(standard.tickInterval == 0.5, "seconds between two ticks")
+        #expect(standard.maxEvidences == 8, "evidences waiting or running")
+        #expect(standard.strayFrames == 3, "frames for no live slot since the link's last mint")
+        let fields: [String] = Mirror(reflecting: standard).children.compactMap(\.label)
+        #expect(fields == ["maxLinks", "acceptsPerSecond", "helloSeconds", "tickInterval", "maxEvidences", "strayFrames"],
+                "every limit is compared above: \(fields)")
+    }
+
+    @Test func eightAcceptsASecondAndTheNinthIsClosedUnread() throws {
+        var limits = World.slow
+        limits.acceptsPerSecond = 8
+        let world = try World(limits: limits)
+        world.clock.set(10)
+        var sessions: [ReplyLinkSession] = []
+        for index in 0..<8 {
+            sessions.append(try world.admitted("zz-claim-\(index)"))
+        }
+        #expect(world.readerCalls.count == 8)
+        let ninth = world.session()
+        if ninth.connection != nil { #expect(ninth.closed(), "the ninth is closed unread") }
+        #expect(world.audits.next(where: { $0 == "reply.link.acceptLimit" }) != nil)
+        #expect(world.readerCalls.count == 8, "the injected reader is not called for the ninth")
+        world.clock.set(11)
+        sessions.append(try world.admitted("zz-claim-next"))
+        #expect(world.readerCalls.count == 9, "one second later the next is taken")
+        // A clock that ran backwards refuses.
+        world.clock.set(10.5)
+        let backwards = world.session()
+        if backwards.connection != nil { #expect(backwards.closed()) }
+        #expect(world.audits.next(where: { $0 == "reply.link.acceptLimit" }) != nil && world.readerCalls.count == 9)
+    }
+
+    @Test func the65thLinkIsClosedUnreadAndNothingIsDisplaced() throws {
+        let world = try World()
+        var sessions: [ReplyLinkSession] = []
+        for index in 0..<64 {
+            sessions.append(try world.admitted("zz-claim-\(index)"))
+        }
+        let extra = world.session()
+        if extra.connection != nil { #expect(extra.closed(), "the 65th is closed unread") }
+        #expect(world.audits.next(where: { $0 == "reply.link.linkLimit" }) != nil)
+        #expect(sessions.allSatisfy { $0.closes.next(within: Self.short) == nil }, "nothing displaced")
+        sessions[0].close()
+        // A closed link frees its place: the next is taken.
+        var next: ReplyLinkSession?
+        for _ in 0..<50 where next == nil {
+            world.settle()
+            let candidate = world.session()
+            if candidate.connection != nil, candidate.say(World.hello("zz-claim-again")),
+               world.audits.next(within: 2, where: { $0 == "reply.link.admitted" || $0 == "reply.link.linkLimit" }) == "reply.link.admitted" {
+                next = candidate
+            }
+        }
+        #expect(next != nil, "when a link closes, the next is taken")
+    }
+
+    // MARK: - hello
+
+    @Test func aLinksFirstFrameMustBeHelloAndOnlyTheFirst() throws {
+        var limits = World.slow
+        limits.helloSeconds = 0.3
+        let world = try World(limits: limits)
+        let early = world.session()
+        #expect(early.say(.busy))
+        #expect(early.closed(), "a first frame that is not hello closes the link")
+        #expect(world.audits.next(where: { $0 == "reply.link.beforeHello" }) != nil)
+        let twice = try world.admitted()
+        #expect(twice.say(World.hello()))
+        #expect(twice.closed(), "a second hello closes the link")
+        #expect(world.audits.next(where: { $0 == "reply.link.badFrame" }) != nil)
+        let silent = world.session()
+        #expect(silent.closed(), "no frame within the hello limit closes the link")
+        #expect(world.audits.next(where: { $0 == "reply.link.helloLate" }) != nil)
+        #expect(early.lines.all.isEmpty && twice.lines.all.isEmpty && silent.lines.all.isEmpty, "none is written to")
+    }
+
+    /// The writer's `hello` with another protocol version, and with another
+    /// session kind.
+    static var anotherVersion: String { ReplyFrames.line(World.hello(), form: .link).replacingOccurrences(of: #""v":1,"#, with: #""v":2,"#) }
+    static var anotherKind: String {
+        ReplyFrames.line(World.hello(), form: .link).replacingOccurrences(of: #""kind":"terminal""#, with: #""kind":"desktop""#)
+    }
+
+    @Test func aRefusedHelloGetsByeAsItsFirstAndOnlyWrite() throws {
+        let world = try World()
+        let below = World.stepBelow(ReplyLinkHost.lowestVersion)
+        for (name, line) in [("another protocol version", Self.anotherVersion),
+                             ("a version below the lowest", ReplyFrames.line(World.hello(version: below), form: .link))] {
+            let session = world.session()
+            #expect(session.line(line), "\(name)")
+            #expect(session.closed(), "\(name): the link closes")
+            #expect(session.lines.all == [ReplyFrames.line(.bye, form: .link)], "\(name): bye first and only: \(session.lines.all)")
+            #expect(world.audits.next(where: { $0 == "reply.link.helloRefused" }) != nil, "\(name): one closed code")
+        }
+        // Another kind is a refused line: closed with no write.
+        let session = world.session()
+        #expect(session.line(Self.anotherKind))
+        #expect(session.closed())
+        #expect(session.lines.all.isEmpty, "a refused line gets no write")
+        #expect(world.audits.next(where: { $0 == "reply.link.refused.members" }) != nil)
+    }
+
+    static func stating(_ parts: [Int]) -> ReplyFrames.Hello {
+        ReplyFrames.Hello(kind: .terminal, session: World.claim("zz"), claude: World.version(parts))
+    }
+
+    /// The pure rule over a lowest version it is handed (neutral numbers):
+    /// three numbers, compared in order, never one alone and never as text.
+    @Test func theHelloRuleReadsTheVersionAsThreeNumbers() {
+        let lowest = [4, 7, 120]
+        let rows: [([Int], Bool, String)] = [
+            ([4, 7, 120], true, "at the lowest"), ([4, 7, 119], false, "one patch below"),
+            ([4, 6, 500], false, "a lower minor with a higher patch"), ([3, 9, 900], false, "a lower major with a higher minor and patch"),
+            ([4, 8, 3], true, "a higher minor with a lower patch"), ([5, 0, 0], true, "a higher major with a lower minor and patch"),
+        ]
+        for (parts, admitted, name) in rows {
+            #expect(ReplyLinkHost.admits(Self.stating(parts), lowest: lowest, refused: []) == admitted, "\(name): \(parts)")
+        }
+        #expect(!ReplyLinkHost.admits(Self.stating([2, 1, 99]), lowest: [2, 1, 336], refused: []), "99 is below 336, as numbers")
+        // The rule follows the lowest version it is handed.
+        let compiled: [Int] = ReplyLinkHost.lowestVersion
+        #expect(!ReplyLinkHost.admits(Self.stating(compiled), lowest: World.stepAbove(compiled), refused: []))
+        #expect(ReplyLinkHost.admits(Self.stating(World.stepBelow(compiled)), lowest: World.stepBelow(compiled), refused: []))
+        // A refused list (empty today): a row injects one; its neighbours stay admitted.
+        let listed: [Int] = [4, 7, 130]
+        #expect(!ReplyLinkHost.admits(Self.stating(listed), lowest: lowest, refused: [listed]))
+        #expect(ReplyLinkHost.admits(Self.stating(World.stepBelow(listed)), lowest: lowest, refused: [listed]))
+        #expect(ReplyLinkHost.admits(Self.stating(World.stepAbove(listed)), lowest: lowest, refused: [listed]))
+        // A lowest version that is not three numbers admits nothing.
+        #expect(!ReplyLinkHost.admits(Self.stating([9, 9, 9]), lowest: [4, 7], refused: []))
+    }
+
+    /// The pin of the lowest version a `hello` may state.
+    static let lowestVersionPin: [Int] = [2, 1, 355]
+
+    /// The compiled lowest version equals its pin, number by number; the
+    /// refused list is empty; and the lowest version is never set below
+    /// the bound.
+    @Test func theLowestVersionIsPinned() {
+        #expect(ReplyLinkHost.lowestVersion == Self.lowestVersionPin)
+        #expect(ReplyLinkHost.refusedVersions.isEmpty)
+        // The lowest version is never set below it.
+        let bound: [Int] = [2, 1, 353]
+        #expect(!ReplyLinkHost.lowestVersion.lexicographicallyPrecedes(bound) && ReplyLinkHost.lowestVersion.count == 3)
+    }
+
+    @Test func theSessionClaimIsInNoAuditLine() throws {
+        let world = try World()
+        let claim = "zz-unlogged-claim-7d1e"
+        let other = "zz-unlogged-claim-7d1f"
+        let (session, id) = try world.idle(claim)
+        let (slot, _) = try world.prepared(session, id)
+        #expect(session.say(.ready(slot: World.slot(slot), session: World.claim(other))))
+        #expect(session.closed(), "a claim that differs closes the link")
+        let (again, againID) = try world.idle(claim)
+        _ = try world.committed(again, againID, claim: claim)
+        world.started.kill(.quit)
+        let bridge: [String] = [ReplyFrames.line(.turnEnd(session: World.claim(claim)), form: .link),
+                                ReplyFrames.line(.turnEnd(session: World.claim(other)), form: .link)]
+        let lines: [String] = world.audits.all
+        #expect(lines.count > 5, "vacuity: \(lines.count) audit lines")
+        for line in lines {
+            #expect(!line.contains(claim) && !line.contains(other) && !bridge.contains(where: line.contains), "\(line)")
+        }
+    }
+
+    // MARK: - Frames
+
+    /// Each inbound kind on a link whose slot is open: the table's end it
+    /// asks for, as the audit records it (the cause, the code).
+    static let mapped: [(name: String, frame: ReplyFrame, code: ReplyStatusCode, cause: String)] = [
+        ("state", .state, .withdrawn, "withdrawal.leftIdle"),
+        ("busy", .busy, .withdrawn, "withdrawal.turnStarted"),
+        ("local", .local, .answeredAtMac, "local.prompt"),
+        ("command", .command, .answeredAtMac, "local.command"),
+        ("stop", .stop, .answeredAtMac, "local.stop"),
+        ("load", .conversationSwap, .withdrawn, "withdrawal.conversationSwapped"),
+        ("receive", .receive, .withdrawn, "withdrawal.deliveryReceived"),
+        ("end", .end, .withdrawn, "withdrawal.sessionEnded"),
+    ]
+
+    @Test func eachInboundKindMapsToItsEvent() throws {
+        let world = try World()
+        for row in Self.mapped {
+            let (session, id) = try world.idle()
+            let slot = try world.mint(id)
+            #expect(session.say(row.frame))
+            #expect(world.audits.next(where: { $0 == World.ended(slot, row.code, row.cause) }) != nil, "\(row.name)")
+            let status = try #require(world.statuses.next(), "\(row.name)")
+            #expect(status == World.Status(slot: slot, code: row.code, reply: []), "\(row.name)")
+            #expect(session.closes.next(within: Self.short) == nil, "\(row.name): the link stays")
+            session.close()
+        }
+        // The idle report: no event; the idle sink, with the host's handle.
+        let (session, id) = try world.idle()
+        #expect(session.say(.turnEnd(session: World.claim(World.claimText))))
+        #expect(world.idles.next() == id, "once per report")
+    }
+
+    @Test(arguments: ["tail", "a refused line", "a host kind", "a second hello of another version"])
+    func aBadFrameEndsTheSlotAndClosesTheLink(_ row: String) throws {
+        let world = try World()
+        let (session, id) = try world.idle()
+        let slot = try world.mint(id)
+        let line: String = switch row {
+        case "tail": ReplyFrames.line(.tail(ReplyFrames.TailText(Array("the end".utf8))!), form: .link)
+        case "a refused line": "{not a frame"
+        case "a host kind": ReplyFrames.line(.cancel(slot: World.slot(slot)), form: .link)
+        default: Self.anotherVersion
+        }
+        #expect(session.line(line))
+        #expect(session.closed(), "\(row): the link closes")
+        #expect(world.audits.next(where: { $0 == World.ended(slot, .withdrawn, "link.badFrame") }) != nil, "\(row)")
+        #expect(world.statuses.next() == World.Status(slot: slot, code: .withdrawn, reply: []))
+        #expect(session.lines.all.isEmpty, "\(row): nothing written")
+    }
+
+    @Test func aSecondIdleReportBeforeReadyCommitsNothing() throws {
+        let world = try World()
+        let (session, id) = try world.idle()
+        let (slot, _) = try world.prepared(session, id)
+        #expect(session.say(.turnEnd(session: World.claim(World.claimText))))
+        #expect(world.idles.next() == id)
+        #expect(session.say(.ready(slot: World.slot(slot), session: World.claim(World.claimText))))
+        #expect(world.audits.next(where: { $0 == World.ended(slot, .notDelivered, "readyMismatched") }) != nil)
+        #expect(session.lines.next(where: { $0.contains(#""frame":"cancel""#) }) != nil, "cancel goes to the link")
+        #expect(!session.lines.all.contains { $0.contains(#""frame":"commit""#) }, "nothing committed")
+    }
+
+    @Test func aLinksFramesTouchItsOwnSlotAlone() throws {
+        let world = try World()
+        let (first, firstID) = try world.idle("zz-claim-a")
+        let (second, secondID) = try world.idle("zz-claim-b")
+        let (firstSlot, _) = try world.prepared(first, firstID)
+        let (secondSlot, _) = try world.prepared(second, secondID)
+        // The first link names the second's slot: its own slot ends, the
+        // second's is untouched.
+        #expect(first.say(.ready(slot: World.slot(secondSlot), session: World.claim("zz-claim-a"))))
+        #expect(world.audits.next(where: { $0 == World.ended(firstSlot, .notDelivered, "readyMismatched") }) != nil)
+        #expect(first.say(.result(slot: World.slot(secondSlot), dropped: nil)))
+        #expect(second.say(.ready(slot: World.slot(secondSlot), session: World.claim("zz-claim-b"))))
+        #expect(second.lines.next(where: { $0.contains(#""frame":"commit""#) }) != nil, "the second's slot still commits")
+        #expect(!first.lines.all.contains { $0.contains(#""frame":"commit""#) })
+    }
+
+    @Test func everyLinkThatClosesIsReportedOnce() throws {
+        let world = try World()
+        // Open, preparing: withdrawn, with no cancel.
+        let (open, openID) = try world.idle("zz-claim-a")
+        let openSlot = try world.mint(openID)
+        open.close()
+        #expect(world.audits.next(where: { $0 == World.ended(openSlot, .withdrawn, "link.closed") }) != nil)
+        #expect(world.statuses.next() == World.Status(slot: openSlot, code: .withdrawn, reply: []))
+        let (preparing, preparingID) = try world.idle("zz-claim-b")
+        let (preparingSlot, _) = try world.prepared(preparing, preparingID)
+        preparing.close()
+        #expect(world.audits.next(where: { $0 == World.ended(preparingSlot, .withdrawn, "link.closed") }) != nil)
+        let digest = Array(SHA256.hash(data: Fixtures.text))
+        #expect(world.statuses.next() == World.Status(slot: preparingSlot, code: .withdrawn, reply: digest))
+        // The host's own close (a bad frame) is reported once too.
+        let (bad, badID) = try world.idle("zz-claim-c")
+        let badSlot = try world.mint(badID)
+        #expect(bad.line("{"))
+        #expect(bad.closed())
+        #expect(world.audits.next(where: { $0 == World.ended(badSlot, .withdrawn, "link.badFrame") }) != nil)
+        world.settle()
+        let ends: [String] = world.audits.all.filter { $0.contains(badSlot.hex) && $0.contains("reply.slot.ended") }
+        #expect(ends.count == 1, "one end: \(ends)")
+        #expect(world.statuses.all.count == 3, "one status per slot")
+    }
+
+    @Test func framesForNoSlotAreBoundedSinceTheLastMint() throws {
+        let world = try World()
+        let (session, id) = try world.idle()
+        let stray = World.slot(Fixtures.otherSlotID)
+        let frames: [ReplyFrame] = [.ready(slot: stray, session: World.claim(World.claimText)), .notReady(slot: stray),
+                                    .result(slot: stray, dropped: nil)]
+        for frame in frames {
+            #expect(session.say(frame))
+            #expect(world.audits.next(where: { $0 == "reply.slot.ignored.noSlot" }) != nil, "logged")
+        }
+        #expect(session.closes.next(within: Self.short) == nil, "three are kept")
+        // A mint starts the count again.
+        let slot = try world.mint(id)
+        #expect(session.say(.busy))
+        #expect(world.audits.next(where: { $0 == World.ended(slot, .withdrawn, "withdrawal.turnStarted") }) != nil)
+        for frame in frames {
+            #expect(session.say(frame))
+            #expect(world.audits.next(where: { $0 == "reply.slot.ignored.noSlot" }) != nil)
+        }
+        #expect(session.closes.next(within: Self.short) == nil, "three since the mint are kept")
+        #expect(session.say(frames[0]))
+        #expect(session.closed(), "the fourth since the last mint closes the link")
+        #expect(world.audits.next(where: { $0 == "reply.link.strayFrames" }) != nil)
+    }
+
+    /// A table line for an event with no live slot reaches the audit sink as
+    /// its code alone, whatever slot the event named; every other line is the
+    /// table's own.
+    @Test func aLineForNoLiveSlotIsItsCodeAlone() {
+        let named: ReplySlotID = Fixtures.otherSlotID
+        let noSlot: ReplySlotAudit = .ignored(named, .noSlot)
+        #expect(noSlot.code.contains(named.hex), "vacuity: the table's line names the slot")
+        #expect(ReplyLinkHost.Audit.table(noSlot).code == "reply.slot.ignored.noSlot")
+        let held: ReplySlotAudit = .ignored(named, .resultDecides)
+        #expect(ReplyLinkHost.Audit.table(held).code == held.code && held.code.contains(named.hex), "another reason: the table's own line")
+    }
+
+    @Test func aDroppedResultsReasonIsLoggedAsItsCode() throws {
+        let world = try World()
+        let (session, id) = try world.idle()
+        let (slot, _) = try world.committed(session, id)
+        #expect(session.say(.result(slot: World.slot(slot), dropped: .notIdle)))
+        #expect(world.audits.next(where: { $0 == "reply.link.dropped.notIdle" }) != nil)
+        #expect(world.audits.next(where: { $0 == World.ended(slot, .notDelivered, "dropped") }) != nil)
+        #expect(world.statuses.next()?.code == .notDelivered)
+    }
+
+    // MARK: - The mint door
+
+    @Test func theDoorMintsOnlyForAnAdmittedIdleLinkOfARunningHost() throws {
+        let world = try World()
+        let host = world.started
+        #expect(host.mint(on: ReplyLinkID(value: 99), shown: Fixtures.shown) == nil)
+        #expect(world.audits.next(where: { $0 == "reply.mint.door.noLink" }) != nil)
+        let raw = world.session()
+        _ = raw.say(.state)
+        _ = raw.closed()
+        let quiet = try world.admitted()
+        // The admitted link's handle comes from its idle report; before it,
+        // the door refuses the handle the host gave it.
+        #expect(quiet.say(.turnEnd(session: World.claim(World.claimText))))
+        let id = try #require(world.idles.next())
+        let fresh = ReplyLinkID(value: id.value + 1)
+        let later = try world.admitted("zz-claim-later")
+        #expect(host.mint(on: fresh, shown: Fixtures.shown) == nil, "a link that has not reported idle")
+        #expect(world.audits.next(where: { $0 == "reply.mint.door.notIdle" }) != nil)
+        let calls = world.readerCalls.count
+        let unhello = world.session()
+        #expect(unhello.connection != nil)
+        // Its accept has run once the injected reader was called for it.
+        for _ in 0..<600 where world.readerCalls.count == calls { _ = world.idles.next(within: 0.05) }
+        world.settle()
+        #expect(host.mint(on: ReplyLinkID(value: fresh.value + 1), shown: Fixtures.shown) == nil, "a link with no hello")
+        #expect(world.audits.next(where: { $0 == "reply.mint.door.noHello" }) != nil)
+        guard case .minted? = host.mint(on: id, shown: Fixtures.shown) else {
+            Issue.record("an admitted link that reported idle mints")
+            return
+        }
+        // The table's own refusals pass through.
+        #expect(host.mint(on: id, shown: Fixtures.shown) == .refused(.linkHasSlot))
+        host.kill(.quit)
+        #expect(host.mint(on: id, shown: Fixtures.shown) == nil, "a stopped host mints nothing")
+        #expect(world.audits.next(where: { $0 == "reply.mint.door.notRunning" }) != nil)
+        _ = (later, unhello)
+    }
+
+    /// An idle report stands until the link's next frame that says its
+    /// session moved on, with or without a slot on the link; from then on the
+    /// door mints nothing for the link until a new idle report.
+    @Test(arguments: ReplyLinkHostTests.mapped.map(\.name))
+    func aLinksIdleReportStandsUntilItsSessionMovesOn(_ name: String) throws {
+        let row = try #require(Self.mapped.first { $0.name == name })
+        let world = try World()
+        let host = world.started
+        let (session, id) = try world.idle()
+        // With no slot: the frame, then an answer for a slot the table does
+        // not hold. A link's frames are read in order, so once the answer is
+        // logged the frame was handled.
+        #expect(session.say(row.frame), "\(name)")
+        #expect(session.say(.notReady(slot: World.slot(Fixtures.otherSlotID))), "\(name)")
+        #expect(world.audits.next(where: { $0 == "reply.slot.ignored.noSlot" }) != nil, "\(name): the frame was handled")
+        #expect(host.mint(on: id, shown: Fixtures.shown) == nil, "\(name), no slot: the idle report no longer stands")
+        #expect(world.audits.next(where: { $0 == "reply.mint.door.notIdle" }) != nil, "\(name), no slot: one closed code")
+        // Only a new idle report restores it.
+        #expect(session.say(.turnEnd(session: World.claim(session.claim))), "\(name)")
+        #expect(world.idles.next() == id, "\(name): the same handle")
+        guard case .minted(let slot, _, _)? = host.mint(on: id, shown: Fixtures.shown) else {
+            Issue.record("\(name): a new idle report mints")
+            return
+        }
+        // With a slot: the frame ends the slot, and the report with it.
+        #expect(session.say(row.frame), "\(name)")
+        #expect(world.audits.next(where: { $0 == World.ended(slot, row.code, row.cause) }) != nil, "\(name): the slot ends")
+        #expect(host.mint(on: id, shown: Fixtures.shown) == nil, "\(name), with a slot: the idle report no longer stands")
+        #expect(world.audits.next(where: { $0 == "reply.mint.door.notIdle" }) != nil, "\(name), with a slot: one closed code")
+    }
+
+    // MARK: - The road to the reply's text
+
+    @Test func theReplysTextLeavesOnceOnItsOwnLinkAndIsHeldNowhereAfter() throws {
+        let world = try World()
+        let (session, id) = try world.idle("zz-claim-a")
+        let (other, _) = try world.idle("zz-claim-b")
+        let (third, _) = try world.idle("zz-claim-c")
+        let text = Array("a reply only one frame carries".utf8)
+        let (slot, prepare) = try world.prepared(session, id, text: text)
+        guard case .prepare(let preparedSlot, let digest)? = World.frame(prepare) else {
+            Issue.record("a prepare line: \(prepare)")
+            return
+        }
+        #expect(preparedSlot == World.slot(slot) && digest.bytes == Array(SHA256.hash(data: text)))
+        #expect(!prepare.contains(ApprovalSigning.base64URL(text)), "prepare carries the digest, never the text")
+        #expect(session.say(.ready(slot: World.slot(slot), session: World.claim("zz-claim-a"))))
+        let line = try #require(session.lines.next(where: { $0.contains(#""frame":"commit""#) }))
+        guard case .replyText(let textSlot, let sent)? = World.frame(line) else {
+            Issue.record("a text line: \(line)")
+            return
+        }
+        #expect(textSlot == World.slot(slot) && sent.bytes == text)
+        world.settle()
+        let host = world.started
+        #expect(!host.queue.sync { ReplySlotTableTests.holds(host, text) }, "neither the host nor its table holds the text")
+        #expect(other.lines.next(within: Self.short) == nil && third.lines.all.isEmpty, "two other links see nothing")
+        // Once: a second ready writes nothing more.
+        #expect(session.say(.ready(slot: World.slot(slot), session: World.claim("zz-claim-a"))))
+        #expect(session.say(.result(slot: World.slot(slot), dropped: nil)))
+        #expect(world.audits.next(where: { $0 == World.ended(slot, .unconfirmed, "link.badFrame") || $0 == World.ended(slot, .delivered, "started") }) != nil)
+        #expect(session.lines.all.filter { $0.contains(#""frame":"commit""#) }.count == 1)
+    }
+
+    @Test func aHeldReplyIsFoundBeforeItsWrite() throws {
+        let world = try World()
+        let (session, id) = try world.idle()
+        let text = Array("a reply held until ready".utf8)
+        _ = try world.prepared(session, id, text: text)
+        world.settle()
+        let host = world.started
+        #expect(host.queue.sync { ReplySlotTableTests.holds(host, text) }, "vacuity: the search finds a held text")
+    }
+
+    @Test(arguments: ["late", "notReady"])
+    func aLateReadyOrNotReadyCommitsNothing(_ row: String) throws {
+        let world = try World()
+        let (session, id) = try world.idle()
+        let (slot, _) = try world.prepared(session, id)
+        if row == "late" {
+            world.clock.set(2.5)
+            #expect(session.say(.ready(slot: World.slot(slot), session: World.claim(World.claimText))))
+        } else {
+            #expect(session.say(.notReady(slot: World.slot(slot))))
+        }
+        #expect(session.lines.next(where: { $0.contains(#""frame":"cancel""#) }) != nil, "\(row): cancel goes to the link")
+        let status = try #require(world.statuses.next())
+        #expect(status.slot == slot && status.code == .notDelivered, "\(row)")
+        #expect(!session.lines.all.contains { $0.contains(#""frame":"commit""#) }, "\(row): nothing committed")
+    }
+
+    // MARK: - The verify hop
+
+    @Test func theKeyIsReadOffTheLinkQueueAndTheResultAppliedOnIt() throws {
+        let world = try World()
+        let (session, id) = try world.idle()
+        _ = try world.prepared(session, id)
+        #expect(world.keyReads.count >= 1 && !world.keyReads.anyOnHostQueue, "the key store is never read on the host's queue")
+    }
+
+    @Test func aHeldKeyReadBlocksNoLinkAndNoStop() throws {
+        let world = try World()
+        let (first, firstID) = try world.idle("zz-claim-a")
+        let (second, secondID) = try world.idle("zz-claim-b")
+        let (secondSlot, _) = try world.prepared(second, secondID)
+        let firstSlot = try world.mint(firstID)
+        world.keyReads.hold()
+        // Whatever fails below, no read stays held after the test.
+        defer { world.keyReads.release() }
+        let before = world.keyReads.count
+        world.started.receive(try Fixtures.signed(slot: firstSlot, shown: Fixtures.shown))
+        #expect(world.keyReads.started.next(where: { _ in world.keyReads.count > before }) != nil, "the read is held")
+        #expect(second.say(.ready(slot: World.slot(secondSlot), session: World.claim("zz-claim-b"))))
+        #expect(second.lines.next(where: { $0.contains(#""frame":"commit""#) }) != nil, "another slot commits meanwhile")
+        let killed = ApprovalsInbox<Void>()
+        let host = world.started
+        // On a thread of its own, never a shared queue: a loaded runner
+        // cannot leave it waiting for one.
+        Thread {
+            host.kill(.quit)
+            killed.put(())
+        }.start()
+        #expect(killed.next() != nil, "a stop returns while the read is held")
+        let statusesAtKill = world.statuses.all.count
+        world.keyReads.release()
+        #expect(world.audits.next(where: { $0 == "reply.slot.ignored.noSlot" }) != nil, "the late result reaches the table")
+        world.settle()
+        #expect(!first.lines.all.contains { $0.contains(#""frame":"prepare""#) }, "no prepare after the stop")
+        #expect(world.statuses.all.count == statusesAtKill, "no status after the stop")
+    }
+
+    @Test func refusedRepliesCountAndTheNinthEvidenceIsDropped() throws {
+        let world = try World()
+        let (session, id) = try world.idle()
+        let slot = try world.mint(id)
+        let good = try Fixtures.signed(slot: slot, shown: Fixtures.shown)
+        let forged = Fixtures.evidence(good, signature: Data(repeating: 1, count: 64))
+        // A malformed name counts for nothing.
+        world.started.receive(Fixtures.evidence(good, slot: "zz"))
+        #expect(world.audits.next(where: { $0 == "reply.unverified.malformedSlot" }) != nil)
+        for count in 1...2 {
+            world.started.receive(forged)
+            #expect(world.audits.next(where: { $0 == "slot=" + slot.hex + " reply.slot.unverified count=\(count)" }) != nil)
+        }
+        world.started.receive(forged)
+        #expect(world.audits.next(where: { $0 == World.ended(slot, .refused, "thirdUnverified") }) != nil, "the third ends it")
+        #expect(world.statuses.next() == World.Status(slot: slot, code: .refused, reply: []))
+        // At most eight wait or run (the first holds the verifier's queue);
+        // a ninth is dropped and counted against no slot.
+        let held = try world.mint(try world.idle("zz-claim-b").1)
+        world.keyReads.hold()
+        defer { world.keyReads.release() }
+        let before = world.keyReads.count
+        for _ in 0..<8 { world.started.receive(forged) }
+        #expect(world.keyReads.started.next(where: { _ in world.keyReads.count > before }) != nil, "the first read is held")
+        world.started.receive(Fixtures.evidence(good, slot: held.hex))
+        #expect(world.audits.next(where: { $0 == "reply.evidence.full" }) != nil)
+        world.keyReads.release()
+        world.settle()
+        #expect(!world.audits.all.contains("slot=" + held.hex + " reply.slot.unverified count=1"), "the ninth counts for nothing")
+        _ = session
+    }
+
+    @Test func evidenceForAHostNotRunningIsDroppedUnread() throws {
+        let world = try World(start: false)
+        let before = world.keyReads.count
+        world.started.receive(try Fixtures.signed())
+        #expect(world.audits.next(where: { $0 == "reply.evidence.idle" }) != nil)
+        #expect(world.keyReads.count == before, "no key read")
+    }
+
+    // MARK: - Ticks
+
+    @Test func theTickRunsWhileASlotIsHeldAndEndsItsWindows() throws {
+        var limits = World.slow
+        limits.tickInterval = 0.05
+        let world = try World(limits: limits)
+        let host = world.started
+        #expect(!host.isTicking, "no slot, no timer")
+        let (session, id) = try world.idle()
+        let (slot, _) = try world.prepared(session, id)
+        #expect(host.isTicking, "a slot, a timer")
+        world.clock.set(2.1)
+        #expect(world.audits.next(where: { $0 == World.ended(slot, .notDelivered, "readyLate") }) != nil, "within one tick")
+        #expect(session.lines.next(where: { $0.contains(#""frame":"cancel""#) }) != nil)
+        world.settle()
+        #expect(!host.isTicking, "no slot, no timer")
+        #expect(!host.queue.sync { ReplySlotTableTests.holds(host, Fixtures.text) }, "its text is gone")
+        // A slot whose clocks drifted apart ends expired.
+        world.clock.set(40)
+        let drifted = try world.mint(id)
+        world.clock.set(43, slept: 3)
+        #expect(world.audits.next(where: { $0 == World.ended(drifted, .expired, "slept") }) != nil, "within one tick")
+    }
+
+    // MARK: - The stop, part 1
+
+    @Test func aStopWritesNothingReadsNoKeyAndClosesEveryLink() throws {
+        let world = try World()
+        let (preparing, preparingID) = try world.idle("zz-claim-a")
+        let (open, openID) = try world.idle("zz-claim-b")
+        _ = try world.prepared(preparing, preparingID)
+        _ = try world.mint(openID)
+        let unadmitted = world.session()
+        world.settle()
+        let reads = world.keyReads.count
+        let heard: [Int] = [preparing.lines.all.count, open.lines.all.count]
+        world.started.kill(.repliesOff)
+        for session in [preparing, open, unadmitted] { #expect(session.closed(), "every link ends") }
+        #expect([preparing.lines.all.count, open.lines.all.count] == heard, "no byte after the stop began")
+        #expect(world.keyReads.count == reads, "no key read")
+        #expect(world.folderEntries.isEmpty, "the socket is gone and nothing is written: \(world.folderEntries)")
+        #expect(!world.started.isTicking)
+    }
+
+    @Test(arguments: ReplyKillCause.allCases)
+    func aStopsStatusesFollowItsCause(_ cause: ReplyKillCause) throws {
+        let world = try World()
+        let (session, id) = try world.idle("zz-claim-a")
+        let (open, openID) = try world.idle("zz-claim-b")
+        let (slot, _) = try world.committed(session, id)
+        let openSlot = try world.mint(openID)
+        world.started.kill(cause)
+        world.settle()
+        let expected: [World.Status] = cause.asksForStatus
+            ? [World.Status(slot: slot, code: .unconfirmed, reply: Array(SHA256.hash(data: Fixtures.text))),
+               World.Status(slot: openSlot, code: .withdrawn, reply: [])]
+            : []
+        #expect(world.statuses.all == expected, "\(cause)")
+        #expect(world.halts.all.isEmpty, "\(cause)")
+        _ = open
+    }
+
+    @Test func aStopWithSixtyFourLinksOpenReturnsAtOnce() throws {
+        let world = try World()
+        var peers: [ReplyLinkRawPeer] = []
+        for index in 0..<64 {
+            let peer = try #require(ReplyLinkRawPeer(world.socketPath))
+            #expect(peer.write(ReplyFrames.line(World.hello("zz-claim-\(index)"), form: .link)))
+            #expect(world.audits.next(where: { $0 == "reply.link.admitted" }) != nil)
+            peers.append(peer)
+        }
+        let start = ContinuousClock.now
+        world.started.kill(.quit)
+        let took = start.duration(to: .now)
+        #expect(took < .seconds(5), "\(took)")
+        for peer in peers { #expect(peer.readToEnd(within: 5) == [], "each sees its end, nothing written") }
+    }
+
+    @Test func afterAStopNothingCommitsAndAStartKeepsTheHourlyCount() throws {
+        let world = try World()
+        let host = world.started
+        var sessions: [(ReplyLinkSession, ReplyLinkID)] = []
+        for index in 0..<3 { sessions.append(try world.idle("zz-claim-\(index)")) }
+        // Fifty-nine mints in the hour, each ended at once, and each round's
+        // link then reports idle again; the sixtieth is prepared when the
+        // stop comes.
+        for round in 0..<59 {
+            world.clock.set(Double(round) * 10)
+            let (session, id) = sessions[round % 3]
+            let slot = try world.mint(id)
+            #expect(session.say(.busy))
+            #expect(world.audits.next(where: { $0 == World.ended(slot, .withdrawn, "withdrawal.turnStarted") }) != nil)
+            #expect(session.say(.turnEnd(session: World.claim(session.claim))))
+            #expect(world.idles.next() == id)
+        }
+        let (session, id) = sessions[2]
+        world.clock.set(590)
+        let (slot, _) = try world.prepared(session, id)
+        host.kill(.quit)
+        #expect(session.closed())
+        #expect(!session.say(.ready(slot: World.slot(slot), session: World.claim("zz-claim-2"))), "the link is gone")
+        #expect(host.mint(on: id, shown: Fixtures.shown) == nil, "the door refuses")
+        let reads = world.keyReads.count
+        host.receive(try Fixtures.signed(slot: slot, shown: Fixtures.shown))
+        #expect(world.audits.next(where: { $0 == "reply.evidence.idle" }) != nil && world.keyReads.count == reads, "the switch is off")
+        #expect(!session.lines.all.contains { $0.contains(#""frame":"commit""#) }, "nothing commits")
+        #expect(host.start(), "a start listens again")
+        let (fresh, freshID) = try world.idle("zz-claim-new")
+        #expect(host.mint(on: freshID, shown: Fixtures.shown) == .refused(.hourly), "with no slot, the hourly count kept")
+        _ = fresh
+    }
+
+    @Test(arguments: ReplyFrames.TripCode.allCases)
+    func aTripStopsRepliesAndTellsItsCodeOnce(_ code: ReplyFrames.TripCode) throws {
+        for state in ["committed", "open", "none"] {
+            let world = try World()
+            let (session, id) = try world.idle("zz-claim-a")
+            let (bystander, bystanderID) = try world.idle("zz-claim-b")
+            let bystanderSlot = try world.mint(bystanderID)
+            var slot: ReplySlotID?
+            switch state {
+            case "committed": slot = try world.committed(session, id).0
+            case "open": slot = try world.mint(id)
+            default: break
+            }
+            #expect(session.say(.trip(code)))
+            #expect(world.halts.next() == ReplyLinkHost.Halt.heard(code), "\(code) \(state): told once, with its code")
+            for each in [session, bystander] { #expect(each.closed(), "\(code) \(state): every link ends") }
+            world.settle()
+            #expect(world.halts.all.count == 1)
+            #expect(!world.socketExists, "part 1 ran")
+            var ended: [ReplySlotID] = [bystanderSlot]
+            if let slot { ended.append(slot) }
+            #expect(Set(world.statuses.all.map(\.slot)) == Set(ended), "\(code) \(state): a status for every slot it ended")
+            #expect(world.audits.all.contains("reply.link.halted." + ReplyLinkHost.Halt.heard(code).token))
+        }
+    }
+
+    /// The one real-time row: a full-size text to a peer that reads nothing.
+    @Test func aFullTextToAPeerThatReadsNothingEndsItsLink() throws {
+        let world = try World()
+        let (other, _) = try world.idle("zz-claim-other")
+        let peer = try #require(ReplyLinkRawPeer(world.socketPath))
+        #expect(peer.write(ReplyFrames.line(World.hello("zz-claim-silent"), form: .link)))
+        #expect(world.audits.next(where: { $0 == "reply.link.admitted" }) != nil)
+        #expect(peer.write(ReplyFrames.line(.turnEnd(session: World.claim("zz-claim-silent")), form: .link)))
+        let id = try #require(world.idles.next())
+        // The longest text the reply rules admit: 2,000 code points of four
+        // bytes each.
+        let text: [UInt8] = Array(String(repeating: "\u{1F600}", count: ReplyTextPolicy.maxScalarCount).utf8)
+        #expect(ReplyTextPolicy.replyRefusal(text) == nil && text.count == 4 * ReplyTextPolicy.maxScalarCount)
+        let slot = try world.mint(id)
+        world.started.receive(try Fixtures.signed(text: text, slot: slot, shown: Fixtures.shown))
+        #expect(world.audits.next(where: { $0 == "slot=" + slot.hex + " reply.slot.prepared" }) != nil)
+        let start = ContinuousClock.now
+        #expect(peer.write(ReplyFrames.line(.ready(slot: World.slot(slot), session: World.claim("zz-claim-silent")), form: .link)))
+        #expect(world.halts.next() == .noWord, "the link's end stops replies, told once, with no word")
+        let took = start.duration(to: .now)
+        #expect(took >= .seconds(1) && took < .seconds(10), "\(took)")
+        #expect(world.audits.all.contains(World.ended(slot, .unconfirmed, "link.closed")), "its slot ends by the link row")
+        #expect(other.closed(), "every other link sees its end")
+    }
+
+    @Test func aHostReleasedWithoutAStopLeavesNothingRunning() throws {
+        let world = try World()
+        let (session, id) = try world.idle()
+        _ = try world.committed(session, id)
+        let path = world.socketPath
+        weak var gone: ReplyLinkHost?
+        do {
+            gone = world.host
+            world.host = nil
+        }
+        #expect(gone == nil, "released")
+        #expect(session.closed(), "its links close")
+        #expect(!FileManager.default.fileExists(atPath: path), "its socket goes")
+        let statuses = world.statuses.all.count
+        let audits = world.audits.all.count
+        #expect(world.halts.next(within: Self.short) == nil)
+        #expect(world.statuses.all.count == statuses && world.audits.all.count == audits)
+    }
+
+    // MARK: - The Replies-off rule
+
+    /// A table holding one slot on link 1 in `state` (minted at 0, prepared
+    /// at 1 s, committed at 1.5 s), as the host would hold it.
+    static func table(_ state: ReplySlotTableTests.State) throws -> (ReplySlotTable, ReplySlotID) {
+        try ReplySlotTableTests.holding(state)
+    }
+
+    @Test func theRuleAsATableOverRealSteps() throws {
+        typealias Table = ReplySlotTableTests
+        let link1 = Table.link1
+        let at = Fixtures.at
+        var rows: [(String, ReplySlotStep, ReplyFrames.TripCode?, ReplyLinkHost.Halt?)] = []
+        // No word.
+        var held = try Self.table(.committed)
+        rows.append(("the start window ended at a tick", held.0.apply(.tick, now: at(6.6, 0, nil)), nil, .noWord))
+        for outcome in [ReplyLinkResult.started, .dropped] {
+            held = try Self.table(.committed)
+            rows.append(("a result after the window: \(outcome)", held.0.apply(.result(held.1, link: link1, outcome), now: at(6.6, 0, nil)), nil, .noWord))
+        }
+        held = try Self.table(.committed)
+        rows.append(("the link closed, committed", held.0.apply(.linkEnded(link1, .closed), now: at(2, 0, nil)), nil, .noWord))
+        held = try Self.table(.committed)
+        rows.append(("a ready on a committed slot", held.0.apply(.ready(held.1, Table.link(1), sessionID: Table.session), now: at(2, 0, nil)),
+                     nil, .noWord))
+        held = try Self.table(.committed)
+        rows.append(("a notReady on a committed slot", held.0.apply(.notReady(held.1, link: link1), now: at(2, 0, nil)), nil, .noWord))
+        held = try Self.table(.committed)
+        rows.append(("a result naming another slot", held.0.apply(.result(Fixtures.otherSlotID, link: link1, .started), now: at(2, 0, nil)),
+                     nil, .noWord))
+        // The trip, with its code, whatever the slot.
+        for code in ReplyFrames.TripCode.allCases {
+            for state in ReplySlotTableTests.State.allCases {
+                held = try Self.table(state)
+                rows.append(("a trip, \(state)", held.0.apply(.trip(link1), now: at(2, 0, nil)), code, .heard(code)))
+            }
+            var empty = Table.table()
+            rows.append(("a trip, no slot", empty.apply(.trip(link1), now: at(2, 0, nil)), code, .heard(code)))
+        }
+        // Nothing: a kill, each cause, with a committed slot; every other code; no end.
+        for cause in ReplyKillCause.allCases {
+            held = try Self.table(.committed)
+            rows.append(("a kill: \(cause)", held.0.apply(.kill(cause), now: at(2, 0, nil)), nil, nil))
+        }
+        held = try Self.table(.committed)
+        rows.append(("delivered", held.0.apply(.result(held.1, link: link1, .started), now: at(2, 0, nil)), nil, nil))
+        held = try Self.table(.committed)
+        rows.append(("notDelivered", held.0.apply(.result(held.1, link: link1, .dropped), now: at(2, 0, nil)), nil, nil))
+        held = try Self.table(.open)
+        rows.append(("answeredAtMac", held.0.apply(.local(link1, .prompt), now: at(0.5, 0, nil)), nil, nil))
+        held = try Self.table(.open)
+        rows.append(("expired", held.0.apply(.tick, now: at(700, 0, nil)), nil, nil))
+        held = try Self.table(.open)
+        var refused: ReplySlotStep = ReplySlotStep()
+        for _ in 0..<3 { refused = held.0.apply(.unverified(held.1), now: at(0.5, 0, nil)) }
+        rows.append(("refused", refused, nil, nil))
+        held = try Self.table(.open)
+        rows.append(("withdrawn", held.0.apply(.withdrawal(link1, .turnStarted), now: at(0.5, 0, nil)), nil, nil))
+        held = try Self.table(.committed)
+        rows.append(("no end", held.0.apply(.withdrawal(link1, .turnStarted), now: at(2, 0, nil)), nil, nil))
+        // A step that asks for the kill path, read with no code heard.
+        held = try Self.table(.open)
+        rows.append(("the kill path with no code heard", held.0.apply(.trip(link1), now: at(2, 0, nil)), nil, .noWord))
+        for (name, step, code, expected) in rows {
+            #expect(!step.audit.isEmpty || name == "no end", "vacuity: \(name)")
+            #expect(ReplyLinkHost.repliesOffRule(step, heard: code) == expected, "\(name)")
+        }
+        // Every code but unconfirmed was read, each in a step that ended its slot.
+        let codes = Set(rows.flatMap { $0.1.audit.compactMap { if case .ended(_, let code, _) = $0 { return code } else { return nil } } })
+        #expect(codes == Set(ReplyStatusCode.allCases), "vacuity: every end code is read: \(codes)")
+    }
+
+    @Test func theStartWindowsEndStopsRepliesWithNoWord() throws {
+        var limits = World.slow
+        limits.tickInterval = 0.05
+        let world = try World(limits: limits)
+        let (session, id) = try world.idle("zz-claim-a")
+        let (bystander, bystanderID) = try world.idle("zz-claim-b")
+        let (slot, _) = try world.committed(session, id)
+        let open = try world.mint(bystanderID)
+        let heard = session.lines.all.count
+        world.clock.set(6.6)
+        #expect(world.halts.next() == .noWord, "told once, with no word")
+        world.settle()
+        let digest = Array(SHA256.hash(data: Fixtures.text))
+        #expect(world.statuses.all == [World.Status(slot: slot, code: .unconfirmed, reply: digest),
+                                       World.Status(slot: open, code: .withdrawn, reply: [])],
+                "the slot's own status, then the stop's, then the sink: \(world.statuses.all)")
+        for each in [session, bystander] { #expect(each.closed()) }
+        #expect(session.lines.all.count == heard, "no byte after the slot ended")
+        #expect(!world.socketExists && world.started.mint(on: id, shown: Fixtures.shown) == nil)
+        #expect(world.halts.next(within: Self.short) == nil && world.halts.all.count == 1)
+    }
+
+    @Test(arguments: ["the peer closes", "a ready", "a result naming another slot"])
+    func aLinksLossWithItsSlotCommittedStopsReplies(_ row: String) throws {
+        let world = try World()
+        let (session, id) = try world.idle("zz-claim-a")
+        let (bystander, _) = try world.idle("zz-claim-b")
+        let (slot, _) = try world.committed(session, id)
+        switch row {
+        case "the peer closes": session.close()
+        case "a ready": #expect(session.say(.ready(slot: World.slot(slot), session: World.claim("zz-claim-a"))))
+        default: #expect(session.say(.result(slot: World.slot(Fixtures.otherSlotID), dropped: nil)))
+        }
+        #expect(world.halts.next() == .noWord, "\(row): told once, with no word")
+        #expect(bystander.closed() && !world.socketExists, "\(row): part 1 ran")
+        world.settle()
+        #expect(world.statuses.all.first == World.Status(slot: slot, code: .unconfirmed, reply: Array(SHA256.hash(data: Fixtures.text))))
+        #expect(world.halts.all.count == 1)
+    }
+
+    @Test(arguments: ["a frame on another link", "the mint door for another link", "the slot's own late start"])
+    func whicheverTurnReadsTheClockFiresTheRule(_ row: String) throws {
+        let world = try World()
+        let (session, id) = try world.idle("zz-claim-a")
+        let (other, otherID) = try world.idle("zz-claim-b")
+        let (slot, _) = try world.committed(session, id)
+        world.clock.set(6.6)
+        switch row {
+        case "a frame on another link":
+            #expect(other.say(.busy))
+        case "the mint door for another link":
+            guard case .minted(let minted, _, _)? = world.started.mint(on: otherID, shown: Fixtures.shown) else {
+                Issue.record("the door's answer is the table's own")
+                return
+            }
+            world.settle()
+            #expect(world.statuses.all.contains(World.Status(slot: minted, code: .withdrawn, reply: [])), "the minted slot ends with the stop")
+        default:
+            #expect(session.say(.result(slot: World.slot(slot), dropped: nil)))
+            #expect(world.audits.next(where: { $0 == "slot=" + slot.hex + " reply.lateStart" }) != nil, "the table's late-start line")
+        }
+        #expect(world.halts.next() == .noWord, "\(row)")
+        world.settle()
+        #expect(world.halts.all == [.noWord], "\(row): once")
+        #expect(world.statuses.all.first?.slot == slot && world.statuses.all.first?.code == .unconfirmed)
+    }
+
+    @Test func theRuleFiresOncePerRunningPeriod() throws {
+        var limits = World.slow
+        limits.tickInterval = 0.05
+        let world = try World(limits: limits)
+        let host = world.started
+        // Two windows that end in one tick: one stop, one sink, two statuses.
+        let (first, firstID) = try world.idle("zz-claim-a")
+        let (second, secondID) = try world.idle("zz-claim-b")
+        let (firstSlot, _) = try world.committed(first, firstID, claim: "zz-claim-a")
+        let (secondSlot, _) = try world.committed(second, secondID, claim: "zz-claim-b")
+        world.clock.set(6.6)
+        #expect(world.halts.next() == .noWord)
+        world.settle()
+        let unconfirmed = world.statuses.all.filter { $0.code == .unconfirmed }.map(\.slot)
+        #expect(Set(unconfirmed) == [firstSlot, secondSlot])
+        // Once: a stop from the door after it.
+        host.kill(.repliesOff)
+        #expect(world.halts.next(within: Self.short) == nil && world.halts.all.count == 1)
+        // A new period is told once.
+        world.clock.set(100)
+        #expect(host.start())
+        let (session, id) = try world.idle("zz-claim-c")
+        _ = try world.committed(session, id, claim: "zz-claim-c")
+        world.clock.set(106)
+        #expect(world.halts.next() == .noWord)
+        world.settle()
+        #expect(world.halts.all == [.noWord, .noWord])
+    }
+
+    @Test func aTripOnACommittedSlotIsToldAsTheTrip() throws {
+        let world = try World()
+        let (session, id) = try world.idle()
+        let (slot, _) = try world.committed(session, id)
+        #expect(session.say(.trip(.late)))
+        #expect(world.halts.next() == .late)
+        world.settle()
+        #expect(world.halts.all == [.late], "once, as the trip")
+        #expect(world.statuses.all.first == World.Status(slot: slot, code: .unconfirmed, reply: Array(SHA256.hash(data: Fixtures.text))))
+    }
+
+    @Test func bytesWrittenBeforeTheCloseFireNothingMore() throws {
+        let world = try World()
+        let (session, id) = try world.idle("zz-claim-a")
+        let (other, otherID) = try world.idle("zz-claim-b")
+        let (slot, _) = try world.committed(session, id)
+        let otherSlot = try world.mint(otherID)
+        world.started.queue.async { Thread.sleep(forTimeInterval: 0.3) }
+        #expect(session.say(.trip(.kept)))
+        #expect(other.say(.trip(.command)))
+        #expect(other.say(.ready(slot: World.slot(otherSlot), session: World.claim("zz-claim-b"))))
+        #expect(world.halts.next() != nil)
+        world.settle()
+        #expect(world.halts.next(within: Self.short) == nil && world.halts.all.count == 1, "one firing: \(world.halts.all)")
+        _ = slot
+    }
+
+    @Test(arguments: ReplyKillCause.allCases)
+    func aStopsStatusesForATextAwaitingItsStartFollowItsCause(_ cause: ReplyKillCause) throws {
+        let world = try World()
+        let (session, id) = try world.idle()
+        let (slot, _) = try world.committed(session, id)
+        world.started.kill(cause)
+        world.settle()
+        #expect(world.halts.next(within: Self.short) == nil, "\(cause)")
+        let digest = Array(SHA256.hash(data: Fixtures.text))
+        #expect(world.statuses.all == (cause.asksForStatus ? [World.Status(slot: slot, code: .unconfirmed, reply: digest)] : []))
+    }
+
+    @Test func evidenceWhileATextAwaitsItsStartFiresNothing() throws {
+        let world = try World()
+        let (session, id) = try world.idle("zz-claim-a")
+        let (slot, _) = try world.committed(session, id)
+        let good = try Fixtures.signed(slot: slot, shown: Fixtures.shown)
+        world.started.receive(good)
+        world.started.receive(Fixtures.evidence(good, signature: Data(repeating: 2, count: 64)))
+        world.started.receive(Fixtures.evidence(good, slot: Fixtures.otherSlotID.hex))
+        #expect(world.audits.next(where: { $0.hasSuffix("reply.unverified.noOpenSlot") }) != nil)
+        world.settle()
+        #expect(world.halts.next(within: Self.short) == nil && world.statuses.all.isEmpty, "evidence fires nothing")
+        #expect(session.closes.next(within: Self.short) == nil)
+    }
+
+    @Test(arguments: ["one byte", "a byte more", "letter case"])
+    func aReadyWhoseClaimDiffersCommitsNothing(_ row: String) throws {
+        let world = try World()
+        let claim = "zz-claim-0001"
+        let differing: String = switch row {
+        case "one byte": "zz-claim-0002"
+        case "a byte more": "zz-claim-00011"
+        default: "ZZ-claim-0001"
+        }
+        let (session, id) = try world.idle(claim)
+        let (slot, _) = try world.prepared(session, id)
+        #expect(session.say(.ready(slot: World.slot(slot), session: World.claim(differing))))
+        #expect(session.closed(), "\(row): the link closes")
+        #expect(world.audits.next(where: { $0 == World.ended(slot, .withdrawn, "sessionMismatch") }) != nil, "\(row)")
+        #expect(!session.lines.all.contains { $0.contains(#""frame":"commit""#) }, "\(row): nothing committed")
+        // An equal claim commits.
+        let (equal, equalID) = try world.idle(claim)
+        _ = try world.committed(equal, equalID, claim: claim)
+    }
+}
+
+extension ReplyLinkWorld {
+    /// The largest version below `version`: the patch less one; at patch 0,
+    /// the minor less one with the largest patch; and so on.
+    static func stepBelow(_ version: [Int]) -> [Int] {
+        let top = ReplyFrames.maxVersionPart
+        if version[2] > 0 { return [version[0], version[1], version[2] - 1] }
+        if version[1] > 0 { return [version[0], version[1] - 1, top] }
+        return [version[0] - 1, top, top]
+    }
+
+    /// The smallest version above `version`.
+    static func stepAbove(_ version: [Int]) -> [Int] {
+        let top = ReplyFrames.maxVersionPart
+        if version[2] < top { return [version[0], version[1], version[2] + 1] }
+        if version[1] < top { return [version[0], version[1] + 1, 0] }
+        return [version[0] + 1, 0, 0]
+    }
+}

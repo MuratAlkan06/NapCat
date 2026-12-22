@@ -20,6 +20,8 @@ struct ApprovalChannelStructureTests {
     static let serverFile = "ChannelServer.swift"
     static let intakeFile = "ApprovalIntake.swift"
     static let hostFile = "ApprovalSeamHost.swift"
+    /// #379: the reply link host, which builds one listener of its own.
+    static let replyHostFile = "ReplyLinkHost.swift"
     static let probeFile = "ChannelPolicyProbe.swift"
     /// Slice S2: the Mac toggle, the only place the host is built and the
     /// probe run.
@@ -1593,13 +1595,17 @@ struct ApprovalChannelStructureTests {
         }
         // The listener and the intake exist only inside the host (built
         // there once each), so nothing can listen on the seam around it.
+        // AMENDED (#379, deliberate): the reply link host builds exactly one
+        // listener too, for its own socket; it builds no intake.
         let hostSpelled = text(hostFile, in: spelled)
+        let replyHostSpelled = text(replyHostFile, in: spelled)
         for token in ["SeamListener(", "ApprovalIntake("] {
-            for (name, text) in spelled where name != hostFile && text.contains(token) {
+            for (name, text) in spelled where name != hostFile && !(name == replyHostFile && token == "SeamListener(") && text.contains(token) {
                 failures.append("'\(token)' in \(name) — only the seam host builds its listener and intake")
             }
             if count(token, in: hostSpelled) != 1 { failures.append("the host must build exactly one '\(token)'") }
         }
+        if count("SeamListener(", in: replyHostSpelled) != 1 { failures.append("the reply link host must build exactly one 'SeamListener('") }
         let app = text("NapCatApp.swift", in: sources)
         if count("RemoteApprovalsController.makeIfEnabled(", in: app) != 1 {
             failures.append("the app must build the toggle exactly once, through its gated factory")
@@ -1941,6 +1947,14 @@ struct ApprovalChannelStructureTests {
                     + "sendFrame: s, closeConnection: k, audit: a)" }),
             ("a second listener in the host", Self.mutate(sources, Self.hostFile) {
                 $0 + "\nlet l = SeamListener(socketPath: p, queue: q)" }),
+            // #379: the reply link host's one listener, and no intake.
+            ("a second listener in the reply link host", Self.mutate(sources, Self.replyHostFile) {
+                $0 + "\nlet l = SeamListener.init(socketPath: p, queue: q)" }),
+            ("an intake in the reply link host", Self.mutate(sources, Self.replyHostFile) {
+                $0 + "\nlet i = ApprovalIntake(armed: { true }, secrets: { [] }, newPromptID: n, now: c, records: r, "
+                    + "sendFrame: s, closeConnection: k, audit: a)" }),
+            ("no listener in the reply link host", Self.mutate(sources, Self.replyHostFile) {
+                $0.replacingOccurrences(of: "listener = SeamListener(socketPath:", with: "listener = nil ?? SeamListenerZZ(socketPath:") }),
             // (4) Any spelling of a construction.
             ("the init spelling", Self.mutate(sources, "NapCatApp.swift") {
                 $0 + "\nlet h = ApprovalSeamHost.init(socketPath: p, armed: { true }, secrets: { [] }, records: r)" }),

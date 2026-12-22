@@ -1,7 +1,8 @@
 import Foundation
 
-// F4 replies: the Mac's reply slots, a pure state machine. Unwired: nothing
-// in the app builds a table, mints a slot or reads an effect yet.
+// F4 replies: the Mac's reply slots, a pure state machine. Unwired: the
+// reply link's host is the table's one owner, and no app source builds a
+// host, so nothing mints a slot or reads an effect yet.
 //
 // A slot is 128 random bits the Mac mints for one idle episode of one
 // session's link, held in memory only: nothing reads a slot from disk, and
@@ -179,7 +180,8 @@ enum ReplySlotEvent: Sendable {
     case local(ReplyLinkID, ReplyLocalAction)
     case withdrawal(ReplyLinkID, ReplyWithdrawal)
     case linkEnded(ReplyLinkID, ReplyLinkEnd)
-    /// The link's tripwire: its own submission raised a command.
+    /// The link's tripwire: the session's side sent `trip`, with one of its
+    /// closed codes.
     case trip(ReplyLinkID)
     case kill(ReplyKillCause)
     case tick

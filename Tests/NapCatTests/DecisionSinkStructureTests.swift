@@ -2054,7 +2054,9 @@ struct DecisionSinkStructureTests {
 
     /// Every line naming the connection's type in the four targets: its
     /// declaration and the listener's and the client's lines in its own
-    /// file, the server's conformance, and the host's two lines.
+    /// file, the server's conformance, and the host's two lines. AMENDED
+    /// (#379, deliberate): and the reply link host's three, each its own: a
+    /// link's connection, its accept, and its one write door.
     static let connectionTypeSites: [String: [String: Int]] = [
         ApprovalChannelStructureTests.seamFile: [
             "public final class SeamConnection: @unchecked Sendable {": 1,
@@ -2066,6 +2068,9 @@ struct DecisionSinkStructureTests {
         ApprovalChannelStructureTests.hostFile: [
             "private var connections: [ApprovalIntake.ConnectionKey: SeamConnection] = [:]": 1,
             "private func accept(_ connection: SeamConnection) {": 1],
+        ApprovalChannelStructureTests.replyHostFile: [
+            "let connection: SeamConnection": 1, "private func accept(_ connection: SeamConnection) {": 1,
+            "private func writable(_ id: ReplyLinkID) -> SeamConnection? {": 1],
     ]
 
     /// `sources`: `uncutSources()`.
@@ -2123,6 +2128,12 @@ struct DecisionSinkStructureTests {
             ("the server's conformance given a member", Self.mutate(sources, ApprovalChannelStructureTests.serverFile) {
                 $0.replacingOccurrences(of: "extension SeamConnection: ChannelLink {}",
                                         with: "extension SeamConnection: ChannelLink { func zz() {} }") }),
+            // #379: the reply link host's three lines are its own.
+            ("a fourth line in the reply link host", Self.mutate(sources, ApprovalChannelStructureTests.replyHostFile) {
+                $0.appending("\nenum ZZ { static func zz(_ c: SeamConnection) {} }") }),
+            ("the reply link host's write door widened", Self.mutate(sources, ApprovalChannelStructureTests.replyHostFile) {
+                $0.replacingOccurrences(of: "private func writable(_ id: ReplyLinkID) -> SeamConnection? {",
+                                        with: "func writable(_ id: ReplyLinkID) -> SeamConnection? {") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
@@ -3581,7 +3592,11 @@ struct DecisionSinkStructureTests {
 
     /// Every whole-body pin: this suite's, and #221's of the channel
     /// server's `main` (`ApprovalChannelStructureTests`, its one definition),
-    /// so the borrowed-name pin reads `main`'s names too.
+    /// so the borrowed-name pin reads `main`'s names too. AMENDED (#379,
+    /// deliberate): and the reply road's, from the reply suites (the reply
+    /// verifier, the verified reply, the commit's payload, the deadline,
+    /// the slot ID's source, and the table's road), so the borrowed-name
+    /// pin reads their names too.
     static let allWholePins: [WholePin] = {
         var pins: [WholePin] = roadPins
         pins.append(signaturePin)
@@ -3595,8 +3610,14 @@ struct DecisionSinkStructureTests {
         pins.append(prunePin)
         pins.append(stdinPin)
         pins.append(ApprovalChannelStructureTests.serverMainPin)
+        pins.append(contentsOf: replyPins)
         return pins
     }()
+    /// The reply road's whole pins, as the reply suites hold them. AMENDED
+    /// (#379, deliberate): and the reply link host's road, as its own
+    /// structure suite holds it.
+    static let replyPins: [WholePin] = ReplyVerifierTests.pins + ReplySlotTableTests.pins + ReplySlotTableTests.roadPins
+        + ReplyLinkHostStructureTests.pins
     /// Every pin of this suite that reads the four targets' sources, by
     /// name (the raw-text scalar lock among them: it reads any text).
     static var sourcePins: [(name: String, failures: (Sources) -> [String])] {
@@ -4712,9 +4733,36 @@ struct DecisionSinkStructureTests {
     /// types and the paired phone's, which its pinned body names. AMENDED
     /// (#355): eighty-six with the signer's three types, which the extension
     /// pins name. AMENDED (#371): eighty-seven with the reply evidence's,
-    /// which its redaction's pin names.
+    /// which its redaction's pin names. AMENDED (#379): one hundred and
+    /// nine with the reply road's twenty-two, which its whole pins name: the
+    /// verifier's, the table's and the clocks' own types, the reply wire's
+    /// four and pairing v2's. AMENDED (#379, the link host): one hundred and
+    /// twenty-four with the fifteen its whole pins name: the host's three
+    /// nested types, the table's mint, event and kill cause, the frames'
+    /// eight, and the Unpair record's reading, which shares a name with the
+    /// frames' reading.
     static let homeDeclarations: [String: [String: Int]] = [
-        "ReplyVerifier.swift": ["struct ReplyEvidence": 1],
+        "ReplyVerifier.swift": [
+            "enum ReplyVerification": 1, "enum ReplyVerifier": 1, "struct ReplyEvidence": 1, "struct ReplyVerifierAudit": 1,
+            "struct VerifiedReply": 1],
+        // #379: the reply road's types, which its whole pins name.
+        "ReplySlots.swift": [
+            "enum ReplyEndCause": 1, "enum ReplyLinkResult": 1, "enum ReplyStatusCode": 1, "struct ReplyCommit": 1, "struct ReplyLinkBinding": 1,
+            "struct ReplyLinkID": 1, "struct ReplyOpenSlot": 1, "struct ReplySlotID": 1, "struct ReplySlotStep": 1,
+            // #379, the link host: the table's mint, event and kill cause.
+            "enum ReplyKillCause": 1, "enum ReplyMint": 1, "enum ReplySlotEvent": 1],
+        // #379, the link host: its own nested types, and the frames' types
+        // its pins name.
+        "ReplyLinkHost.swift": ["enum Halt": 1, "struct Limits": 1, "struct Link": 1],
+        "ReplyFrames.swift": [
+            "enum Reading": 1, "enum ReplyFrame": 1, "enum ReplyFrames": 1, "enum TripCode": 1, "struct Digest": 1, "struct ReplyText": 1,
+            "struct SessionID": 1, "struct Slot": 1],
+        "UnpairRecord.swift": ["struct Reading": 1],
+        "ReplyClock.swift": ["enum ReplyClock": 1, "enum ReplyDeadlineEnd": 1, "struct ReplyClockReading": 1, "struct ReplyDeadline": 1],
+        "PairingV2.swift": ["enum PairingV2": 1],
+        "ReplySigning.swift": ["enum ReplySigning": 1],
+        "ReplyTextPolicy.swift": ["enum ReplyTextPolicy": 1],
+        "ReplyWire.swift": ["enum ReplyKind": 1, "enum ReplyWire": 1],
         ApprovalChannelStructureTests.intakeFile: [
             "class ApprovalIntake": 1, "enum ApprovalAuditEvent": 1, "protocol ApprovalRecordSink": 1, "struct Entry": 1,
             "typealias ConnectionKey": 1],
@@ -4819,9 +4867,12 @@ struct DecisionSinkStructureTests {
         // AMENDED (#355): eighty-six, with the signer's three types, which
         // the extension pins name, beside the paired-key check's three.
         // AMENDED (#371): eighty-seven, with the reply evidence's, which its
-        // redaction's pin names.
+        // redaction's pin names. AMENDED (#379): one hundred and nine, with
+        // the reply road's twenty-two, which its whole pins name; then one
+        // hundred and twenty-four, with the link host's fifteen, which the
+        // host's whole pins name.
         let homes: [String] = Self.homeDeclarations.values.flatMap { $0.keys }
-        #expect(homes.count == 87 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
+        #expect(homes.count == 124 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
         let imported: Set<String> = modules.union(["DispatchSource", "DispatchQueue", "P256", "SHA256", "Int32", "Sendable", "Equatable"])
         #expect(homes.allSatisfy { !imported.contains(Self.asciiWords($0).last ?? "") }, "a home borrows an imported name: \(homes.sorted())")
         let intake: String = ApprovalChannelStructureTests.intakeFile
@@ -4892,6 +4943,41 @@ struct DecisionSinkStructureTests {
         for probe in ["enum /* x */ DispatchSource", "struct\n    fcntl", "associatedtype\tPromptID"] {
             #expect(Self.hits(Self.typeDeclarationPattern, in: probe), "the pattern does not match '\(probe)'")
         }
+    }
+
+    /// The reply road joins every whole pin (#379): its eleven pins are read
+    /// with this suite's, so no type in the four targets is declared with a
+    /// name their lines spell but at its home. A type named like the system
+    /// random source the slot ID's pinned body draws from, in a new file, is
+    /// caught by the borrowed-name pin alone; a reply type declared again
+    /// inside the table is caught too.
+    @Test func theReplyRoadJoinsEveryWholePin() throws {
+        let sources = try Self.uncutSources()
+        #expect(Self.replyPins.count == 11 + ReplyLinkHostStructureTests.pins.count && ReplyLinkHostStructureTests.pins.count == 26,
+                "the reply road's pins: \(Self.replyPins.count)")
+        for pin in Self.replyPins {
+            #expect(Self.allWholePins.contains { $0.file == pin.file && $0.declared == pin.declared && $0.whole == pin.whole },
+                    "'\(pin.declared)' in \(pin.file) is read with every whole pin")
+        }
+        #expect(Self.wholeFailures(sources, Self.replyPins).isEmpty, "\(Self.wholeFailures(sources, Self.replyPins))")
+        for name in ["ReplySlotID", "ReplyCommit", "VerifiedReply", "ReplyClock", "ReplyWire", "ReplyLinkBinding", "SystemRandomNumberGenerator",
+                     "repliesOn"] {
+            #expect(Self.pinnedNames.contains(name), "vacuity: '\(name)' is spelled on a pinned line")
+        }
+        let table: String = "struct ReplySlotTable {\n"
+        #expect(Self.text("ReplySlots.swift", in: sources).contains(table), "vacuity: the table's head is where its canary plants")
+        let shadow: Sources = Self.adding(sources, "ZZRandom.swift", "struct SystemRandomNumberGenerator {\n    mutating func next() -> UInt64 { 1 }\n}\n")
+        #expect(!Self.borrowedNameFailures(shadow).isEmpty, "the borrowed-name pin must catch a second random source")
+        let others: [String] = Self.othersCatching(shadow, besides: "borrowed names", baseline: Self.pinBaseline(sources))
+        #expect(others.isEmpty, "the second random source is the borrowed-name pin's to catch, but \(others) caught it too")
+        let nested: Sources = Self.mutate(sources, "ReplySlots.swift") {
+            $0.replacingOccurrences(of: table, with: table + "    private struct ReplyLinkBinding {}\n")
+        }
+        #expect(nested.map { $0.text } != sources.map { $0.text }, "canary 'a reply type declared again in the table' did not apply")
+        #expect(!Self.borrowedNameFailures(nested).isEmpty, "the borrowed-name pin must catch a reply type declared again in the table")
+        // Over-match control: a type whose name only contains a reply one.
+        let control: Sources = Self.adding(sources, "ZZRandom.swift", "struct SystemRandomNumberGeneratorLog {}\nenum ZZReplySlotID {}\n")
+        #expect(Self.borrowedNameFailures(control).isEmpty, "over-match: \(Self.borrowedNameFailures(control))")
     }
 
     // MARK: - n. No other descriptor writer by name (#197, #209)

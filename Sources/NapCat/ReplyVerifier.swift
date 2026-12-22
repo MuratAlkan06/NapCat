@@ -2,8 +2,9 @@ import CryptoKit
 import Foundation
 import NapCatWire
 
-// F4 replies: the Mac's reply verifier. Unwired: nothing in the app calls
-// it, reads a reply record or applies a result yet.
+// F4 replies: the Mac's reply verifier. Unwired: the reply link's host is
+// its one caller, and no app source builds a host, so nothing reads a reply
+// record or applies a result yet.
 //
 // THE ONE PLACE a reply record's reading becomes a reply the table may
 // prepare (lint-locked: this file builds `VerifiedReply` once, after the
@@ -132,7 +133,7 @@ enum ReplyVerifier {
     }
 
     /// The checks, in order: the first failure wins.
-    static func checks(of evidence: ReplyEvidence, slot: ReplyOpenSlot?, paired: PairedSignature.Paired?) -> ReplyVerification {
+    private static func checks(of evidence: ReplyEvidence, slot: ReplyOpenSlot?, paired: PairedSignature.Paired?) -> ReplyVerification {
         guard let paired,
               let pairingInput = PairingV2.pairingDigestInput(phoneKey: paired.phone.publicKey, macKey: paired.phone.macKey) else {
             return .refused(.noPairedKey)
