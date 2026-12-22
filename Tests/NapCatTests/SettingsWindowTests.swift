@@ -24,12 +24,15 @@ struct SettingsWindowTests {
         var events: [String] = []
     }
 
+    /// No screen, so a pane takes its own height on every machine; a row
+    /// about the screen hands in its own `visibleFrame`.
     @MainActor
     static func recordingHooks(_ log: HookLog) -> SettingsWindowHooks {
         SettingsWindowHooks(
             activate: { log.events.append("activate") },
             present: { _ in log.events.append("present") },
-            afterClose: { log.events.append("afterClose") }
+            afterClose: { log.events.append("afterClose") },
+            visibleFrame: { _ in nil }
         )
     }
 
@@ -54,6 +57,35 @@ struct SettingsWindowTests {
                                    screenLock: ScreenLockController(), detection: detection, lidGuard: lidGuard,
                                    finishAlert: finishAlert, phoneTransport: phoneTransport, remoteApprovals: remoteApprovals)
         try body(model, defaults)
+    }
+
+    /// The same, with the Claude pane over fakes and the Replies controller
+    /// (and the approvals toggle) a row hands in, for rows that suspend.
+    @MainActor
+    static func withClaudeModel(replies: RepliesController?, approvals: RemoteApprovalsController? = nil,
+                                _ body: (MenuStateModel) async throws -> Void) async throws {
+        try await withClaudePane(replies: replies, approvals: approvals) { model, _ in try await body(model) }
+    }
+
+    /// And with the model's isolated defaults, for rows that build the
+    /// window.
+    @MainActor
+    static func withClaudePane(replies: RepliesController?, approvals: RemoteApprovalsController? = nil,
+                               _ body: @MainActor (MenuStateModel, UserDefaults) async throws -> Void) async throws {
+        let suite = "com.muratalkan.napcat.tests.settings.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("napcat-settings-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let detection = ClaudeActivityController(store: StubMarkerStore(), prober: StubProber(),
+                                                 assertions: StubAssertions(holdingAwake: false), markerDirURL: folder)
+        detection.sample()
+        let power = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true)
+        let model = MenuStateModel(power: power, sleep: SleepStateController(),
+                                   limiter: ChargeLimiter(power: power, isAppleSilicon: true, defaults: defaults),
+                                   screenLock: ScreenLockController(), detection: detection, remoteApprovals: approvals, replies: replies)
+        try await body(model, defaults)
     }
 
     /// A finish-alert controller over fakes only (no watcher, no network, no
@@ -1124,6 +1156,323 @@ struct SettingsWindowTests {
         }
     }
 
+    // MARK: - The screen's room
+
+    /// What a screen `height` points tall leaves free under its menu bar and
+    /// above a 70 pt Dock.
+    static func visibleFrame(ofScreen height: CGFloat) -> NSRect {
+        NSRect(x: 0, y: 70, width: 1440, height: height - 94)
+    }
+
+    /// The window as the app shows it, on a screen whose free part is read
+    /// from `visible` each time. The caller drops its delegate.
+    @MainActor
+    static func shownWindow(_ model: MenuStateModel, _ defaults: UserDefaults, pane: SettingsPane,
+                            visible: @escaping () -> NSRect?) throws -> (SettingsWindowController, NSWindow) {
+        defaults.set(pane.rawValue, forKey: DefaultsKey.settingsSelectedPane)
+        var hooks = recordingHooks(HookLog())
+        hooks.visibleFrame = { _ in visible() }
+        let controller = SettingsWindowController(model: model, defaults: defaults, hooks: hooks)
+        controller.show()
+        return (controller, try #require(controller.window))
+    }
+
+    /// The pane's own scroll view, which the grouped form is on macOS.
+    @MainActor
+    static func scrollView(in view: NSView) -> NSScrollView? {
+        (view as? NSScrollView) ?? view.subviews.lazy.compactMap { Self.scrollView(in: $0) }.first
+    }
+
+    /// How far the pane scrolls: what its content holds beyond what shows.
+    @MainActor
+    static func scrollRange(_ window: NSWindow) throws -> CGFloat {
+        let content = try #require(window.contentView)
+        let scroll = try #require(Self.scrollView(in: content))
+        return try #require(scroll.documentView).frame.height - scroll.contentView.bounds.height
+    }
+
+    /// Turns the wheel down over the pane, further than any pane is tall;
+    /// how far the pane moved. A pane scrolls only in a window that lies on
+    /// a screen (it is never ordered front); nil on a machine without one.
+    @MainActor
+    static func wheeledDown(_ window: NSWindow) throws -> CGFloat? {
+        guard let screen = NSScreen.screens.first else { return nil }
+        window.setFrameOrigin(screen.visibleFrame.origin)
+        Self.settle(window)
+        let content = try #require(window.contentView)
+        let scroll = try #require(Self.scrollView(in: content))
+        let before: CGFloat = scroll.contentView.bounds.minY
+        for _ in 0..<15 {
+            let turn = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -100, wheel2: 0, wheel3: 0))
+            scroll.scrollWheel(with: try #require(NSEvent(cgEvent: turn)))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        return abs(scroll.contentView.bounds.minY - before)
+    }
+
+    /// A pane taller than the screen has room for (Settings › Claude, whose
+    /// last group holds the Replies switch): from the first open on, the
+    /// window takes the screen's visible height and no more, and the pane
+    /// scrolls by exactly what does not show, so its last row is in reach.
+    @Test(arguments: [CGFloat(900), 800, 640])
+    @MainActor func aTallPaneKeepsToTheScreenAndScrolls(_ screen: CGFloat) async throws {
+        let (approvals, world, _) = try RepliesStopTests.joined()
+        try await Self.withClaudePane(replies: world.controller, approvals: approvals.controller) { model, defaults in
+            let (_, free) = try Self.shownWindow(model, defaults, pane: .claude) { nil }
+            defer { free.delegate = nil }
+            Self.settle(free)
+            let room = Self.visibleFrame(ofScreen: screen)
+            let whole: CGFloat = free.contentLayoutRect.height
+            let unscrolled: CGFloat = try Self.scrollRange(free)
+            #expect(free.frame.height > room.height + 50, "vacuity: the pane is taller than this screen's room — \(free.frame.height)")
+            #expect(unscrolled < 1, "with room for all of it nothing scrolls")
+
+            let (_, window) = try Self.shownWindow(model, defaults, pane: .claude) { room }
+            defer { window.delegate = nil }
+            let within: Bool = window.frame.minY >= room.minY && window.frame.maxY <= room.maxY
+            #expect(within, "as first shown: \(window.frame) in \(room)")
+            let shown: NSRect = window.frame
+            Self.settle(window)
+            #expect(abs(window.frame.height - room.height) < 1, "\(window.frame.height) of \(room.height)")
+            let still: Bool = window.frame.minY >= room.minY && window.frame.maxY <= room.maxY
+            #expect(still, "once settled: \(window.frame) in \(room)")
+            let jump: CGFloat = max(abs(window.frame.minX - shown.minX), abs(window.frame.minY - shown.minY), abs(window.frame.maxY - shown.maxY))
+            #expect(jump < 1, "it stays where it was first shown: \(window.frame) after \(shown)")
+            #expect(abs(window.contentLayoutRect.width - SettingsMetrics.width) < 1, "the width is fixed all the same")
+            let hidden: CGFloat = whole - window.contentLayoutRect.height
+            let range: CGFloat = try Self.scrollRange(window)
+            #expect(abs(range - hidden) < 2, "what does not show is what scrolls: \(range) of \(hidden)")
+            let moved: CGFloat = try Self.wheeledDown(window) ?? range
+            #expect(abs(moved - range) < 2, "the wheel brings the last row in reach: \(moved) of \(range)")
+        }
+        RepliesStopTests.finish(approvals, world)
+    }
+
+    /// What VoiceOver is given of a window, in its order. SwiftUI builds it
+    /// once an assistive app has said it is there, as VoiceOver does by
+    /// setting this attribute from outside; set in this process alone, and
+    /// taken back.
+    @MainActor
+    static func accessibilityElements(_ window: NSWindow) throws -> [AnyObject] {
+        let set = NSSelectorFromString("accessibilitySetValue:forAttribute:")
+        _ = NSApplication.shared.perform(set, with: true, with: "AXEnhancedUserInterface")
+        defer { _ = NSApplication.shared.perform(set, with: false, with: "AXEnhancedUserInterface") }
+        Self.settle(window)
+        func under(_ element: AnyObject) -> [AnyObject] {
+            let children: [Any] = (element.accessibilityChildren?() ?? nil) ?? []
+            return [element] + children.flatMap { under($0 as AnyObject) }
+        }
+        return under(try #require(window.contentView))
+    }
+
+    /// The name VoiceOver reads for an element: its own label, or its
+    /// title's text.
+    @MainActor
+    static func spokenName(_ element: AnyObject) -> String? {
+        if let label: String = element.accessibilityLabel?() ?? nil { return label }
+        let title: Any? = element.accessibilityTitleUIElement?() ?? nil
+        return (title as? NSObject)?.perform(NSSelectorFromString("accessibilityValue"))?.takeUnretainedValue() as? String
+    }
+
+    /// A pane cut at the screen still gives VoiceOver its last switch, though
+    /// it lies below the window: the Replies switch, after its group's title
+    /// and by its own name, and pressing it there turns Replies on.
+    @Test(.enabled(if: ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 26, minorVersion: 0, patchVersion: 0)),
+                   "the tree is read offscreen on macOS 26 and later"),
+          arguments: [CGFloat(900), 800, 640])
+    @MainActor func aCutPaneGivesVoiceOverTheRepliesSwitch(_ screen: CGFloat) async throws {
+        let (approvals, world, _) = try RepliesStopTests.joined(stopped: false)
+        try await Self.withClaudePane(replies: world.controller, approvals: approvals.controller) { model, defaults in
+            let (_, window) = try Self.shownWindow(model, defaults, pane: .claude) { Self.visibleFrame(ofScreen: screen) }
+            defer { window.delegate = nil }
+            Self.settle(window)
+            let elements = try Self.accessibilityElements(window)
+            let title = try #require(elements.firstIndex { Self.spokenName($0) == MenuStateModel.repliesGroupTitle })
+            let last = try #require(elements.lastIndex { Self.spokenName($0) == MenuStateModel.repliesToggleTitle })
+            let toggle = try #require(elements[last] as? any NSAccessibilityProtocol)
+            #expect(title < last && toggle.accessibilityRole() == .checkBox && toggle.accessibilitySubrole() == .switch)
+            #expect(toggle.isAccessibilityEnabled())
+            let below: Bool = toggle.accessibilityFrame().maxY < window.frame.minY
+            #expect(below, "vacuity: the switch is cut off — \(toggle.accessibilityFrame()) under \(window.frame)")
+            #expect(!model.repliesEnabled)
+            _ = toggle.accessibilityPerformPress()
+            await world.spin { world.controller.phase == .on }
+            #expect(world.controller.phase == .on, "pressed where it is")
+        }
+        RepliesStopTests.finish(approvals, world)
+    }
+
+    /// A pane that fits is as tall as its form, on any screen with the room,
+    /// and does not scroll.
+    @Test(arguments: [SettingsPane.general, .claude])
+    @MainActor func aPaneThatFitsKeepsItsOwnHeight(_ pane: SettingsPane) async throws {
+        let (approvals, world, _) = try RepliesStopTests.joined()
+        try await Self.withClaudePane(replies: world.controller, approvals: approvals.controller) { model, defaults in
+            let (_, free) = try Self.shownWindow(model, defaults, pane: pane) { nil }
+            let (_, window) = try Self.shownWindow(model, defaults, pane: pane) { Self.visibleFrame(ofScreen: 2_000) }
+            defer { (free.delegate, window.delegate) = (nil, nil) }
+            Self.settle(free)
+            Self.settle(window)
+            #expect(window.frame.size == free.frame.size && window.frame.height > 200, "\(window.frame.size) against \(free.frame.size)")
+            let hosted = try #require(window.contentViewController?.view)
+            #expect(abs(window.contentLayoutRect.height - hosted.fittingSize.height) < 1, "the window is the pane's height")
+            let range: CGFloat = try Self.scrollRange(window)
+            let moved: CGFloat = try Self.wheeledDown(window) ?? 0
+            #expect(range < 1 && moved == 0, "it does not scroll: \(moved) of \(range)")
+        }
+        RepliesStopTests.finish(approvals, world)
+    }
+
+    /// The limit follows the screen: a display that changed, the window on
+    /// another one, the window opened again, and a pane picked in the same
+    /// turn.
+    @Test @MainActor func theLimitFollowsTheScreen() async throws {
+        let (approvals, world, _) = try RepliesStopTests.joined()
+        try await Self.withClaudePane(replies: world.controller, approvals: approvals.controller) { model, defaults in
+            var room = Self.visibleFrame(ofScreen: 900)
+            let (controller, window) = try Self.shownWindow(model, defaults, pane: .general) { room }
+            defer { window.delegate = nil }
+            @MainActor func expectRoom(_ what: String) {
+                Self.settle(window)
+                #expect(abs(window.frame.height - room.height) < 1, "\(what): \(window.frame.height) of \(room.height)")
+            }
+            room = Self.visibleFrame(ofScreen: 850)
+            NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            controller.select(.claude)
+            expectRoom("a display changed as the pane was picked")
+            room = Self.visibleFrame(ofScreen: 800)
+            NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            expectRoom("a display changed under the pane")
+            room = Self.visibleFrame(ofScreen: 700)
+            controller.windowDidChangeScreen(Notification(name: NSWindow.didChangeScreenNotification))
+            expectRoom("another display")
+            window.close()
+            room = Self.visibleFrame(ofScreen: 640)
+            controller.show()
+            expectRoom("opened again")
+            room = Self.visibleFrame(ofScreen: 2_000)
+            controller.show()
+            Self.settle(window)
+            let range: CGFloat = try Self.scrollRange(window)
+            #expect(window.frame.height < room.height && window.frame.height > 700, "its own height once there is room: \(window.frame.height)")
+            #expect(range < 1)
+        }
+        RepliesStopTests.finish(approvals, world)
+    }
+
+    /// The window keeps to its pane and its screen whichever pane it opened
+    /// on, the one too tall for the screen or the one that fits: each pane
+    /// picked again, then a shorter display and a longer one. Each time it is
+    /// as tall as the pane, or as the screen has room for, lies whole on the
+    /// screen and has the pane's title. Between two changes the main queue
+    /// gets a turn, as it does in the app.
+    @Test(arguments: [SettingsPane.claude, .general])
+    @MainActor func theWindowFollowsPaneAndScreenHoweverItOpened(_ first: SettingsPane) async throws {
+        let (approvals, world, _) = try RepliesStopTests.joined()
+        try await Self.withClaudePane(replies: world.controller, approvals: approvals.controller) { model, defaults in
+            var whole: [SettingsPane: CGFloat] = [:]
+            for pane in [SettingsPane.general, .claude] {
+                let (_, free) = try Self.shownWindow(model, defaults, pane: pane) { nil }
+                defer { free.delegate = nil }
+                Self.settle(free)
+                whole[pane] = free.frame.height
+            }
+            let general: CGFloat = try #require(whole[.general])
+            let claude: CGFloat = try #require(whole[.claude])
+            var room = Self.visibleFrame(ofScreen: 800)
+            #expect(general < room.height - 50 && claude > room.height + 150, "vacuity: one pane fits, one does not — \(general), \(claude)")
+
+            let (controller, window) = try Self.shownWindow(model, defaults, pane: first) { room }
+            defer { window.delegate = nil }
+            @MainActor func expectFit(_ what: String, _ pane: SettingsPane) async {
+                Self.settle(window)
+                await drainMain()
+                let height: CGFloat = min(pane == .general ? general : claude, room.height)
+                #expect(abs(window.frame.height - height) < 1, "\(what): \(window.frame.height) of \(height)")
+                let inside: Bool = window.frame.minY >= room.minY && window.frame.maxY <= room.maxY
+                #expect(inside, "\(what): \(window.frame) in \(room)")
+                let titled: Bool = window.title == pane.title && window.contentViewController?.title == pane.title
+                #expect(titled, "\(what): \(window.title)")
+            }
+            @MainActor func changeDisplay(_ screen: CGFloat) {
+                room = Self.visibleFrame(ofScreen: screen)
+                NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            }
+            await expectFit("opened", first)
+            controller.select(.general)
+            await expectFit("General picked", .general)
+            controller.select(.claude)
+            await expectFit("Claude picked", .claude)
+            changeDisplay(700)
+            await expectFit("a shorter display", .claude)
+            changeDisplay(900)
+            await expectFit("a longer display", .claude)
+            controller.select(.general)
+            await expectFit("General picked again", .general)
+        }
+        RepliesStopTests.finish(approvals, world)
+    }
+
+    /// A window that reaches below the visible frame as its pane grows, or
+    /// above it, moves whole into it; one that already shows whole stays
+    /// where the owner put it, and so does one being dragged to another
+    /// display.
+    @Test @MainActor func aWindowReachingPastTheScreenMovesWholeIntoIt() async throws {
+        let (approvals, world, _) = try RepliesStopTests.joined()
+        try await Self.withClaudePane(replies: world.controller, approvals: approvals.controller) { model, defaults in
+            let room = Self.visibleFrame(ofScreen: 900)
+            let (controller, window) = try Self.shownWindow(model, defaults, pane: .general) { room }
+            defer { window.delegate = nil }
+            Self.settle(window)
+            let placed = NSPoint(x: 120, y: room.minY + 40)
+            window.setFrameOrigin(placed)
+            controller.show()
+            Self.settle(window)
+            #expect(window.frame.origin == placed, "a window that shows whole is not moved: \(window.frame)")
+            controller.select(.claude)
+            Self.settle(window)
+            let whole: Bool = window.frame.minY >= room.minY && window.frame.maxY <= room.maxY
+            #expect(whole && window.frame.minX == placed.x, "\(window.frame) in \(room)")
+            for y in [room.maxY - 60, room.maxY + 200, room.minY - 200] {
+                let dragged = NSPoint(x: 120, y: y)
+                window.setFrameOrigin(dragged)
+                controller.windowDidChangeScreen(Notification(name: NSWindow.didChangeScreenNotification))
+                #expect(window.frame.origin == dragged, "a drag is the owner's: \(window.frame)")
+                controller.show()
+                let back: Bool = window.frame.minY >= room.minY && window.frame.maxY <= room.maxY
+                #expect(back && window.frame.minX == placed.x, "from \(y): \(window.frame) in \(room)")
+            }
+        }
+        RepliesStopTests.finish(approvals, world)
+    }
+
+    /// The app reads the window's own screen, less the menu bar and the Dock.
+    @Test @MainActor func theLiveLimitIsTheVisibleFrame() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        #expect(SettingsWindowHooks.live.visibleFrame(window) == (window.screen ?? NSScreen.main)?.visibleFrame)
+    }
+
+    /// The pane is ONE form at every height, so an open Advanced section
+    /// stays open as the pane crosses the limit; its height is its ideal one
+    /// up to the limit, and it scrolls at the limit alone.
+    @Test func thePaneIsOneFormThatScrollsAtTheLimitAlone() throws {
+        let views = MenuPanelStructureTests.flat(try Self.code(Self.settingsViewFile))
+        let shape: String = [
+            "SettingsPaneHeight(limit: maxHeight) { form .formStyle(.grouped) .scrollDisabled(height < maxHeight) }",
+            ".frame(width: SettingsMetrics.width)",
+            ".onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { height = $0 }) }",
+            "private var form: some View { Form {",
+        ].joined(separator: " ")
+        #expect(views.contains(shape), "the pane was rewired")
+        #expect(views.contains("let ideal = form.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) "
+            + "return CGSize(width: ideal.width, height: min(ideal.height, limit))"), "the pane's height was rewired")
+        #expect(views.contains("maxHeight: selection.maxHeight)"), "the window hands its limit to the pane")
+        for (token, count) in [("scrollDisabled(", 1), ("Form {", 1), ("ViewThatFits", 0), ("ScrollView", 0)] {
+            #expect(Self.occurrences(of: token, in: views) == count, "'\(token)'")
+        }
+    }
+
     // MARK: - Activation hygiene (LSUIElement)
 
     /// Activate FIRST, then order the window front — every time it is shown.
@@ -1418,8 +1767,12 @@ struct SettingsWindowTests {
     /// echo removed — never through `settingsResidentSeverities`.
     @MainActor static func badgeOracle(_ model: MenuStateModel, now: Double) -> PanelSeverity {
         let lines: [PanelLine?] = [model.launchAtLoginCaption, model.lockScreenStatus, model.lidCloseLockStatus(now: now)]
-            + (model.claudeDetectionVisible ? [model.hookStatus, model.claudeAwakeLine, model.hookVersionStatus] : [])
+            + (model.claudeDetectionVisible ? [model.hookStatus, model.claudeAwakeLine, model.hookVersionStatus,
+                                               model.repliesNoteLine] : [])
         var severities = lines.compactMap { $0?.severity }
+        // Where the Replies switch stands counts as a warning alone: its
+        // calm facts raise no badge, as the Remote approvals row's do not.
+        if let replies = model.repliesStatus, replies.severity >= .warning { severities.append(replies.severity) }
         if model.lidGuardVisible {
             severities.append(MenuStateModel.lidAlertStatus(for: model.lidGuardArming, lastOutcome: model.lidGuardLastOutcome,
                                                             detectionPaused: false).severity)
@@ -2118,6 +2471,8 @@ struct SettingsWindowTests {
         // Stop remote control: whether a remote stop is in force (Settings
         // shows it; the switch's on at the Mac alone clears it).
         "remoteControlStopped",
+        // F4 replies: whether Replies are switched on.
+        "remoteApprovalsRepliesEnabled",
     ]
     /// AMENDED (#355): and the pairing v2 item's name.
     static let keychainItems = ["ntfyTopic", "pairedPhone", "pairingV2"]
@@ -2206,12 +2561,20 @@ struct SettingsWindowTests {
         "hookStatus": "SurfacedLine(line: model.hookStatus)",
         "hookVersionStatus": "SurfacedLine(line: model.hookVersionStatus)",
         "claudeAwakeLine": "SurfacedLine(line: model.claudeAwakeLine)",
-        // F4 slice S2: the switch's status is the panel row's own caption;
-        // the channel-policy reading surfaces below the cards.
-        "remoteApprovalsStatus": "indentedCaption(model.remoteApprovalsStatus)",
+        // F4: the switch's status is the panel row's own caption,
+        // a remote stop in the panel's words; the channel-policy reading
+        // surfaces below the cards.
+        "remoteApprovalsStatus": "indentedCaption(model.remoteApprovalsPanelStatus)",
         "remoteApprovalsPolicyLine": "SurfacedLine(line: model.remoteApprovalsPolicyLine)",
         // #309: the lid-close lock's line surfaces below the cards.
         "lidCloseLockStatus": "SurfacedLine(line: model.lidCloseLockStatus(",
+        // F4 replies: both lines surface below the cards, in the panel's
+        // words; the remote stop, one state for both switches, on the Remote
+        // approvals row (while a re-arm is out, what Replies do has its own
+        // line, `repliesRearmPanelLine`).
+        "repliesNoteLine": "SurfacedLine(line: model.repliesNotePanelLine)",
+        "repliesStatus": "SurfacedLine(line: model.repliesPanelStatus)",
+        "repliesStopLine": "indentedCaption(model.remoteApprovalsPanelStatus)",
     ]
 
     static func settingsLineMappings() throws -> Set<String> {

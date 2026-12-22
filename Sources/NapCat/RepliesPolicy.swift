@@ -1,0 +1,223 @@
+// F4 replies: the Mac's Replies switch, as pure state. Design:
+// design/remote-approvals.md, "The Replies switch". I/O-free — no socket, no
+// file, no defaults, no clock, no logging: the controller
+// (RepliesController) feeds it events and performs the effects it returns,
+// so every rule here is a table row in RepliesPolicyTests.
+//
+// Off by default. Only the owner's switch-on at this Mac, read back as
+// stored, turns Replies on, and then only while this build reaches iCloud,
+// the slot reads paired and no remote stop is in force; otherwise they read
+// off or unavailable, with one closed reason, and nothing listens. The
+// stopped fact is handed in with every event and judged first.
+//
+// Every way Replies end hands the host its own cause (`ReplyKillCause`)
+// through one effect, `.end`, which comes before any other effect of its
+// event. No event that ends them asks for a reading of the pairing.
+
+/// Why Replies are switched on and nothing listens. The first that holds.
+enum RepliesHold: Equatable, CaseIterable, Sendable {
+    /// This build cannot reach iCloud.
+    case noICloud
+    /// The reading of the paired iPhone is out.
+    case checking
+    /// No iPhone is paired, or its pairing could not be read as live.
+    case notPaired
+    /// The reply link's socket could not be opened.
+    case notListening
+}
+
+/// Where Replies stand.
+enum RepliesPhase: Equatable, Sendable {
+    /// Switched off — the default. No socket, no link, no timer and no armed
+    /// file.
+    case off
+    /// Switched on, and nothing listens.
+    case unavailable(RepliesHold)
+    /// Switched on, and the host answered that it listens.
+    case on
+}
+
+/// What the owner is told after the host turned Replies off by itself: one
+/// of three, each shown as one fixed line until the owner turns Replies on
+/// again.
+enum RepliesNote: Equatable, CaseIterable, Sendable {
+    /// A session reported a reply it could not confirm.
+    case unconfirmed
+    /// A session sent no word after a reply.
+    case noWord
+    /// A session reported a reply as a command.
+    case command
+
+    /// One case each for the host's five values, and no default.
+    init(_ halt: ReplyLinkHost.Halt) {
+        self = switch halt {
+        case .kept, .late, .mismatch: .unconfirmed
+        case .noWord: .noWord
+        case .command: .command
+        }
+    }
+}
+
+/// The Replies switch as stored, read twice: what the app's OWN persistent
+/// domain holds (`own`) and what the defaults search list reads
+/// (`searched`).
+struct StoredReplies {
+    let own: Any?
+    let searched: Any?
+
+    /// On only when both are a Bool `true`, as the approvals switch is read
+    /// (`RemoteApprovalsPolicy.enabled`): anything else reads off, and a
+    /// value outside the app's own domain never turns it on.
+    var readsOn: Bool { RemoteApprovalsPolicy.enabled(stored: own, searched: searched) }
+    /// Off as written: neither is a Bool `true`.
+    var readsOff: Bool { (own as? Bool) != true && (searched as? Bool) != true }
+}
+
+/// What one transition asks the controller to do, in order.
+enum RepliesEffect: Equatable, Sendable {
+    /// End every open reply: the host's stop with this cause, then the armed
+    /// file's removal.
+    case end(ReplyKillCause)
+    /// Write the stored switch off, and read it back.
+    case storeOff
+    /// Read whether an iPhone is paired, off the main actor; reported back
+    /// as `.slotRead(_:)`.
+    case readSlot
+    /// Start the host; reported back as `.started(_:)`.
+    case start
+    /// Make the armed file: the host answered that it listens.
+    case makeArmedFile
+    /// Ask for the owner's re-arm, which clears a remote stop.
+    case askRearm
+    /// Drop a re-arm that is out: it turns nothing on.
+    case dropRearm
+}
+
+/// What can happen to Replies.
+enum RepliesEvent: Equatable, Sendable {
+    /// The stored switch as read: at launch, whenever the menu or Settings
+    /// opens, and once after a pairing was committed. A kept off stays off.
+    case stored(Bool)
+    /// The owner turned Replies on at this Mac, with the store's read-back
+    /// of that write.
+    case switchedOn(Bool)
+    /// The owner turned Replies on at this Mac with a remote stop in force:
+    /// nothing was written. The one event that asks for the re-arm.
+    case switchedOnUnderStop
+    /// The owner turned Replies off.
+    case switchedOff
+    /// The outcome of a `.readSlot`: whether an iPhone is paired.
+    case slotRead(Bool)
+    /// The outcome of a `.start`.
+    case started(Bool)
+    /// The owner's Unpair, or its Try Again.
+    case unpaired
+    /// A pairing is about to be committed.
+    case pairingReplaced
+    /// The host turned Replies off by itself, and told why.
+    case halted(ReplyLinkHost.Halt)
+    /// A remote stop was found: the stored switch is off already.
+    case remoteStop
+    /// NapCat is quitting: final.
+    case shutdown
+}
+
+/// The Replies switch's state machine.
+struct RepliesState: Equatable, Sendable {
+    private(set) var phase: RepliesPhase = .off
+    /// An off is kept: no read of the stored switch turns Replies on. Only
+    /// an owner's switch-on the store confirms releases it.
+    private(set) var offKept = false
+    /// What the host's own off left for the owner to read. Only an owner's
+    /// switch-on the store confirms clears it.
+    private(set) var note: RepliesNote?
+    /// After `.shutdown` nothing starts again.
+    private(set) var shutDown = false
+
+    var enabled: Bool { phase != .off }
+
+    /// `stopped`: whether a remote stop is in force as the event runs.
+    /// `reachable`: whether this build reaches iCloud.
+    mutating func apply(_ event: RepliesEvent, stopped: Bool, reachable: Bool) -> [RepliesEffect] {
+        switch event {
+        case .halted(let halt):
+            // From any state, a quit's included.
+            note = RepliesNote(halt)
+            return [keepOff(.repliesOff), .storeOff]
+        case _ where shutDown:
+            return []
+        case .shutdown:
+            shutDown = true
+            phase = .off
+            return [.end(.quit)]
+        case .switchedOff:
+            return [keepOff(.repliesOff), .storeOff, .dropRearm]
+        case .unpaired:
+            return [keepOff(.unpaired), .storeOff]
+        case .remoteStop:
+            return [keepOff(.remoteStop)]
+        case .pairingReplaced:
+            if enabled { phase = .unavailable(.checking) }
+            return [.end(.pairingReplaced)]
+        case .switchedOnUnderStop:
+            return stopped ? underStop() + [.askRearm] : []
+        case .stored where stopped, .switchedOn where stopped, .slotRead where stopped, .started where stopped:
+            return underStop()
+        case .stored(true):
+            return offKept ? [] : turnOn(reachable: reachable)
+        case .switchedOn(true):
+            offKept = false
+            note = nil
+            return turnOn(reachable: reachable)
+        case .stored(false), .switchedOn(false):
+            guard enabled else { return [] }
+            phase = .off
+            return [.end(.repliesOff)]
+        case .slotRead(let paired):
+            return slotRead(paired, reachable: reachable)
+        case .started(let listening):
+            guard enabled else { return [] }
+            phase = listening ? .on : .unavailable(.notListening)
+            return listening ? [.makeArmedFile] : []
+        }
+    }
+
+    /// Off, and kept off.
+    private mutating func keepOff(_ cause: ReplyKillCause) -> RepliesEffect {
+        phase = .off
+        offKept = true
+        return .end(cause)
+    }
+
+    /// An event judged with a remote stop in force turns nothing on, keeps
+    /// the off, and ends what is on.
+    private mutating func underStop() -> [RepliesEffect] {
+        let wasEnabled = enabled
+        let end = keepOff(.remoteStop)
+        return wasEnabled ? [end] : []
+    }
+
+    /// Switched on: the pairing is read first, every time. A reason already
+    /// shown stands until the reading returns, and so does `.on`.
+    private mutating func turnOn(reachable: Bool) -> [RepliesEffect] {
+        guard reachable else {
+            let ends: [RepliesEffect] = phase == .on ? [.end(.repliesOff)] : []
+            phase = .unavailable(.noICloud)
+            return ends
+        }
+        if phase == .off || phase == .unavailable(.noICloud) { phase = .unavailable(.checking) }
+        return [.readSlot]
+    }
+
+    /// Not paired ends what is on; the stored switch stays. Paired starts
+    /// the host unless it listens already.
+    private mutating func slotRead(_ paired: Bool, reachable: Bool) -> [RepliesEffect] {
+        guard enabled else { return [] }
+        guard paired else {
+            let ends: [RepliesEffect] = phase == .on ? [.end(.pairingNotLive)] : []
+            phase = .unavailable(.notPaired)
+            return ends
+        }
+        return phase == .on || !reachable ? [] : [.start]
+    }
+}

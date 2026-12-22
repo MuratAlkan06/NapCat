@@ -529,7 +529,7 @@ struct PairingPresentationTests {
         // Typed lets keep this quick to type-check.
         let unpairAlert: [String] = [MenuStateModel.unpairAlertTitle, MenuStateModel.unpairAlertText, MenuStateModel.unpairAlertConfirm,
                                      MenuStateModel.unpairAlertCancel]
-        let unpairAlertText: String = "NapCat turns Remote approvals off and asks your "
+        let unpairAlertText: String = "NapCat turns Remote approvals and Replies off and asks your "
             + "keychain to remove this iPhone's key. If the key can't be removed, Settings tells you. Pairing again "
             + "takes about two minutes."
         #expect(unpairAlert == ["Unpair iPhone?", unpairAlertText, "Unpair", "Cancel"])

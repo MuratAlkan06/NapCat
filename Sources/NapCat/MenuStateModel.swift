@@ -285,6 +285,13 @@ final class MenuStateModel: ObservableObject {
     @Published private(set) var remoteApprovalsStopped = false
     @Published private(set) var remoteApprovalsRearming = false
     @Published private(set) var remoteApprovalsRearmFailed = false
+    // F4 replies mirrors: where the Replies switch stands, what the host's
+    // own off left for the owner to read, and whether the re-arm that is
+    // out was asked for by this switch. No controller (debugBattery mode)
+    // ⇒ off, no row, no line.
+    @Published private(set) var repliesPhase: RepliesPhase = .off
+    @Published private(set) var repliesNote: RepliesNote?
+    @Published private(set) var repliesRearming = false
     /// F4 slice S-PAIR-C1 mirror — what Settings › Claude shows for the
     /// pairing. No controller (debugBattery mode) ⇒ nil, no rows.
     @Published private(set) var pairingPane: PairingPaneState?
@@ -318,6 +325,8 @@ final class MenuStateModel: ObservableObject {
     /// Non-nil outside debugBattery mode — the remote-approvals toggle and
     /// kill switch (F4 slice S2).
     private let remoteApprovals: RemoteApprovalsController?
+    /// Non-nil beside the toggle: the Replies switch (F4 replies).
+    private let replies: RepliesController?
     /// Non-nil beside the toggle — the pairing ceremony and the paired-key
     /// slot (F4 slice S-PAIR-C1).
     private let pairing: PairingController?
@@ -366,6 +375,8 @@ final class MenuStateModel: ObservableObject {
     var updateCheckVisible: Bool { updateCheck != nil }
     /// F4 slice S2: the Remote approvals row and its Settings › Claude group.
     var remoteApprovalsVisible: Bool { remoteApprovals != nil }
+    /// F4 replies: the switch exists beside the approvals toggle.
+    var repliesVisible: Bool { replies != nil }
 
     init(
         power: PowerInterface,
@@ -380,6 +391,7 @@ final class MenuStateModel: ObservableObject {
         phoneTransport: CompositeMessageSender? = nil,
         updateCheck: UpdateCheckController? = nil,
         remoteApprovals: RemoteApprovalsController? = nil,
+        replies: RepliesController? = nil,
         pairing: PairingController? = nil,
         lidLock: LidLockController? = nil,
         stayAwakeTurnOn: StayAwakeTurnOnFeedback = StayAwakeTurnOnFeedback()
@@ -396,6 +408,7 @@ final class MenuStateModel: ObservableObject {
         self.phoneTransport = phoneTransport
         self.updateCheck = updateCheck
         self.remoteApprovals = remoteApprovals
+        self.replies = replies
         self.pairing = pairing
         self.lidLock = lidLock
         self.stayAwakeTurnOn = stayAwakeTurnOn
@@ -468,6 +481,9 @@ final class MenuStateModel: ObservableObject {
         remoteApprovalsStopped = remoteApprovals?.stopped ?? false
         remoteApprovalsRearming = remoteApprovals?.rearming ?? false
         remoteApprovalsRearmFailed = remoteApprovals?.rearmFailed ?? false
+        repliesPhase = replies?.phase ?? .off
+        repliesNote = replies?.note
+        repliesRearming = remoteApprovals?.rearmingReplies ?? false
         remoteApprovalsFinding = remoteApprovals?.finding
         remoteApprovalsLifetimeSeconds = remoteApprovals?.promptLifetimeSeconds ?? RemoteApprovalsPolicy.defaultPromptLifetimeSeconds
         // S-PAIR-C1 mirror: the controller's last read of the slot (it is
@@ -566,6 +582,13 @@ final class MenuStateModel: ObservableObject {
 
     func setRemoteApprovalsEnabled(_ enabled: Bool) {
         remoteApprovals?.setEnabled(enabled)
+        refresh()
+    }
+
+    /// F4 replies: the Replies switch in Settings › Claude. Off ends every
+    /// open reply at once.
+    func setRepliesEnabled(_ enabled: Bool) {
+        replies?.setReplies(enabled)
         refresh()
     }
 
@@ -700,7 +723,8 @@ final class MenuStateModel: ObservableObject {
     /// The caption mirrors the facts at the last refresh; the arming check
     /// reads them again as each prompt opens. Stop remote control: while a
     /// remote stop keeps the toggle off, the caption says so instead
-    /// (`remoteStopLine`), in the panel's card and in Settings › Claude.
+    /// (`remoteStopLine`); the panel's card has its own words for a stop
+    /// (`remoteApprovalsPanelStatus`).
     var remoteApprovalsStatus: PanelLine {
         if let stop = Self.remoteStopLine(stopped: remoteApprovalsStopped, rearming: remoteApprovalsRearming,
                                           rearmFailed: remoteApprovalsRearmFailed) {
@@ -709,6 +733,54 @@ final class MenuStateModel: ObservableObject {
             Self.remoteApprovalsStatus(phase: remoteApprovalsPhase, hold: RemoteApprovalsPolicy.hold(
                 enabled: remoteApprovalsEnabled, paired: remoteApprovalsPaired, recordPath: remoteApprovalsRecordPath))
         }
+    }
+
+    /// The Remote approvals row's caption in the panel: `remoteApprovalsStatus`,
+    /// but a stop names both switches it turned off and where the Replies
+    /// switch is, since the panel has one of the two. While the Replies
+    /// switch alone asked for the re-arm, the row speaks for its own switch
+    /// and `repliesRearmPanelLine` for the other.
+    var remoteApprovalsPanelStatus: PanelLine {
+        let repliesAloneAsked: Bool = repliesRearming && !remoteApprovalsRearming
+        guard repliesVisible, !repliesAloneAsked else { return remoteApprovalsStatus }
+        return Self.remoteStopPanelLine(stopped: remoteApprovalsStopped, rearming: remoteApprovalsRearming,
+                                        rearmFailed: remoteApprovalsRearmFailed) ?? remoteApprovalsStatus
+    }
+
+    /// F4 replies: the switch renders where Replies stand, never the stored
+    /// intent.
+    var repliesEnabled: Bool { repliesPhase != .off }
+
+    /// Where the Replies switch stands (nil without its controller), under
+    /// the switch in Settings › Claude.
+    var repliesStatus: PanelLine? { repliesVisible ? Self.repliesStatus(phase: repliesPhase) : nil }
+
+    /// The same below the panel's cards while it is not nominal, in words
+    /// that say what to do from there.
+    var repliesPanelStatus: PanelLine? { repliesVisible ? Self.repliesPanelStatus(phase: repliesPhase) : nil }
+
+    /// What the host's own off left for the owner to read, under the switch
+    /// until the owner turns Replies on again.
+    var repliesNoteLine: PanelLine? { repliesNote.map(Self.repliesNoteLine) }
+
+    /// The same at the panel's top level, in words that say where the switch
+    /// is.
+    var repliesNotePanelLine: PanelLine? { repliesNote.map(Self.repliesNotePanelLine) }
+
+    /// The remote stop's line as the Replies switch shows it, the approvals
+    /// row's own words. The panel shows the stop on that row, and while a
+    /// re-arm is out what Replies do in `repliesRearmPanelLine`.
+    var repliesStopLine: PanelLine? {
+        guard repliesVisible else { return nil }
+        return Self.remoteStopLine(stopped: remoteApprovalsStopped, rearming: repliesRearming, rearmFailed: remoteApprovalsRearmFailed)
+    }
+
+    /// What Replies do while a re-arm is out, in the panel, whose Remote
+    /// approvals row then speaks for its own switch alone: turning back on
+    /// too, or, when that switch alone asked, still stopped.
+    var repliesRearmPanelLine: PanelLine? {
+        guard repliesVisible, remoteApprovalsStopped, repliesRearming || remoteApprovalsRearming else { return nil }
+        return Self.repliesRearmPanelLine(asked: repliesRearming)
     }
 
     /// Settings › Claude's channel-policy line, while the toggle is on (the
@@ -762,9 +834,13 @@ final class MenuStateModel: ObservableObject {
             // Remote approvals status is not counted — its home is the panel
             // row's caption, where it surfaces and is acted on.
             // S-PAIR-C1: the pairing line (nominal in every state but a
-            // refused Unpair, #240, whose warning raises the badge).
+            // refused Unpair, #240, whose warning raises the badge). F4
+            // replies: a host that could not listen and what the host's own
+            // off left. No paired iPhone and no iCloud raise no badge, as on
+            // the Remote approvals row; the stop is that row's.
             return [hookStatus.severity, claudeAwakeLine?.severity ?? .nominal, hookVersionStatus?.severity ?? .nominal,
-                    remoteApprovalsPolicyLine?.severity ?? .nominal, pairingLine?.severity ?? .nominal]
+                    remoteApprovalsPolicyLine?.severity ?? .nominal, pairingLine?.severity ?? .nominal,
+                    repliesVisible ? Self.repliesBadgeSeverity(phase: repliesPhase) : .nominal, repliesNoteLine?.severity ?? .nominal]
         }
     }
 
@@ -1654,6 +1730,118 @@ final class MenuStateModel: ObservableObject {
         }
         return PanelLine(text: "Stopped from your iPhone — turn on here to resume", severity: .warning)
     }
+
+    /// The same stop in the panel's words, at the same severity: it turned
+    /// both switches off, and the Replies switch is in Settings › Claude. The
+    /// row's own re-arm keeps its line.
+    nonisolated static func remoteStopPanelLine(stopped: Bool, rearming: Bool, rearmFailed: Bool) -> PanelLine? {
+        let line: PanelLine? = remoteStopLine(stopped: stopped, rearming: rearming, rearmFailed: rearmFailed)
+        guard let line, !rearming else { return line }
+        return PanelLine(text: rearmFailed ? remoteStopFailedPanelText : remoteStopPanelText, severity: line.severity)
+    }
+
+    nonisolated static let remoteStopPanelText =
+        "Stopped from your iPhone — Remote approvals and Replies are off; turn each one back on. Replies: Settings › Claude."
+    nonisolated static let remoteStopFailedPanelText =
+        "Still stopped — could not confirm the stop is cleared. Remote approvals and Replies are off; turn one on to try again. Replies: Settings › Claude."
+
+    // MARK: - F4 replies presentation (stand-in words, on the design list)
+
+    /// The Settings group's title.
+    nonisolated static let repliesGroupTitle = "Replies"
+
+    /// The Settings switch's label.
+    nonisolated static let repliesToggleTitle = "Preview: replies from your iPhone"
+
+    /// Under the Settings switch: that no offer is made yet (true while no
+    /// source asks the host for one), what on does, that off is at once, and
+    /// that no other place turns Replies on.
+    nonisolated static let repliesHint =
+        "This version does not offer replies yet. On, NapCat listens on this Mac for Claude Code sessions that take replies "
+        + "from your paired iPhone. Off ends every open reply at once. Only this switch, on this Mac, turns Replies on."
+
+    /// Where the switch stands: one line for each phase and each closed
+    /// reason, in the words under the switch.
+    nonisolated static func repliesStatus(phase: RepliesPhase) -> PanelLine {
+        switch phase {
+        case .off:
+            PanelLine(text: "Off", severity: .nominal)
+        case .on:
+            PanelLine(text: "On — listening for Claude Code sessions on this Mac", severity: .nominal)
+        case .unavailable(.checking):
+            PanelLine(text: "Checking the paired iPhone", severity: .nominal)
+        case .unavailable(.noICloud):
+            PanelLine(text: "Replies not listening — this build cannot reach iCloud", severity: .info)
+        case .unavailable(.notPaired):
+            PanelLine(text: "Replies not listening — pair your iPhone first", severity: .info)
+        case .unavailable(.notListening):
+            PanelLine(text: "Replies not listening — could not start; reopen Settings to retry", severity: .warning)
+        }
+    }
+
+    /// Its twin in the panel, at the same severity: the two reasons with a
+    /// next step say it as seen from there.
+    nonisolated static func repliesPanelStatus(phase: RepliesPhase) -> PanelLine {
+        let line: PanelLine = repliesStatus(phase: phase)
+        return switch phase {
+        case .unavailable(.notPaired):
+            PanelLine(text: "Replies not listening — pair your iPhone in Settings › Claude", severity: line.severity)
+        case .unavailable(.notListening):
+            PanelLine(text: "Replies not listening — could not start; reopen the menu to retry", severity: line.severity)
+        case .off, .on, .unavailable(.checking), .unavailable(.noICloud): line
+        }
+    }
+
+    /// The gear's badge for where the switch stands. No iCloud and no paired
+    /// iPhone are calm facts, shown in words and with no badge, as the
+    /// Remote approvals row's are; a socket that could not be opened counts.
+    nonisolated static func repliesBadgeSeverity(phase: RepliesPhase) -> PanelSeverity {
+        switch phase {
+        case .unavailable(.noICloud), .unavailable(.notPaired): .nominal
+        case .off, .on, .unavailable(.checking), .unavailable(.notListening): repliesStatus(phase: phase).severity
+        }
+    }
+
+    /// The panel's line for Replies while a re-arm is out: calm when their
+    /// own switch asked, alone or with the other; a warning when it did not,
+    /// since they stay stopped, with where to turn them on.
+    nonisolated static func repliesRearmPanelLine(asked: Bool) -> PanelLine {
+        asked ? PanelLine(text: "Replies turning back on — checking that the stop is cleared", severity: .info)
+            : PanelLine(text: "Replies still stopped from your iPhone — turn on in Settings › Claude to resume", severity: .warning)
+    }
+
+    /// THE line for what the host's own off left (pinned whole): one fixed
+    /// text each. A warning, so it shows with its icon under the switch.
+    nonisolated static func repliesNoteLine(_ note: RepliesNote) -> PanelLine {
+        switch note {
+        case .unconfirmed: PanelLine(text: repliesUnconfirmedText, severity: .warning)
+        case .noWord: PanelLine(text: repliesNoWordText, severity: .warning)
+        case .command: PanelLine(text: repliesCommandText, severity: .warning)
+        }
+    }
+
+    /// Its twin at the panel's top level (pinned whole), which has no Replies
+    /// switch: the same report, and where the switch is.
+    nonisolated static func repliesNotePanelLine(_ note: RepliesNote) -> PanelLine {
+        switch note {
+        case .unconfirmed: PanelLine(text: repliesUnconfirmedPanelText, severity: .warning)
+        case .noWord: PanelLine(text: repliesNoWordPanelText, severity: .warning)
+        case .command: PanelLine(text: repliesCommandPanelText, severity: .warning)
+        }
+    }
+
+    nonisolated static let repliesUnconfirmedText =
+        "Replies turned off — a session reported a reply it could not confirm. Its words may still be in that conversation: type nothing there, and clear or close it. Turn Replies on here to resume."
+    nonisolated static let repliesNoWordText =
+        "Replies turned off — no word from a session after a reply. Its words may still be in that conversation: type nothing there, and clear or close it. Turn Replies on here to resume."
+    nonisolated static let repliesCommandText =
+        "Replies turned off — a session reported a reply as a command. Check that session, then turn Replies on here to resume."
+    nonisolated static let repliesUnconfirmedPanelText =
+        "Replies turned off — a session reported a reply it could not confirm. Its words may still be in that conversation: type nothing there, and clear or close it. Turn Replies on in Settings › Claude to resume."
+    nonisolated static let repliesNoWordPanelText =
+        "Replies turned off — no word from a session after a reply. Its words may still be in that conversation: type nothing there, and clear or close it. Turn Replies on in Settings › Claude to resume."
+    nonisolated static let repliesCommandPanelText =
+        "Replies turned off — a session reported a reply as a command. Check that session, then turn Replies on in Settings › Claude to resume."
 
     /// What the file tier of Claude Code's managed settings says about the
     /// per-session development flag (in user words, "the preview option") —

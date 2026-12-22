@@ -56,6 +56,7 @@ final class MenuContentView: NSObject, NSMenuDelegate {
     /// F4 slice S2 remote approvals; nil in debugBattery mode. Refreshed on
     /// menu open and when Settings becomes key — never polled.
     private let remoteApprovals: RemoteApprovalsController?
+    private let replies: RepliesController?
     /// F4 slice S-PAIR-C1 pairing; nil wherever the toggle is. Its sheet
     /// hangs off the Settings window.
     private let pairing: PairingController?
@@ -88,6 +89,7 @@ final class MenuContentView: NSObject, NSMenuDelegate {
         phoneTransport: CompositeMessageSender? = nil,
         updateCheck: UpdateCheckController? = nil,
         remoteApprovals: RemoteApprovalsController? = nil,
+        replies: RepliesController? = nil,
         pairing: PairingController? = nil,
         lidLock: LidLockController? = nil,
         defaults: UserDefaults = .standard,
@@ -106,6 +108,7 @@ final class MenuContentView: NSObject, NSMenuDelegate {
         self.phoneTransport = phoneTransport
         self.updateCheck = updateCheck
         self.remoteApprovals = remoteApprovals
+        self.replies = replies
         self.pairing = pairing
         self.lidLock = lidLock
         self.model = MenuStateModel(
@@ -121,6 +124,7 @@ final class MenuContentView: NSObject, NSMenuDelegate {
             phoneTransport: phoneTransport,
             updateCheck: updateCheck,
             remoteApprovals: remoteApprovals,
+            replies: replies,
             pairing: pairing,
             lidLock: lidLock
         )
@@ -209,6 +213,11 @@ final class MenuContentView: NSObject, NSMenuDelegate {
         remoteApprovals?.setChangeHandler { [weak self] in
             Task { @MainActor in self?.model.refresh() }
         }
+        // F4 replies: the switch, a reading of the pairing and the host's
+        // own off republish the same way.
+        replies?.setChangeHandler { [weak self] in
+            Task { @MainActor in self?.model.refresh() }
+        }
         // F4 slice S-PAIR-C1: the ceremony's sheet hangs off the Settings
         // window — shown as a ceremony begins, taken off as it closes; the
         // window's own close is the sheet's Cancel, and the sheet's key /
@@ -263,8 +272,10 @@ final class MenuContentView: NSObject, NSMenuDelegate {
         // a send).
         finishAlert?.reconcile()
         // F4: the stored toggle again, and while on a fresh policy reading
-        // (and a retry of a socket that could not be opened).
+        // (and a retry of a socket that could not be opened). The Replies
+        // switch the same way, with a fresh reading of the pairing.
         remoteApprovals?.refresh()
+        replies?.reconcile()
         // Alert healing: the menu-open reconcile is a flush trigger — an
         // OFFLINE session lane attempts its held alerts once (coalesced).
         finishAlert?.menuOpened()
@@ -703,14 +714,15 @@ final class MenuContentView: NSObject, NSMenuDelegate {
         lidLock?.refreshArming()
         finishAlert?.reconcile()
         remoteApprovals?.refresh()
+        replies?.reconcile()
         updateCheck?.checkIfDue()
         pairing?.refreshPaired()
         model.refresh()
     }
 
     /// S-PAIR-C1: Unpair asks first; Try Again (#240), after a refused
-    /// deletion, re-runs it without a second alert. Confirmed, the
-    /// remote-approvals toggle goes off through its kill switch, and then
+    /// deletion, re-runs it without a second alert. Confirmed, Replies and
+    /// the remote-approvals toggle go off through the kill switch, and then
     /// (#247) the keychain is asked to delete the slot's key.
     private func confirmUnpair() {
         let alert = Self.unpairAlert()

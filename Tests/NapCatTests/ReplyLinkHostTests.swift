@@ -857,7 +857,9 @@ struct ReplyLinkHostTests {
         #expect(world.statuses.next() == World.Status(slot: slot, code: .refused, reply: []))
         // At most eight wait or run (the first holds the verifier's queue);
         // a ninth is dropped and counted against no slot.
-        let held = try world.mint(try world.idle("zz-claim-b").1)
+        // The second session is kept too: its link must outlive the mint.
+        let (second, secondID) = try world.idle("zz-claim-b")
+        let held = try world.mint(secondID)
         world.keyReads.hold()
         defer { world.keyReads.release() }
         let before = world.keyReads.count
@@ -868,7 +870,7 @@ struct ReplyLinkHostTests {
         world.keyReads.release()
         world.settle()
         #expect(!world.audits.all.contains("slot=" + held.hex + " reply.slot.unverified count=1"), "the ninth counts for nothing")
-        _ = session
+        _ = (session, second)
     }
 
     @Test func evidenceForAHostNotRunningIsDroppedUnread() throws {

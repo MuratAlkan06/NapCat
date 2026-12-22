@@ -106,6 +106,20 @@ final class RemoteApprovalsController {
     /// Each re-arm's own number: a step that returns under another is
     /// dropped.
     private var rearms = 0
+    /// F4 replies: whose switch asked for the re-arm that is out. Only a
+    /// switch that asked is turned on by it; `run(_:)` forgets both as soon
+    /// as no re-arm is out.
+    private struct Askers: OptionSet {
+        let rawValue: Int
+        static let approvals = Askers(rawValue: 1)
+        static let replies = Askers(rawValue: 2)
+    }
+    private var askers: Askers = [] {
+        didSet { if state.rearming, askers != oldValue { changeHandler?() } }
+    }
+    /// F4 replies: the Replies switch, which a remote stop ends too
+    /// (`join`).
+    private weak var replies: RepliesController?
     private var changeHandler: (() -> Void)?
 
     private(set) var state = RemoteApprovalsState()
@@ -194,7 +208,8 @@ final class RemoteApprovalsController {
     /// control: `stop` is the app's one stopped fact, read from its flag,
     /// handed to the host's record store and to the toggle; once a found
     /// stop is persisted and the fact set, its act runs the toggle's kill
-    /// switch on the main actor (`remoteStopFound`). The owner's re-arm
+    /// switch on the main actor (`remoteStopFound`), and the Replies
+    /// switch's. The owner's re-arm
     /// reaches the live database through a record writer of its own (asked
     /// for on its first operation), for the stop's deletion and read alone.
     static func makeIfEnabled(debugBattery: Bool, lidGuard: LidGuardController?,
@@ -430,8 +445,10 @@ final class RemoteApprovalsController {
     /// Stop remote control: whether a remote stop keeps the toggle off, as
     /// the last event this toggle ran found it; whether the owner's re-arm
     /// is out; whether the last one did not confirm the stop gone.
+    /// F4 replies: `rearming` and `rearmingReplies` say whose switch asked.
     var stopped: Bool { state.stopped }
-    var rearming: Bool { state.rearming }
+    var rearming: Bool { state.rearming && askers.contains(.approvals) }
+    var rearmingReplies: Bool { state.rearming && askers.contains(.replies) }
     var rearmFailed: Bool { state.rearmFailed }
 
     /// What a waiting buzz may say about the permission prompts wired
@@ -502,6 +519,7 @@ final class RemoteApprovalsController {
             writeStored(false)
             return
         }
+        askers.insert(.approvals)
         guard !stopGate.isStopped else { return run(.ownerOn(readStored())) }
         writeStored(true)
         let readBack = readStored()
@@ -515,10 +533,39 @@ final class RemoteApprovalsController {
     }
 
     /// Stop remote control: the stop gate's act, on the main actor, after
-    /// the switch's off and the flag were written and the fact set: the
-    /// kill switch, and the toggle kept off.
+    /// both switches' off and the flag were written and the fact set: the
+    /// kill switch, and the toggle kept off; then the Replies switch's.
     func remoteStopFound() {
         run(.remoteStop)
+        replies?.remoteStopArrived()
+    }
+
+    // MARK: - The Replies switch and the stop
+
+    /// F4 replies: the wiring's one call, by the Replies controller's
+    /// factory.
+    func join(_ replies: RepliesController) {
+        self.replies = replies
+    }
+
+    /// The app's one stopped fact, as the Replies switch reads it.
+    var stopInForce: Bool { stopGate.isStopped }
+
+    /// The owner's Replies switch-on at the Mac with a stop in force: the
+    /// one re-arm, asked for as this toggle's own switch-on asks for it, or
+    /// joined while one is out. Raised with `false`, so it never turns
+    /// remote approvals on.
+    func rearmForReplies() {
+        guard stopGate.isStopped else { return }
+        askers.insert(.replies)
+        run(.ownerOn(false))
+    }
+
+    /// The owner's Replies switch-off while a re-arm is out drops it, as
+    /// this toggle's own off does: it turns nothing on.
+    func dropRearm() {
+        guard state.rearming else { return }
+        run(.ownerOff)
     }
 
     /// #303: the owner picked a prompt lifetime (Settings › Claude). It is
@@ -546,6 +593,7 @@ final class RemoteApprovalsController {
         let before = state
         var effects: [RemoteApprovalsEffect] = stopGate.isStopped && !state.stopped ? state.apply(.remoteStop) : []
         effects += state.apply(event)
+        if !state.rearming { askers = [] }
         latch.setLatched(state.phase == .listening)
         for effect in effects {
             perform(effect)
@@ -568,13 +616,14 @@ final class RemoteApprovalsController {
     }
 
     /// THE re-arm (pinned whole), the `.rearm` effect alone, from the
-    /// owner's switch-on at the Mac with a stop in force, once while one is
-    /// out: 1 the stop record's one deletion; 2 on only if the stop's own
+    /// owner's switch-on at the Mac (this toggle's or the Replies switch's)
+    /// with a stop in force, once while one is out: 1 the stop record's one deletion; 2 on only if the stop's own
     /// result read deleted or already gone; 3 a stop-only read, begun from
     /// that result; 4 on only on absent; 5–6 the flag cleared and read back,
     /// then the fact, at the gate's one clearing site, only if no stop was
-    /// found since the re-arm began; 7 the switch's on written and read
-    /// back, and the toggle turned on as the owner's on would. Every step
+    /// found since the re-arm began; 7 each switch that asked, and no other:
+    /// this toggle's on written and read back, and the toggle turned on as
+    /// the owner's on would; then the Replies switch the same way. Every step
     /// carries the re-arm's own number and the toggle's state: one that
     /// returns under another number, or after the owner's off, Unpair's
     /// kill switch, a stop found or the quit, turns nothing on and clears
@@ -599,10 +648,12 @@ final class RemoteApprovalsController {
         guard presence == .absent else { return rearmEnded(presence == .stopped ? .rearmStillThere : .rearmUnreached) }
         guard stopGate.clear(ifGeneration: generation) else { return rearmEnded(.rearmNotCleared) }
         stopGate.log(.rearmed)
-        writeStored(true)
-        let readBack = readStored()
+        let asked = askers
+        if asked.contains(.approvals) { writeStored(true) }
+        let readBack = asked.contains(.approvals) && readStored()
         run(.rearmed(readBack))
         if !readBack || state.stopped { writeStored(false) }
+        replies?.stopCleared(asked: asked.contains(.replies))
     }
 
     /// A re-arm that did not confirm the stop gone: one closed code, and

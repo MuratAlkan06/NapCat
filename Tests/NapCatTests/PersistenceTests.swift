@@ -53,6 +53,8 @@ struct PersistenceTests {
         #expect(DefaultsKey.remoteApprovalsUnpairOutstanding == "remoteApprovalsUnpairOutstanding")
         // Stop remote control: whether a remote stop is in force (a Bool).
         #expect(DefaultsKey.remoteControlStopped == "remoteControlStopped")
+        // F4 replies: whether Replies are switched on (default off).
+        #expect(DefaultsKey.remoteApprovalsRepliesEnabled == "remoteApprovalsRepliesEnabled")
         // The 2026-10-18 redesign's `menuPanelStyle` scaffold is no longer a
         // live key — retired at the design freeze (RetiredDefaultsKey).
     }
@@ -396,6 +398,82 @@ struct PersistenceTests {
         #expect(!reads())
     }
 
+    /// F4 replies: the Replies switch reads on only when the app's OWN
+    /// persistent domain holds a Bool `true` and the defaults search list
+    /// agrees — the controller's own reader (`stored`), on an isolated
+    /// suite, replaying the approvals switch's rows: a `true` only elsewhere
+    /// (a launch argument, another persistent domain, a registered default)
+    /// reads off; an outranking `false` vetoes; anything but a Bool `true`
+    /// (or a 1, which bridges to it) reads off. It reads off as written only
+    /// when neither place reads a `true`. The two switches' keys do not
+    /// reach each other.
+    @Test func theRepliesSwitchReadsOnOnlyFromTheAppsOwnDomain() {
+        withSuite { defaults, suite in
+            let other: String = "com.muratalkan.napcat.tests.other.\(UUID().uuidString)"
+            let outside: UserDefaults = UserDefaults(suiteName: other)!
+            let key: String = DefaultsKey.remoteApprovalsRepliesEnabled
+            let arguments: String = UserDefaults.argumentDomain
+            let registration: String = UserDefaults.registrationDomain
+            func place(_ value: Any?, in domain: String) {
+                var contents: [String: Any] = defaults.volatileDomain(forName: domain)
+                contents[key] = value
+                defaults.setVolatileDomain(contents, forName: domain)
+            }
+            func on() -> Bool { RepliesController.stored(defaults, domain: suite).readsOn }
+            func off() -> Bool { RepliesController.stored(defaults, domain: suite).readsOff }
+            defer {
+                place(nil, in: arguments)
+                place(nil, in: registration)
+                defaults.removeSuite(named: other)
+                outside.removePersistentDomain(forName: other)
+            }
+            #expect(!on() && off(), "unset")
+
+            // A true only elsewhere: not on, and not off as written.
+            place(true, in: arguments)
+            #expect(defaults.object(forKey: key) as? Bool == true, "vacuity: the search list sees the argument")
+            #expect(!on() && !off(), "a launch argument never turns it on")
+            place(nil, in: arguments)
+            outside.set(true, forKey: key)
+            defaults.addSuite(named: other)
+            #expect(defaults.object(forKey: key) as? Bool == true, "vacuity: the search list sees the other domain")
+            #expect(!on() && !off(), "another persistent domain never turns it on")
+            defaults.removeSuite(named: other)
+            place(true, in: registration)
+            #expect(defaults.object(forKey: key) as? Bool == true, "vacuity: the search list sees the registered default")
+            #expect(!on() && !off(), "a registered default never turns it on")
+            place(nil, in: registration)
+
+            // The app's own true: on, unless a value that outranks it
+            // disagrees; and then not off as written either.
+            defaults.set(true, forKey: key)
+            #expect(on() && !off())
+            for value in [false, "YES"] as [Any] {
+                place(value, in: arguments)
+                #expect(!on() && !off(), "an outranking value but a Bool true vetoes it")
+            }
+            place(nil, in: arguments)
+            #expect(!RepliesController.stored(defaults, domain: "").readsOn, "no bundle identifier, no domain: off")
+
+            // Only a Bool true, or the 1 that bridges to it.
+            for value in ["YES", "true", 2, -1, 1.5, Data([1]), Date(timeIntervalSince1970: 1_800_000_000), [true], 0, false] as [Any] {
+                defaults.set(value, forKey: key)
+                #expect(defaults.persistentDomain(forName: suite)?[key] != nil, "vacuity: \(value) is stored")
+                #expect(!on() && off(), "\(value) reads off")
+            }
+            defaults.set(1, forKey: key)
+            #expect(on() && !off(), "a 1 reads on")
+            defaults.removeObject(forKey: key)
+
+            // The approvals switch and this one never read each other.
+            defaults.set(true, forKey: DefaultsKey.remoteApprovalsAnswersEnabled)
+            #expect(!on() && off() && RemoteApprovalsController.storedToggle(defaults, domain: suite))
+            defaults.set(false, forKey: DefaultsKey.remoteApprovalsAnswersEnabled)
+            defaults.set(true, forKey: key)
+            #expect(on() && !RemoteApprovalsController.storedToggle(defaults, domain: suite))
+        }
+    }
+
     /// #303: the prompt lifetime is read from the app's OWN persistent
     /// domain alone — the toggle factory's own reader
     /// (`storedPromptLifetime`), on an isolated suite. A choice stored there
@@ -556,6 +634,16 @@ struct PersistenceTests {
             #expect(!RemoteStopGate.storedFlag(defaults, domain: suite))
             #expect(RemoteStopGate.persistStop(defaults, domain: suite))
             #expect(RemoteStopGate.storedFlag(defaults, domain: suite), "written: stopped")
+            // F4 replies: the Replies switch must read off as well.
+            let replies: String = DefaultsKey.remoteApprovalsRepliesEnabled
+            var arguments: [String: Any] = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+            arguments[replies] = true
+            defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+            #expect(!RemoteStopGate.persistStop(defaults, domain: suite), "the Replies switch still reads on")
+            #expect(RemoteStopGate.storedFlag(defaults, domain: suite), "and the flag is written all the same")
+            arguments[replies] = nil
+            defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+            #expect(RemoteStopGate.persistStop(defaults, domain: suite))
         }
     }
 

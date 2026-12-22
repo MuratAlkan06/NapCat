@@ -107,13 +107,14 @@ line, **Update available — vX.Y.Z**, right above the footer, and never a
 badge.
 
 **Settings** opens from the gear, or with ⌘, while the menu is open or NapCat
-is active. It reopens on the pane you used last:
+is active. It reopens on the pane you used last, is as tall as that pane, and
+never taller than your screen has room for: a longer pane scrolls.
 
 | Pane | What lives there |
 |---|---|
 | **General** | Launch at Login · the charge limit (its switch, the 50–100% slider and its status) · whether Lock Screen is available on this macOS, and **Lock when the lid closes** · Updates: **Check for Updates…** and **Check for updates automatically** |
 | **Alerts** | the ntfy server and topic (the topic itself is never shown), **ntfy settings…** and **Send test message** · how long a Claude run must last before a session alert · History: the last lid alert, session alert and phone alert · Phone alerts (beta) |
-| **Claude** | the Claude status, when the busy hook last ran and whether its installed copy is current, whether Claude is holding the Mac awake · **Pause detection** · the command that installs the busy hook · Remote approvals: the **Preview: listed prompts to iPhone** switch and the iPhone pairing (**Pair iPhone…** while no iPhone is paired, then the paired phone's code, **Pair a New iPhone…** and **Unpair…**, and **Try Again** after an Unpair the keychain refused, which holds until the key is gone, across relaunches while NapCat's record of that Unpair names the key; a warning, with **Unpair…**, when the stored key cannot be read; a warning to pair again when the iPhone was paired by an earlier version, and one when this Mac could not make its pairing key in its Secure Enclave; pairing alone sends nothing, and the iPhone app shows the prompts it is sent and can answer them, each answer after Face ID or Touch ID; the Mac looks for the iPhone's reply in your iCloud, sent from the iPhone app's Settings › Pairing › **Pair with Mac**; the first live pairing waits on the pairing record type's deploy to NapCat's CloudKit schema in Production), then **Advanced**, collapsed: a switch for each riskier kind of prompt (admin commands; Claude settings and startup files; secrets) and whether the iPhone may turn them on, with what each one means and what is never sent in info-circle tooltips — shown only: every control there is disabled in this version and changes nothing |
+| **Claude** | the Claude status, when the busy hook last ran and whether its installed copy is current, whether Claude is holding the Mac awake · **Pause detection** · the command that installs the busy hook · Remote approvals: the **Preview: listed prompts to iPhone** switch and the iPhone pairing (**Pair iPhone…** while no iPhone is paired, then the paired phone's code, **Pair a New iPhone…** and **Unpair…**, and **Try Again** after an Unpair the keychain refused, which holds until the key is gone, across relaunches while NapCat's record of that Unpair names the key; a warning, with **Unpair…**, when the stored key cannot be read; a warning to pair again when the iPhone was paired by an earlier version, and one when this Mac could not make its pairing key in its Secure Enclave; pairing alone sends nothing, and the iPhone app shows the prompts it is sent and can answer them, each answer after Face ID or Touch ID; the Mac looks for the iPhone's reply in your iCloud, sent from the iPhone app's Settings › Pairing › **Pair with Mac**; the first live pairing waits on the pairing record type's deploy to NapCat's CloudKit schema in Production), then **Advanced**, collapsed: a switch for each riskier kind of prompt (admin commands; Claude settings and startup files; secrets) and whether the iPhone may turn them on, with what each one means and what is never sent in info-circle tooltips — shown only: every control there is disabled in this version and changes nothing · Replies: the **Preview: replies from your iPhone** switch, off by default |
 
 The Alerts and Claude panes are absent in the
 [debug battery simulator](#debug-battery-simulator) mode, like the Alerts card
@@ -333,9 +334,9 @@ CloudKit):
   a look every few seconds for that prompt's answer record while it is
   open, and a deletion of both when it ends; before each prompt is sent,
   and with each look for an answer, a look for the stop record (Stop remote
-  control), by its name. When you switch **Remote approvals** back on after
-  a stop: one deletion of the stop record and one look that it is gone.
-  And at launch, whatever
+  control), by its name. When you switch **Remote approvals** or **Replies**
+  back on after a stop: one deletion of the stop record and one look that it
+  is gone. And at launch, whatever
   **Remote approvals** is set to: if NapCat still remembers a
   remote-approval prompt whose records it may have saved, it asks iCloud
   to delete that prompt's two records, by their names.
@@ -989,9 +990,21 @@ each prompt it sends and with each look for an answer: while it is there,
 or while a look does not find it gone (for a prompt, within three seconds),
 prompts stay on this Mac and no answer counts. Once found, NapCat switches
 Remote approvals off, notes the stop in its preferences, and the menu and
-**Settings › Claude** say so. A stop stays in force until you switch Remote
-approvals back on at the Mac; the Mac then removes the stop and confirms it
-is gone, and stays off if it cannot.
+**Settings › Claude** say so. A stop turns Replies off too. It stays in
+force until you switch Remote approvals or Replies back on at the Mac; the
+Mac then removes the stop and confirms it is gone, and both stay off if it
+cannot. Each of the two switches comes back only when you switch that one on.
+
+**Replies.** The Replies switch in **Settings › Claude** is off by default,
+and only that switch, on this Mac, turns Replies on. This version does not
+offer replies yet. While the switch is on, an iPhone is paired and this
+build can reach iCloud, NapCat listens on this Mac for Claude Code sessions
+that take replies from the paired iPhone, at a socket only your user can
+reach. Switching it off, **Unpair…**, a new pairing, a stop found from the
+iPhone and quitting NapCat each end every open reply. When a session reports
+a reply it could not confirm, reports one as a command, or sends no word
+after one, NapCat turns Replies off until you turn them on here, and the
+menu and **Settings › Claude** say so.
 
 Registering the
 channel server connects the Claude Code sessions you start with the flag

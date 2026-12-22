@@ -7,8 +7,9 @@ import Testing
 /// The reply link host's locks, each a pure function over the sources'
 /// text that catches its canaries and reads its over-match controls as the
 /// tree:
-/// 1. dark: no source but the host's own file names it, and none builds
-///    one, however spelled;
+/// 1. behind the Replies switch: no source but the host's own file and the
+///    switch's two names it, at pinned lines, and one line builds it,
+///    however spelled;
 /// 2. its imports are exact, and it names nothing of Security, CloudKit,
 ///    the signer, the enclave, coding, files, preferences, a process, the
 ///    network, the environment, a home, a token or a code check;
@@ -92,24 +93,62 @@ struct ReplyLinkHostStructureTests {
         return RecordPath.unique(failures)
     }
 
-    // MARK: - 1. Dark
+    /// `pattern`'s sites in every source of the four targets, in every scan
+    /// copy, against `allowed`, by file; a file it lists is there.
+    static func sites(_ sources: Sources, _ pattern: String, _ allowed: [String: [String: Int]], _ rule: String) -> [String] {
+        var failures: [String] = allowed.keys.filter { name in !sources.contains(where: { $0.name == name }) }
+            .map { "\($0) is not read — the lock would be vacuous" }
+        for (name, text) in sources {
+            for copy in LidGuardStructureTests.constructorScanCopies(text) {
+                failures += RecordPath.siteFailures(pattern, in: copy, file: name, allowed: allowed[name] ?? [:], rule: rule)
+            }
+        }
+        return RecordPath.unique(failures)
+    }
 
-    /// The host's name in its own file: its declaration and its audit's
-    /// default.
-    static let hostNameSites: [String: Int] = [
-        "final class ReplyLinkHost: @unchecked Sendable {": 1,
-        "halted: @escaping (Halt) -> Void = { _ in }, audit: @escaping (Audit) -> Void = ReplyLinkHost.log,": 1,
+    // MARK: - 1. Behind the Replies switch
+
+    static let policyFile = "RepliesPolicy.swift"
+    static let switchFile = "RepliesController.swift"
+    /// The host's one construction: the app's slot, the table's own cap as
+    /// the lifetime, which reads nothing, and the trip sink. It hands the
+    /// host no `idle` and no `status` sink.
+    static let construction =
+        "ReplyLinkHost(socketPath: socketPath, keys: keys, lifetime: { ReplySlotTable.lifetimeCapSeconds }, halted: halted)"
+    /// The host's name in its own file (its declaration and its audit's
+    /// default) and in the Replies switch's two: the policy's two readings
+    /// of what the host told; the controller's factory type, its one stored
+    /// host, the one construction with its signature, the trip sink's type
+    /// and the main actor's step. AMENDED (the Replies switch, deliberate):
+    /// the switch's lines were none.
+    static let hostNameSites: [String: [String: Int]] = [
+        hostFile: [
+            "final class ReplyLinkHost: @unchecked Sendable {": 1,
+            "halted: @escaping (Halt) -> Void = { _ in }, audit: @escaping (Audit) -> Void = ReplyLinkHost.log,": 1,
+        ],
+        policyFile: ["init(_ halt: ReplyLinkHost.Halt) {": 1, "case halted(ReplyLinkHost.Halt)": 1],
+        switchFile: [
+            "typealias HostFactory = (_ halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost": 2,
+            "private var host: ReplyLinkHost?": 1, "halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {": 2,
+            construction: 1,
+            "nonisolated static func haltSink(armedFile: String, controller: RepliesController) -> @Sendable (ReplyLinkHost.Halt) -> Void {": 1,
+            "private func hostEnded(_ halt: ReplyLinkHost.Halt) {": 1,
+        ],
     ]
+    /// The controller's factory type names the host as its result: the one
+    /// line but the construction the pattern of an alias reads.
+    static let buildSites: [String: [String: Int]] = [switchFile: [
+        construction: 1, "typealias HostFactory = (_ halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost": 1]]
 
     /// `sources`: `uncutPathSources()` (Sources/NapCat by file name, the
     /// other three targets by path, so a namesake elsewhere is not the host).
     static func darkFailures(_ sources: Sources) -> [String] {
-        everywhereSites(sources, #"\bReplyLinkHost\b"#, host: hostNameSites, "no source but the host's own file names the host")
-            + everywhereSites(sources, RecordPath.constructionPattern("ReplyLinkHost") + "|" + RecordPath.indirectConstructionPattern("ReplyLinkHost"),
-                              host: [:], "no source builds a host, however spelled")
+        sites(sources, #"\bReplyLinkHost\b"#, hostNameSites, "no source but the host's own file and the Replies switch's two names the host")
+            + sites(sources, RecordPath.constructionPattern("ReplyLinkHost") + "|" + RecordPath.indirectConstructionPattern("ReplyLinkHost"),
+                    buildSites, "one line builds the host, the Replies controller's, however spelled")
     }
 
-    @Test func noSourceButItsOwnFileNamesTheHost() throws {
+    @Test func theHostIsBuiltOnOneLineBehindTheSwitch() throws {
         let sources = try RecordPath.uncutPathSources()
         let app = "NapCatApp.swift"
         let canaries: [(String, Sources)] = [
@@ -125,6 +164,16 @@ struct ReplyLinkHostStructureTests {
             ("a second mention in its own file", Self.appended(sources, Self.hostFile, "\nenum ZZ { static let zz = ReplyLinkHost.Limits.standard }")),
             ("a host built in its own file", Self.appended(sources, Self.hostFile, "\nenum ZZ { static func zz(_ k: PairedKeyStore) -> Any { "
                                                      + "ReplyLinkHost(socketPath: \"zz\", keys: k, lifetime: { 600 }) } }")),
+            // The Replies switch's own file: its one line, as it is.
+            ("a second host in the switch's file", Self.appended(sources, Self.switchFile, "\nextension RepliesController { nonisolated static func zz("
+                + "_ p: String, _ k: PairedKeyStore) -> Any { ReplyLinkHost(socketPath: p, keys: k, lifetime: { 600 }) } }")),
+            ("an idle sink handed over", Self.mutate(sources, Self.switchFile) {
+                $0.replacingOccurrences(of: "lifetime: { ReplySlotTable.lifetimeCapSeconds }, halted", with: "lifetime: { ReplySlotTable.lifetimeCapSeconds }, idle: { _ in }, halted") }),
+            ("a status sink handed over", Self.mutate(sources, Self.switchFile) {
+                $0.replacingOccurrences(of: "lifetime: { ReplySlotTable.lifetimeCapSeconds }, halted", with: "lifetime: { ReplySlotTable.lifetimeCapSeconds }, status: { _, _, _ in }, halted") }),
+            ("a lifetime that reads a store", Self.mutate(sources, Self.switchFile) {
+                $0.replacingOccurrences(of: "lifetime: { ReplySlotTable.lifetimeCapSeconds }", with: "lifetime: { zzStoredSeconds() }") }),
+            ("the host named in the policy again", Self.appended(sources, Self.policyFile, "\nlet zz: ReplyLinkHost? = nil")),
         ]
         let controls: [(String, Sources)] = [
             ("names that only contain it", Self.appended(sources, "MenuStateModel.swift", "\nlet replyLinkHostCount = 0, ZZReplyLinkHost = 1, ReplyLinkHosts = 2"

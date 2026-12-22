@@ -13,9 +13,9 @@ import os
 // decision and submits no save, before the main actor runs.
 //
 // THE HANDLER, pinned whole (`stopFound`): PERSIST FIRST — the
-// remote-approvals switch off and the flag, written to the app's own domain
-// and read back — THEN THE FACT, THEN ACT: the kill switch, on the main
-// actor. A write that does not read back still sets the fact and acts, with
+// remote-approvals switch and the Replies switch off, and the flag, written
+// to the app's own domain and read back — THEN THE FACT, THEN ACT: the kill
+// switch of both, on the main actor. A write that does not read back still sets the fact and acts, with
 // a closed code. Nothing here deletes or writes the stop record.
 //
 // ONE CLEARING SITE (`clear`, pinned whole), the owner's re-arm at the Mac
@@ -28,9 +28,9 @@ import os
 
 /// The gate's log lines: a closed vocabulary, never a record or a topic.
 enum RemoteStopAudit: String, Equatable, Sendable {
-    /// A stop record was found: the switch is off and the flag written.
+    /// A stop record was found: both switches are off and the flag written.
     case found = "remoteStop.found"
-    /// The switch's off or the flag did not read back: the fact is set and
+    /// A switch's off or the flag did not read back: the fact is set and
     /// the kill switch runs all the same.
     case persistUnconfirmed = "remoteStop.persistUnconfirmed"
     /// The owner's re-arm confirmed the stop record gone and cleared the
@@ -61,8 +61,8 @@ final class RemoteStopGate: @unchecked Sendable {
     private let lock = NSLock()
     /// The stopped fact.
     private var stopped: Bool
-    /// Writes the switch off and the flag, then reads both back: true when
-    /// both read back.
+    /// Writes both switches off and the flag, then reads them back: true
+    /// when all three read back.
     private let persist: @Sendable () -> Bool
     private let audit: @Sendable (RemoteStopAudit) -> Void
     /// What the handler runs once the fact is set: set once, by the
@@ -168,14 +168,17 @@ final class RemoteStopGate: @unchecked Sendable {
                 searched: defaults.object(forKey: DefaultsKey.remoteControlStopped))
     }
 
-    /// THE flag's write: the remote-approvals switch off, then the flag, in
-    /// the app's own domain; true when, read back, the switch reads off and
-    /// the app's own domain holds the flag as a Bool true.
+    /// THE flag's write: the remote-approvals switch and the Replies switch
+    /// off, then the flag, in the app's own domain; true when, read back,
+    /// both switches read off and the app's own domain holds the flag as a
+    /// Bool true.
     static func persistStop(_ defaults: UserDefaults, domain: String) -> Bool {
         defaults.set(false, forKey: DefaultsKey.remoteApprovalsAnswersEnabled)
+        defaults.set(false, forKey: DefaultsKey.remoteApprovalsRepliesEnabled)
         defaults.set(true, forKey: DefaultsKey.remoteControlStopped)
         let own: Any? = defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteControlStopped]
-        return !RemoteApprovalsController.storedToggle(defaults, domain: domain) && isTrue(own)
+        return !RemoteApprovalsController.storedToggle(defaults, domain: domain)
+            && RepliesController.stored(defaults, domain: domain).readsOff && isTrue(own)
     }
 
     /// THE flag's clearing, in the app's own domain: true when, read back,

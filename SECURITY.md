@@ -133,9 +133,31 @@ read of answers, by its one name: while it is there, or while it is not
 read as gone within three seconds, nothing is sent and no answer counts.
 Once found, NapCat switches Remote approvals off and keeps one flag in its
 own preferences, `remoteControlStopped`, read back before it acts; any
-value of that flag but a false one keeps Remote approvals off. A stop stays
-in force until you switch Remote approvals back on at the Mac; the Mac then
-removes the stop and confirms it is gone, and stays off if it cannot.
+value of that flag but a false one keeps Remote approvals off. A found stop
+switches Replies off in the same write. It stays in force until you switch
+Remote approvals or Replies back on at the Mac; the Mac then removes the
+stop and confirms it is gone, and both stay off if it cannot. Each of the
+two switches comes back only when you switch that one on at the Mac.
+
+## Replies
+
+Replies (a preview, off by default) are turned on only by the Replies switch
+in NapCat's Settings on this Mac. The stored switch counts only when
+NapCat's own preferences hold it as on. While Replies are on, an iPhone is
+paired and the build can reach iCloud, NapCat listens on this Mac at a
+socket of its own, in a folder only your user can enter, and checks that
+each peer runs as you before it reads a byte. An empty file beside it,
+`napcat-reply-armed`, tells a session that Replies are on; NapCat never
+reads it, and removes it with every off and at launch.
+
+Switching Replies off, Unpair, a new pairing, a stop found from the iPhone
+and quitting NapCat each end every open reply, close every session's link and
+remove the socket. Unpair does so before the pairing's key is touched, and a
+new pairing before its key is stored. When a session reports a reply it
+could not confirm, reports one as a command, or sends no word after one,
+NapCat turns Replies off on this Mac until they are turned on here, and the
+menu and Settings › Claude say so. A pairing, a stop or a stored switch that
+cannot be read as it should be keeps Replies off or not listening.
 
 ## The paired iPhone key
 
@@ -169,7 +191,7 @@ the key the same way.
 The phone's key in it is not a secret, but it is what the Mac would trust a
 signed answer by, so its integrity matters: NapCat writes the item only when
 you confirm, on the Mac, that both devices show the same code, and a new
-pairing replaces it in one write. **Unpair…** in Settings › Claude turns Remote approvals off
+pairing replaces it in one write. **Unpair…** in Settings › Claude turns Replies and Remote approvals off
 first, then removes the pairing's live marker, records the Unpair and asks
 the keychain to delete the item. If
 the keychain refuses, the item stays and NapCat logs

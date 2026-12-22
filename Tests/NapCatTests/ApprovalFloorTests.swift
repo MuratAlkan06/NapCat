@@ -142,7 +142,7 @@ struct ApprovalFloorTests {
         row(.bashCommand, "defaults delete com.example.other remoteApprovalsEnabled", [.ownNames]),
         row(.fileText, "<key>pairingRecordToDelete</key>", [.ownNames]),
         // The two helpers, the bundle, the support folder, the two sockets,
-        // the receipt.
+        // the Replies switch's armed file, the receipt.
         row(.bashCommand, "/Applications/Example/Contents/MacOS/napcat-channel --version", [.ownNames]),
         row(.bashCommand, "ls -l /tmp/elsewhere/napcat-link", [.ownNames]),
         row(.filePath, "/Users/someone/elsewhere/napcat-link", [.ownNames]),
@@ -153,6 +153,7 @@ struct ApprovalFloorTests {
         row(.filePath, "/tmp/elsewhere/seam.sock", [.ownNames]),
         row(.bashCommand, "nc -U ~/elsewhere/replies.sock", [.ownNames]),
         row(.filePath, "/Users/someone/elsewhere/replies.sock", [.ownNames]),
+        row(.filePath, "/Users/someone/elsewhere/napcat-reply-armed", [.ownNames]),
         row(.fileText, "receipt: channel-registration", [.ownNames]),
         // The watchdog.
         row(.bashCommand, "pkill -f napcat-watchdog", [.ownNames]),

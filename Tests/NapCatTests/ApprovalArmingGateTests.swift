@@ -673,7 +673,7 @@ struct ApprovalArmingDeadlineTests {
     static func pairing(over keys: PairedKeyStore, killSwitch: @escaping () -> Void = {}) -> PairingController {
         PairingController(source: ScriptedPairingRecords(), keys: keys, enclave: SoftwareMacEnclave(), readRemembered: { nil },
                           writeRemembered: { _ in },
-                          makeNonce: { nil }, killSwitch: killSwitch, audit: { _ in },
+                          makeNonce: { nil }, killSwitch: killSwitch, willCommit: {}, didCommit: {}, audit: { _ in },
                           makeTicker: { fire in ManualPairingTicker(fire) {} })
     }
 

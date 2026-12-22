@@ -78,8 +78,8 @@ struct RemoteStopGateTests {
         }
     }
 
-    /// Over a suite of its own (never the app's domain): the write turns the
-    /// switch off and sets the flag, reads both back, and a gate read from
+    /// Over a suite of its own (never the app's domain): the write turns both
+    /// switches off and sets the flag, reads all three back, and a gate read from
     /// that store again (a relaunch) starts stopped; a domain the write
     /// does not reach does not read back.
     @Test func theWriteReadsBackAndSurvivesARelaunch() throws {
@@ -87,7 +87,10 @@ struct RemoteStopGateTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: DefaultsKey.remoteApprovalsAnswersEnabled)
+        defaults.set(true, forKey: DefaultsKey.remoteApprovalsRepliesEnabled)
         #expect(RemoteStopGate.persistStop(defaults, domain: suite), "read back")
+        #expect(defaults.persistentDomain(forName: suite)?[DefaultsKey.remoteApprovalsRepliesEnabled] as? Bool == false)
+        #expect(RepliesController.stored(defaults, domain: suite).readsOff)
         #expect(defaults.persistentDomain(forName: suite)?[DefaultsKey.remoteApprovalsAnswersEnabled] as? Bool == false)
         #expect(defaults.persistentDomain(forName: suite)?[DefaultsKey.remoteControlStopped] as? Bool == true)
         #expect(!RemoteApprovalsController.storedToggle(defaults, domain: suite))
