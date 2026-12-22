@@ -175,6 +175,15 @@ enum DefaultsKey {
     /// the switch's key holds; only the owner's switch-on at the Mac clears
     /// it, once the Mac has confirmed the stop record is gone.
     static let remoteControlStopped = "remoteControlStopped"
+
+    // MARK: F4 — Replies (the only key they add)
+
+    /// Whether Replies are switched on (Bool, default false): written by the
+    /// Replies switch in Settings › Claude, off by an Unpair and by what
+    /// turns Replies off by itself, and read back each time. Read from the
+    /// app's own persistent domain and through the search list, on only when
+    /// both hold a Bool true (`RepliesController.stored`).
+    static let remoteApprovalsRepliesEnabled = "remoteApprovalsRepliesEnabled"
 }
 
 /// Keys NapCat used to write and no longer does. They are listed here — rather

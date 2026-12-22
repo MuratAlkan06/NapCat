@@ -2118,6 +2118,8 @@ struct SettingsWindowTests {
         // Stop remote control: whether a remote stop is in force (Settings
         // shows it; the switch's on at the Mac alone clears it).
         "remoteControlStopped",
+        // F4 replies: whether Replies are switched on.
+        "remoteApprovalsRepliesEnabled",
     ]
     /// AMENDED (#355): and the pairing v2 item's name.
     static let keychainItems = ["ntfyTopic", "pairedPhone", "pairingV2"]

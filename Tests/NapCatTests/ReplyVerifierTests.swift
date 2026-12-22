@@ -1057,6 +1057,9 @@ struct ReplyVerifierTests {
             "&& ReplyWire.isOfferLifetimeValid(minted: minted, expires: expires) && expires <= ReplyClock.latestWall": 1,
             "&& time <= ReplyClock.latestWall": 1,
         ],
+        // AMENDED (the Replies switch, deliberate): the line that builds the
+        // host reads the table's own cap as the lifetime.
+        ReplyLinkHostStructureTests.switchFile: [ReplyLinkHostStructureTests.construction: 1],
     ]
 
     /// `sources`: `ApprovalRecordPathStructureTests.uncutPathSources()`
@@ -1079,8 +1082,8 @@ struct ReplyVerifierTests {
     /// Outside the reply path's own files its types are named on today's
     /// lines alone: the link host's, which build the one table and call the
     /// verifier once; the record file's reading of the evidence and its
-    /// redaction; and the latest wall time in the record file and the
-    /// signer.
+    /// redaction; the latest wall time in the record file and the signer;
+    /// and the table's own cap on the line that builds the host.
     @Test func theReplyPathsTypesAreNamedInItsOwnFilesAndOnTodaysLinesAlone() throws {
         let sources = try RecordPath.uncutPathSources()
         #expect(Self.replyTypeNameFailures(sources).isEmpty, "\(Self.replyTypeNameFailures(sources))")
@@ -1114,6 +1117,8 @@ struct ReplyVerifierTests {
             ("the link host builds an open slot", Self.mutate(sources, Self.hostFile) {
                 $0 + "\nenum ZZ { static func zz(_ s: ReplySlotID) -> Any { ReplyOpenSlot(id: s, shown: []) } }" }),
             ("a third evidence line in the link host", Self.mutate(sources, Self.hostFile) { $0 + "\nenum ZZ { static let zz: ReplyEvidence? = nil }" }),
+            ("the Replies switch builds a table", Self.mutate(sources, ReplyLinkHostStructureTests.switchFile) {
+                $0 + "\nenum ZZ { static let zz = ReplySlotTable(repliesOn: { true }, lifetime: { 600 }) }" }),
             ("the link host reads the clock itself", Self.mutate(sources, Self.hostFile) { $0 + "\nenum ZZ { static let zz = ReplyClock.now() }" }),
         ]
         for (name, mutant) in mutants {

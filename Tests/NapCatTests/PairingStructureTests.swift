@@ -1130,15 +1130,17 @@ struct PairingStructureTests {
         // (#303) by the prompt lifetime's one reader — and (#312) by the
         // remembered prompts' one reader — and (#268) by the outstanding-Unpair
         // record's second copy's one read — and (stop remote control) by the
-        // stop flag's one reader and the stop handler's read-back.
+        // stop flag's one reader and the stop handler's read-back — and (the
+        // Replies switch) by its one reader.
         (#"\bpersistentDomain\b"#, [controllerFile: [readRememberedLine: 1],
                                     ApprovalChannelStructureTests.toggleFile: [toggleReadLine: 1, lifetimeReadLine: 1,
                                                                                rememberedPromptsReadLine: 1],
                                     topicMoveFile: topicMoveReadLines, recordFile: [copyReadLine: 1],
-                                    stopGateFile: [stopFlagReadLine: 1, stopFlagReadBackLine: 1]],
+                                    stopGateFile: [stopFlagReadLine: 1, stopFlagReadBackLine: 1],
+                                    ReplyLinkHostStructureTests.switchFile: [repliesReadLine: 1]],
          "the app's own persistent domain is read by the remembered name's reader, the toggle's, the prompt lifetime's, "
-            + "the remembered prompts', the old topic key's move and retire step, the Unpair record's copy and the stop flag's "
-            + "reader and read-back, nothing else"),
+            + "the remembered prompts', the old topic key's move and retire step, the Unpair record's copy, the stop flag's "
+            + "reader and read-back and the Replies switch's reader, nothing else"),
         (#"\brememberedName\b"#, [controllerFile: [readRememberedLine: 1,
                                                    "nonisolated static func rememberedName(in domain: [String: Any]?) -> String? {": 1]],
          "the remembered name has one reader, called by makeIfEnabled alone"),
@@ -1149,6 +1151,7 @@ struct PairingStructureTests {
                                 stopGateFile: ["return !RemoteApprovalsController.storedToggle(defaults, domain: domain) && isTrue(own)": 1]],
          "the toggle has one reader, called by its factory and the stop handler's read-back alone, on the app's own domain"),
     ]
+    static let repliesReadLine = "StoredReplies(own: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsRepliesEnabled],"
     static let stopGateFile = "RemoteStopGate.swift"
     static let stopFlagReadLine = "reading(stored: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteControlStopped],"
     static let stopFlagReadBackLine = "let own: Any? = defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteControlStopped]"

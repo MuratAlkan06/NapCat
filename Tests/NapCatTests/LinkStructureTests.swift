@@ -13,8 +13,9 @@ import Testing
 /// site that hands a reply's text on, the resolver, the place's comparison
 /// and the clock are pinned; the fixed places are defined once; no test
 /// depends on the tool or starts it; and no source of the other targets
-/// names the link. Each lock fails on mutants of its own. Files are matched
-/// by path.
+/// names the link, but for the armed file's name on the Replies switch's
+/// one line. Each lock fails on mutants of its own. Files are matched by
+/// path.
 struct LinkStructureTests {
     typealias Sources = [(path: String, text: String)]
     typealias RecordPath = ApprovalRecordPathStructureTests
@@ -507,14 +508,30 @@ struct LinkStructureTests {
     /// The link's module and types, by name; its helper and armed file, in
     /// any letter case. Comments included.
     static let linkNamePatterns = [#"\b(NapCatLink\w*|LinkPaths|LinkShell|LinkRelay|LinkSystem|LinkHop|LinkEnd|LinkStep|LinkHold|LinkCommitRefusal)\b"#,
-                                   #"(?i)napcat-link|napcat-reply-armed"#]
+                                   fileNamePattern]
+    static let fileNamePattern = #"(?i)napcat-link|napcat-reply-armed"#
 
-    /// The floor's one line aside (`floorLine`).
+    /// AMENDED (the Replies switch, deliberate): the app makes and removes
+    /// the armed file, so its name stands on one whole line of the switch's
+    /// file, by path, once. Any other line there, and any line elsewhere, is
+    /// named as before. `RepliesControllerTests` keeps the app's path and
+    /// the link's own constant one place.
+    static let armedPath = "Sources/NapCat/RepliesController.swift"
+    static let armedLine = #"static let name = "napcat-reply-armed""#
+
+    /// The floor's one line aside (`floorLine`), and the Replies switch's
+    /// one (`armedLine`).
     static func unwiredFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
+        if !sources.contains(where: { $0.path == armedPath }) { failures.append("\(armedPath) is not read: its one line would be vacuous") }
         for (path, text) in besidesTheFloorLine(sources) {
-            for pattern in linkNamePatterns where !hits(pattern, in: text).isEmpty {
-                failures.append("\(path) names \(hits(pattern, in: text))")
+            for pattern in linkNamePatterns {
+                if path == armedPath, pattern == fileNamePattern {
+                    failures += RecordPath.siteFailures(pattern, in: text, file: path, allowed: [armedLine: 1],
+                                                        rule: "the Replies switch names the armed file on its one line, and nothing else of the link")
+                } else if !hits(pattern, in: text).isEmpty {
+                    failures.append("\(path) names \(hits(pattern, in: text))")
+                }
             }
         }
         return failures
@@ -532,10 +549,24 @@ struct LinkStructureTests {
                               ("Sources/NapCatSeam/SeamSocket.swift", "let zz = LinkPaths.helper"),
                               ("Sources/NapCatWire/ReplyFrames.swift", "let zz = \"napcat-reply-armed\""),
                               ("Sources/NapCatWire/ApprovalFloor.swift", "// starts napcat-link"),
-                              ("Sources/NapCat/MenuStateModel.swift", Self.floorLine)] {
+                              ("Sources/NapCat/MenuStateModel.swift", Self.floorLine),
+                              // The Replies switch's one line: said twice, in
+                              // another file, and any other name beside it.
+                              (Self.armedPath, Self.armedLine),
+                              ("Sources/NapCat/NapCatApp.swift", Self.armedLine),
+                              (Self.armedPath, "let zz = \"napcat-reply-armed\""),
+                              (Self.armedPath, "// starts napcat-link"),
+                              (Self.armedPath, "let zz = LinkPaths.armedFileRelativePath")] {
             let mutant = Self.mutate(sources, path) { $0 + "\n" + plant + "\n" }
             #expect(!Self.unwiredFailures(mutant).isEmpty, "'\(plant)' in \(path) must be caught")
         }
+        // That line in another wording, gone, or its file not read.
+        for (name, line) in [("another name", #"static let name = "napcat-reply-armed-2""#), ("more on the line", Self.armedLine + " + zz"), ("gone", "")] {
+            let mutant = Self.mutate(sources, Self.armedPath) { $0.replacingOccurrences(of: Self.armedLine, with: line) }
+            #expect(mutant.map(\.text) != sources.map(\.text), "canary setup '\(name)'")
+            #expect(!Self.unwiredFailures(mutant).isEmpty, "the armed line, \(name), must be caught")
+        }
+        #expect(!Self.unwiredFailures(sources.filter { $0.path != Self.armedPath }).isEmpty, "\(Self.armedPath) gone must be caught")
     }
 
     // MARK: - The tool, alone, never under test

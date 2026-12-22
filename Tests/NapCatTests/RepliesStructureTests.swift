@@ -1,0 +1,340 @@
+// AppKit, not Foundation: an explicit `import Foundation` next to `import
+// Testing` triggers the _Testing_Foundation cross-import overlay, which the
+// CLT frameworks dir does not ship.
+import AppKit
+import Testing
+
+/// The Replies switch's locks, each a pure function over the sources' text
+/// that catches its canaries and reads its over-match controls as the tree
+/// (the host's name and its one construction are the host suite's lock 1):
+/// 1. the policy is pure, and changed by the controller's `run` alone;
+/// 2. of the host's members the controller names the initializer, `start`,
+///    `kill` and what it told alone, at pinned lines: never its queue, its
+///    mint door or its evidence door;
+/// 3. the road is pinned whole: the off funnel, the trip sink, the
+///    construction, the start, the owner's gesture, the stored off, the
+///    armed file's making and removal, and the map from what the host told
+///    to what the owner reads, with no `default`;
+/// 4. the controller is built at its pinned site alone;
+/// 5. the armed file's name stands on one line of the app and on the link
+///    helper's one, its path at its sites, its removal is called on three,
+///    and nothing reads it;
+/// 6. the host's file names neither the main queue nor the main actor;
+/// 7. the controller logs closed codes on one line;
+/// 8. the switch's test files touch nothing live.
+struct RepliesStructureTests {
+    typealias Sources = ApprovalChannelStructureTests.Sources
+    typealias RecordPath = ApprovalRecordPathStructureTests
+    typealias WholePin = DecisionSinkStructureTests.WholePin
+    typealias Host = ReplyLinkHostStructureTests
+
+    static let policyFile = Host.policyFile
+    static let switchFile = Host.switchFile
+
+    /// `sources` with `old` in the controller replaced by `new`.
+    static func swapped(_ sources: Sources, _ old: String, _ new: String) -> Sources {
+        Host.mutate(sources, switchFile) { $0.replacingOccurrences(of: old, with: new) }
+    }
+
+    // MARK: - 1. A pure policy
+
+    /// Every line of the policy's I/O-free rule: the approvals policy's
+    /// banned names, and no import at all.
+    static func purityFailures(_ sources: Sources) -> [String] {
+        let code: String = LidGuardStructureTests.codeOnly(RecordPath.text(policyFile, in: sources))
+        guard code.contains("struct RepliesState") else { return ["\(policyFile) is not read — the lock would be vacuous"] }
+        var failures: [String] = RemoteApprovalsStructureTests.bannedTokens.filter { code.contains($0) }
+            .map { "'\($0)' in \(policyFile) — the policy stays I/O-free" }
+        failures += Host.importLines(code).map { "'\($0)' in \(policyFile) — the policy imports nothing" }
+        failures += Host.sites(sources, #"\bRepliesState\b"#, [
+            policyFile: ["struct RepliesState: Equatable, Sendable {": 1], switchFile: ["private(set) var state = RepliesState()": 1],
+        ], "the policy's state is kept by the controller alone")
+        failures += Host.sites(sources.filter { $0.name == switchFile }, #"\bstate\b"#, [switchFile: [
+            "private(set) var state = RepliesState()": 1, "var phase: RepliesPhase { state.phase }": 1,
+            "var note: RepliesNote? { state.note }": 1, "if !state.enabled { storeOff() }": 1, "let before = state": 1,
+            "for effect in state.apply(event, stopped: stopInForce(), reachable: reachable) {": 1,
+            "if state != before { changeHandler?() }": 1, "guard state.enabled else { return }": 1,
+        ]], "the state is changed by run alone, with the stopped fact read as the event runs")
+        return RecordPath.unique(failures)
+    }
+
+    @Test func thePolicyIsPureAndRunIsItsOneWriter() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let run: String = "        let before = state\n"
+        let canaries: [(String, Sources)] = [
+            ("a defaults read in the policy", Host.appended(sources, Self.policyFile, "\nlet zz = User" + "Defaults.standard")),
+            ("an import", Host.mutate(sources, Self.policyFile) { "import Foundation\n" + $0 }),
+            ("a second state", Host.appended(sources, "MenuStateModel.swift", "\nlet zz = RepliesState()")),
+            ("a second apply", Self.swapped(sources, run, run + "        _ = state.apply(.started(true), stopped: false, reachable: true)\n")),
+            ("the stopped fact left out", Self.swapped(sources, "stopped: stopInForce(), reachable", "stopped: false, reachable")),
+            ("the state replaced", Self.swapped(sources, run, run + "        state = RepliesState()\n")),
+        ]
+        let controls: [(String, Sources)] = [
+            ("names that only contain the words", Host.appended(sources, Self.switchFile, "\nenum ZZ { static let stateCount = 0, zzRepliesState = 1 }"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never state = RepliesState()"))),
+        ]
+        Host.expectCanaries(sources, Self.purityFailures, canaries: canaries, controls: controls)
+    }
+
+    // MARK: - 2. The host's doors the switch uses
+
+    static let startLine = "let host = self.host ?? makeHost(Self.haltSink(armedFile: armedFile, controller: self))"
+    static let hostSites: [String: Int] = [
+        "private var host: ReplyLinkHost?": 1, "host?.kill(cause)": 1, startLine: 2, "self.host = host": 2, "let started = host.start()": 1,
+    ]
+
+    /// The table's code for a refused mint: the one line outside the host's
+    /// file the pattern reads, a text.
+    static let mintRefusedCode = #"case .mintRefused(let reason): "reply.mint.refused." + reason.rawValue"#
+
+    /// `sources`: `uncutPathSources()`.
+    static func memberFailures(_ sources: Sources) -> [String] {
+        let app: Sources = sources.filter { $0.name != Host.hostFile }
+        return Host.sites(sources.filter { $0.name == switchFile }, #"\bhost\b"#, [switchFile: hostSites],
+                          "the controller names its host where it keeps it, starts it and kills it, and nowhere else")
+            + Host.sites(app, #"\bReplyLinkHost\s*\.\s*(?!Halt\b)"#, [:], "outside its file the host's type is named for its construction and what it told alone")
+            + Host.sites(app, #"\bmakeHost\s*\("#, [switchFile: [startLine: 1], ApprovalChannelStructureTests.toggleFile: [
+                "let host = self.host ?? makeHost(socketPath)": 1]], "a host is made where it is started")
+            + Host.sites(app, #"\.\s*mint\b"#, [Host.slotsFile: [mintRefusedCode: 1]], "nothing outside the host's file reaches its mint door")
+            + Host.sites(app.filter { !$0.name.hasPrefix("Sources/") }, #"\.\s*receive\b"#,
+                         [ApprovalChannelStructureTests.hostFile: ["self?.intake?.receive($0, from: key)": 1]],
+                         "nothing in the app hands the reply host a record: the one call is the approvals intake's")
+    }
+
+    @Test func theSwitchUsesTwoDoorsOfTheHost() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let funnel: String = "        host?.kill(cause)\n"
+        let canaries: [(String, Sources)] = [
+            ("a mint", Self.swapped(sources, funnel, funnel + "        _ = host?.mint(on: id, shown: shown)\n")),
+            ("an evidence handed in", Self.swapped(sources, funnel, funnel + "        host?.receive(evidence)\n")),
+            ("the host's queue", Self.swapped(sources, funnel, funnel + "        host?.queue.sync {}\n")),
+            ("the host handed out", Host.appended(sources, Self.switchFile, "\nextension RepliesController { var zz: Any? { host } }")),
+            ("a second start", Self.swapped(sources, funnel, funnel + "        _ = host?.start()\n")),
+            ("the host's version named", Host.appended(sources, "MenuStateModel.swift", "\nlet zz = ReplyLinkHost.lowestVersion")),
+            ("a host made and kept elsewhere", Self.swapped(sources, funnel, funnel + "        let zz = makeHost({ _ in })\n")),
+            ("a mint from the app", Host.appended(sources, "NapCatApp.swift", "\nfunc zz(_ h: Spare) { h.mint(on: id, shown: s) }")),
+        ]
+        let controls: [(String, Sources)] = [
+            ("names that only contain the words", Host.appended(sources, Self.switchFile, "\nenum ZZ { static let hostCount = 0, mints = 1, received = 2 }"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never host.mint(on:), never host.queue"))),
+        ]
+        Host.expectCanaries(sources, Self.memberFailures, canaries: canaries, controls: controls)
+    }
+
+    // MARK: - 3. The road, whole
+
+    static let endWhole = "private func end(_ cause: ReplyKillCause) { host?.kill(cause) RepliesArmedFile.remove(at: armedFile) }"
+    static let sinkWhole = "nonisolated static func haltSink(armedFile: String, controller: RepliesController) -> @Sendable (ReplyLinkHost.Halt) -> Void {"
+        + " { [weak controller] halt in RepliesArmedFile.remove(at: armedFile) Task { @MainActor in controller?.hostEnded(halt) } } }"
+    static let hostWhole = "nonisolated static func liveHost(socketPath: String, keys: PairedKeyStore,"
+        + " halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost { " + Host.construction + " }"
+    static let endedWhole = "private func hostEnded(_ halt: ReplyLinkHost.Halt) { run(.halted(halt)) }"
+    static let listenWhole = "private func listen() { guard state.enabled else { return } " + startLine + " self.host = host"
+        + " let started = host.start() audit(started ? .listening : .listenFailed) run(.started(started)) }"
+    static let setWhole = "func setReplies(_ on: Bool) { guard on else { return run(.switchedOff) }"
+        + " guard !stopInForce() else { return run(.switchedOnUnderStop) } switchOn() }"
+    static let clearedWhole = "func stopCleared(asked: Bool) { guard asked, !stopInForce() else { return storeOff() } switchOn() }"
+    static let onWhole = "private func switchOn() { writeSwitch(true) run(.switchedOn(readSwitch().readsOn)) if !state.enabled { storeOff() } }"
+    static let offWhole = "private func storeOff() { writeSwitch(false) if !readSwitch().readsOff { audit(.offNotReadBack) } }"
+    static let performWhole = "private func perform(_ effect: RepliesEffect) { switch effect { case .end(let cause): readings += 1 end(cause)"
+        + " audit(.ended(cause)) case .storeOff: storeOff() case .readSlot: readPairing() case .start: listen()"
+        + " case .makeArmedFile: if !RepliesArmedFile.make(at: armedFile) { audit(.armedFileNotMade) }"
+        + " case .askRearm: askRearm() case .dropRearm: dropRearm() } }"
+    static let makeWhole = "static func make(at path: String) -> Bool { unlink(path)"
+        + " let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)"
+        + " guard descriptor >= 0 else { return false } return close(descriptor) == 0 }"
+    static let removeWhole = "static func remove(at path: String) -> Bool { if unlink(path) == 0 || errno == ENOENT { return true }"
+        + " RepliesLog.record(.armedFileNotRemoved) return false }"
+    static let noteWhole = "init(_ halt: ReplyLinkHost.Halt) { self = switch halt { case .kept, .late, .mismatch: .unconfirmed"
+        + " case .noWord: .noWord case .command: .command } }"
+    static let pins: [WholePin] = [
+        (switchFile, #"\bfunc\s+end\b"#, endWhole), (switchFile, #"\bfunc\s+haltSink\b"#, sinkWhole), (switchFile, #"\bfunc\s+liveHost\b"#, hostWhole),
+        (switchFile, #"\bfunc\s+hostEnded\b"#, endedWhole), (switchFile, #"\bfunc\s+listen\b"#, listenWhole),
+        (switchFile, #"\bfunc\s+setReplies\b"#, setWhole), (switchFile, #"\bfunc\s+stopCleared\b"#, clearedWhole),
+        (switchFile, #"\bfunc\s+switchOn\b"#, onWhole), (switchFile, #"\bfunc\s+storeOff\b"#, offWhole),
+        (switchFile, #"\bfunc\s+perform\b"#, performWhole), (switchFile, #"\bfunc\s+make\b"#, makeWhole),
+        (switchFile, #"\bfunc\s+remove\b"#, removeWhole), (policyFile, #"\binit\b"#, noteWhole),
+    ]
+
+    /// `sources`: `uncutPathSources()`.
+    static func roadFailures(_ sources: Sources) -> [String] {
+        DecisionSinkStructureTests.wholeFailures(sources, pins)
+            + Host.sites(sources.filter { $0.name == policyFile || $0.name == switchFile }, #"\bdefault\s*:"#, [:],
+                         "no switch of the Replies files has a default arm: a new value is a reviewed change")
+    }
+
+    @Test func theRoadIsPinnedWhole() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let hop: String = "            Task { @MainActor in controller?.hostEnded(halt) }\n"
+        let goes: String = "            RepliesArmedFile.remove(at: armedFile)\n"
+        let canaries: [(String, Sources)] = [
+            ("the kill handed to another queue", Self.swapped(sources, "        host?.kill(cause)\n",
+                                                              "        let host = self.host\n        DispatchQueue.global().async { host?.kill(cause) }\n")),
+            ("the armed file kept by an off", Self.swapped(sources, "        host?.kill(cause)\n        RepliesArmedFile.remove(at: armedFile)\n", "        host?.kill(cause)\n")),
+            ("the armed file gone before the stop", Self.swapped(sources, "        host?.kill(cause)\n        RepliesArmedFile.remove(at: armedFile)\n",
+                                                                "        RepliesArmedFile.remove(at: armedFile)\n        host?.kill(cause)\n")),
+            ("the sink's removal behind the hand-off", Self.swapped(sources, goes + hop, hop + goes)),
+            ("the hand-off made to wait", Self.swapped(sources, hop, "            DispatchQueue.main.sync { controller?.hostEnded(halt) }\n")),
+            ("what was told starts the host", Self.swapped(sources, "        run(.halted(halt))\n", "        run(.halted(halt))\n        listen()\n")),
+            ("a value given another note", Host.mutate(sources, Self.policyFile) {
+                $0.replacingOccurrences(of: "case .kept, .late, .mismatch: .unconfirmed", with: "case .kept, .late: .unconfirmed\n        case .mismatch: .command") }),
+            ("a default arm in the map", Host.mutate(sources, Self.policyFile) {
+                $0.replacingOccurrences(of: "        case .command: .command\n", with: "        default: .command\n") }),
+            ("the stored off not read back", Self.swapped(sources, "        if !readSwitch().readsOff { audit(.offNotReadBack) }\n", "")),
+            ("the armed file made before the answer", Self.swapped(sources, "        let started = host.start()\n",
+                                                                   "        _ = RepliesArmedFile.make(at: armedFile)\n        let started = host.start()\n")),
+            ("the owner's on written with a stop in force", Self.swapped(sources, "        guard !stopInForce() else { return run(.switchedOnUnderStop) }\n",
+                                                                        "        writeSwitch(true)\n        guard !stopInForce() else { return run(.switchedOnUnderStop) }\n")),
+            ("the armed file made through a link", Self.swapped(sources, " | O_EXCL | O_NOFOLLOW", "")),
+        ]
+        let controls: [(String, Sources)] = [
+            ("whitespace and comments", Self.swapped(sources, "        host?.kill(cause)\n", "        // the host's own stop\n        host?.kill(  cause  )\n"
+                .replacingOccurrences(of: "(  cause  )", with: "(cause)"))),
+        ]
+        Host.expectCanaries(sources, Self.roadFailures, canaries: canaries, controls: controls)
+    }
+
+    // MARK: - 4. One controller
+
+    /// Where the four targets build the controller: nowhere yet.
+    static let controllerSites: [String: [String: Int]] = [:]
+
+    /// `sources`: `uncutPathSources()`.
+    static func controllerFailures(_ sources: Sources) -> [String] {
+        Host.sites(sources, RecordPath.constructionPattern("RepliesController") + "|" + RecordPath.indirectConstructionPattern("RepliesController"),
+                   controllerSites, "the Replies controller is built at its one pinned site, however spelled")
+    }
+
+    @Test func theControllerIsBuiltAtItsPinnedSiteAlone() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let canaries: [(String, Sources)] = [
+            ("a controller built in the app", Host.appended(sources, "NapCatApp.swift", "\nlet zz = RepliesController(armedFile: p)")),
+            ("an initializer named", Host.appended(sources, "MenuStateModel.swift", "\nlet zz = RepliesController.init(armedFile: p)")),
+            ("an alias", Host.appended(sources, "MenuStateModel.swift", "\ntypealias ZZ = RepliesController")),
+        ]
+        let controls: [(String, Sources)] = [
+            ("names that only contain it", Host.appended(sources, "MenuStateModel.swift", "\nlet repliesControllerCount = 0, zzRepliesController = 1")),
+        ]
+        Host.expectCanaries(sources, Self.controllerFailures, canaries: canaries, controls: controls)
+    }
+
+    // MARK: - 5. The armed file
+
+    static let nameLine = #"static let name = "napcat-reply-armed""#
+    /// AMENDED (the reply link's helper, deliberate): the name also ends the
+    /// helper's own constant for the file's place, on its one line, by path.
+    /// `RepliesControllerTests` keeps the two places equal.
+    static let linkPlaceLine = #"public static let armedFileRelativePath = SeamPaths.directoryRelativePath + "/napcat-reply-armed""#
+    static let nameSites: [String: [String: Int]] = [switchFile: [nameLine: 1], LinkStructureTests.pathsPath: [linkPlaceLine: 1]]
+    static let removalLine = "RepliesArmedFile.remove(at: armedFile)"
+    static let makeLine = "if !RepliesArmedFile.make(at: armedFile) { audit(.armedFileNotMade) }"
+    /// The type's lines: its declaration, its removal on three (the trip
+    /// sink, the off funnel and the controller's construction, which is
+    /// launch), its making on one.
+    static let armedTypeSites: [String: [String: Int]] = [switchFile: ["enum RepliesArmedFile {": 1, removalLine: 3, makeLine: 1]]
+    /// The path's lines in the controller.
+    static let armedPathSites: [String: Int] = [
+        "private let armedFile: String": 1, "self.armedFile = armedFile": 2, removalLine: 3, makeLine: 1, startLine: 2,
+        "init(armedFile: String, reachable: Bool, readSwitch: @escaping () -> StoredReplies,": 1,
+        "nonisolated static func haltSink(armedFile: String, controller: RepliesController) -> @Sendable (ReplyLinkHost.Halt) -> Void {": 1,
+    ]
+
+    /// `sources`: `uncutPathSources()`.
+    static func armedFailures(_ sources: Sources) -> [String] {
+        Host.sites(sources, #"(?i)napcat-reply-armed"#, nameSites, "the armed file's name stands on one line of the app and on the link helper's one")
+            + Host.sites(sources, #"\bRepliesArmedFile\b"#, armedTypeSites, "the armed file is made on one line and removed on three, and nothing reads it")
+            + Host.sites(sources, #"\barmedFile\b"#, [switchFile: armedPathSites], "the armed file's path is held by the controller and handed to its making and removal alone")
+            + Host.sites(sources.filter { $0.name == switchFile }, #"\b(?:contentsOf\w*|FileManager|FileHandle|Data|InputStream|fopen|read|pread|stat|lstat|access|fstat)\s*[(.]"#,
+                         [switchFile: ["if case .paired = keys.read() { answer(true) } else { answer(false) }": 1]],
+                         "the controller reads no file")
+    }
+
+    @Test func theArmedFileIsMadeOnceRemovedAtThreeLinesAndNeverRead() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let launch: String = "        self.audit = audit\n        RepliesArmedFile.remove(at: armedFile)\n"
+        let funnel: String = "        host?.kill(cause)\n"
+        let canaries: [(String, Sources)] = [
+            ("a stale file kept at launch", Self.swapped(sources, launch, "        self.audit = audit\n")),
+            ("a second making", Self.swapped(sources, funnel, funnel + "        _ = RepliesArmedFile.make(at: armedFile)\n")),
+            ("the name spelled again", Host.appended(sources, "NapCatApp.swift", "\nlet zz = \"napcat-reply-armed\"")),
+            ("the name in another target", Host.appended(sources, "Sources/NapCatSeam/SeamSocket.swift", "\nlet zz = \"/NapCat-Reply-Armed\"")),
+            // The link helper's one line, as it is, once, in its own file.
+            ("the name spelled again beside the link's line", Host.appended(sources, LinkStructureTests.pathsPath, "\nlet zz = \"napcat-reply-armed\"")),
+            ("the link's line said twice", Host.appended(sources, LinkStructureTests.pathsPath, "\nenum ZZ {\n    " + Self.linkPlaceLine + "\n}")),
+            ("the link's line in its shell", Host.appended(sources, LinkStructureTests.shellPath, "\nenum ZZ {\n    " + Self.linkPlaceLine + "\n}")),
+            ("the link's line naming another place", Host.mutate(sources, LinkStructureTests.pathsPath) {
+                $0.replacingOccurrences(of: "SeamPaths.directoryRelativePath + \"/napcat-reply-armed\"", with: "\"Library/napcat-reply-armed\"") }),
+            ("the file read", Self.swapped(sources, funnel, funnel + "        guard FileManager.default.fileExists(atPath: armedFile) else { return }\n")),
+            ("the file read by a call", Self.swapped(sources, funnel, funnel + "        _ = access(zzPath, F_OK)\n")),
+            ("the path handed out", Host.appended(sources, Self.switchFile, "\nextension RepliesController { var zz: String { armedFile } }")),
+        ]
+        let controls: [(String, Sources)] = [
+            ("names that only contain the words", Host.appended(sources, Self.switchFile, "\nenum ZZ { static let armedFileCount = 0, zzRepliesArmedFile = 1 }"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never read napcat-reply-armed"))),
+        ]
+        Host.expectCanaries(sources, Self.armedFailures, canaries: canaries, controls: controls)
+    }
+
+    // MARK: - 6. The link queue never waits on the main actor
+
+    static let mainPattern: String = #"\bMainActor\b|\bDispatchQueue\s*\.\s*main\b|\.\s*main\b|\bRunLoop\b|\bOperationQueue\b|\bCFRunLoop\w*|\bdispatchMain\b"#
+        + #"|\bperformSelector\w*|\bTask\b|\bThread\b"#
+
+    /// `sources`: `uncutPathSources()`.
+    static func mainFailures(_ sources: Sources) -> [String] {
+        Host.hostSites(sources, mainPattern, [:], "the host names neither the main queue nor the main actor")
+            + Host.sites(sources.filter { $0.name == switchFile }, #"\.\s*sync\b|\bDispatchSemaphore\b|\bDispatchGroup\b|\.\s*wait\b|\bassumeIsolated\b"#, [:],
+                         "the controller waits on no queue by name: only the host's two doors wait")
+    }
+
+    @Test func theLinkQueueNeverWaitsOnTheMainActor() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let stop: String = "        running = false\n"
+        #expect(RecordPath.text(Host.hostFile, in: sources).contains(stop), "vacuity: the canaries' anchor")
+        let canaries: [(String, Sources)] = [
+            ("the main queue in the host's stop", Host.host(sources, stop, stop + "        DispatchQueue.main.sync {}\n")),
+            ("the main actor in the host's stop", Host.host(sources, stop, stop + "        Task { @MainActor in }\n")),
+            ("a wait in the controller", Self.swapped(sources, "        host?.kill(cause)\n", "        host?.kill(cause)\n        DispatchQueue.main.sync {}\n")),
+            ("a semaphore in the controller", Host.appended(sources, Self.switchFile, "\nlet zz = DispatchSemaphore(value: 0)")),
+        ]
+        let controls: [(String, Sources)] = [
+            ("names that only contain the words", Host.appended(sources, Host.hostFile, "\nenum ZZ { static let mainCount = 0, tasks = 1, threads = 2 }"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never DispatchQueue.main, never @MainActor"))),
+        ]
+        Host.expectCanaries(sources, Self.mainFailures, canaries: canaries, controls: controls)
+    }
+
+    // MARK: - 7. Closed codes
+
+    static let endedCode = #"case .ended(let cause): "replies.ended.\(cause.rawValue)""#
+
+    /// `sources`: `uncutPathSources()`.
+    static func logFailures(_ sources: Sources) -> [String] {
+        let files: Sources = sources.filter { $0.name == switchFile || $0.name == policyFile }
+        return Host.sites(files, #"\bLogger\b"#, [switchFile: [Host.loggerLine: 1]], "the Replies files have one logger")
+            + Host.sites(files, Host.printerPattern, [switchFile: [Host.logLine: 1]], "the controller logs on one line and prints nothing")
+            + Host.sites(files, #"\\\("#, [switchFile: [Host.logLine: 1, endedCode: 1]], "a closed code and a cause's code are all the Replies files interpolate")
+    }
+
+    @Test func theControllerLogsClosedCodes() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let canaries: [(String, Sources)] = [
+            ("what the host told logged again", Self.swapped(sources, "        run(.halted(halt))\n",
+                                                             "        RepliesLog.zz.notice(\"\\(String(describing: halt), privacy: .public)\")\n        run(.halted(halt))\n")),
+            ("a print", Self.swapped(sources, "        host?.kill(cause)\n", "        host?.kill(cause)\n        print(cause)\n")),
+            ("a second logger", Host.appended(sources, Self.policyFile, "\nlet zz = Logger(subsystem: \"zz\", category: \"zz\")")),
+        ]
+        let controls: [(String, Sources)] = [
+            ("names that only contain the words", Host.appended(sources, Self.switchFile, "\nenum ZZ { static let printed = 0, loggers = 1 }")),
+        ]
+        Host.expectCanaries(sources, Self.logFailures, canaries: canaries, controls: controls)
+    }
+
+    // MARK: - 8. The test files that touch nothing live
+
+    @Test func theSwitchsTestFilesJoinTheNothingLiveList() {
+        for file in ["RepliesPolicyTests.swift", "RepliesControllerTests.swift", "RepliesStructureTests.swift"] {
+            #expect(RemoteApprovalsStructureTests.s2TestFiles.contains(file), "\(file) is read by the approvals toggle's list")
+        }
+    }
+}
