@@ -14,6 +14,10 @@ CHANNEL            := napcat-channel
 CHANNEL_BINARY     := .build/release/$(CHANNEL)
 CHANNEL_IDENTIFIER := com.muratalkan.napcat.channel
 
+# F4 replies: the reply link's helper, by name. The never-sent floor keeps the
+# same name (a test ties the two).
+LINK            := napcat-link
+
 # Code-signing identity for the bundle. The default `-` is the ad-hoc signature
 # a plain `make` has always produced: no certificate, no network. The release
 # workflow passes a Developer ID identity instead (make SIGN_IDENTITY="...");

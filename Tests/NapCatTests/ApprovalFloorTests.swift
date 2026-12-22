@@ -140,9 +140,12 @@ struct ApprovalFloorTests {
         row(.bashCommand, "plutil -replace lidGuardNtfyTopic -string x prefs.plist", [.ownNames]),
         row(.bashCommand, "defaults delete com.example.other remoteApprovalsEnabled", [.ownNames]),
         row(.fileText, "<key>pairingRecordToDelete</key>", [.ownNames]),
-        // The helper, the bundle, the support folder, the two sockets, the
-        // receipt.
+        // The two helpers, the bundle, the support folder, the two sockets,
+        // the receipt.
         row(.bashCommand, "/Applications/Example/Contents/MacOS/napcat-channel --version", [.ownNames]),
+        row(.bashCommand, "ls -l /tmp/elsewhere/napcat-link", [.ownNames]),
+        row(.filePath, "/Users/someone/elsewhere/napcat-link", [.ownNames]),
+        row(.fileText, "helper: napcat-link\n", [.ownNames]),
         row(.bashCommand, "ditto /Volumes/X/NapCat.app /Applications/NapCat.app", [.ownNames]),
         row(.bashCommand, "rm ~/Library/Application\\ Support/NapCat/approvals/seam.sock", [.ownNames]),
         row(.filePath, "/Users/someone/Library/Application Support/NapCat/approvals/channel-registration", [.ownNames]),
@@ -1033,6 +1036,8 @@ struct ApprovalFloorTests {
                    source: "the helper's product and bundled name"),
             Parity(name: "napcat-channel", group: .ownNames, relation: .prefix, definitions: [ApprovalChannel.serverVersionStampPrefix],
                    source: "the helper's version stamp"),
+            Parity(name: "napcat-link", group: .ownNames, relation: .equal, definitions: [makeValue("LINK", makefile)],
+                   source: "the reply link helper's bundled name"),
             Parity(name: "napcat.app", group: .ownNames, relation: .equal, definitions: [makeValue("APP_NAME", makefile) + ".app"],
                    source: "the app bundle's name"),
             Parity(name: "support/napcat", group: .ownNames, relation: .contains,

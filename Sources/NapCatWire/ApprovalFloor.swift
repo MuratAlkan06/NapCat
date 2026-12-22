@@ -51,9 +51,9 @@
 public enum ApprovalFloorGroup: String, CaseIterable, Sendable {
     /// The alert topic's own bytes (the topic is the alert feed's password).
     case alertTopic
-    /// NapCat's bundle and keychain names, its preference keys, its helper,
-    /// watchdog and receipt, the seam's socket and the reply link's, its
-    /// record zone, subscriptions, policy header and signing domains, its
+    /// NapCat's bundle and keychain names, its preference keys, its two
+    /// helpers, watchdog and receipt, the seam's socket and the reply link's,
+    /// its record zone, subscriptions, policy header and signing domains, its
     /// connector's tools, and the word `napcat`.
     case ownNames
     /// The root helper's folder, the sleep setting, the sudoers file, the
@@ -186,17 +186,17 @@ public enum ApprovalFloor {
     /// accounts (the paired key's by `paired-iphone`, which it starts with)
     /// and their labels, the account reserved for the forwarding policy,
     /// the preference keys of the alert server and of remote approvals, the
-    /// helper, the app bundle, the support folder, the seam socket, the
-    /// reply link's socket and the channel receipt, the watchdog, the record
-    /// zone, the prompt and alert subscriptions, the forwarding policy's
-    /// header and the signing domains (version suffix left off, so a later
-    /// version matches too), and NapCat's connector tools, also as a
-    /// plugin's.
+    /// channel helper and the reply link's, the app bundle, the support
+    /// folder, the seam socket, the reply link's socket and the channel
+    /// receipt, the watchdog, the record zone, the prompt and alert
+    /// subscriptions, the forwarding policy's header and the signing domains
+    /// (version suffix left off, so a later version matches too), and
+    /// NapCat's connector tools, also as a plugin's.
     static let ownNames = Table(
         group: .ownNames,
         words: ["napcat"],
         substrings: ["com.muratalkan.napcat", "ntfy-topic", "lidguardntfy", "paired-iphone", "napcat ntfy topic",
-                     "napcat paired iphone key", "forwarding-policy", "napcat-channel", "napcat.app", "support/napcat",
+                     "napcat paired iphone key", "forwarding-policy", "napcat-channel", "napcat-link", "napcat.app", "support/napcat",
                      "seam.sock", "replies.sock", "channel-registration", "remoteapprovals", "pairingrecordtodelete", "napcat-watchdog",
                      "napcat-approvals", "napcat-prompt-created", "napcat-alert-created", "napcat-forwarding",
                      "napcat-decision", "napcat-shown", "napcat-pair", "napcat-offer", "napcat-reply", "napcat-status",
