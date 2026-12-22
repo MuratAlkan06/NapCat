@@ -1620,15 +1620,17 @@ gate or record path changes.
   pairing it names is the phone's own digest, over the public half of its
   own key and the pinned Mac key. Anything else is not verified, and only
   a verified message (`MacVerified`, made by the check alone) is ever
-  acted on. Nothing calls the check yet.
+  acted on. Nothing calls the check yet (since #368 the live reply board
+  does, through its offer and status checks; see "Replies on the iPhone,
+  live").
 - **Locks** (`MacSignatureTests`, with canaries). A Mac key reaches the
   wire's builders and the signature check only as a `PinnedMacKey`; only
   the confirm puts a Mac key in the committed item; no app source names
   the earlier version's pairing builders, payload reader or domains;
   nothing of a pairing is logged, and the values that hold a Mac key, the
   nonce or a key block print as their type's name alone. The enclave file
-  pins one more line: a key's public half, read with no context, which
-  signs nothing.
+  pins one more read: a key's public half, read with a fresh context that
+  may not interact (since #368), which asks for nothing and signs nothing.
 - **Verification split.** As for the earlier phone half of pairing: CI
   runs every rule above over software keys; the enclave half, the
   public-half read included, is proven on a real device.
@@ -2608,7 +2610,10 @@ or read, no offer is made, and nothing is armed.
 reply under the wire's text rules, signs it after one biometric match,
 writes it once, and shows a Mac-signed status. Nothing live reads, signs
 or writes any of it, and nothing is armed: the live approvals database's
-admit list is unchanged, so it runs no reply operation.
+admit list is unchanged, so it runs no reply operation (since #368 the
+phone reads, signs and writes replies live, behind its own Replies
+switch, and the admit list takes in a reply's create-only save; see
+"Replies on the iPhone, live").
 
 - **Records** (`Live/CloudKitReplyRecords.swift`, the phone's second
   CloudKit file). Each is read strictly by record type, zone and name
@@ -2684,10 +2689,91 @@ admit list is unchanged, so it runs no reply operation.
 - **Locks.** The Mac's signature check is called at one site each, in
   the offer and status checks, each pinned whole; each verified type has
   one initializer, private to its file; the board is built in the
-  fixtures alone; the reply signer is the one source that builds or
-  signs a reply message; the reply screen draws stored strings alone; no
-  reply value is coded or stored; the reply records' file builds no
-  container, names no database and runs nothing itself.
+  fixtures alone (since #368, and at one live site,
+  `RequestInbox.liveReplies`); the reply signer is the one source that
+  builds or signs a reply message; the reply screen draws stored strings
+  alone; no reply value is coded or stored; the reply records' file
+  builds no container, names no database and runs nothing itself.
+
+## Replies on the iPhone, live (#368)
+
+#368 makes the iPhone's half of replies live, behind the phone's own
+Replies switch, and adds Stop Remote Control. The Mac's side of replies
+is not wired; the Mac reads the stop for remote approvals (see "Stop
+remote control, approvals"). Nothing is armed.
+
+- **The Replies switch** (Settings › Replies, `RepliesSwitch`). Off by
+  default. It takes effect only on a phone with a committed pairing
+  (every committed key item pins the Mac's key). Off: no offer push
+  subscription, no read and an empty board; a subscription this launch
+  made is removed. Nothing tells the Mac. The root keeps the stored
+  choice, its one reader.
+- **One live board**, built at one site (`RequestInbox.liveReplies`), over
+  the live inbox's own keyring, its biometric gate and its live
+  approvals database, and only when the launch reached that database.
+  The Mac's signature check is built there and in the fixture alone.
+- **The read.** One snapshot of the approvals zone, from the start,
+  asking exactly the offer's and the status's fields. Each record is read
+  as an offer or a status claim by type, zone and name together; any
+  other record is dropped unread. A failed read changes nothing.
+- **The phone's own key.** The pairing a Mac signature names is checked
+  against this phone's own key, read from its block at each check with a
+  fresh context that may not interact: the read asks for nothing, signs
+  nothing and keeps nothing. No key read: nothing is verified.
+- **What is held.** A claim that does not verify as it arrives is
+  counted in one log line and not held, so a later record of its name can
+  be; a verified entry is never replaced. At most 24 entries: past that,
+  those that ended longest ago go first. An entry goes once its offer's
+  end plus ten minutes has passed on the phone's clock.
+- **When it reads.** At launch, on becoming active, on a pull, on an
+  offer push, as the switch changes, as Settings closes, after a pairing
+  committed or removed in the app, and right before a signature. One
+  refresh runs and one more may wait. No timer.
+  A read that lands after the switch stopped taking effect is dropped.
+- **The offer push.** The phone's own subscription on new `ReplyOffer`
+  records in the approvals zone (`napcat-offer-created-v1`), looked up
+  first and made only while the switch takes effect. Its push is the
+  app's title over fixed words; nothing of an offer is in the push or on
+  the lock screen. A tap opens the replies; the push starts one read.
+  The subscription and its whole-shape check are the prompt
+  subscription's and its check, word for word, but for the record type,
+  the ID and the words: no record field as the payload or as any
+  localization argument, no action, no silent wake, no changed content.
+- **The reply write.** The live approvals database admits exactly a
+  reply's create-only save: one new record, no change tag, none deleted,
+  `.ifServerRecordUnchanged`, a `Reply` under a reply's name in this
+  account's approvals zone, the wire's keys each on its own side and no
+  other key.
+- **Stop Remote Control** (Settings › Remote control). It writes the stop
+  record after a confirmation, with no biometric match, paired or not.
+  The live approvals database admits exactly the stop's create-only save:
+  one new record, no change tag, none deleted, the same policy, its type,
+  its one name, the approvals zone and no key on either side. A stop there
+  already reads as stopped. No phone source deletes or overwrites it.
+  After a stop that saved or may have saved, both of the phone's switches
+  go off. Remote control comes back at the Mac alone.
+- **The draft field** also runs with Writing Tools and inline prediction
+  off.
+- **Plain text.** An offer's context and a draft's preview are drawn as
+  plain text. Each run of the drawing carries the drawing's language, a
+  whitespace mark also its color, and nothing else: no link, no
+  presentation and no writing direction of its own. What is drawn is
+  the input's code points in order, each whitespace character's mark in
+  its place. Whatever the text spells, it is drawn as its characters:
+  nothing drawn can be tapped or opened, and the drawing adds no link,
+  presentation or direction of its own. A context at its caps is drawn
+  in chunks of bounded size.
+- **Fail closed.** Anything the admit list does not name is refused unrun,
+  and its caller reads a closed failure.
+- **Locks.** The admit list is pinned whole, each check whole; the live
+  board, the reply writer and the stop writer each have one live site;
+  the Replies switch is read at one site; no reply source names a timer;
+  the reply screen's scene triggers are pinned. The drawing and the view
+  that draws it are pinned whole, and neither file names Markdown, a
+  link, a localized key, a URL opener, a data detector, a text view,
+  text selection or a web view. No reply source names a store or a coder,
+  the pasteboard, text selection, a share, an activity, a search index
+  or notification content.
 
 ## Replies: the Mac's records (#365)
 

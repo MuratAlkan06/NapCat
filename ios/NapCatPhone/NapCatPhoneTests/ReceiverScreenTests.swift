@@ -87,9 +87,14 @@ import UIKit
     /// AMENDED (#194): the screen is handed the prompts waiting here and the
     /// way to open one, and the pull reads the prompts too, after the feed's
     /// pass, with the owner's switch.
+    /// AMENDED (#368): the screen is handed how many replies the live board
+    /// shows and the way to open them, and the pull reads the board too,
+    /// last, with the owner's Replies switch.
     static let pull = "ReceiverScreen(alerts: feed.alerts, connection: feed.connection, fetch: feed.fetch, "
-        + "requests: inbox.pendingRequests, open: { shownRequest = $0 }) "
-        + ".refreshable { await feed.pullToRefresh() await inbox.syncPrompts(switchedOn: approvals) }"
+        + "requests: inbox.pendingRequests, open: { shownRequest = $0 }, "
+        + "replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { showsReplies = true }) "
+        + ".refreshable { await feed.pullToRefresh() await inbox.syncPrompts(switchedOn: approvals) "
+        + "await inbox.replies?.sync(switchedOn: repliesOn) }"
 
     /// The list pulls down to refresh, through the feed's waiting pull (a
     /// plain refresh can return before anything is checked, ending the
@@ -101,7 +106,9 @@ import UIKit
         let mutants = [
             root.replacingOccurrences(of: "                .refreshable {\n", with: "                .task {\n"),
             root.replacingOccurrences(of: "await feed.pullToRefresh()", with: "await feed.refresh()"),
-            root.replacingOccurrences(of: "                    await inbox.syncPrompts(switchedOn: approvals)\n                }\n",
+            root.replacingOccurrences(of: "                    await inbox.syncPrompts(switchedOn: approvals)\n                    await inbox.replies",
+                                      with: "                    await inbox.replies"),
+            root.replacingOccurrences(of: "                    await inbox.replies?.sync(switchedOn: repliesOn)\n                }\n",
                                       with: "                }\n"),
             root.replacingOccurrences(of: "requests: inbox.pendingRequests,", with: "requests: inbox.requests,"),
         ]
@@ -181,8 +188,9 @@ import UIKit
     static func waitingFailures(_ screen: String) -> [String] {
         let code: String = SettingsReachabilityTests.flat(screen)
         var failures: [String] = waitingShapes.filter { !code.contains($0) }.map { "the waiting row lost '\($0)'" }
-        if CloudKitStructureTests.occurrences(of: ".themedCard()", in: code) != 3 {
-            failures.append("three cards: the permission row, an alert and a waiting prompt (inside its button)")
+        // AMENDED (#368): and the replies card, inside its button too.
+        if CloudKitStructureTests.occurrences(of: ".themedCard()", in: code) != 4 {
+            failures.append("four cards: the permission row, an alert, a waiting prompt and the replies (each inside its button)")
         }
         return failures
     }
@@ -215,6 +223,40 @@ import UIKit
         for (name, mutant) in mutants {
             #expect(mutant != screen, "canary '\(name)' did not apply")
             #expect(!Self.waitingFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
+        }
+    }
+
+    /// #368: the replies card is one VoiceOver element, as a waiting row
+    /// is: its words as its label, with its hint, read as a button; the
+    /// chevron is not read on its own. The card's button, whole, closes the
+    /// replies' block.
+    static let repliesShape: String = "Button { openReplies() } label: { HStack(alignment: .center, spacing: theme.innerGap * 2) { "
+        + "Text(Self.repliesLine(replies)) .font(theme.metaFont) .foregroundStyle(theme.ink) Spacer(minLength: theme.innerGap) "
+        + "Image(systemName: Self.openSymbol) .font(theme.detailFont) .foregroundStyle(theme.inkSecondary) } .themedCard() "
+        + ".frame(minHeight: theme.minTouchTarget) .contentShape(Rectangle()) } .buttonStyle(.plain) "
+        + ".accessibilityElement(children: .ignore) .accessibilityLabel(Self.repliesLine(replies)) "
+        + ".accessibilityHint(Self.repliesHint) .accessibilityAddTraits(.isButton) }"
+
+    static func repliesCardFailures(_ screen: String) -> [String] {
+        SettingsReachabilityTests.flat(screen).contains(repliesShape) ? [] : ["the replies card lost '\(repliesShape)'"]
+    }
+
+    @Test func theRepliesCardIsOneElement() throws {
+        let app: [CloudKitStructureTests.Source] = try CloudKitStructureTests.swiftFiles(under: CloudKitStructureTests.appDir)
+        let screen: String = try #require(app.first { $0.path == ListStateTests.screenFile }).text
+        #expect(Self.repliesCardFailures(screen).isEmpty, "\(Self.repliesCardFailures(screen))")
+        let element: String = "                    .buttonStyle(.plain)\n                    .accessibilityElement(children: .ignore)\n"
+        let mutants: [(String, String)] = [
+            ("the card read in parts", screen.replacingOccurrences(of: element, with: "                    .buttonStyle(.plain)\n")),
+            ("the card without its words", screen.replacingOccurrences(of: "                    .accessibilityLabel(Self.repliesLine(replies))\n",
+                                                                         with: "")),
+            ("the card not read as a button", screen.replacingOccurrences(
+                of: "                    .accessibilityHint(Self.repliesHint)\n                    .accessibilityAddTraits(.isButton)\n",
+                with: "                    .accessibilityHint(Self.repliesHint)\n")),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant != screen, "canary '\(name)' did not apply")
+            #expect(!Self.repliesCardFailures(mutant).isEmpty, "canary '\(name)' did not bite")
         }
     }
 

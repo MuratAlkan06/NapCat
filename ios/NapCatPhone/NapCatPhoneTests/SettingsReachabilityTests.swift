@@ -22,16 +22,21 @@ import UIKit
 
     /// AMENDED (#194): the main screen is handed the prompts waiting here and
     /// the way to open one.
+    /// AMENDED (#368): and how many replies the live board shows, with the
+    /// way to open them.
     static let stack = "NavigationStack { ReceiverScreen(alerts: feed.alerts, connection: feed.connection, fetch: feed.fetch, "
-        + "requests: inbox.pendingRequests, open: { shownRequest = $0 })"
+        + "requests: inbox.pendingRequests, open: { shownRequest = $0 }, "
+        + "replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { showsReplies = true })"
     static let gear = ".toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsGearButton { showsSettings = true } } }"
     /// AMENDED (S-PAIR-C1.6, #172): Settings is handed the live inbox's
     /// pairing, for its Pair with Mac row. AMENDED (#194): and the root's
     /// remote-approvals switch, bound, for its row. AMENDED (#194 polish):
     /// and the prompts are read once as it closes (`PushWiringTests`).
+    /// AMENDED (#368): and the root's Replies switch, bound, and the live
+    /// stop, for their rows.
     static let sheet: String = PushWiringTests.settingsDismissSync + " "
         + "SettingsScreen(palette: $palette, notifications: feed.notificationPermission, pairing: inbox.pairing, "
-        + "approvals: $approvals) }"
+        + "replies: $repliesOn, stop: inbox.stop, approvals: $approvals) }"
     static let palette = ".environment(\\.theme, ThemeID.fallback.theme(palette: palette))"
 
     /// The main screen sits in a navigation stack whose toolbar's trailing
@@ -71,6 +76,9 @@ import UIKit
             code.replacingOccurrences(of: "pairing: inbox.pairing", with: "pairing: nil"),
             code.replacingOccurrences(of: "approvals: $approvals)", with: "approvals: .constant(true))"),
             code.replacingOccurrences(of: "NavigationStack {", with: "Group {"),
+            // #368: the Replies switch or the stop left out of Settings.
+            code.replacingOccurrences(of: "replies: $repliesOn, stop: inbox.stop,", with: "stop: inbox.stop,"),
+            code.replacingOccurrences(of: "replies: $repliesOn, stop: inbox.stop,", with: "replies: $repliesOn,"),
         ]
         for mutant in mutants {
             #expect(mutant != code, "a mutation did not apply")

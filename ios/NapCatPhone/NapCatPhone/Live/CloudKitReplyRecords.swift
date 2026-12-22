@@ -6,12 +6,14 @@ import NapCatWire
 /// CloudKit (`CloudKitStructureTests` lists both by path). Design:
 /// design/remote-approvals.md, "Replies on the iPhone".
 ///
-/// It reads an offer and a status record strictly into a claim, and builds
-/// the reply record, the stop record and their create-only saves, which it
-/// hands to the approvals seam. It builds no container, names no database
-/// and runs nothing itself. Nothing in the app builds its writers, and the
-/// live approvals database's admit list runs none of its operations: no
-/// reply record is read or written live in this build.
+/// It reads an offer and a status record strictly into a claim, builds the
+/// reply snapshot that reads them (#368), and builds the reply record, the
+/// stop record and their create-only saves; it hands each operation to the
+/// approvals seam. It builds no container, names no database and runs
+/// nothing itself. Since #368 the app builds its writers at one live site
+/// each (`RequestInbox.make`), and the live approvals database's admit list
+/// runs exactly these operations (`CloudKitAlertSource.isReplySnapshot`,
+/// `isReplyCreation`, `isStopCreation`).
 ///
 /// The shapes are the wire's (`ReplyWire`), field for field: every field
 /// but the version, the kinds and the times is encrypted; bytes are bytes,
@@ -89,6 +91,46 @@ enum CloudKitReplyRecords {
     private static func optionalBytes(_ record: CKRecord, _ key: String) -> [UInt8]? {
         guard record.encryptedValues.allKeys().contains(key) else { return [] }
         return bytes(record, key)
+    }
+
+    // MARK: The read (#368)
+
+    /// The fields the reply snapshot asks for: the offer's, then the
+    /// status's not already named, each once, and no other.
+    static var replyKeys: [CKRecord.FieldKey] {
+        let offer: [String] = ReplyWire.OfferField.allCases.map(\.rawValue)
+        let status: [String] = ReplyWire.StatusField.allCases.map(\.rawValue).filter { key in
+            !offer.contains { $0.utf8.elementsEqual(key.utf8) }
+        }
+        return offer + status
+    }
+
+    /// THE reply snapshot (#368): every record the approvals zone holds now
+    /// (no change token), each with the offer's and the status's fields
+    /// only. Each record is read strictly as an offer or a status claim, its
+    /// type, zone and name read together (`offerClaim(from:)`,
+    /// `statusClaim(from:)`); any other record is dropped unread once both
+    /// readers refused it. `then` hears once the claims the Mac offers, or
+    /// nil when any part of the read failed: a failed read changes nothing.
+    static func makeReplySnapshot(then: @escaping @Sendable (ReplyClaims?) -> Void) -> CKFetchRecordZoneChangesOperation {
+        let zone = CKFetchRecordZoneChangesOperation.ZoneConfiguration()
+        zone.desiredKeys = replyKeys
+        let snapshot = CKFetchRecordZoneChangesOperation(recordZoneIDs: [CloudKitAlertSource.approvalsZoneID],
+                                                         configurationsByRecordZoneID: [CloudKitAlertSource.approvalsZoneID: zone])
+        snapshot.configuration = CloudKitAlertSource.approvalsZoneConfiguration
+        let read = ReplyResults()
+        snapshot.recordWasChangedBlock = { _, result in read.note(result.map { (offerClaim(from: $0), statusClaim(from: $0)) }) }
+        snapshot.recordZoneFetchResultBlock = { _, result in
+            if case .failure(let error) = result { read.note(.failure(error)) }
+        }
+        snapshot.fetchRecordZoneChangesResultBlock = { batch in
+            guard let result = read.finish(batch: batch) else { return }
+            switch result {
+            case .success(let claims): then(claims)
+            case .failure: then(nil)
+            }
+        }
+        return snapshot
     }
 
     // MARK: The reply
@@ -195,8 +237,9 @@ enum StopOutcome: String, Equatable, Sendable {
 
 /// The CloudKit `ReplyWriter`: one signed reply record
 /// (`CloudKitReplyRecords.makeReplyRecord`), created through the approvals
-/// seam and never an overwrite. Built by no app source in this build
-/// (lint-locked), and the live approvals database refuses its save.
+/// seam and never an overwrite. Built at one live site, the live board's
+/// (`RequestInbox.liveReplies`, lint-locked), over the live approvals
+/// database, whose admit list runs its save (`isReplyCreation`).
 struct CloudKitReplyWriter: ReplyWriter {
     let database: any CloudKitApprovalDatabase
 
@@ -210,10 +253,11 @@ struct CloudKitReplyWriter: ReplyWriter {
 }
 
 /// The CloudKit stop writer: the stop record, created once through the
-/// approvals seam; one there already reads as stopped. Nothing deletes or
-/// overwrites it. Built by no app source in this build (lint-locked), and
-/// the live approvals database refuses its save.
-struct CloudKitStopWriter {
+/// approvals seam; one there already reads as stopped. Nothing on the phone
+/// deletes or overwrites it. Built at one live site (`RequestInbox.make`,
+/// lint-locked), over the live approvals database, whose admit list runs
+/// its save (`isStopCreation`).
+struct CloudKitStopWriter: StopWriter {
     let database: any CloudKitApprovalDatabase
 
     func stop() async -> StopOutcome {
@@ -251,5 +295,41 @@ private final class CreateResult: @unchecked Sendable {
         guard !finished else { return nil }
         finished = true
         return CloudKitAlertSource.decisionOutcome(record: record, batch: batch)
+    }
+}
+
+/// Holds the reply snapshot's records until its batch result arrives, then
+/// says once what came in (#368): the offer and status claims among them,
+/// or the first failure, a record's or the zone's before the batch's
+/// (CloudKit can hand the batch a success for a record that did not load).
+/// A record that is neither claim arrives as two nils, once both readers
+/// refused it: nothing of it is kept.
+private final class ReplyResults: @unchecked Sendable {
+    private let lock = NSLock()
+    private var offers: [ReplyOfferClaim] = []
+    private var statuses: [ReplyStatusClaim] = []
+    private var failure: (any Error)?
+    private var finished = false
+
+    func note(_ result: Result<(ReplyOfferClaim?, ReplyStatusClaim?), any Error>) {
+        lock.lock()
+        defer { lock.unlock() }
+        switch result {
+        case .success(let read):
+            if let offer = read.0 { offers.append(offer) }
+            if let status = read.1 { statuses.append(status) }
+        case .failure(let error):
+            if failure == nil { failure = error }
+        }
+    }
+
+    func finish(batch: Result<Void, any Error>) -> Result<ReplyClaims, any Error>? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else { return nil }
+        finished = true
+        if let failure { return .failure(failure) }
+        if case .failure(let error) = batch { return .failure(error) }
+        return .success(ReplyClaims(offers: offers, statuses: statuses))
     }
 }

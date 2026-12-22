@@ -43,6 +43,15 @@ import Testing
 /// delivery, which spends it on every path and hands it to the reply signer
 /// alone; lock 3's lists take in those lines, and nothing else.
 ///
+/// AMENDED (#368, the phone's own key read live): the enclave's public-half
+/// read makes one context of its own, a local, tells it it may not
+/// interact, and hands it to its one restore. Lock 1 lets the enclave file
+/// name a context at that one line alone, and pins the one line in the app
+/// naming `interactionNotAllowed` there; lock 2 pins the two lines handing
+/// a context to a key, both in the enclave file (`sign`'s, with its match's
+/// context, and that read's), and `sign` stays pinned whole; lock 3 takes
+/// in that local.
+///
 /// Each lock catches planted canaries, so none can pass vacuously.
 @Suite struct MatchHygieneStructureTests {
     typealias Source = CloudKitStructureTests.Source
@@ -69,12 +78,17 @@ import Testing
     static let madeHere = "let context = LAContext()"
     static let evaluation = "guard try await context.evaluatePolicy(Self.policy, localizedReason: reason) else {"
     static let handOn = "return .confirmed(LocalAuthenticationMatch(context))"
+    /// AMENDED (#368): the one line naming `interactionNotAllowed`, in the
+    /// enclave's public-half read.
+    static let notInteractiveSites = CloudKitStructureTests.appSites([
+        "Live/SecureEnclaveSigner.swift": ["context.interactionNotAllowed = true": 1],
+    ])
 
     static func contextFailures(_ app: [Source]) -> [String] {
         var failures: [String] = []
-        for (path, text) in app where ![gateFile, matchFile].contains(path) {
+        for (path, text) in app where ![gateFile, matchFile, enclaveFile].contains(path) {
             if CloudKitStructureTests.hits(#"\bLAContext\b"#, in: CloudKitStructureTests.codeOnly(text)) {
-                failures.append("\(path) names a context — only the gate and the match carrier may")
+                failures.append("\(path) names a context — only the gate, the match carrier and the enclave's public-half read may")
             }
         }
         let gate = code(app, gateFile)
@@ -83,6 +97,15 @@ import Testing
                                                        allowed: [madeHere: 2], rule: "a context is made as a local, twice here")
         failures += CloudKitStructureTests.siteFailures(#"\bLAContext\s*(?:\.\s*init\s*)?\("#, in: carrier, file: matchFile,
                                                        allowed: [madeHere: 1], rule: "the enrollment read makes one local context")
+        // #368: the enclave names a context at one line, the public-half
+        // read's own local, and only that context is told it may not
+        // interact.
+        failures += CloudKitStructureTests.siteFailures(#"\bLAContext\b"#, in: code(app, enclaveFile), file: enclaveFile,
+                                                       allowed: [madeHere: 1], rule: "the public-half read makes one local context, the enclave's only")
+        failures += CloudKitStructureTests.appSiteFailures(#"\binteractionNotAllowed\b"#,
+                                                           in: app.map { ($0.path, CloudKitStructureTests.codeOnly($0.text)) },
+                                                           allowed: notInteractiveSites,
+                                                           rule: "only the public-half read's context is told it may not interact")
         failures += CloudKitStructureTests.siteFailures(#"\bevaluatePolicy\b"#, in: gate, file: gateFile, allowed: [evaluation: 1],
                                                        rule: "a context is evaluated in one place")
         for (path, text) in app {
@@ -153,6 +176,13 @@ import Testing
             ("a second statement before the hand-on", Self.mutate(app, gate) {
                 $0.replacingOccurrences(of: "            return .confirmed(LocalAuthenticationMatch(context))\n",
                                         with: "            Spare.note(reason)\n            return .confirmed(LocalAuthenticationMatch(context))\n") }),
+            // #368: a second context in the enclave file, or another
+            // context told it may not interact.
+            ("a second context in the enclave file", Self.mutate(app, Self.enclaveFile) {
+                $0 + "\nextension SecureEnclaveSigner { func spare() -> Bool { LAContext().biometryType == .none } }" }),
+            ("the availability check's context may not interact", Self.mutate(app, gate) {
+                $0.replacingOccurrences(of: "        let context = LAContext()\n        var error: NSError?\n",
+                                        with: "        let context = LAContext()\n        context.interactionNotAllowed = true\n        var error: NSError?\n") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != app.map { $0.text }, "canary '\(name)' did not apply")
@@ -170,6 +200,15 @@ import Testing
         + "do { let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData, authenticationContext: context) "
         + "return .signed(try key.signature(for: SHA256.hash(data: message)).rawRepresentation) } "
         + "catch { SigningFailureLog.record(error) return Self.outcome(of: error) }"
+
+    /// AMENDED (#368): the two lines of the enclave file handing a context
+    /// to a key: `sign`'s restore, with its match's context, and the
+    /// public-half read's, with its own context that may not interact.
+    static let contextHandedSites: [String: Int] = [
+        "let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData, authenticationContext: context)": 1,
+        "return try Array(SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData, "
+            + "authenticationContext: context).publicKey.x963Representation)": 1,
+    ]
 
     /// The enclave's one unwrapping of the carrier: its one cast to
     /// `LocalAuthenticationMatch`, and the one read of its context.
@@ -203,12 +242,15 @@ import Testing
     /// copy (a backticked member is one too).
     static func restoreFailures(_ app: [Source]) -> [String] {
         var failures: [String] = []
-        for (path, text) in app {
+        for (path, text) in app where path != enclaveFile {
             let uses = CloudKitStructureTests.matchCount(#"\bauthenticationContext\b"#, in: CloudKitStructureTests.codeOnly(text))
-            if uses != (path == enclaveFile ? 1 : 0) {
-                failures.append("\(path) hands a context to a key \(uses) time(s) — only the enclave's sign, once")
+            if uses != 0 {
+                failures.append("\(path) hands a context to a key \(uses) time(s) — only the enclave, at its two pinned lines")
             }
         }
+        failures += CloudKitStructureTests.siteFailures(#"\bauthenticationContext\b"#, in: code(app, enclaveFile), file: enclaveFile,
+                                                       allowed: contextHandedSites,
+                                                       rule: "a context is handed to a key by the enclave's sign, once, and its public-half read, once")
         let stripped = app.map { ($0.path, CloudKitStructureTests.codeOnly($0.text)) }
         failures += CloudKitStructureTests.appSiteFailures(#"\bLocalAuthenticationMatch\b"#, in: stripped, allowed: carrierSites,
                                                            rule: "the carrier is declared, built by the gate and cast to by the enclave's sign only")
@@ -236,7 +278,15 @@ import Testing
             ("the match outlives the signature", Self.mutate(app, enclave) {
                 $0.replacingOccurrences(of: "        defer { match.invalidate() }\n", with: "") }),
             ("restored without the match's context", Self.mutate(app, enclave) {
-                $0.replacingOccurrences(of: ", authenticationContext: context)", with: ")") }),
+                $0.replacingOccurrences(of: "let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData, authenticationContext: context)",
+                                        with: "let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData)") }),
+            // #368: the signature's restore with a fresh context, or a third
+            // context handed to a key in the enclave file.
+            ("restored with a fresh context instead of the match's", Self.mutate(app, enclave) {
+                $0.replacingOccurrences(of: "PrivateKey(dataRepresentation: keyData, authenticationContext: context)\n",
+                                        with: "PrivateKey(dataRepresentation: keyData, authenticationContext: LAContext())\n") }),
+            ("a third context handed to a key in the enclave file", Self.mutate(app, enclave) {
+                $0 + "\nfunc spare(d: Data, c: Spare) { _ = Spare(dataRepresentation: d, authenticationContext: c) }" }),
             ("two signatures per match", Self.mutate(app, enclave) {
                 $0.replacingOccurrences(of: "            return .signed(try key.signature(for: SHA256.hash(data: message)).rawRepresentation)",
                                         with: "            _ = try key.signature(for: SHA256.hash(data: message))\n"
@@ -409,10 +459,12 @@ import Testing
         return failures
     }
 
+    /// AMENDED (#368): and the public-half read's one local context.
     static let enclaveBindings: [String: Int] = [
         "var isAvailable: Bool { SecureEnclave.isAvailable }": 1,
         "guard SecureEnclave.isAvailable, let access = Self.accessControl() else { return nil }": 1,
         "let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: access)": 1,
+        madeHere: 1,
         unwrap: 1,
         "let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData, authenticationContext: context)": 1,
         "if case CryptoKitError.underlyingCoreCryptoError(let status) = error {": 1,
@@ -486,6 +538,12 @@ import Testing
             ("a local in the enclave", Self.mutate(app, Self.enclaveFile) {
                 $0.replacingOccurrences(of: "        defer { match.invalidate() }\n",
                                         with: "        defer { match.invalidate() }\n        let spare = match\n") }),
+            // #368: the public-half read's context kept as a property.
+            ("the read's context kept as a property", Self.mutate(app, Self.enclaveFile) {
+                $0.replacingOccurrences(of: "    var isAvailable: Bool { SecureEnclave.isAvailable }\n",
+                                        with: "    var isAvailable: Bool { SecureEnclave.isAvailable }\n    let context = LAContext()\n")
+                    .replacingOccurrences(of: "        let context = LAContext()\n        context.interactionNotAllowed = true\n",
+                                          with: "        context.interactionNotAllowed = true\n") }),
             // #362: the reply board keeps its match, hands it to a second
             // holder, or the reply signer stores it.
             ("the reply board keeps its match", Self.mutate(app, "\(Self.appDir)/Model/ReplyComposer.swift") {
