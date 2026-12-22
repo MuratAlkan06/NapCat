@@ -1620,15 +1620,17 @@ gate or record path changes.
   pairing it names is the phone's own digest, over the public half of its
   own key and the pinned Mac key. Anything else is not verified, and only
   a verified message (`MacVerified`, made by the check alone) is ever
-  acted on. Nothing calls the check yet.
+  acted on. Nothing calls the check yet (since #368 the live reply board
+  does, through its offer and status checks; see "Replies on the iPhone,
+  live").
 - **Locks** (`MacSignatureTests`, with canaries). A Mac key reaches the
   wire's builders and the signature check only as a `PinnedMacKey`; only
   the confirm puts a Mac key in the committed item; no app source names
   the earlier version's pairing builders, payload reader or domains;
   nothing of a pairing is logged, and the values that hold a Mac key, the
   nonce or a key block print as their type's name alone. The enclave file
-  pins one more line: a key's public half, read with no context, which
-  signs nothing.
+  pins one more read: a key's public half, read with a fresh context that
+  may not interact (since #368), which asks for nothing and signs nothing.
 - **Verification split.** As for the earlier phone half of pairing: CI
   runs every rule above over software keys; the enclave half, the
   public-half read included, is proven on a real device.
@@ -2608,7 +2610,10 @@ or read, no offer is made, and nothing is armed.
 reply under the wire's text rules, signs it after one biometric match,
 writes it once, and shows a Mac-signed status. Nothing live reads, signs
 or writes any of it, and nothing is armed: the live approvals database's
-admit list is unchanged, so it runs no reply operation.
+admit list is unchanged, so it runs no reply operation (since #368 the
+phone reads, signs and writes replies live, behind its own Replies
+switch, and the admit list takes in a reply's create-only save; see
+"Replies on the iPhone, live").
 
 - **Records** (`Live/CloudKitReplyRecords.swift`, the phone's second
   CloudKit file). Each is read strictly by record type, zone and name
@@ -2684,10 +2689,11 @@ admit list is unchanged, so it runs no reply operation.
 - **Locks.** The Mac's signature check is called at one site each, in
   the offer and status checks, each pinned whole; each verified type has
   one initializer, private to its file; the board is built in the
-  fixtures alone; the reply signer is the one source that builds or
-  signs a reply message; the reply screen draws stored strings alone; no
-  reply value is coded or stored; the reply records' file builds no
-  container, names no database and runs nothing itself.
+  fixtures alone (since #368, and at one live site,
+  `RequestInbox.liveReplies`); the reply signer is the one source that
+  builds or signs a reply message; the reply screen draws stored strings
+  alone; no reply value is coded or stored; the reply records' file
+  builds no container, names no database and runs nothing itself.
 
 ## Replies on the iPhone, live (#368)
 
@@ -2710,6 +2716,10 @@ remote control, approvals"). Nothing is armed.
   asking exactly the offer's and the status's fields. Each record is read
   as an offer or a status claim by type, zone and name together; any
   other record is dropped unread. A failed read changes nothing.
+- **The phone's own key.** The pairing a Mac signature names is checked
+  against this phone's own key, read from its block at each check with a
+  fresh context that may not interact: the read asks for nothing, signs
+  nothing and keeps nothing. No key read: nothing is verified.
 - **What is held.** A claim that does not verify as it arrives is
   counted in one log line and not held, so a later record of its name can
   be; a verified entry is never replaced. At most 24 entries: past that,
