@@ -346,7 +346,7 @@ struct ReplySlotTableTests {
             rows.append(("kill \(cause)", { _ in .kill(cause) }, 0.5,
                          [.open: .ends(.withdrawn, 0), .preparing: .ends(.withdrawn, 32, cancel: true), .committed: .ends(.unconfirmed, 32)]))
         }
-        for cause in [ReplyKillCause.unpaired, .pairingNotLive] {
+        for cause in [ReplyKillCause.unpaired, .pairingNotLive, .pairingReplaced] {
             rows.append(("kill \(cause)", { _ in .kill(cause) }, 0.5,
                          [.open: .silent(cancel: false), .preparing: .silent(cancel: true), .committed: .silent(cancel: false)]))
         }
@@ -390,7 +390,7 @@ struct ReplySlotTableTests {
 
     @Test func everyCellOfTheTable() throws {
         let rows = try Self.rows()
-        #expect(rows.count == 31, "vacuity: \(rows.count) rows")
+        #expect(rows.count == 32, "vacuity: \(rows.count) rows")
         let starts: [State: Double] = [.open: 0, .preparing: 1, .committed: 1.5]
         var wireStatuses = 0
         for (name, event, after, cells) in rows {
@@ -737,6 +737,7 @@ struct ReplySlotTableTests {
             }
             #expect(step.audit.filter { if case .ended(_, _, .kill(cause)) = $0 { return true } else { return false } }.count == 3)
         }
+        #expect(ReplyKillCause.allCases == [.repliesOff, .remoteStop, .quit, .unpaired, .pairingNotLive, .pairingReplaced])
         #expect(ReplyKillCause.allCases.filter(\.asksForStatus) == [.repliesOff, .remoteStop, .quit])
     }
 
@@ -778,6 +779,8 @@ struct ReplySlotTableTests {
                 == ["delivered", "unconfirmed", "notDelivered", "answeredAtMac", "expired", "refused", "withdrawn"])
         #expect(ReplySlotAudit.mintRefused(.tableFull).code == "reply.mint.refused.tableFull")
         #expect(ReplySlotAudit.ended(id, .withdrawn, .kill(.unpaired)).code == "slot=\(id.hex) reply.slot.ended.withdrawn.kill.unpaired")
+        #expect(ReplySlotAudit.ended(id, .withdrawn, .kill(.pairingReplaced)).code
+                == "slot=\(id.hex) reply.slot.ended.withdrawn.kill.pairingReplaced")
     }
 
     // MARK: - Locks: one commit site, no coding, no file or defaults write, constant deadlines

@@ -35,7 +35,8 @@ import Foundation
 //   slept end an open or preparing slot (a committed one waits for its
 //   result); a closed link, a tripwire or a bad frame ends any slot; `trip`
 //   does too and asks for the kill path; a kill ends every slot, and asks
-//   for no status when its cause is an Unpair or a pairing that is not live.
+//   for no status when its cause is an Unpair, a pairing that is not live
+//   or a pairing that is being replaced.
 // Any other end asks for one status, carrying the digest of the reply the
 // slot took once it left `open`, and no digest when it ended open.
 //
@@ -143,19 +144,22 @@ enum ReplyLinkEnd: String, Equatable, Sendable {
     case badFrame
 }
 
-/// Why every slot ends at once. An Unpair, or a pairing that is not live,
-/// asks for no status: nothing is signed for them.
+/// Why every slot ends at once. An Unpair, a pairing that is not live, or
+/// one that is being replaced asks for no status: nothing is signed for
+/// them.
 enum ReplyKillCause: String, CaseIterable, Sendable {
     case repliesOff
     case remoteStop
     case quit
     case unpaired
     case pairingNotLive
+    /// A pairing is about to be committed: what it replaces ends first.
+    case pairingReplaced
 
     var asksForStatus: Bool {
         switch self {
         case .repliesOff, .remoteStop, .quit: true
-        case .unpaired, .pairingNotLive: false
+        case .unpaired, .pairingNotLive, .pairingReplaced: false
         }
     }
 }
