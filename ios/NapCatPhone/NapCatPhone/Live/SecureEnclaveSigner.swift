@@ -21,9 +21,10 @@ import Security
 ///   one match covers the app's own check and the key's (S-PAIR amendment
 ///   2). The match is invalidated after the signature, on every path, and
 ///   nothing here is kept: no key handle, no context.
-/// - Pairing v2 (#356): `publicKey(of:)` restores a key with no context, to
-///   read its public half and nothing else, for the pairing digest a Mac
-///   signature names. It signs nothing and keeps nothing.
+/// - Pairing v2 (#356): `publicKey(of:)` restores a key with a fresh context
+///   that may not interact, so the read asks for nothing, to read its public
+///   half and nothing else, for the pairing digest a Mac signature names. It
+///   signs nothing and keeps nothing.
 /// - A key that could not be made, restored or used is logged on the N-25
 ///   line (`SigningFailureLog`, S-PAIR-C1.6), by its domain and code only.
 struct SecureEnclaveSigner: SigningEnclave {
@@ -46,8 +47,10 @@ struct SecureEnclaveSigner: SigningEnclave {
     }
 
     func publicKey(of keyData: Data) -> [UInt8]? {
+        let context = LAContext()
+        context.interactionNotAllowed = true
         do {
-            return try Array(SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData).publicKey.x963Representation)
+            return try Array(SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData, authenticationContext: context).publicKey.x963Representation)
         } catch {
             SigningFailureLog.record(error)
             return nil

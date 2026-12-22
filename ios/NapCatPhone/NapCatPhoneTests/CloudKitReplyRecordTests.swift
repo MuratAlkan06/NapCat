@@ -262,11 +262,13 @@ import Testing
     }
 
     /// The save is create-only: one record, none deleted, never an
-    /// overwrite. Handed to the live database's two creation checks, a
-    /// reply's save and the stop's are both refused.
-    @Test func theSavesAreCreateOnlyAndTheLiveDatabaseRefusesThem() throws {
+    /// overwrite. Handed to the live database's creation checks (#368), a
+    /// reply's save is admitted as a reply's alone and the stop's as the
+    /// stop's alone; neither as a pairing response's or a decision's.
+    @Test func theSavesAreCreateOnlyAndEachIsAdmittedByItsOwnCheck() throws {
         let replyRecord = try #require(CloudKitReplyRecords.makeReplyRecord(Self.reply))
-        for record in [replyRecord, CloudKitReplyRecords.makeStopRecord()] {
+        let stopRecord = CloudKitReplyRecords.makeStopRecord()
+        for record in [replyRecord, stopRecord] {
             let operation = CloudKitReplyRecords.makeCreateOperation(record) { _ in }
             #expect(operation.savePolicy == .ifServerRecordUnchanged && operation.isAtomic)
             #expect(operation.recordsToSave?.count == 1 && operation.recordsToSave?.first === record)
@@ -274,6 +276,8 @@ import Testing
             #expect(record.recordChangeTag == nil)
             #expect(!CloudKitAlertSource.isPairingResponseCreation(operation), "\(record.recordType)")
             #expect(!CloudKitAlertSource.isDecisionCreation(operation), "\(record.recordType)")
+            #expect(CloudKitAlertSource.isReplyCreation(operation) == (record === replyRecord), "\(record.recordType)")
+            #expect(CloudKitAlertSource.isStopCreation(operation) == (record === stopRecord), "\(record.recordType)")
         }
     }
 

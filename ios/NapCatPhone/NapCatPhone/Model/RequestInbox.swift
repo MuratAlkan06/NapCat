@@ -157,17 +157,28 @@ final class RequestInbox {
     @ObservationIgnored private var syncAgain = false
     /// A prompt whose push the owner tapped, until the inbox holds it.
     @ObservationIgnored private var awaited: PromptID?
+    /// The live reply board (F4.1, #368), built at its one live site
+    /// (`liveReplies`) over this inbox's own keyring and live approvals
+    /// database: nil for a fixture inbox, in a build that cannot reach
+    /// iCloud, and in tests that give none.
+    let replies: ReplyBoard?
+    /// Stop remote control (F4.1, #368), over the live approvals database:
+    /// nil wherever `replies` is.
+    let stop: RemoteStop?
     /// The request the main screen opens next, once (`opened()` clears it).
     private(set) var opening: PromptID?
 
     /// `clock` is this phone's wall clock (a test seam, like the others).
     init(writer: any DecisionWriter, biometrics: any BiometricGate, keyring: PhoneKeyring, pairing: LivePairing? = nil,
-         prompts: (any PromptSource)? = nil, clock: @escaping () -> Date = Date.init) {
+         replies: ReplyBoard? = nil, stop: RemoteStop? = nil, prompts: (any PromptSource)? = nil,
+         clock: @escaping () -> Date = Date.init) {
         self.writer = writer
         self.biometrics = biometrics
         self.keyring = keyring
         self.pairing = pairing
         self.prompts = prompts
+        self.replies = replies
+        self.stop = stop
         self.clock = clock
         self.biometry = biometrics.availability()
         self.keyHealth = keyring.health()
@@ -185,6 +196,10 @@ final class RequestInbox {
     /// the CloudKit decision writer only while it is on. It is on in this
     /// build, so a launch that reached the live approvals database writes
     /// its answers through it, and one that did not, to the unsent writer.
+    /// Since #368 the same database also carries the live reply board
+    /// (`liveReplies`, over the same keyring and gate) and Stop remote
+    /// control (the CloudKit stop writer's one construction); a build that
+    /// did not reach it has neither.
     static func make(options: LaunchOptions, now: Date) -> RequestInbox {
         let biometrics = LocalAuthenticationGate()
         guard let state = options.request else {
@@ -194,9 +209,23 @@ final class RequestInbox {
             return RequestInbox(writer: liveWriter(database: database, answersOn: AnswerSwitch.sendsAnswers),
                                 biometrics: biometrics, keyring: keyring,
                                 pairing: LivePairing.make(keyring: keyring, biometrics: biometrics, database: database),
+                                replies: database.map { liveReplies(keyring: keyring, biometrics: biometrics, database: $0) },
+                                stop: database.map { RemoteStop(writer: CloudKitStopWriter(database: $0)) },
                                 prompts: database.map { LivePromptSource(database: $0) })
         }
         return FixtureRequests.inbox(state, now: now, biometrics: biometrics)
+    }
+
+    /// THE one live site that builds a reply board (F4.1, #368): over the
+    /// live inbox's own keyring (the Mac's signature is checked against the
+    /// key it pins), its biometric gate and its live approvals database,
+    /// read through the live reply source (which also makes and removes the
+    /// offer push subscription) and written through the CloudKit reply
+    /// writer, its one construction in the app (lint-locked).
+    static func liveReplies(keyring: PhoneKeyring, biometrics: any BiometricGate, database: any CloudKitApprovalDatabase) -> ReplyBoard {
+        let source = LiveReplySource(database: database)
+        return ReplyBoard(mac: MacSignature(keyring: keyring), keyring: keyring, biometrics: biometrics, source: source,
+                          writer: CloudKitReplyWriter(database: database), pushes: source)
     }
 
     /// The live inbox's writer (#300): the CloudKit decision writer, over

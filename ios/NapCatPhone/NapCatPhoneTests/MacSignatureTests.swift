@@ -419,9 +419,14 @@ import Testing
     static let scanInit = "init?(_ code: ScannedCode) {"
     /// #362: the verified message's one initializer, private to the check's
     /// file; and the check itself built at one site, the fixture board's.
+    /// AMENDED (#368): and at the one live site, the live board's
+    /// (`RequestInbox.liveReplies`), over the live inbox's own keyring: two
+    /// sites, each building it once for its board.
     static let verifiedInit = "fileprivate init(message: [UInt8], pairing: [UInt8]) {"
+    static let liveBoardLine = "return ReplyBoard(mac: MacSignature(keyring: keyring), keyring: keyring, biometrics: biometrics, source: source,"
     static let signatureBuilt = CloudKitStructureTests.appSites([
         "Fixtures/FixtureReplies.swift": ["return ReplyBoard(mac: MacSignature(keyring: keyring), keyring: keyring, biometrics: biometrics,": 1],
+        "Model/RequestInbox.swift": [liveBoardLine: 1],
     ])
 
     static func constructionFailures(_ app: [Source]) -> [String] {
@@ -435,7 +440,7 @@ import Testing
                                                                rule: "a verified message is made by the check alone")
             failures += CloudKitStructureTests.appSiteFailures(#"\bMacSignature\s*(?:\.\s*init\s*)?\("#, in: copy,
                                                                allowed: signatureBuilt,
-                                                               rule: "the check is built once, by the fixture board, over its software keyring")
+                                                               rule: "the check is built for the fixture board and the live board alone")
         }
         let signature = CloudKitStructureTests.codeOnly(app.first { $0.path == signatureFile }?.text ?? "")
         if let verified = CloudKitStructureTests.body(after: "struct MacVerified: Sendable {", in: signature) {
@@ -494,6 +499,15 @@ import Testing
                 $0 + "\nfunc spare(k: PhoneKeyring) -> MacSignature { MacSignature(keyring: k) }" }),
             ("a check built outside the fixtures", Self.mutate(app, inbox) {
                 $0 + "\nfunc spare(k: PhoneKeyring) -> MacSignature { MacSignature.init(keyring: k) }" }),
+            // #368: a second check at the live site, or one built elsewhere
+            // in the live inbox's file.
+            ("a second check at the live site", Self.mutate(app, inbox) {
+                $0.replacingOccurrences(of: Self.liveBoardLine,
+                                        with: "_ = MacSignature(keyring: keyring)\n        " + Self.liveBoardLine) }),
+            ("a check built in the live inbox's factory", Self.mutate(app, inbox) {
+                $0.replacingOccurrences(of: "            let database = CloudKitAlertSource.makeLiveApprovalDatabase()\n",
+                                        with: "            let database = CloudKitAlertSource.makeLiveApprovalDatabase()\n"
+                                            + "            _ = MacSignature(keyring: keyring)\n") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != app.map { $0.text }, "canary '\(name)' did not apply")

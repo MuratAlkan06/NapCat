@@ -43,6 +43,10 @@ import Testing
 /// adoption is spelled; and locks 1 and 6, which count constructions, ban
 /// an implicit `.init(` anywhere in the app.
 ///
+/// AMENDED (#368): lock 2 pins the enclave's public-half read whole: it
+/// makes one local context, tells it it may not interact, and hands it to
+/// its one restore, so the read asks for nothing and signs nothing.
+///
 /// Each lock is a pure function over comment-stripped sources and catches
 /// planted canaries, so none can pass vacuously.
 @Suite struct SigningKeyStructureTests {
@@ -196,8 +200,17 @@ import Testing
     /// is taken over this phone's own key, so the enclave reads a key's
     /// public half. That restore is pinned whole: no context, no binding,
     /// nothing but the public half returned, so it can sign nothing.
-    static let publicHalfLine =
-        "return try Array(SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData).publicKey.x963Representation)"
+    /// AMENDED (#368, the read made live): restored with the read's own
+    /// fresh context, which may not interact, so the read asks for nothing;
+    /// still no binding, nothing but the public half returned.
+    static let publicHalfLine = "return try Array(SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData, "
+        + "authenticationContext: context).publicKey.x963Representation)"
+    /// AMENDED (#368): the read pinned whole, in the enclave file: one
+    /// local context made there, told it may not interact, handed to that
+    /// one restore; a failure logged on the one signing line; nothing else.
+    static let publicHalfHead = "func publicKey(of keyData: Data) -> [UInt8]? {"
+    static let publicHalfBody = "let context = LAContext() context.interactionNotAllowed = true do { " + publicHalfLine
+        + " } catch { SigningFailureLog.record(error) return nil }"
 
     static func accessControlFailures(_ app: [Source]) -> [String] {
         var failures: [String] = []
@@ -213,6 +226,13 @@ import Testing
         failures += CloudKitStructureTests.siteFailures(#"\bSecureEnclave\s*\.\s*P256\b"#, in: enclave, file: enclaveFile,
                                                        allowed: [makeLine: 1, restoreLine: 1, publicHalfLine: 1],
                                                        rule: "a key is made once, restored once to sign, and read once for its public half")
+        guard let read = CloudKitStructureTests.body(after: publicHalfHead, in: enclave) else {
+            return failures + ["the enclave's public-half read moved (the lock would be vacuous)"]
+        }
+        if SettingsReachabilityTests.flat(read) != publicHalfBody {
+            failures.append("the public-half read makes its own context, which may not interact, hands it to its one restore "
+                + "and returns the public half alone — exactly as pinned")
+        }
         return failures
     }
 
@@ -233,10 +253,20 @@ import Testing
             // Pairing v2 (#356): the public-half read turned into a signature,
             // or a second public-half read.
             ("the public-half read signing", Self.mutate(app, enclave) {
-                $0.replacingOccurrences(of: "PrivateKey(dataRepresentation: keyData).publicKey.x963Representation)",
-                                        with: "PrivateKey(dataRepresentation: keyData).signature(for: SHA256.hash(data: [0])).rawRepresentation)") }),
+                $0.replacingOccurrences(of: "authenticationContext: context).publicKey.x963Representation)",
+                                        with: "authenticationContext: context).signature(for: SHA256.hash(data: [0])).rawRepresentation)") }),
             ("a second public-half read", Self.mutate(app, enclave) {
                 $0 + "\nfunc spare(d: Data) -> Data? { try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: d).publicKey.rawRepresentation }" }),
+            // #368: the read's own context dropped, let interact, or its
+            // head moved.
+            ("the public-half read with no context", Self.mutate(app, enclave) {
+                $0.replacingOccurrences(of: ", authenticationContext: context).publicKey", with: ").publicKey") }),
+            ("the read's context may interact", Self.mutate(app, enclave) {
+                $0.replacingOccurrences(of: "context.interactionNotAllowed = true", with: "context.interactionNotAllowed = false") }),
+            ("the read's context left as made", Self.mutate(app, enclave) {
+                $0.replacingOccurrences(of: "        context.interactionNotAllowed = true\n", with: "") }),
+            ("the read's head moved", Self.mutate(app, enclave) {
+                $0.replacingOccurrences(of: "func publicKey(of keyData: Data) -> [UInt8]? {", with: "func publicKey(of keyData: Data, spare: Int = 0) -> [UInt8]? {") }),
             ("the enclave named elsewhere", Self.mutate(app, "\(Self.appDir)/Model/PhoneKeyring.swift") {
                 $0 + "\nlet spare = SecureEnclave.isAvailable" }),
         ]
@@ -525,11 +555,17 @@ import Testing
     /// inbox's writer is the one `liveWriter` picks from that same database
     /// and the answer switch, read here (`RecordPathStructureTests` lock 2
     /// pins the function whole, the switch, on, and its one read).
+    /// AMENDED (#368): whole, as extended. The same keyring, gate and
+    /// database also make the live reply board, only when the database was
+    /// reached (`liveReplies`, `ReplyStructureTests` lock 6), and the live
+    /// stop over that database alone.
     static let liveHandOff = NSRegularExpression.escapedPattern(
         for: "let keyring = \(liveKeyring) let database = CloudKitAlertSource.makeLiveApprovalDatabase() "
             + "return RequestInbox(writer: liveWriter(database: database, answersOn: AnswerSwitch.sendsAnswers), "
             + "biometrics: biometrics, keyring: keyring, "
             + "pairing: LivePairing.make(keyring: keyring, biometrics: biometrics, database: database), "
+            + "replies: database.map { liveReplies(keyring: keyring, biometrics: biometrics, database: $0) }, "
+            + "stop: database.map { RemoteStop(writer: CloudKitStopWriter(database: $0)) }, "
             + "prompts: database.map { LivePromptSource(database: $0) }) }")
     static let livePairingMade = CloudKitStructureTests.appSites([
         "Model/RequestInbox.swift": ["pairing: LivePairing.make(keyring: keyring, biometrics: biometrics, database: database),": 1]])
@@ -618,8 +654,15 @@ import Testing
                 $0.replacingOccurrences(of: "biometrics: biometrics, database: database),",
                                         with: "biometrics: biometrics, database: CloudKitAlertSource.makeLiveApprovalDatabase()),") }),
             ("the live prompts left out of the live inbox", Self.mutate(app, Self.inboxFile) {
-                $0.replacingOccurrences(of: "database: database),\n                                prompts: database.map { LivePromptSource(database: $0) })",
-                                        with: "database: database))") }),
+                $0.replacingOccurrences(of: "},\n                                prompts: database.map { LivePromptSource(database: $0) })",
+                                        with: "})") }),
+            // #368: the live board over a fixture key, or the stop's.
+            ("the live board over a fixture key", Self.mutate(app, Self.inboxFile) {
+                $0.replacingOccurrences(of: "replies: database.map { liveReplies(keyring: keyring,",
+                                        with: "replies: database.map { liveReplies(keyring: FixtureRequests.keyring(.paired),") }),
+            ("the live stop left out", Self.mutate(app, Self.inboxFile) {
+                $0.replacingOccurrences(of: "                                stop: database.map { RemoteStop(writer: CloudKitStopWriter(database: $0)) },\n",
+                                        with: "") }),
             ("a second live pairing", Self.mutate(app, "\(Self.appDir)/Model/PhoneKeyring.swift") {
                 $0 + "\nlet spare = LivePairing.make(keyring: k, biometrics: g)" }),
         ]

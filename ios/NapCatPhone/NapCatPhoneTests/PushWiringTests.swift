@@ -27,17 +27,25 @@ import UserNotifications
     /// subscription's push first: a prompt push reads the prompts (with the
     /// switch as last set), a tapped one opens its prompt first, and only
     /// what is not a prompt push goes to the alert feed. Whitespace collapsed.
+    /// AMENDED (#368): an offer push is tried next: it reads the reply board
+    /// once (with the Replies switch as last set), and a tapped one opens the
+    /// replies first; nothing of the offer is taken from the push.
     static let delegateShapes: [String] = [
         "if CloudKitAlertSource.pushedPromptID(in: userInfo) != nil { await inbox.refreshPrompts() return .noData } "
+            + "if CloudKitAlertSource.isOfferPush(userInfo) { await receiveOffer(opens: false) return .noData } "
             + "guard feed.isLive else { return .noData } return await feed.receivePush(",
         "willPresent notification: UNNotification ) async -> UNNotificationPresentationOptions { "
             + "let userInfo = notification.request.content.userInfo "
             + "if let prompt = CloudKitAlertSource.pushedPromptID(in: userInfo) { await receivePrompt(prompt, opens: false) } "
+            + "else if CloudKitAlertSource.isOfferPush(userInfo) { await receiveOffer(opens: false) } "
             + "else { await receivePush(named: feed.pushedRecordName(in: userInfo)) } return ForegroundPresentation.options }",
         "didReceive response: UNNotificationResponse ) async { let userInfo = response.notification.request.content.userInfo "
             + "if let prompt = CloudKitAlertSource.pushedPromptID(in: userInfo) { await receivePrompt(prompt, opens: true) } "
+            + "else if CloudKitAlertSource.isOfferPush(userInfo) { await receiveOffer(opens: true) } "
             + "else { await receivePush(named: feed.pushedRecordName(in: userInfo)) } }",
         "private func receivePrompt(_ id: PromptID, opens: Bool) async { if opens { inbox.open(id) } await inbox.refreshPrompts() }",
+        "private func receiveOffer(opens: Bool) async { guard let board = inbox.replies else { return } if opens { board.open() } "
+            + "await board.refresh() }",
     ]
     /// The root opens what a tapped push asked for, once the inbox holds it.
     static let openShape: String = ".onChange(of: inbox.opening, initial: true) { _, id in guard let id else { return } "
@@ -63,13 +71,15 @@ import UserNotifications
         ("refreshPrompts", CloudKitStructureTests.appSites([
             "Model/RequestInbox.swift": ["func refreshPrompts() async {": 1],
             "PhoneAppDelegate.swift": ["await inbox.refreshPrompts()": 2]])),
+        // AMENDED (#368): and the replies opened by a tapped offer push.
         ("open", CloudKitStructureTests.appSites([
             "Model/RequestInbox.swift": ["func open(_ id: PromptID) {": 1],
-            "PhoneAppDelegate.swift": ["if opens { inbox.open(id) }": 1]])),
+            "Model/ReplyComposer.swift": ["func open() {": 1],
+            "PhoneAppDelegate.swift": ["if opens { inbox.open(id) }": 1, "if opens { board.open() }": 1]])),
     ]
     static let timerWords: String = #"\b(?:Timer|sleep|asyncAfter|DispatchSourceTimer|TimelineView|periodic|repeatForever)\b"#
     static let timerFreeFiles: [String] = ["Model/RequestInbox.swift", "Live/LivePromptSource.swift", "PhoneAppDelegate.swift",
-                                           "NapCatPhoneApp.swift"]
+                                           "NapCatPhoneApp.swift", "Live/LiveReplySource.swift", "Model/ReplyComposer.swift"]
 
     static func promptPushFailures(_ app: [Source]) -> [String] {
         var failures: [String] = []

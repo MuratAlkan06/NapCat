@@ -1092,18 +1092,20 @@ struct ApprovalGateOracleTests {
     /// as an argument, and its label): each is the oracle's answer, kept.
     /// AMENDED (#357): four more inputs, from the floor tests' four reply
     /// domain rows: each is the oracle's answer, kept.
+    /// AMENDED (#368): one more input, from the floor tests' offer
+    /// subscription row: the oracle's answer, kept.
     /// AMENDED (#379): two more inputs, from the floor tests' two rows for
     /// the reply link's socket (a command and a path): each is the oracle's
     /// answer, kept.
     static let widerTallies: [String: [Int]] = [
-        "developer, mask 0": [2_773, 96, 25, 26, 97, 0, 18, 0, 4, 271],
-        "developer, mask 1": [2_710, 97, 27, 26, 98, 0, 9, 68, 4, 271],
-        "developer, mask 2": [2_712, 101, 31, 29, 99, 0, 13, 50, 4, 271],
-        "developer, mask 3": [2_645, 102, 33, 31, 100, 0, 4, 120, 4, 271],
-        "developer, mask 4": [2_705, 100, 25, 29, 110, 0, 14, 51, 4, 272],
-        "developer, mask 5": [2_642, 101, 27, 29, 111, 0, 5, 119, 4, 272],
-        "developer, mask 6": [2_644, 105, 31, 32, 112, 0, 9, 101, 4, 272],
-        "developer, mask 7": [2_577, 106, 33, 34, 0, 113, 0, 171, 4, 272],
+        "developer, mask 0": [2_774, 96, 25, 26, 97, 0, 18, 0, 4, 271],
+        "developer, mask 1": [2_711, 97, 27, 26, 98, 0, 9, 68, 4, 271],
+        "developer, mask 2": [2_713, 101, 31, 29, 99, 0, 13, 50, 4, 271],
+        "developer, mask 3": [2_646, 102, 33, 31, 100, 0, 4, 120, 4, 271],
+        "developer, mask 4": [2_706, 100, 25, 29, 110, 0, 14, 51, 4, 272],
+        "developer, mask 5": [2_643, 101, 27, 29, 111, 0, 5, 119, 4, 272],
+        "developer, mask 6": [2_645, 105, 31, 32, 112, 0, 9, 101, 4, 272],
+        "developer, mask 7": [2_578, 106, 33, 34, 0, 113, 0, 171, 4, 272],
     ]
 
     /// THE SHELL KIND'S DIFFERENTIAL. Under the listed commands alone the

@@ -4,7 +4,9 @@ import SwiftUI
 /// The receiver's one screen: the connection pill, the notification-
 /// permission row (only while notifications are off), the permission prompts
 /// waiting here (F4, #194: only while one is pending; each row, its whole
-/// card, opens its prompt), and the recent alerts.
+/// card, opens its prompt), the replies (F4.1, #368: only while the reply
+/// board has something to show; one card, which opens them), and the recent
+/// alerts.
 /// When there are no alerts, the empty state is the hero, with the sentence
 /// the list state allows; where it says it couldn't get alerts, VoiceOver
 /// can "Check again" (`CheckAgainAction`). A full list ends on its cap,
@@ -21,6 +23,15 @@ struct ReceiverScreen: View {
     nonisolated static let openHint = "Opens the prompt."
     /// The waiting row's chevron: the card opens something.
     nonisolated static let openSymbol = "chevron.right"
+    /// Over the replies card (#368).
+    nonisolated static let repliesHeader = "Replies"
+    /// What the replies card's button does, for VoiceOver.
+    nonisolated static let repliesHint = "Opens the replies."
+
+    /// The replies card's words: how many replies the board shows.
+    nonisolated static func repliesLine(_ count: Int) -> String {
+        count == 1 ? "1 reply to see" : "\(count) replies to see"
+    }
 
     /// What VoiceOver reads for a waiting row: the tool and the project (when
     /// there is one), as the prompt's own card begins
@@ -46,6 +57,10 @@ struct ReceiverScreen: View {
     var requests: [PendingRequest] = []
     /// Opens one of them.
     var open: (PendingRequest) -> Void = { _ in }
+    /// How many replies the reply board shows now (#368).
+    var replies: Int = 0
+    /// Opens the replies.
+    var openReplies: () -> Void = {}
 
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -103,6 +118,32 @@ struct ReceiverScreen: View {
                                 .accessibilityAddTraits(.isButton)
                         }
                     }
+                }
+                if replies > 0 {
+                    Text(Self.repliesHeader)
+                        .font(theme.sectionFont)
+                        .textCase(.uppercase)
+                        .foregroundStyle(theme.inkSecondary)
+                        .accessibilityAddTraits(.isHeader)
+                    Button { openReplies() } label: {
+                        HStack(alignment: .center, spacing: theme.innerGap * 2) {
+                            Text(Self.repliesLine(replies))
+                                .font(theme.metaFont)
+                                .foregroundStyle(theme.ink)
+                            Spacer(minLength: theme.innerGap)
+                            Image(systemName: Self.openSymbol)
+                                .font(theme.detailFont)
+                                .foregroundStyle(theme.inkSecondary)
+                        }
+                        .themedCard()
+                        .frame(minHeight: theme.minTouchTarget)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Self.repliesLine(replies))
+                    .accessibilityHint(Self.repliesHint)
+                    .accessibilityAddTraits(.isButton)
                 }
                 switch list {
                 case .empty(let hero):
