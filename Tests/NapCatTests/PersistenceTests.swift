@@ -634,6 +634,16 @@ struct PersistenceTests {
             #expect(!RemoteStopGate.storedFlag(defaults, domain: suite))
             #expect(RemoteStopGate.persistStop(defaults, domain: suite))
             #expect(RemoteStopGate.storedFlag(defaults, domain: suite), "written: stopped")
+            // F4 replies: the Replies switch must read off as well.
+            let replies: String = DefaultsKey.remoteApprovalsRepliesEnabled
+            var arguments: [String: Any] = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+            arguments[replies] = true
+            defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+            #expect(!RemoteStopGate.persistStop(defaults, domain: suite), "the Replies switch still reads on")
+            #expect(RemoteStopGate.storedFlag(defaults, domain: suite), "and the flag is written all the same")
+            arguments[replies] = nil
+            defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+            #expect(RemoteStopGate.persistStop(defaults, domain: suite))
         }
     }
 

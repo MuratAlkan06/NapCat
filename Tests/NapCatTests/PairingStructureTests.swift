@@ -1158,7 +1158,7 @@ struct PairingStructureTests {
         // app's own domain name. AMENDED (stop remote control, deliberate):
         // and by the stop handler's read-back of the switch's off.
         (#"\bstoredToggle\b"#, [ApprovalChannelStructureTests.toggleFile: [toggleReaderHead: 1, toggleReaderCall: 1],
-                                stopGateFile: ["return !RemoteApprovalsController.storedToggle(defaults, domain: domain) && isTrue(own)": 1]],
+                                stopGateFile: ["return !RemoteApprovalsController.storedToggle(defaults, domain: domain)": 1]],
          "the toggle has one reader, called by its factory and the stop handler's read-back alone, on the app's own domain"),
     ]
     static let repliesReadLine = "StoredReplies(own: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsRepliesEnabled],"

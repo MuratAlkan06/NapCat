@@ -147,6 +147,32 @@ final class RepliesController {
         RepliesArmedFile.remove(at: armedFile)
     }
 
+    /// The single construction site, pinned whole: nil whenever the approvals
+    /// toggle is absent, and nil without a home directory to put the socket
+    /// in. The one stopped fact and the one re-arm are the approvals
+    /// toggle's, reached through it alone; with it gone, a stop reads in
+    /// force. `keys` is the app's one paired-key slot. The switch is read
+    /// from the app's own domain and the search list (`stored`), and written
+    /// here and by the stop's own write alone.
+    static func makeIfEnabled(remoteApprovals: RemoteApprovalsController?, keys: PairedKeyStore,
+                              defaults: UserDefaults) -> RepliesController? {
+        guard let remoteApprovals, let home = SeamPaths.homeDirectory() else { return nil }
+        let domain = Bundle.main.bundleIdentifier ?? ""
+        let socketPath = home + "/" + SeamPaths.directoryRelativePath + "/" + ReplyLinkPaths.socketName
+        let controller = RepliesController(
+            armedFile: RepliesArmedFile.path(home: home),
+            reachable: remoteApprovals.recordPath,
+            readSwitch: { Self.stored(defaults, domain: domain) },
+            writeSwitch: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsRepliesEnabled) },
+            readSlot: Self.slotReader(keys),
+            stopInForce: { [weak remoteApprovals] in remoteApprovals?.stopInForce ?? true },
+            askRearm: { [weak remoteApprovals] in remoteApprovals?.rearmForReplies() },
+            dropRearm: { [weak remoteApprovals] in remoteApprovals?.dropRearm() },
+            makeHost: { Self.liveHost(socketPath: socketPath, keys: keys, halted: $0) })
+        remoteApprovals.join(controller)
+        return controller
+    }
+
     /// The host's ONE construction (lint-locked): the app's one slot for the
     /// verifier, the table's own cap as the lifetime, which reads nothing,
     /// and the sink its own off is told to.

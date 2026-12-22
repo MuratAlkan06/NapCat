@@ -1459,13 +1459,16 @@ struct ApprovalChannelStructureTests {
         // socket (`unpairRecordFile`), never the socket's path. AMENDED
         // (#339): and once more in that file, for the pairing's live
         // marker's real file, beside the record's, by the same rule — each
-        // on its own binding's line.
+        // on its own binding's line. AMENDED (the Replies switch,
+        // deliberate): and once by its one factory, for the reply link's
+        // socket and the armed file, in the same folder.
         for (name, text) in sources {
             let resolutions = count("SeamPaths.homeDirectory(", in: text)
-            let allowed = name == unpairRecordFile ? 2 : name == serverPath || name == toggleFile ? 1 : 0
+            let allowed = name == unpairRecordFile ? 2 : name == serverPath || name == toggleFile || name == ReplyLinkHostStructureTests.switchFile ? 1 : 0
             if resolutions != allowed {
                 failures.append("\(resolutions) real socket path resolution(s) in \(name) — only the server's entry point, "
-                    + "the toggle's factory (once each) and the Unpair record's file, for its two real files' bindings, may")
+                    + "the toggle's factory and the Replies switch's (once each) and the Unpair record's file, for its two real "
+                    + "files' bindings, may")
             }
         }
         let record = text(unpairRecordFile, in: sources)
@@ -1501,6 +1504,7 @@ struct ApprovalChannelStructureTests {
             ("the model resolves the real path", Self.mutate(sources, "MenuStateModel.swift") {
                 $0 + "\nlet h = SeamPaths.homeDirectory()" }),
             ("the toggle resolves it twice", Self.mutate(sources, Self.toggleFile) { $0 + "\nlet h = SeamPaths.homeDirectory()" }),
+            ("the Replies switch resolves it twice", Self.mutate(sources, ReplyLinkHostStructureTests.switchFile) { $0 + "\nlet h = SeamPaths.homeDirectory()" }),
             ("the Unpair record's file resolves it a third time", Self.mutate(sources, Self.unpairRecordFile) { $0 + "\nlet h = SeamPaths.homeDirectory()" }),
             // #339: the marker's binding resolving the home off its own line.
             ("the marker's real file's line changed", Self.mutate(sources, Self.unpairRecordFile) {

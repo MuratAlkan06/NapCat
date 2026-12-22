@@ -322,20 +322,26 @@ struct RemoteApprovalsStructureTests {
     /// The toggle's `run`, whole: the new state, the latch written from it,
     /// then the effects, then the change handler. AMENDED (stop remote
     /// control, deliberate): a stop the gate holds and the state has not
-    /// run yet is applied first, in the same run.
+    /// run yet is applied first, in the same run. AMENDED (the Replies
+    /// switch, deliberate): once no re-arm is out, who asked for one is
+    /// forgotten, before any effect.
     static let runHead: String = "private func run(_ event: RemoteApprovalsEvent) {"
     static let runBody: String = "let before = state"
         + " var effects: [RemoteApprovalsEffect] = stopGate.isStopped && !state.stopped ? state.apply(.remoteStop) : []"
         + " effects += state.apply(event)"
+        + " if !state.rearming { askers = [] }"
         + " latch.setLatched(state.phase == .listening)"
         + " for effect in effects { perform(effect) } if state != before { changeHandler?() }"
     /// `setEnabled`, whole: the owner's off applied, then written; the
     /// owner's on written, read back and applied with its read-back, and a
     /// vetoed on written back off. AMENDED (stop remote control,
     /// deliberate): with a stop in force, the owner's on writes nothing and
-    /// is applied as it is (the state asks for the re-arm).
+    /// is applied as it is (the state asks for the re-arm). AMENDED (the
+    /// Replies switch, deliberate): the owner's on is noted as this
+    /// switch's, for the re-arm it may ask for.
     static let setEnabledHead: String = "func setEnabled(_ enabled: Bool) {"
     static let setEnabledBody: String = "guard enabled else { run(.ownerOff) writeStored(false) return }"
+        + " askers.insert(.approvals)"
         + " guard !stopGate.isStopped else { return run(.ownerOn(readStored())) }"
         + " writeStored(true) let readBack = readStored() run(.ownerOn(readBack)) if !readBack { writeStored(false) }"
 
@@ -374,7 +380,10 @@ struct RemoteApprovalsStructureTests {
             "RemoteApprovalsPolicy.swift": ["case ownerOff": 1, "case ownerOn(Bool)": 1, "case (.ownerOff, _):": 1,
                                             "case (.ownerOn(let readBack), _):": 1,
                                             "case (.ownerOn, _) where stopped:": 1, "return apply(.ownerOn(readBack))": 1],
-            ApprovalChannelStructureTests.toggleFile: ["run(.ownerOff)": 1, "run(.ownerOn(readBack))": 1,
+            // AMENDED (the Replies switch, deliberate): and its one on, a
+            // `false`, with a stop in force, and its off's dropping of a
+            // re-arm that is out, each in a member pinned whole.
+            ApprovalChannelStructureTests.toggleFile: ["run(.ownerOff)": 2, "run(.ownerOn(readBack))": 1, "run(.ownerOn(false))": 1,
                                                        "guard !stopGate.isStopped else { return run(.ownerOn(readStored())) }": 1]],
          "the owner's two events are the owner's switch's alone (AMENDED, stop remote control: with a stop in force, its on asks "
              + "for the re-arm, whose confirmed outcome is that on)"),
@@ -490,7 +499,13 @@ struct RemoteApprovalsStructureTests {
         // menu, and the re-arm reads whether it is still out.
         "var effects: [RemoteApprovalsEffect] = stopGate.isStopped && !state.stopped ? state.apply(.remoteStop) : []": 2,
         "effects += state.apply(event)": 1,
-        "var stopped: Bool { state.stopped }": 1, "var rearming: Bool { state.rearming }": 1,
+        // AMENDED (the Replies switch, deliberate): the re-arm shows under
+        // the switch that asked, who asked is forgotten once none is out,
+        // and the Replies switch's off reads whether one is out.
+        "var stopped: Bool { state.stopped }": 1, "var rearming: Bool { state.rearming && askers.contains(.approvals) }": 1,
+        "var rearmingReplies: Bool { state.rearming && askers.contains(.replies) }": 1,
+        "if !state.rearming { askers = [] }": 1, "didSet { if state.rearming, askers != oldValue { changeHandler?() } }": 1,
+        "guard state.rearming else { return }": 1,
         "var rearmFailed: Bool { state.rearmFailed }": 1, "guard number == rearms, state.rearming else { return }": 2,
         "if !readBack || state.stopped { writeStored(false) }": 1,
         "if state != before { changeHandler?() }": 1,
@@ -499,7 +514,10 @@ struct RemoteApprovalsStructureTests {
         "guard state.phase == .listening, let host else { return .none }": 1, "guard state.enabled else { return }": 1,
     ]
     static let runSites: [String: Int] = [
-        runHead: 1, "run(.toggle(readStored()))": 1, "run(.refresh)": 1, "run(.ownerOff)": 1, "run(.ownerOn(readBack))": 1,
+        runHead: 1, "run(.toggle(readStored()))": 1, "run(.refresh)": 1, "run(.ownerOff)": 2, "run(.ownerOn(readBack))": 1,
+        // AMENDED (the Replies switch, deliberate): its on with a stop in
+        // force, and (above) its off while a re-arm is out.
+        "run(.ownerOn(false))": 1,
         "run(.shutdown)": 1, "run(.probed(probe()))": 1, "run(.listened(started))": 1,
         // AMENDED (stop remote control, deliberate): the owner's on with a
         // stop in force, the gate's act, and the re-arm's two outcomes.
@@ -516,7 +534,11 @@ struct RemoteApprovalsStructureTests {
         ("func shutdown() {", "run(.shutdown)"),
         ("private func perform(_ effect: RemoteApprovalsEffect) {", "switch effect { case .startListening: listen()"
             + " case .stopListening: host?.stop() audit(.stopped) case .probe: run(.probed(probe())) case .rearm: rearm() }"),
-        ("func remoteStopFound() {", "run(.remoteStop)"),
+        // AMENDED (the Replies switch, deliberate): the stop's one act ends
+        // Replies too; the two members its switch reaches the re-arm by.
+        ("func remoteStopFound() {", "run(.remoteStop) replies?.remoteStopArrived()"),
+        ("func rearmForReplies() {", "guard stopGate.isStopped else { return } askers.insert(.replies) run(.ownerOn(false))"),
+        ("func dropRearm() {", "guard state.rearming else { return } run(.ownerOff)"),
         ("private func listen() {", "guard state.enabled else { return } let host = self.host ?? makeHost(socketPath)"
             + " self.host = host let started = host.start() audit(started ? .listening : .listenFailed) run(.listened(started))"),
     ]
@@ -762,6 +784,9 @@ struct RemoteApprovalsStructureTests {
                                         "guard recordPath else { return .noRecordPath }": 1],
         modelFile: ["remoteApprovalsRecordPath = remoteApprovals?.recordPath ?? false": 1,
                     "enabled: remoteApprovalsEnabled, paired: remoteApprovalsPaired, recordPath: remoteApprovalsRecordPath))": 1],
+        // AMENDED (the Replies switch, deliberate): its factory reads the
+        // toggle's own fact, once.
+        ReplyLinkHostStructureTests.switchFile: ["reachable: remoteApprovals.recordPath,": 1],
     ]
     /// The toggle's stored fact: kept at init, read by the getter alone.
     static let recordPathFactSites: [String: [String: Int]] = [
@@ -1196,7 +1221,8 @@ struct RemoteApprovalsStructureTests {
     /// alone: the switch is the only writer of its stored value. AMENDED
     /// (stop remote control, deliberate): and the owner's re-arm, its last
     /// step, writes the switch on, then off again if it did not read back
-    /// or a stop was found since.
+    /// or a stop was found since. AMENDED (the Replies switch, deliberate):
+    /// the re-arm writes it on only if this switch asked.
     static let writeStoredSites: [String: [String: Int]] = [
         ApprovalChannelStructureTests.toggleFile: [
             "private let writeStored: (Bool) -> Void": 1,
@@ -1204,7 +1230,8 @@ struct RemoteApprovalsStructureTests {
             "self.writeStored = writeStored": 2,
             toggleKeyWriteLine: 1,
             "writeStored(false)": 1,
-            "writeStored(true)": 2,
+            "writeStored(true)": 1,
+            "if asked.contains(.approvals) { writeStored(true) }": 1,
             "if !readBack { writeStored(false) }": 1,
             "if !readBack || state.stopped { writeStored(false) }": 1],
     ]
@@ -1697,7 +1724,7 @@ struct RemoteApprovalsStructureTests {
     /// The S2 test files that run anything (this file only reads sources).
     /// AMENDED (#379, deliberate): and the reply link host's two, which bind
     /// and connect under a per-test temporary root alone. AMENDED (the
-    /// Replies switch, deliberate): and its four, likewise.
+    /// Replies switch, deliberate): and its five, likewise.
     static let s2TestFiles = ["RemoteApprovalsPolicyTests.swift", "RemoteApprovalsControllerTests.swift",
                               "RemoteApprovalsPresentationTests.swift", "WaitingPromptContextTests.swift",
                               "ApprovalSecretsFailClosedTests.swift", "ApprovalSeamLimitsTests.swift",
@@ -1705,7 +1732,7 @@ struct RemoteApprovalsStructureTests {
                               "ApprovalSeamHostLifetimeTests.swift", "ApprovalSeamCloseTests.swift",
                               "ReplyLinkHostTests.swift", "ReplyLinkHostStructureTests.swift",
                               "RepliesPolicyTests.swift", "RepliesControllerTests.swift", "RepliesStructureTests.swift",
-                              "RepliesPairingTests.swift"]
+                              "RepliesPairingTests.swift", "RepliesStopTests.swift"]
 
     /// S1's list (it bans any defaults store at all), plus what S2 could
     /// reach: the toggle's production factory (it resolves the real socket

@@ -245,8 +245,11 @@ struct RemoteStopStructureTests {
          "guard number == rearms, state.rearming else { return } "
             + "guard presence == .absent else { return rearmEnded(presence == .stopped ? .rearmStillThere : .rearmUnreached) } "
             + "guard stopGate.clear(ifGeneration: generation) else { return rearmEnded(.rearmNotCleared) } "
-            + "stopGate.log(.rearmed) writeStored(true) let readBack = readStored() run(.rearmed(readBack)) "
-            + "if !readBack || state.stopped { writeStored(false) }"),
+            // AMENDED (the Replies switch, deliberate): each switch that
+            // asked is turned on, and no other.
+            + "stopGate.log(.rearmed) let asked = askers if asked.contains(.approvals) { writeStored(true) } "
+            + "let readBack = asked.contains(.approvals) && readStored() run(.rearmed(readBack)) "
+            + "if !readBack || state.stopped { writeStored(false) } replies?.stopCleared(asked: asked.contains(.replies))"),
         ("private func rearmEnded(_ code: RemoteStopAudit) {", "stopGate.log(code) run(.rearmFailed)"),
     ]
 

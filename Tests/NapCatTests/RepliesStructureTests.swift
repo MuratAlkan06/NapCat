@@ -15,13 +15,16 @@ import Testing
 ///    construction, the start, the owner's gesture, the stored off, the
 ///    armed file's making and removal, and the map from what the host told
 ///    to what the owner reads, with no `default`;
-/// 4. the controller is built at its pinned site alone;
+/// 4. the controller is built in its factory alone, pinned whole;
 /// 5. the armed file's name stands on one line of the app and on the link
 ///    helper's one, its path at its sites, its removal is called on three,
 ///    and nothing reads it;
 /// 6. the host's file names neither the main queue nor the main actor;
 /// 7. the controller logs closed codes on one line;
-/// 8. the switch's test files touch nothing live.
+/// 8. the stop and the stored switch: the re-arm is asked for, dropped and
+///    answered at pinned lines, and the stored switch is written by its
+///    controller and by the stop's own write alone;
+/// 9. the switch's test files touch nothing live.
 struct RepliesStructureTests {
     typealias Sources = ApprovalChannelStructureTests.Sources
     typealias RecordPath = ApprovalRecordPathStructureTests
@@ -30,6 +33,8 @@ struct RepliesStructureTests {
 
     static let policyFile = Host.policyFile
     static let switchFile = Host.switchFile
+    static let toggleFile = ApprovalChannelStructureTests.toggleFile
+    static let gateFile = "RemoteStopGate.swift"
 
     /// `sources` with `old` in the controller replaced by `new`.
     static func swapped(_ sources: Sources, _ old: String, _ new: String) -> Sources {
@@ -147,7 +152,34 @@ struct RepliesStructureTests {
         + " RepliesLog.record(.armedFileNotRemoved) return false }"
     static let noteWhole = "init(_ halt: ReplyLinkHost.Halt) { self = switch halt { case .kept, .late, .mismatch: .unconfirmed"
         + " case .noWord: .noWord case .command: .command } }"
+    static let factoryWhole = [
+        "static func makeIf" + "Enabled(remoteApprovals: RemoteApprovalsController?, keys: PairedKeyStore,",
+        "defaults: User" + "Defaults) -> RepliesController? {",
+        "guard let remoteApprovals, let home = SeamPaths.home" + "Directory() else { return nil }",
+        #"let domain = Bundle.main.bundleIdentifier ?? """#,
+        #"let socketPath = home + "/" + SeamPaths.directoryRelativePath + "/" + ReplyLinkPaths.socketName"#,
+        buildLine, armedPathLine, "reachable: remoteApprovals.recordPath,",
+        "readSwitch: { Self.stored(defaults, domain: domain) },", keyWriteLine, "readSlot: Self.slotReader(keys),",
+        "stopInForce: { [weak remoteApprovals] in remoteApprovals?.stopInForce ?? true },", askLine, dropLine,
+        "makeHost: { Self.liveHost(socketPath: socketPath, keys: keys, halted: $0) })", joinLine, "return controller", "}",
+    ].joined(separator: " ")
+    static let buildLine = "let controller = RepliesController("
+    static let armedPathLine = "armedFile: RepliesArmedFile.path(home: home),"
+    static let keyWriteLine = "writeSwitch: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsRepliesEnabled) },"
+    static let askLine = "askRearm: { [weak remoteApprovals] in remoteApprovals?.rearmForReplies() },"
+    static let dropLine = "dropRearm: { [weak remoteApprovals] in remoteApprovals?.dropRearm() },"
+    static let joinLine = "remoteApprovals.join(controller)"
+    /// The stop's own write, whole: both switches off and the flag, read
+    /// back.
+    static let persistWhole = "static func persistStop(_ defaults: User" + "Defaults, domain: String) -> Bool {"
+        + " defaults.set(false, forKey: DefaultsKey.remoteApprovalsAnswersEnabled) " + stopWriteLine
+        + " defaults.set(true, forKey: DefaultsKey.remoteControlStopped)"
+        + " let own: Any? = defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteControlStopped]"
+        + " return !RemoteApprovalsController.storedToggle(defaults, domain: domain)"
+        + " && RepliesController.stored(defaults, domain: domain).readsOff && isTrue(own) }"
+    static let stopWriteLine = "defaults.set(false, forKey: DefaultsKey.remoteApprovalsRepliesEnabled)"
     static let pins: [WholePin] = [
+        (switchFile, #"\bfunc\s+makeIfEnabled\b"#, factoryWhole), (gateFile, #"\bfunc\s+persistStop\b"#, persistWhole),
         (switchFile, #"\bfunc\s+end\b"#, endWhole), (switchFile, #"\bfunc\s+haltSink\b"#, sinkWhole), (switchFile, #"\bfunc\s+liveHost\b"#, hostWhole),
         (switchFile, #"\bfunc\s+hostEnded\b"#, endedWhole), (switchFile, #"\bfunc\s+listen\b"#, listenWhole),
         (switchFile, #"\bfunc\s+setReplies\b"#, setWhole), (switchFile, #"\bfunc\s+stopCleared\b"#, clearedWhole),
@@ -196,8 +228,8 @@ struct RepliesStructureTests {
 
     // MARK: - 4. One controller
 
-    /// Where the four targets build the controller: nowhere yet.
-    static let controllerSites: [String: [String: Int]] = [:]
+    /// Where the four targets build the controller: its factory alone.
+    static let controllerSites: [String: [String: Int]] = [switchFile: [buildLine: 1]]
 
     /// `sources`: `uncutPathSources()`.
     static func controllerFailures(_ sources: Sources) -> [String] {
@@ -231,10 +263,11 @@ struct RepliesStructureTests {
     /// The type's lines: its declaration, its removal on three (the trip
     /// sink, the off funnel and the controller's construction, which is
     /// launch), its making on one.
-    static let armedTypeSites: [String: [String: Int]] = [switchFile: ["enum RepliesArmedFile {": 1, removalLine: 3, makeLine: 1]]
+    static let armedTypeSites: [String: [String: Int]] = [switchFile: ["enum RepliesArmedFile {": 1, removalLine: 3, makeLine: 1,
+                                                                        armedPathLine: 1]]
     /// The path's lines in the controller.
     static let armedPathSites: [String: Int] = [
-        "private let armedFile: String": 1, "self.armedFile = armedFile": 2, removalLine: 3, makeLine: 1, startLine: 2,
+        "private let armedFile: String": 1, "self.armedFile = armedFile": 2, removalLine: 3, makeLine: 1, startLine: 2, armedPathLine: 1,
         "init(armedFile: String, reachable: Bool, readSwitch: @escaping () -> StoredReplies,": 1,
         "nonisolated static func haltSink(armedFile: String, controller: RepliesController) -> @Sendable (ReplyLinkHost.Halt) -> Void {": 1,
     ]
@@ -330,10 +363,69 @@ struct RepliesStructureTests {
         Host.expectCanaries(sources, Self.logFailures, canaries: canaries, controls: controls)
     }
 
-    // MARK: - 8. The test files that touch nothing live
+    // MARK: - 8. The stop and the stored switch
+
+    static let clearedCall = "replies?.stopCleared(asked: asked.contains(.replies))"
+    /// Every line that names what joins the two switches, and the stored
+    /// switch's key.
+    static let stopSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
+        (#"\brearmForReplies\b"#, [toggleFile: ["func rearmForReplies() {": 1], switchFile: [askLine: 1]],
+         "the Replies switch asks for the re-arm at one line"),
+        (#"\baskRearm\b"#, [switchFile: [
+            "private let askRearm: () -> Void": 1, "self.askRearm = askRearm": 2, askLine: 1,
+            "stopInForce: @escaping () -> Bool, askRearm: @escaping () -> Void, dropRearm: @escaping () -> Void,": 1,
+            "askRearm()": 1, "case .askRearm:": 1],
+                             policyFile: ["case askRearm": 1, "return stopped ? underStop() + [.askRearm] : []": 1]],
+         "the re-arm is asked for by the owner's switch-on with a stop in force alone"),
+        (#"\bstopCleared\b"#, [toggleFile: [clearedCall: 1], switchFile: ["func stopCleared(asked: Bool) {": 1]],
+         "Replies hear of a cleared stop from the re-arm's last step alone"),
+        (#"\bremoteStopArrived\b"#, [toggleFile: ["replies?.remoteStopArrived()": 1], switchFile: ["func remoteStopArrived() {": 1]],
+         "Replies hear of a stop from the stop's one act alone"),
+        (#"\baskers\b"#, [toggleFile: [
+            "private var askers: Askers = [] {": 1, "didSet { if state.rearming, askers != oldValue { changeHandler?() } }": 1,
+            "var rearming: Bool { state.rearming && askers.contains(.approvals) }": 1,
+            "var rearmingReplies: Bool { state.rearming && askers.contains(.replies) }": 1, "askers.insert(.approvals)": 1,
+            "askers.insert(.replies)": 1, "if !state.rearming { askers = [] }": 1, "let asked = askers": 1]],
+         "who asked is noted by each switch's own on, and forgotten once no re-arm is out"),
+        (#"\bremoteApprovalsRepliesEnabled\b"#, [
+            "DefaultsKeys.swift": [#"static let remoteApprovalsRepliesEnabled = "remoteApprovalsRepliesEnabled""#: 2],
+            gateFile: [stopWriteLine: 1],
+            switchFile: [keyWriteLine: 1, PairingStructureTests.repliesReadLine: 1,
+                         "searched: defaults.object(forKey: DefaultsKey.remoteApprovalsRepliesEnabled))": 1]],
+         "the stored switch is written by its controller and the stop's own write, and read by its one reader"),
+    ]
+
+    /// `sources`: `uncutPathSources()`.
+    static func stopFailures(_ sources: Sources) -> [String] {
+        RecordPath.unique(stopSites.flatMap { Host.sites(sources, $0.pattern, $0.allowed, $0.rule) })
+    }
+
+    @Test func theStopAndTheStoredSwitchStayAtTheirLines() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let app = "NapCatApp.swift"
+        let canaries: [(String, Sources)] = [
+            ("the re-arm asked for by a refresh", Host.mutate(sources, "MenuStateModel.swift") { $0 + "\nfunc zz(_ c: RemoteApprovalsController) { c.rearmForReplies() }" }),
+            ("the re-arm asked for by a stored on", Self.swapped(sources, "        run(.stored(readSwitch().readsOn))\n",
+                                                                "        run(.stored(readSwitch().readsOn))\n        askRearm()\n")),
+            ("a stop reported cleared at launch", Host.appended(sources, app, "\nfunc zz(_ c: RepliesController) { c.stopCleared(asked: true) }")),
+            ("Replies asked for by the approvals switch", Host.mutate(sources, Self.toggleFile) {
+                $0.replacingOccurrences(of: "        askers.insert(.approvals)\n", with: "        askers = [.approvals, .replies]\n") }),
+            ("the stored switch written elsewhere", Host.appended(sources, app, "\nfunc zz(d: User" + "Defaults) { d.set(true, forKey: DefaultsKey.remoteApprovalsRepliesEnabled) }")),
+            ("the key by its text", Host.appended(sources, app, "\nlet zz = \"remoteApprovalsRepliesEnabled\"")),
+            ("the stop's write without the Replies switch", Host.mutate(sources, Self.gateFile) { $0.replacingOccurrences(of: Self.stopWriteLine, with: "") }),
+        ]
+        let controls: [(String, Sources)] = [
+            ("names that only contain the words", Host.appended(sources, Self.toggleFile, "\nenum ZZ { static let askersCount = 0, zzaskRearm = 1 }"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never rearmForReplies(), never stopCleared(asked:)"))),
+        ]
+        Host.expectCanaries(sources, Self.stopFailures, canaries: canaries, controls: controls)
+    }
+
+    // MARK: - 9. The test files that touch nothing live
 
     @Test func theSwitchsTestFilesJoinTheNothingLiveList() {
-        for file in ["RepliesPolicyTests.swift", "RepliesControllerTests.swift", "RepliesStructureTests.swift", "RepliesPairingTests.swift"] {
+        for file in ["RepliesPolicyTests.swift", "RepliesControllerTests.swift", "RepliesStructureTests.swift", "RepliesPairingTests.swift",
+                     "RepliesStopTests.swift"] {
             #expect(RemoteApprovalsStructureTests.s2TestFiles.contains(file), "\(file) is read by the approvals toggle's list")
         }
     }

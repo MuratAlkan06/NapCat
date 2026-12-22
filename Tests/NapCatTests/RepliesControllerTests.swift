@@ -30,6 +30,11 @@ final class RepliesWorld {
     var takesOff = true
     private(set) var writes: [Write] = []
     var stopped = false
+    /// What a row joins to another controller: the stopped fact it reads,
+    /// and what hears its ask and its dropping.
+    var readStopped: (() -> Bool)?
+    var onAsk: () -> Void = {}
+    var onDrop: () -> Void = {}
     private(set) var asks = 0
     private(set) var drops = 0
     private(set) var built = 0
@@ -64,8 +69,15 @@ final class RepliesWorld {
                 readings.append(answer)
                 if !holdsReadings { answer(paired) }
             },
-            stopInForce: { [unowned self] in stopped }, askRearm: { [unowned self] in asks += 1 },
-            dropRearm: { [unowned self] in drops += 1 },
+            stopInForce: { [unowned self] in readStopped?() ?? stopped },
+            askRearm: { [unowned self] in
+                asks += 1
+                onAsk()
+            },
+            dropRearm: { [unowned self] in
+                drops += 1
+                onDrop()
+            },
             makeHost: { [unowned self] halted in
                 built += 1
                 let host = Self.host(link, told: told, halted: halted)

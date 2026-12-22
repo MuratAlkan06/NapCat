@@ -4778,9 +4778,11 @@ struct DecisionSinkStructureTests {
     /// twenty-four with the fifteen its whole pins name: the host's three
     /// nested types, the table's mint, event and kill cause, the frames'
     /// eight, and the Unpair record's reading, which shares a name with the
-    /// frames' reading. AMENDED (the Replies switch): one hundred and thirty
-    /// with the six its whole pins name: the controller's, its log's, the
-    /// armed file's and its effects', the host's own and the table's.
+    /// frames' reading. AMENDED (the Replies switch): one hundred and
+    /// thirty-three with the nine its whole pins name: the controller's, its
+    /// log's, the armed file's and its effects', the host's own, the
+    /// table's, the approvals toggle's, the key list and the reply socket's
+    /// name.
     static let homeDeclarations: [String: [String: Int]] = [
         "ReplyVerifier.swift": [
             "enum ReplyVerification": 1, "enum ReplyVerifier": 1, "struct ReplyEvidence": 1, "struct ReplyVerifierAudit": 1,
@@ -4797,6 +4799,10 @@ struct DecisionSinkStructureTests {
         // The Replies switch's own types, which its whole pins name.
         ReplyLinkHostStructureTests.switchFile: ["class RepliesController": 1, "enum RepliesArmedFile": 1, "enum RepliesLog": 1],
         ReplyLinkHostStructureTests.policyFile: ["enum RepliesEffect": 1],
+        // And the three its factory's pin names: the approvals toggle's own
+        // type, the key list and the reply socket's name.
+        ApprovalChannelStructureTests.toggleFile: ["class RemoteApprovalsController": 1],
+        "DefaultsKeys.swift": ["enum DefaultsKey": 1], "ReplyLinkPaths.swift": ["enum ReplyLinkPaths": 1],
         // #379, the link host: its own nested types, and the frames' types
         // its pins name.
         // The Replies switch: and the host's own type, which its pins name.
@@ -4917,10 +4923,10 @@ struct DecisionSinkStructureTests {
         // redaction's pin names. AMENDED (#379): one hundred and nine, with
         // the reply road's twenty-two, which its whole pins name; then one
         // hundred and twenty-four, with the link host's fifteen, which the
-        // host's whole pins name; then one hundred and thirty, with the
-        // Replies switch's six, which its whole pins name.
+        // host's whole pins name; then one hundred and thirty-three, with
+        // the Replies switch's nine, which its whole pins name.
         let homes: [String] = Self.homeDeclarations.values.flatMap { $0.keys }
-        #expect(homes.count == 130 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
+        #expect(homes.count == 133 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
         let imported: Set<String> = modules.union(["DispatchSource", "DispatchQueue", "P256", "SHA256", "Int32", "Sendable", "Equatable"])
         #expect(homes.allSatisfy { !imported.contains(Self.asciiWords($0).last ?? "") }, "a home borrows an imported name: \(homes.sorted())")
         let intake: String = ApprovalChannelStructureTests.intakeFile
@@ -5002,7 +5008,7 @@ struct DecisionSinkStructureTests {
     @Test func theReplyRoadJoinsEveryWholePin() throws {
         let sources = try Self.uncutSources()
         #expect(Self.replyPins.count == 11 + ReplyLinkHostStructureTests.pins.count + RepliesStructureTests.pins.count
-                && ReplyLinkHostStructureTests.pins.count == 26 && RepliesStructureTests.pins.count == 13,
+                && ReplyLinkHostStructureTests.pins.count == 26 && RepliesStructureTests.pins.count == 15,
                 "the reply road's pins: \(Self.replyPins.count)")
         for pin in Self.replyPins {
             #expect(Self.allWholePins.contains { $0.file == pin.file && $0.declared == pin.declared && $0.whole == pin.whole },
