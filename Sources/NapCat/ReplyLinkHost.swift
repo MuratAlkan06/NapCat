@@ -153,7 +153,8 @@ final class ReplyLinkHost: @unchecked Sendable {
         /// The session ID it claims: from its `hello`, replaced at each idle
         /// report. Compared through the table alone; never logged.
         var claim: ReplyFrames.SessionID?
-        /// Whether it reported idle since its `hello`.
+        /// Whether its last idle report stands: set by the report, ended by
+        /// the link's next frame that says its session moved on.
         var idle = false
         /// Raised at every `load` and `end`.
         var conversation = 0
@@ -253,8 +254,8 @@ final class ReplyLinkHost: @unchecked Sendable {
     }
 
     /// The mint door, from any queue but the host's own (it waits on it):
-    /// for a running host, on a link whose `hello` was admitted and that
-    /// reported idle since, bound to the host's handle, the link's two
+    /// for a running host, on a link whose `hello` was admitted and whose
+    /// last idle report stands, bound to the host's handle, the link's two
     /// counters and the session ID it claimed at that report. The table's
     /// own answer; nil, with a closed code, when the host refuses first.
     func mint(on id: ReplyLinkID, shown: [UInt8]) -> ReplyMint? {
@@ -381,7 +382,9 @@ final class ReplyLinkHost: @unchecked Sendable {
         return lowest.count == 3 && !stated.lexicographicallyPrecedes(lowest) && !refused.contains(stated)
     }
 
-    /// An admitted link's frame: one arm per kind and no default.
+    /// An admitted link's frame: one arm per kind and no default. Each kind
+    /// that says the session moved on ends the idle report's standing
+    /// before the table hears its event.
     private func handle(_ frame: ReplyFrame, on id: ReplyLinkID, at reading: ReplyClockReading) {
         switch frame {
         case .hello, .tail, .tailRequest, .prepare, .replyText, .cancel, .bye:
@@ -393,22 +396,30 @@ final class ReplyLinkHost: @unchecked Sendable {
             links[id]?.idle = true
             idle(id)
         case .state:
+            links[id]?.idle = false
             apply(.withdrawal(id, .leftIdle), at: reading)
         case .busy:
+            links[id]?.idle = false
             apply(.withdrawal(id, .turnStarted), at: reading)
         case .local:
+            links[id]?.idle = false
             apply(.local(id, .prompt), at: reading)
         case .command:
+            links[id]?.idle = false
             apply(.local(id, .command), at: reading)
         case .stop:
+            links[id]?.idle = false
             apply(.local(id, .stop), at: reading)
         case .conversationSwap:
             links[id]?.conversation += 1
+            links[id]?.idle = false
             apply(.withdrawal(id, .conversationSwapped), at: reading)
         case .receive:
+            links[id]?.idle = false
             apply(.withdrawal(id, .deliveryReceived), at: reading)
         case .end:
             links[id]?.conversation += 1
+            links[id]?.idle = false
             apply(.withdrawal(id, .sessionEnded), at: reading)
         case .ready(let slot, let session):
             guard let slotID = Self.slotID(slot), let link = links[id] else { return badFrame(id, at: reading) }

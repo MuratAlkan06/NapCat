@@ -679,6 +679,37 @@ struct ReplyLinkHostTests {
         _ = (later, unhello)
     }
 
+    /// An idle report stands until the link's next frame that says its
+    /// session moved on, with or without a slot on the link; from then on the
+    /// door mints nothing for the link until a new idle report.
+    @Test(arguments: ReplyLinkHostTests.mapped.map(\.name))
+    func aLinksIdleReportStandsUntilItsSessionMovesOn(_ name: String) throws {
+        let row = try #require(Self.mapped.first { $0.name == name })
+        let world = try World()
+        let host = world.started
+        let (session, id) = try world.idle()
+        // With no slot: the frame, then an answer for a slot the table does
+        // not hold. A link's frames are read in order, so once the answer is
+        // logged the frame was handled.
+        #expect(session.say(row.frame), "\(name)")
+        #expect(session.say(.notReady(slot: World.slot(Fixtures.otherSlotID))), "\(name)")
+        #expect(world.audits.next(where: { $0.hasSuffix("reply.slot.ignored.noSlot") }) != nil, "\(name): the frame was handled")
+        #expect(host.mint(on: id, shown: Fixtures.shown) == nil, "\(name), no slot: the idle report no longer stands")
+        #expect(world.audits.next(where: { $0 == "reply.mint.door.notIdle" }) != nil, "\(name), no slot: one closed code")
+        // Only a new idle report restores it.
+        #expect(session.say(.turnEnd(session: World.claim(session.claim))), "\(name)")
+        #expect(world.idles.next() == id, "\(name): the same handle")
+        guard case .minted(let slot, _, _)? = host.mint(on: id, shown: Fixtures.shown) else {
+            Issue.record("\(name): a new idle report mints")
+            return
+        }
+        // With a slot: the frame ends the slot, and the report with it.
+        #expect(session.say(row.frame), "\(name)")
+        #expect(world.audits.next(where: { $0 == World.ended(slot, row.code, row.cause) }) != nil, "\(name): the slot ends")
+        #expect(host.mint(on: id, shown: Fixtures.shown) == nil, "\(name), with a slot: the idle report no longer stands")
+        #expect(world.audits.next(where: { $0 == "reply.mint.door.notIdle" }) != nil, "\(name), with a slot: one closed code")
+    }
+
     // MARK: - The road to the reply's text
 
     @Test func theReplysTextLeavesOnceOnItsOwnLinkAndIsHeldNowhereAfter() throws {
@@ -902,14 +933,17 @@ struct ReplyLinkHostTests {
         let host = world.started
         var sessions: [(ReplyLinkSession, ReplyLinkID)] = []
         for index in 0..<3 { sessions.append(try world.idle("zz-claim-\(index)")) }
-        // Fifty-nine mints in the hour, each ended at once; the sixtieth is
-        // prepared when the stop comes.
+        // Fifty-nine mints in the hour, each ended at once, and each round's
+        // link then reports idle again; the sixtieth is prepared when the
+        // stop comes.
         for round in 0..<59 {
             world.clock.set(Double(round) * 10)
             let (session, id) = sessions[round % 3]
             let slot = try world.mint(id)
             #expect(session.say(.busy))
             #expect(world.audits.next(where: { $0 == World.ended(slot, .withdrawn, "withdrawal.turnStarted") }) != nil)
+            #expect(session.say(.turnEnd(session: World.claim(session.claim))))
+            #expect(world.idles.next() == id)
         }
         let (session, id) = sessions[2]
         world.clock.set(590)
