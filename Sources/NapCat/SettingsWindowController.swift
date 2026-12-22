@@ -186,6 +186,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         window.layoutIfNeeded()
         fitToScreen()
         window.layoutIfNeeded()
+        // SwiftUI applies a changed limit on a turn of its own choosing. A
+        // window still over it takes its content anew before it is shown: a
+        // new hosting view reads the limit as it is first laid out.
+        if window.contentLayoutRect.height > selection.maxHeight {
+            window.contentViewController = NSHostingController(rootView: hosting.rootView)
+            applyTitle()
+            window.layoutIfNeeded()
+        }
         return window
     }
 

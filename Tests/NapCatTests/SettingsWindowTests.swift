@@ -1231,8 +1231,13 @@ struct SettingsWindowTests {
             defer { window.delegate = nil }
             let within: Bool = window.frame.minY >= room.minY && window.frame.maxY <= room.maxY
             #expect(within, "as first shown: \(window.frame) in \(room)")
+            let shown: NSRect = window.frame
             Self.settle(window)
             #expect(abs(window.frame.height - room.height) < 1, "\(window.frame.height) of \(room.height)")
+            let still: Bool = window.frame.minY >= room.minY && window.frame.maxY <= room.maxY
+            #expect(still, "once settled: \(window.frame) in \(room)")
+            let jump: CGFloat = max(abs(window.frame.minX - shown.minX), abs(window.frame.minY - shown.minY), abs(window.frame.maxY - shown.maxY))
+            #expect(jump < 1, "it stays where it was first shown: \(window.frame) after \(shown)")
             #expect(abs(window.contentLayoutRect.width - SettingsMetrics.width) < 1, "the width is fixed all the same")
             let hidden: CGFloat = whole - window.contentLayoutRect.height
             let range: CGFloat = try Self.scrollRange(window)
@@ -1271,9 +1276,7 @@ struct SettingsWindowTests {
 
     /// A pane cut at the screen still gives VoiceOver its last switch, though
     /// it lies below the window: the Replies switch, after its group's title
-    /// and by its own name, and pressing it there turns Replies on. That the
-    /// pane scrolls to it, for VoiceOver's cursor and for Tab, needs a window
-    /// in front, so it is checked by hand and not here.
+    /// and by its own name, and pressing it there turns Replies on.
     @Test(.enabled(if: ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 26, minorVersion: 0, patchVersion: 0)),
                    "the tree is read offscreen on macOS 26 and later"),
           arguments: [CGFloat(900), 800, 640])
