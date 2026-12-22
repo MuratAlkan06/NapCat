@@ -140,12 +140,15 @@ struct ApprovalFloorTests {
         row(.bashCommand, "plutil -replace lidGuardNtfyTopic -string x prefs.plist", [.ownNames]),
         row(.bashCommand, "defaults delete com.example.other remoteApprovalsEnabled", [.ownNames]),
         row(.fileText, "<key>pairingRecordToDelete</key>", [.ownNames]),
-        // The helper, the bundle, the support folder, the socket, the receipt.
+        // The helper, the bundle, the support folder, the two sockets, the
+        // receipt.
         row(.bashCommand, "/Applications/Example/Contents/MacOS/napcat-channel --version", [.ownNames]),
         row(.bashCommand, "ditto /Volumes/X/NapCat.app /Applications/NapCat.app", [.ownNames]),
         row(.bashCommand, "rm ~/Library/Application\\ Support/NapCat/approvals/seam.sock", [.ownNames]),
         row(.filePath, "/Users/someone/Library/Application Support/NapCat/approvals/channel-registration", [.ownNames]),
         row(.filePath, "/tmp/elsewhere/seam.sock", [.ownNames]),
+        row(.bashCommand, "nc -U ~/elsewhere/replies.sock", [.ownNames]),
+        row(.filePath, "/Users/someone/elsewhere/replies.sock", [.ownNames]),
         row(.fileText, "receipt: channel-registration", [.ownNames]),
         // The watchdog.
         row(.bashCommand, "pkill -f napcat-watchdog", [.ownNames]),
@@ -1036,6 +1039,8 @@ struct ApprovalFloorTests {
                                  shellValue("APPROVALS_DIR", installChannel), shellValue("APPROVALS_DIR", uninstallChannel)],
                    source: "the seam's and the busy marker's folders"),
             Parity(name: "seam.sock", group: .ownNames, relation: .equal, definitions: [SeamPaths.socketName], source: "the seam socket"),
+            Parity(name: "replies.sock", group: .ownNames, relation: .equal, definitions: [ReplyLinkPaths.socketName],
+                   source: "the reply link's socket"),
             Parity(name: "channel-registration", group: .ownNames, relation: .equal,
                    definitions: [receipt(installChannel), receipt(uninstallChannel)], source: "the channel receipt"),
             Parity(name: "remoteapprovals", group: .ownNames, relation: .prefix,
@@ -1132,6 +1137,100 @@ struct ApprovalFloorTests {
                 #expect(Self.groups([.naming(definition)]).contains(parity.group), "\(definition) is caught")
             }
         }
+    }
+
+    // MARK: - The reply link's socket name
+
+    /// The file that defines the reply link's socket name, by path, and its
+    /// code: one declaration (comments and blank lines left out).
+    static let socketNamePath = "Sources/NapCatWire/ReplyLinkPaths.swift"
+    static let socketNameCode = ["public enum ReplyLinkPaths {", "public static let socketName = \"replies.sock\"", "}"]
+
+    /// The trimmed lines of `text` that hold code.
+    static func codeLines(_ text: String) -> [String] {
+        LidGuardStructureTests.codeOnly(text).split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// The lines of the four Mac targets that spell the name, by path, as
+    /// written (trimmed), with how many: the constant's and the floor
+    /// table's.
+    static let socketNameLines: [String: [String: Int]] = [
+        socketNamePath: ["public static let socketName = \"replies.sock\"": 1],
+        "Sources/NapCatWire/" + floorFile: [
+            "\"seam.sock\", \"replies.sock\", \"channel-registration\", \"remoteapprovals\", \"pairingrecordtodelete\", \"napcat-watchdog\",": 1],
+    ]
+
+    /// Every line of `sources` (named as `pathSources` names them) that
+    /// spells the name, in any letter case, comments included, against
+    /// `socketNameLines`.
+    static func socketNameFailures(_ sources: ApprovalChannelStructureTests.Sources) -> [String] {
+        var found: [String: [String: Int]] = [:]
+        for (file, text) in sources {
+            for line in text.split(whereSeparator: \.isNewline) where line.lowercased().contains("replies.sock") {
+                found[file, default: [:]][line.trimmingCharacters(in: .whitespaces), default: 0] += 1
+            }
+        }
+        let files: [String] = Set(found.keys).union(socketNameLines.keys).sorted()
+        return files.filter { found[$0] != socketNameLines[$0] }
+            .map { "the reply link's socket name stands on its two pinned lines alone: \(found[$0] ?? [:]) in \($0)" }
+    }
+
+    /// The reply link's socket name has one definition, in the wire target,
+    /// and one floor line: the constant's file holds its one declaration
+    /// and resolves no home; the floor holds the name once, as an own name,
+    /// right after the seam's socket; and the literal stands on two lines
+    /// of the four Mac targets, the constant's and the floor table's, and
+    /// on no other, in any letter case, comments included.
+    @Test func theReplyLinksSocketNameHasOneDefinitionAndOneFloorLine() throws {
+        #expect(ReplyLinkPaths.socketName == "replies.sock")
+        let file: String = try Self.repoFile(Self.socketNamePath)
+        #expect(Self.codeLines(file) == Self.socketNameCode, "\(Self.socketNamePath) holds \(Self.codeLines(file))")
+        for extra in ["    public static let directoryRelativePath = \"x\"\n", "    public static func socketPath(home: String) -> String { home }\n"] {
+            let grown: String = file.replacingOccurrences(of: "{\n", with: "{\n" + extra)
+            #expect(grown != file && Self.codeLines(grown) != Self.socketNameCode, "canary '\(extra)' must be caught")
+        }
+        let own: [String] = ApprovalFloor.ownNames.substrings
+        let seam: Int = try #require(own.firstIndex(of: SeamPaths.socketName), "the seam's socket is an own name")
+        let reply: [Int] = own.indices.filter { own[$0] == "replies.sock" }
+        #expect(reply == [seam + 1], "the reply link's socket follows the seam's, once: \(own)")
+        #expect(Self.listing("replies.sock")?.group == .ownNames)
+
+        let sources: ApprovalChannelStructureTests.Sources = try ApprovalChannelStructureTests.pathSources { $0 }
+        let floorPath: String = "Sources/NapCatWire/" + Self.floorFile
+        #expect(Self.socketNameFailures(sources).isEmpty, "\(Self.socketNameFailures(sources))")
+        #expect(sources.contains { $0.name == Self.socketNamePath } && sources.contains { $0.name == floorPath },
+                "vacuity: both files are read, by path")
+        // The lock can fail: a third line anywhere, a namesake file, a
+        // comment, another letter case and the floor's line changed are each
+        // seen.
+        let named: String = "\nlet zz = \"replies.sock\"\n"
+        var canaries: [(String, ApprovalChannelStructureTests.Sources)] = []
+        canaries.append(("a third line, in an app source", ApprovalChannelStructureTests.mutate(sources, "ReplySlots.swift") { $0 + named }))
+        canaries.append(("a second line in the constant's file", ApprovalChannelStructureTests.mutate(sources, Self.socketNamePath) { $0 + named }))
+        canaries.append(("a namesake of the constant's file in the app", ApprovalChannelStructureTests.inserting(
+            sources, "ReplyLinkPaths.swift", ApprovalChannelStructureTests.text(Self.socketNamePath, in: sources))))
+        canaries.append(("the name in a seam source's comment", ApprovalChannelStructureTests.mutate(
+            sources, ApprovalChannelStructureTests.seamPath) { $0 + "\n// see replies.sock\n" }))
+        canaries.append(("the name in another letter case", ApprovalChannelStructureTests.mutate(
+            sources, ApprovalChannelStructureTests.serverPath) { $0 + "\nlet zz = \"Replies.SOCK\"\n" }))
+        canaries.append(("the name gone from the floor", ApprovalChannelStructureTests.mutate(sources, floorPath) {
+            $0.replacingOccurrences(of: "\"replies.sock\", ", with: "") }))
+        canaries.append(("the name moved to the floor's next line", ApprovalChannelStructureTests.mutate(sources, floorPath) {
+            $0.replacingOccurrences(of: "\"replies.sock\", ", with: "")
+                .replacingOccurrences(of: "\"napcat-decision\", ", with: "\"napcat-decision\", \"replies.sock\", ") }))
+        for (name, mutant) in canaries {
+            #expect(mutant.map { $0.text } != sources.map { $0.text } || mutant.map { $0.name } != sources.map { $0.name },
+                    "canary '\(name)' did not apply")
+            #expect(!Self.socketNameFailures(mutant).isEmpty, "canary '\(name)' must be caught")
+        }
+        // Over-match controls: the constant read by its name, the seam's
+        // socket, and spellings that only come near the name.
+        let controls: ApprovalChannelStructureTests.Sources = ApprovalChannelStructureTests.mutate(sources, "ReplySlots.swift") {
+            $0 + "\nlet zz = ReplyLinkPaths.socketName, zy = \"seam.sock\", zx = \"replies sock\", zw = \"replies_sock\"\n"
+        }
+        #expect(controls.map { $0.text } != sources.map { $0.text }, "the controls applied")
+        #expect(Self.socketNameFailures(controls).isEmpty, "over-match: \(Self.socketNameFailures(controls))")
     }
 
     /// The other way round, the privileged commands: each command NapCat

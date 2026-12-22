@@ -133,8 +133,10 @@ struct WireContractTests {
 
     // MARK: - Structure locks
 
-    /// The constants files: values only, no functions or state.
-    static let constantsFiles = ["AlertWire.swift", "ApprovalWire.swift"]
+    /// The constants files: values only, no functions or state. The reply
+    /// link's socket name (`ReplyLinkPaths.swift`, #379) joined them: one
+    /// name, the socket file's.
+    static let constantsFiles = ["AlertWire.swift", "ApprovalWire.swift", "ReplyLinkPaths.swift"]
     /// The pure files: I/O-free logic over the constants. S1 added the
     /// channel server's wire (`ApprovalChannel.swift`) and the managed-settings
     /// allowlist reading (`ApprovalChannelPolicy.swift`) under the same locks.
@@ -232,7 +234,7 @@ struct WireContractTests {
                 #expect(Self.printerSites(copy).isEmpty, "\(file) names a printer: \(Self.printerSites(copy))")
             }
         }
-        #expect(files == 19, "vacuity: every wire file is read (\(files))")
+        #expect(files == 20, "vacuity: every wire file is read (\(files))")
         let fingerprint = try Self.wireCode("PairingFingerprint.swift")
         #expect(fingerprint.contains("PairingFingerprint("), "vacuity: a substring `print(` the whole-word rule passes")
         // The lock can fail: each printer, however it is spelled, is seen.
@@ -257,6 +259,7 @@ struct WireContractTests {
         }
         #expect(try Self.wireCode("AlertWire.swift").contains("public enum AlertWire"), "vacuity: the scanned file")
         #expect(try Self.wireCode("ApprovalWire.swift").contains("public enum ApprovalWire"), "vacuity: the scanned file")
+        #expect(try Self.wireCode("ReplyLinkPaths.swift").contains("public enum ReplyLinkPaths"), "vacuity: the scanned file")
     }
 
     /// The reply wire's `napcat-` strings are exactly its four domains, each
