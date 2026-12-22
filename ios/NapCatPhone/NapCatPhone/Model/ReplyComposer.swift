@@ -95,7 +95,7 @@ protocol ReplyPushes: Sendable {
 }
 
 /// Where this phone's reply to one offer stands.
-enum ReplyWrite: Equatable, Sendable {
+enum ReplyWrite: Equatable, Sendable, CaseIterable {
     case none
     /// Waiting for the biometric match.
     case confirming

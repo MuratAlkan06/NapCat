@@ -109,19 +109,22 @@ struct ReplySheet: View {
 /// screen's `InputDrawing`); while it can take a reply, the draft's field,
 /// its preview (the same bytes, marked), the rule's verdict in fixed words
 /// and Send; then where the reply stands, and what became of the offer.
+/// Each status line carries its severity (#381) and is drawn as the app's
+/// caption (`CaptionLine`), and VoiceOver hears each outcome as it comes.
 /// Every word reaches the screen as a stored string, through
 /// `Text(verbatim:)` or the mark drawing: nothing is read as markup, a link
 /// or a data pattern (lint-locked). Words are stand-ins until the UI pass.
 struct ReplyScreen: View {
     nonisolated static let title = "Replies"
-    nonisolated static let emptyLine = "No reply is open."
+    nonisolated static let emptyLine = PhoneLine(text: "No reply is open.", severity: .nominal)
     nonisolated static let noLabel = "No project label"
     nonisolated static let contextHeader = "Claude's last message"
-    nonisolated static let cutLine = "Cut — only its end is shown"
-    nonisolated static let suppressedLine = "Not shown"
+    nonisolated static let cutLine = PhoneLine(text: "Cut — only its end is shown", severity: .info)
+    nonisolated static let suppressedLine = PhoneLine(text: "Not shown", severity: .info)
     nonisolated static let draftHeader = "Your reply"
     nonisolated static let previewHeader = "Preview — exactly what is sent"
-    nonisolated static let frozenLine = "iCloud did not confirm it — only this same reply can be sent again"
+    nonisolated static let frozenLine = PhoneLine(text: "iCloud did not confirm it — only this same reply can be sent again",
+                                                  severity: .warning)
 
     /// How long ago the offer was minted, from its signed `minted`.
     nonisolated static func ageLine(minted: Date, now: Date) -> String {
@@ -129,14 +132,16 @@ struct ReplyScreen: View {
         return minutes < 1 ? "Idle — offered just now" : "Idle — offered \(minutes) min ago"
     }
 
-    nonisolated static func verdictLine(_ verdict: ReplyComposer.Verdict) -> String {
+    /// What the rule says of the draft: a draft it refuses is a warning, since
+    /// Send stays off until it changes; an empty one is not.
+    nonisolated static func verdictLine(_ verdict: ReplyComposer.Verdict) -> PhoneLine {
         switch verdict {
-        case .ready: "Ready to send"
-        case .empty: "Type a reply"
-        case .tooLong: "Too long — at most 2,000 characters and 40 lines"
-        case .refusedCharacter: "Holds a character a reply can't carry"
-        case .leadingSymbol: "A reply can't start with / ! # or &"
-        case .notText: "Not text"
+        case .ready: PhoneLine(text: "Ready to send", severity: .nominal)
+        case .empty: PhoneLine(text: "Type a reply", severity: .nominal)
+        case .tooLong: PhoneLine(text: "Too long — at most 2,000 characters and 40 lines", severity: .warning)
+        case .refusedCharacter: PhoneLine(text: "Holds a character a reply can't carry", severity: .warning)
+        case .leadingSymbol: PhoneLine(text: "A reply can't start with / ! # or &", severity: .warning)
+        case .notText: PhoneLine(text: "Not text", severity: .warning)
         }
     }
 
@@ -144,38 +149,93 @@ struct ReplyScreen: View {
         again ? "Send again with \(kind.name)" : "Send with \(kind.name)"
     }
 
-    nonisolated static func unavailableLine(_ kind: BiometryKind?) -> String {
-        guard let kind else { return "Unavailable — this phone can't confirm a reply with biometrics" }
-        return "Unavailable — sending needs \(kind.name) turned on"
+    nonisolated static func unavailableLine(_ kind: BiometryKind?) -> PhoneLine {
+        guard let kind else {
+            return PhoneLine(text: "Unavailable — this phone can't confirm a reply with biometrics", severity: .warning)
+        }
+        return PhoneLine(text: "Unavailable — sending needs \(kind.name) turned on", severity: .warning)
     }
 
-    /// Where this phone's reply stands; nil before any send.
-    nonisolated static func writeLine(_ write: ReplyWrite) -> String? {
+    /// Where this phone's reply stands; nil before any send. A reply that
+    /// failed to go out is an error; one the owner did not confirm, or
+    /// iCloud did not, a warning.
+    nonisolated static func writeLine(_ write: ReplyWrite) -> PhoneLine? {
         switch write {
         case .none: nil
-        case .confirming: "Confirming…"
-        case .sending: "Sending…"
-        case .sent: "Sent"
-        case .notConfirmed: "Not sent — not confirmed"
-        case .unsigned: "Not sent — the paired key signed nothing"
-        case .unsent: "Not sent — nothing was saved"
-        case .mayHaveLanded: "Not confirmed by iCloud"
+        case .confirming: PhoneLine(text: "Confirming…", severity: .nominal)
+        case .sending: PhoneLine(text: "Sending…", severity: .nominal)
+        case .sent: PhoneLine(text: "Sent", severity: .nominal)
+        case .notConfirmed: PhoneLine(text: "Not sent — not confirmed", severity: .warning)
+        case .unsigned: PhoneLine(text: "Not sent — the paired key signed nothing", severity: .error)
+        case .unsent: PhoneLine(text: "Not sent — nothing was saved", severity: .error)
+        case .mayHaveLanded: PhoneLine(text: "Not confirmed by iCloud", severity: .warning)
         }
+    }
+
+    /// Where a card's reply stands, as the card draws it: nil too while the
+    /// frozen draft's own warning (`frozenLine`) already says that iCloud
+    /// did not confirm it, so the card warns of it once. VoiceOver still
+    /// hears it (`outcome`).
+    nonisolated static func drawnWriteLine(_ card: ReplyCard) -> PhoneLine? {
+        if card.write == .mayHaveLanded, card.composer?.isFrozen == true { return nil }
+        return writeLine(card.write)
     }
 
     /// What became of the offer: the seven words, and one for a status that
-    /// names a reply this phone did not send.
-    nonisolated static func statusWord(_ word: ReplyStatusWord) -> String {
+    /// names a reply this phone did not send. A reply that did not arrive,
+    /// or was refused, is an error; one not confirmed a warning; an offer
+    /// that ended another way a note.
+    nonisolated static func statusLine(_ word: ReplyStatusWord) -> PhoneLine {
         switch word {
-        case .delivered: "Delivered"
-        case .sentNotConfirmed: "Sent, not confirmed"
-        case .notDelivered: "Not delivered"
-        case .answeredAtMac: "Answered at the Mac"
-        case .expired: "Expired"
-        case .refused: "Refused"
-        case .withdrawn: "Withdrawn"
-        case .ended: "Ended"
+        case .delivered: PhoneLine(text: "Delivered", severity: .nominal)
+        case .sentNotConfirmed: PhoneLine(text: "Sent, not confirmed", severity: .warning)
+        case .notDelivered: PhoneLine(text: "Not delivered", severity: .error)
+        case .answeredAtMac: PhoneLine(text: "Answered at the Mac", severity: .info)
+        case .expired: PhoneLine(text: "Expired", severity: .info)
+        case .refused: PhoneLine(text: "Refused", severity: .error)
+        case .withdrawn: PhoneLine(text: "Withdrawn", severity: .info)
+        case .ended: PhoneLine(text: "Ended", severity: .info)
         }
+    }
+
+    /// The glyph of a good outcome's line, the request screen's for Sent: a
+    /// reply that went out; nil for every other state.
+    nonisolated static func confirmationSymbol(_ write: ReplyWrite) -> String? {
+        switch write {
+        case .sent: PendingRequestScreen.sentSymbol
+        case .none, .confirming, .sending, .notConfirmed, .unsigned, .unsent, .mayHaveLanded: nil
+        }
+    }
+
+    /// The same for what became of the offer: a reply that was delivered.
+    nonisolated static func confirmationSymbol(_ word: ReplyStatusWord) -> String? {
+        switch word {
+        case .delivered: PendingRequestScreen.sentSymbol
+        case .sentNotConfirmed, .notDelivered, .answeredAtMac, .expired, .refused, .withdrawn, .ended: nil
+        }
+    }
+
+    /// A card's outcome: what became of its offer, else how its last send
+    /// ended; nil before any send and while one is under way.
+    nonisolated static func outcome(_ card: ReplyCard) -> PhoneLine? {
+        if let status = card.status { return statusLine(status) }
+        switch card.write {
+        case .sent, .notConfirmed, .unsigned, .unsent, .mayHaveLanded: return writeLine(card.write)
+        case .none, .confirming, .sending: return nil
+        }
+    }
+
+    /// What VoiceOver hears as the cards change: each outcome that is new to
+    /// its card, or that a card comes onto the screen with (the board drops
+    /// its cards while the app is away), its severity first ("Error: Not
+    /// delivered"); nil when there is none. The lines' fixed words alone:
+    /// nothing of an offer or a draft.
+    nonisolated static func announcement(from old: [ReplyCard], to new: [ReplyCard]) -> String? {
+        let lines = new.compactMap { card -> String? in
+            guard let line = outcome(card), line != old.first(where: { $0.id == card.id }).flatMap(outcome) else { return nil }
+            return line.spoken
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: ". ")
     }
 
     let cards: [ReplyCard]
@@ -190,9 +250,7 @@ struct ReplyScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: theme.rowGap) {
                 if cards.isEmpty {
-                    Text(verbatim: Self.emptyLine)
-                        .font(theme.detailFont)
-                        .foregroundStyle(theme.inkSecondary)
+                    CaptionLine(line: Self.emptyLine)
                 }
                 ForEach(cards) { card in
                     ReplyCardView(card: card, now: now, biometry: biometry, edit: edit, send: send)
@@ -203,6 +261,10 @@ struct ReplyScreen: View {
             .padding(.vertical, theme.rowGap)
         }
         .background(theme.ground.ignoresSafeArea())
+        .onChange(of: cards) { old, new in
+            guard let text = Self.announcement(from: old, to: new) else { return }
+            AccessibilityNotification.Announcement(outcome: text).post()
+        }
     }
 }
 
@@ -228,24 +290,22 @@ private struct ReplyCardView: View {
                 header(ReplyScreen.contextHeader)
                 switch offer.contextState {
                 case .suppressed:
-                    line(ReplyScreen.suppressedLine)
+                    CaptionLine(line: ReplyScreen.suppressedLine)
                 case .cut:
-                    line(ReplyScreen.cutLine)
-                    InputDrawing(input: offer.contextText, muted: false).equatable()
+                    CaptionLine(line: ReplyScreen.cutLine)
+                    marked(offer.contextText)
                 case .shown:
-                    InputDrawing(input: offer.contextText, muted: false).equatable()
+                    marked(offer.contextText)
                 }
             }
             if let composer = card.composer {
                 draft(composer)
             }
-            if let write = ReplyScreen.writeLine(card.write) {
-                line(write)
+            if let write = ReplyScreen.drawnWriteLine(card) {
+                CaptionLine(line: write, confirmation: ReplyScreen.confirmationSymbol(card.write))
             }
             if let status = card.status {
-                Text(verbatim: ReplyScreen.statusWord(status))
-                    .font(theme.metaFont)
-                    .foregroundStyle(theme.ink)
+                CaptionLine(line: ReplyScreen.statusLine(status), confirmation: ReplyScreen.confirmationSymbol(status))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -257,13 +317,14 @@ private struct ReplyCardView: View {
     @ViewBuilder private func draft(_ composer: ReplyComposer) -> some View {
         header(ReplyScreen.draftHeader)
         ReplyTextInput(text: composer.text, editable: !composer.isFrozen, ink: theme.ink, changed: { edit(card.slot, $0) })
+            .accessibilityLabel(Text(verbatim: ReplyScreen.draftHeader))
             .frame(minHeight: theme.minTouchTarget * 2)
             .background { ThemedSurface(fill: theme.surface, cornerRadius: theme.cornerRadius, castsShadow: false) }
         header(ReplyScreen.previewHeader)
-        InputDrawing(input: composer.text, muted: false).equatable()
-        line(ReplyScreen.verdictLine(composer.verdict))
+        marked(composer.text)
+        CaptionLine(line: ReplyScreen.verdictLine(composer.verdict))
         if composer.isFrozen {
-            line(ReplyScreen.frozenLine)
+            CaptionLine(line: ReplyScreen.frozenLine)
         }
         if case .available(let kind) = biometry {
             Button(action: { send(card.slot) }) {
@@ -272,8 +333,17 @@ private struct ReplyCardView: View {
             .buttonStyle(RequestButtonStyle(emphasis: .accent))
             .disabled(!card.canSend)
         } else {
-            line(ReplyScreen.unavailableLine(biometry.kind))
+            CaptionLine(line: ReplyScreen.unavailableLine(biometry.kind))
         }
+    }
+
+    /// `text` with its whitespace marked; VoiceOver reads it plain, without
+    /// the marks, and an empty one is no element.
+    private func marked(_ text: String) -> some View {
+        InputDrawing(input: text, muted: false).equatable()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: text))
+            .accessibilityHidden(text.isEmpty)
     }
 
     private func header(_ words: String) -> some View {
@@ -281,13 +351,6 @@ private struct ReplyCardView: View {
             .font(theme.sectionFont)
             .textCase(.uppercase)
             .foregroundStyle(theme.inkSecondary)
-    }
-
-    private func line(_ words: String) -> some View {
-        Text(verbatim: words)
-            .font(theme.detailFont)
-            .foregroundStyle(theme.inkSecondary)
-            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -303,7 +366,8 @@ struct ReplyTextInput: UIViewRepresentable {
     let ink: Color
     let changed: (String) -> Void
 
-    /// The field's input traits, each off.
+    /// The field's input traits, each off; and one element for VoiceOver,
+    /// read only too (a frozen draft), so its name is read with its text.
     static func configure(_ view: UITextView) {
         view.autocorrectionType = .no
         view.autocapitalizationType = .none
@@ -313,6 +377,7 @@ struct ReplyTextInput: UIViewRepresentable {
         view.spellCheckingType = .no
         view.writingToolsBehavior = .none
         view.inlinePredictionType = .no
+        view.isAccessibilityElement = true
     }
 
     func makeUIView(context: Context) -> UITextView {

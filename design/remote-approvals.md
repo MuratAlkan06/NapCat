@@ -2680,6 +2680,22 @@ switch, and the admit list takes in a reply's create-only save; see
   status carrying the digest of what this phone sent; a status carrying
   another digest shows the slot as ended. The sent digest is kept in
   memory only.
+- **Severity** (#381). Each status line has one, from a mapping that
+  names every state, and is drawn as the app's caption: its glyph and its
+  words, one element for VoiceOver, the severity first. Plain: what is
+  under way, sent or delivered, and a draft that is empty or ready. A
+  note: a context cut or not shown, and an offer answered at the Mac,
+  expired, withdrawn or ended. A warning: a draft the rule refuses, no
+  biometric match possible, a match not given, and a reply iCloud or the
+  Mac did not confirm. An error: a reply not signed, not saved, not
+  delivered or refused. Sent and Delivered are confirmations, drawn as the
+  request screen's Sent: its glyph in the accent, the words in the ink.
+  While a draft is frozen its own warning says that iCloud did not confirm
+  the reply, and the line below does not repeat it. VoiceOver hears each
+  outcome as it comes onto the screen, in the line's fixed words alone,
+  and reads the reply field by its header's words, and the message and the
+  preview as their plain text, without the marks. An empty message or
+  preview is not read.
 - **Fail closed.** A record, offer, status or draft outside these rules
   is refused and shows nothing.
 - **Wire.** `ReplyTextPolicy` gains the drawn context's three caps and
