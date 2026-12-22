@@ -143,7 +143,7 @@ struct ConnectivityStructureTests {
         // through.
         let monitorText: String = ApprovalChannelStructureTests.text(Self.monitorFile, in: sources)
         let namesakes: [String] = ApprovalChannelStructureTests.namesakes(of: Self.monitorFile)
-        #expect(namesakes.count == 3 && namesakes.allSatisfy { $0.contains("/") }, "vacuity: a namesake in each other target, by path")
+        #expect(namesakes.count == 5 && namesakes.allSatisfy { $0.contains("/") }, "vacuity: a namesake in each other target, by path")
         let plants: [(kind: String, text: String)] = [("the framework", "import Network\nlet zz = NWPathMonitor()\n"),
                                                        ("the monitor's twin", monitorText)]
         for path in namesakes {
@@ -162,7 +162,7 @@ struct ConnectivityStructureTests {
         let unread: [String] = LidGuardStructureTests.networkingOtherTargets.map {
             "no file of \($0) read — the confinement lint would be vacuous"
         }
-        #expect(unread.count == 3 && napCatOnly == unread, "the Sources/NapCat-only read was NOT caught: \(napCatOnly)")
+        #expect(unread.count == 5 && napCatOnly == unread, "the Sources/NapCat-only read must be caught: \(napCatOnly)")
         for directory in LidGuardStructureTests.networkingOtherTargets {
             let leftOut: [String] = Self.networkConfinementFailures(sources.filter { Self.macTarget(of: $0.name) != directory })
             #expect(leftOut == ["no file of \(directory) read — the confinement lint would be vacuous"],
@@ -222,7 +222,7 @@ struct ConnectivityStructureTests {
                 planted += 1
             }
         }
-        let wanted: Int = 3 * sources.count
+        let wanted: Int = 5 * sources.count
         #expect(planted == wanted, "vacuity: a namesake of every file in each other target")
         // Over-match: a new name, in each of the four targets, is not a
         // second file of any name.
@@ -236,7 +236,7 @@ struct ConnectivityStructureTests {
         let unread: [String] = LidGuardStructureTests.networkingOtherTargets.map {
             "no file of \($0) read — the file-name lint would be vacuous"
         }
-        #expect(unread.count == 3 && napCatOnly == unread, "the Sources/NapCat-only read was NOT caught: \(napCatOnly)")
+        #expect(unread.count == 5 && napCatOnly == unread, "the Sources/NapCat-only read must be caught: \(napCatOnly)")
     }
 
     // MARK: - All interfaces, fresh per start, off the main queue

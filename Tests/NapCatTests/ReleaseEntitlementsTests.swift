@@ -110,4 +110,43 @@ struct ReleaseEntitlementsTests {
         #expect(assignments == ["ENTITLEMENTS ?=", "PROVISIONING_PROFILE ?="],
                 "both variables are assigned once, empty — a plain `make` never entitles")
     }
+
+    /// Every violation: only the app's own signing line names the
+    /// entitlements; the two nested helpers (the channel server and the
+    /// reply link helper) are signed with neither entitlements nor a
+    /// profile, by their identifiers alone.
+    static func nestedSigningFailures(_ makefile: String) -> [String] {
+        let signing = makefile.components(separatedBy: "\n").filter { $0.contains("$(CODESIGN)") }
+        let app = "\t$(CODESIGN)$(if $(strip $(ENTITLEMENTS)), --entitlements \"$(strip $(ENTITLEMENTS))\") $(APP)"
+        let helpers = [
+            "\t$(CODESIGN) --identifier $(CHANNEL_IDENTIFIER) $(APP)/Contents/MacOS/$(CHANNEL)",
+            "\t$(CODESIGN) --identifier $(LINK_IDENTIFIER) $(APP)/Contents/MacOS/$(LINK)",
+        ]
+        var failures: [String] = []
+        if signing != helpers + [app] { failures.append("the signing lines are the two helpers', then the app's: \(signing)") }
+        for line in signing where line != app {
+            for word in ["ENTITLEMENTS", "--entitlements", "PROVISIONING_PROFILE", "embedded.provisionprofile"] where line.contains(word) {
+                failures.append("a helper's signing line names \(word): \(line)")
+            }
+        }
+        return failures
+    }
+
+    /// The reply link helper is signed like the channel server: never with
+    /// entitlements, whatever `make` is given.
+    @Test func theNestedHelpersAreNeverSignedWithEntitlements() throws {
+        let makefile = try String(contentsOf: Self.repoRoot.appendingPathComponent("Makefile"), encoding: .utf8)
+        #expect(Self.nestedSigningFailures(makefile).isEmpty, "\(Self.nestedSigningFailures(makefile))")
+        let link = "\t$(CODESIGN) --identifier $(LINK_IDENTIFIER) $(APP)/Contents/MacOS/$(LINK)"
+        let mutants: [(String, String)] = [
+            ("the link helper entitled", makefile.replacingOccurrences(
+                of: link, with: "\t$(CODESIGN)$(if $(strip $(ENTITLEMENTS)), --entitlements \"$(strip $(ENTITLEMENTS))\") --identifier $(LINK_IDENTIFIER) $(APP)/Contents/MacOS/$(LINK)")),
+            ("the link helper unsigned", makefile.replacingOccurrences(of: link + "\n", with: "")),
+            ("the link helper re-signed with the app", makefile.replacingOccurrences(of: link + "\n", with: "") + "\n" + link + "\n"),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant != makefile, "canary setup '\(name)': target text must exist")
+            #expect(!Self.nestedSigningFailures(mutant).isEmpty, "canary '\(name)' must be caught")
+        }
+    }
 }

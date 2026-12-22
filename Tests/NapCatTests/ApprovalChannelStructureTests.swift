@@ -11,9 +11,14 @@ import Testing
 struct ApprovalChannelStructureTests {
     typealias Sources = [(name: String, text: String)]
 
-    /// The S1 source directories (NapCatWire's own locks live in
-    /// WireContractTests).
-    static let directories = ["Sources/NapCat", "Sources/NapCatSeam", "Sources/NapCatChannel", "Sources/NapCatWire"]
+    /// The Mac targets' source folders (NapCatWire's own locks live in
+    /// WireContractTests). A lock that says "the four targets" reads every
+    /// folder listed here.
+    /// AMENDED (the reply link's helper, deliberate): its library's folder
+    /// and its tool's join the list, so every lock over the Mac's sources
+    /// reads them too.
+    static let directories = ["Sources/NapCat", "Sources/NapCatSeam", "Sources/NapCatChannel", "Sources/NapCatWire",
+                              "Sources/NapCatLink", "Sources/NapCatLinkTool"]
 
     static let seamFile = "SeamSocket.swift"
     static let relayFile = "ChannelRelay.swift"
@@ -110,20 +115,23 @@ struct ApprovalChannelStructureTests {
                     && byPath.map { String($0.name.split(separator: "/").last ?? "") } == byName.map { $0.name },
                     "vacuity: pathSources reads every file of the four targets, as sources() reads it")
             let others = LidGuardStructureTests.networkingOtherTargets
-            #expect(Self.directories.count == 4 && others.count == 3, "the four Mac targets")
+            #expect(Self.directories.count == 6 && others.count == 5, "the six Mac targets")
             #expect(Set(byPath.filter { $0.name.contains("/") }.map { $0.name.split(separator: "/").dropLast().joined(separator: "/") })
                     == Set(others), "vacuity: every other Mac target is read, each file named by its path")
             for path in Self.pinnedPaths {
                 #expect(byPath.filter { $0.name == path }.count == 1 && !Self.text(path, in: byPath).isEmpty, "vacuity: \(path) is read, by path")
             }
         }
-        // The helpers: three namesakes for a pinned file in any target, and
+        // The helpers: five namesakes for a pinned file in any target, and
         // a new file read in its target's place.
         #expect(Self.namesakes(of: Self.seamPath) == ["SeamSocket.swift", "Sources/NapCatChannel/SeamSocket.swift",
-                                                      "Sources/NapCatWire/SeamSocket.swift"])
+                                                      "Sources/NapCatWire/SeamSocket.swift", "Sources/NapCatLink/SeamSocket.swift",
+                                                      "Sources/NapCatLinkTool/SeamSocket.swift"])
         #expect(Self.namesakes(of: "KeychainTopicStore.swift") == ["Sources/NapCatSeam/KeychainTopicStore.swift",
                                                                    "Sources/NapCatChannel/KeychainTopicStore.swift",
-                                                                   "Sources/NapCatWire/KeychainTopicStore.swift"])
+                                                                   "Sources/NapCatWire/KeychainTopicStore.swift",
+                                                                   "Sources/NapCatLink/KeychainTopicStore.swift",
+                                                                   "Sources/NapCatLinkTool/KeychainTopicStore.swift"])
         let small: Sources = [("A.swift", ""), ("Sources/NapCatSeam/B.swift", ""), ("Sources/NapCatWire/C.swift", "")]
         #expect(Self.inserting(small, "Z.swift", "").map { $0.name }
                 == ["A.swift", "Z.swift", "Sources/NapCatSeam/B.swift", "Sources/NapCatWire/C.swift"])
@@ -278,7 +286,7 @@ struct ApprovalChannelStructureTests {
         // stays the one exempt.
         let seam = Self.text(Self.seamPath, in: sources)
         let namesakes = Self.namesakes(of: Self.seamPath)
-        #expect(namesakes.count == 3, "vacuity: a namesake in each other target")
+        #expect(namesakes.count == 5, "vacuity: a namesake in each other target")
         for path in namesakes {
             let mutant = Self.inserting(sources, path, "let zz = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)\n")
             #expect(Self.names(Self.socketConfinementFailures(mutant), path), "canary at \(path) was NOT caught by the socket ban")
@@ -1295,12 +1303,12 @@ struct ApprovalChannelStructureTests {
         // in a namesake of the intake are each named, by the namesake's path.
         let classified: String = "let zz = ApprovalGate.classify(toolName: t, inputPreview: p)\n"
         let openedElsewhere: String = "let zy = ApprovalLifecycle.open" + arguments + "\n"
-        var planted: [(path: String, text: String)] = []
-        planted += Self.namesakes(of: Self.stateMachinePath).map { ($0, openedElsewhere) }
-        planted += Self.namesakes(of: Self.classificationPath).map { ($0, classified) }
-        planted += Self.namesakes(of: Self.intakeFile).map { ($0, classified + openedElsewhere) }
-        #expect(planted.count == 9, "vacuity: three pinned files, a namesake of each in each other target")
-        for (path, text) in planted {
+        var elsewhere: [(path: String, text: String)] = []
+        elsewhere += Self.namesakes(of: Self.stateMachinePath).map { ($0, openedElsewhere) }
+        elsewhere += Self.namesakes(of: Self.classificationPath).map { ($0, classified) }
+        elsewhere += Self.namesakes(of: Self.intakeFile).map { ($0, classified + openedElsewhere) }
+        #expect(elsewhere.count == 15, "vacuity: three pinned files, a namesake of each in each other target")
+        for (path, text) in elsewhere {
             let mutant: Sources = Self.inserting(sources, path, text)
             #expect(mutant.count == sources.count + 1, "canary at \(path) did not apply")
             #expect(Self.names(Self.gateOrderFailures(mutant), path), "canary at \(path) was NOT named by the gate-order lock")
@@ -1319,7 +1327,8 @@ struct ApprovalChannelStructureTests {
             #expect(!Self.gateOrderFailures(mutant).isEmpty, "canary '\(name)' passed the lock")
         }
         let relayNamesakes: [String] = Self.namesakes(of: Self.relayPath)
-        #expect(relayNamesakes == ["ChannelRelay.swift", "Sources/NapCatSeam/ChannelRelay.swift", "Sources/NapCatWire/ChannelRelay.swift"],
+        #expect(relayNamesakes == ["ChannelRelay.swift", "Sources/NapCatSeam/ChannelRelay.swift", "Sources/NapCatWire/ChannelRelay.swift",
+                                   "Sources/NapCatLink/ChannelRelay.swift", "Sources/NapCatLinkTool/ChannelRelay.swift"],
                 "vacuity: a namesake of the relay in each other target")
         for path in relayNamesakes {
             let mutant: Sources = Self.inserting(sources, path, classified)
@@ -1520,7 +1529,7 @@ struct ApprovalChannelStructureTests {
                 shadows.append((namesake, Self.mutate(Self.inserting(sources, namesake, clean), path) { $0 + planted }, path))
             }
         }
-        #expect(shadows.count == 9, "vacuity: three read files, a namesake of each in each other target")
+        #expect(shadows.count == 15, "vacuity: three read files, a namesake of each in each other target")
         for (namesake, mutant, path) in shadows {
             #expect(mutant.map { $0.text }.contains(clean) && mutant.count == sources.count + 1, "canary at \(namesake) did not apply")
             #expect(Self.names(Self.serverFailures(mutant), path), "a banned word in \(path), beside a namesake at \(namesake), was NOT named")

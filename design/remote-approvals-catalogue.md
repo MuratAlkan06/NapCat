@@ -138,10 +138,12 @@ order, that matches:
 
 - `alertTopic`: the alert topic's own bytes.
 - `ownNames`: NapCat's bundle and keychain names, its preference keys, its
-  helper, watchdog and receipt, the seam's socket and the reply link's
-  (`replies.sock`), its record zone, subscriptions, policy header and
-  signing domains, its connector's tools (`mcp__napcat…`), and the word
-  `napcat` (`pkill -x NapCat`, a folder named `NapCat`).
+  two helpers (`napcat-channel` and the reply link's `napcat-link`, in a
+  command, a path, a file's text or a description), its watchdog and
+  receipt, the seam's socket and the reply link's (`replies.sock`), its
+  record zone, subscriptions, policy header and signing domains, its
+  connector's tools (`mcp__napcat…`), and the word `napcat` (`pkill -x
+  NapCat`, a folder named `NapCat`).
 - `privilegedFootprint`: the root helper's folder (`/usr/local/napcat`),
   the sleep setting (`pmset -a disablesleep 1`), the sudoers file, the
   failsafe login item, the busy hook and the install scripts.

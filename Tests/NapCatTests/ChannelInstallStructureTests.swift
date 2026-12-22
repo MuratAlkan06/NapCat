@@ -72,32 +72,50 @@ struct ChannelInstallStructureTests {
     static let signHelper = "\t$(CODESIGN) --identifier $(CHANNEL_IDENTIFIER) $(APP)/Contents/MacOS/$(CHANNEL)"
     static let embedProfilePrefix = "\t$(if $(strip $(PROVISIONING_PROFILE)),install -m 0644 "
     static let signAppPrefix = "\t$(CODESIGN)$(if $(strip $(ENTITLEMENTS)), --entitlements "
+    // AMENDED (the reply link's helper, deliberate): a second nested helper
+    // joins the bundle, installed beside the channel server and signed right
+    // after it, before the profile and the app. Every rule the channel's
+    // lines kept still holds; the signing lines go from two to three.
+    static let linkProduct = ".executable(name: \"napcat-link\", targets: [\"NapCatLinkTool\"]),"
+    static let linkVariable = "LINK            := napcat-link"
+    static let linkBinaryVariable = "LINK_BINARY     := .build/release/$(LINK)"
+    static let installLink = "\tinstall -m 0755 $(LINK_BINARY) $(APP)/Contents/MacOS/$(LINK)"
+    static let signLink = "\t$(CODESIGN) --identifier $(LINK_IDENTIFIER) $(APP)/Contents/MacOS/$(LINK)"
 
-    /// Every violation in a Makefile text: the helper is installed and then
-    /// signed inside `all`, BEFORE the profile is embedded and the app is
-    /// signed (nested code first), with exactly two signing lines in all —
-    /// the helper's, which never takes entitlements, and the app's.
+    /// Every violation in a Makefile text: the channel server and then the
+    /// reply link helper are installed and signed inside `all`, BEFORE the
+    /// profile is embedded and the app is signed (nested code first), with
+    /// exactly three signing lines in all — the channel server's and the
+    /// link helper's, which never take entitlements, then the app's.
     static func makefileFailures(_ makefile: String) -> [String] {
         let all = lines(makefile)
         var failures: [String] = []
-        for variable in [channelVariable, channelBinaryVariable] where all.filter({ $0 == variable }).count != 1 {
+        for variable in [channelVariable, channelBinaryVariable, linkVariable, linkBinaryVariable]
+        where all.filter({ $0 == variable }).count != 1 {
             failures.append("'\(variable)' must be defined exactly once")
         }
         guard let start = all.firstIndex(of: "all: smc") else { return failures + ["no `all: smc` target"] }
         let recipe = Array(all[(start + 1)...].prefix { $0.hasPrefix("\t") })
         let install = recipe.firstIndex(of: installHelper)
         let sign = recipe.firstIndex(of: signHelper)
+        let installLinkAt = recipe.firstIndex(of: installLink)
+        let signLinkAt = recipe.firstIndex(of: signLink)
         let embed = recipe.firstIndex { $0.hasPrefix(embedProfilePrefix) }
         let app = recipe.firstIndex { $0.hasPrefix(signAppPrefix) }
-        guard let install, let sign, let embed, let app else {
-            return failures + ["`all` must install the helper, sign it, embed the profile and sign the app: \([install, sign, embed, app])"]
+        guard let install, let sign, let installLinkAt, let signLinkAt, let embed, let app else {
+            return failures + ["`all` must install both helpers, sign them, embed the profile and sign the app: "
+                               + "\([install, sign, installLinkAt, signLinkAt, embed, app])"]
         }
         if !(install < sign && sign < embed && embed < app) {
             failures.append("the helper must be installed, then signed, before the profile and the app: \([install, sign, embed, app])")
         }
+        if !(installLinkAt < signLinkAt && sign < signLinkAt && signLinkAt < embed) {
+            failures.append("the link helper must be installed, then signed after the channel server, before the profile and the app: "
+                            + "\([installLinkAt, sign, signLinkAt, embed])")
+        }
         let signing = all.filter { $0.contains("$(CODESIGN)") }
-        if signing != [signHelper, recipe[app]] {
-            failures.append("exactly two signing lines, the helper's then the app's: \(signing)")
+        if signing != [signHelper, signLink, recipe[app]] {
+            failures.append("exactly three signing lines, the channel server's, the link helper's, then the app's: \(signing)")
         }
         return failures
     }
@@ -109,6 +127,8 @@ struct ChannelInstallStructureTests {
         let package = try Self.read(Self.packagePath)
         #expect(Self.count(Self.channelProduct, in: package) == 1,
                 "the Makefile's CHANNEL is the napcat-channel product's name, which SwiftPM builds to .build/release/")
+        #expect(Self.count(Self.linkProduct, in: package) == 1,
+                "the Makefile's LINK is the napcat-link product's name, which SwiftPM builds to .build/release/")
     }
 
     /// Canaries: the helper signed after the app, with entitlements, or not
@@ -127,6 +147,20 @@ struct ChannelInstallStructureTests {
             ("helper never installed", makefile.replacingOccurrences(of: Self.installHelper + "\n", with: "")),
             ("a deep re-sign added", makefile.replacingOccurrences(of: signApp + "\n", with: signApp + "\n\t$(CODESIGN) --deep $(APP)\n")),
             ("helper renamed", makefile.replacingOccurrences(of: Self.channelVariable, with: "CHANNEL            := napcat-relay")),
+            ("link signed after the app", makefile
+                .replacingOccurrences(of: Self.signLink + "\n", with: "")
+                .replacingOccurrences(of: signApp + "\n", with: signApp + "\n" + Self.signLink + "\n")),
+            ("link signed before the channel server", makefile
+                .replacingOccurrences(of: Self.signLink + "\n", with: "")
+                .replacingOccurrences(of: Self.signHelper + "\n", with: Self.signLink + "\n" + Self.signHelper + "\n")),
+            ("link given entitlements", makefile.replacingOccurrences(
+                of: Self.signLink, with: "\t$(CODESIGN) --entitlements \"$(ENTITLEMENTS)\" --identifier $(LINK_IDENTIFIER) $(APP)/Contents/MacOS/$(LINK)")),
+            ("link never signed", makefile.replacingOccurrences(of: Self.signLink + "\n", with: "")),
+            ("link never installed", makefile.replacingOccurrences(of: Self.installLink + "\n", with: "")),
+            ("link installed after its signing", makefile
+                .replacingOccurrences(of: Self.installLink + "\n", with: "")
+                .replacingOccurrences(of: Self.signLink + "\n", with: Self.signLink + "\n" + Self.installLink + "\n")),
+            ("link renamed", makefile.replacingOccurrences(of: Self.linkVariable, with: "LINK            := napcat-reply")),
         ]
         for (name, mutant) in mutants {
             #expect(mutant != makefile, "canary setup '\(name)': target text must exist")
@@ -147,8 +181,16 @@ struct ChannelInstallStructureTests {
     /// server's own dispatch queue label.
     static let identifierMentions = ["Sources/NapCatChannel/ChannelServer.swift"]
 
+    /// The files that define the link helper's signing identifier, each on
+    /// one line. No source spells it.
+    static let linkIdentifierDefinitions: [(path: String, prefix: String, suffix: String)] = [
+        (makefilePath, "LINK_IDENTIFIER := ", ""),
+        (checkPath, "LINK_IDENTIFIER=\"", "\""),
+    ]
+
     /// Every text file the identifier could hide in: the build, the scripts,
-    /// the resources, the four Mac targets, the workflows and the README.
+    /// the resources, the Mac targets (the link helper's two folders among
+    /// them), the workflows and the README.
     static func identifierScanFiles() throws -> Files {
         let root = LidGuardStructureTests.repoRoot()
         let manager = FileManager.default
@@ -175,9 +217,11 @@ struct ChannelInstallStructureTests {
     /// and spells it nowhere else in its file; each mention spells it once;
     /// and no other scanned file spells it at all (a new copy must join this
     /// lock).
-    static func identifierFailures(_ files: Files, expected: String) -> [String] {
+    static func identifierFailures(_ files: Files, expected: String,
+                                   definitions: [(path: String, prefix: String, suffix: String)] = identifierDefinitions,
+                                   mentions: [String] = identifierMentions) -> [String] {
         var failures: [String] = []
-        for definition in identifierDefinitions {
+        for definition in definitions {
             guard let text = files.first(where: { $0.path == definition.path })?.text else {
                 failures.append("\(definition.path) was not read")
                 continue
@@ -190,8 +234,8 @@ struct ChannelInstallStructureTests {
                 failures.append("\(definition.path) spells \(expected) \(count(expected, in: text)) times; use the variable")
             }
         }
-        let listed = Set(identifierDefinitions.map(\.path) + identifierMentions)
-        for mention in identifierMentions {
+        let listed = Set(definitions.map(\.path) + mentions)
+        for mention in mentions {
             let text = files.first(where: { $0.path == mention })?.text ?? ""
             if count(expected, in: text) != 1 { failures.append("\(mention) must spell \(expected) exactly once") }
         }
@@ -236,6 +280,47 @@ struct ChannelInstallStructureTests {
             #expect(Self.identifierFailures(mutant, expected: expected) != [], "canary '\(name)' was NOT caught")
         }
         #expect(!Self.identifierFailures(files, expected: drifted).isEmpty, "the app's bundle identifier moved alone")
+    }
+
+    /// The link helper is signed as the app's bundle identifier + ".link":
+    /// one string, in the Makefile and the release check, and nowhere else.
+    @Test func theLinkIdentifierIsOneStringEverywhere() throws {
+        let files = try Self.identifierScanFiles()
+        #expect(files.contains { $0.path == LinkStructureTests.mainPath }, "vacuity: the link helper's folders are read")
+        let plist = try #require(files.first { $0.path == Self.infoPlistPath }?.text)
+        let parsed = try PropertyListSerialization.propertyList(from: Data(plist.utf8), format: nil) as? [String: Any]
+        let bundleIdentifier = try #require(parsed?["CFBundleIdentifier"] as? String)
+        let failures = Self.identifierFailures(files, expected: bundleIdentifier + ".link", definitions: Self.linkIdentifierDefinitions,
+                                               mentions: [])
+        #expect(failures.isEmpty, "\(failures)")
+    }
+
+    /// Canaries: a drift in either defining file, a second copy, a copy in
+    /// a source or a script outside the lock.
+    @Test func theLinkIdentifierParityCatchesEveryDrift() throws {
+        let files = try Self.identifierScanFiles()
+        let expected = "com.muratalkan.napcat.link"
+        func failures(_ files: Files, _ expected: String) -> [String] {
+            Self.identifierFailures(files, expected: expected, definitions: Self.linkIdentifierDefinitions, mentions: [])
+        }
+        try #require(failures(files, expected).isEmpty, "canary baseline must be clean")
+        func mutate(_ path: String, _ transform: (String) -> String) -> Files {
+            files.map { $0.path == path ? ($0.path, transform($0.text)) : $0 }
+        }
+        var mutants: [(String, Files)] = [
+            ("a second copy in the release check", mutate(Self.checkPath) { $0 + "\n# signed as \(expected)\n" }),
+            ("a copy in the helper's main", mutate(LinkStructureTests.mainPath) { $0 + "\nlet zz = \"\(expected)\"\n" }),
+            ("a copy in a script", mutate(Self.installPath) { $0 + "\n# \(expected)\n" }),
+            ("the Makefile defines it twice", mutate(Self.makefilePath) { $0 + "\nLINK_IDENTIFIER := \(expected)\n" }),
+        ]
+        for definition in Self.linkIdentifierDefinitions {
+            mutants.append(("\(definition.path) drifted",
+                            mutate(definition.path) { $0.replacingOccurrences(of: expected, with: "com.muratalkan.napcat.reply") }))
+        }
+        for (name, mutant) in mutants {
+            #expect(mutant.map(\.text) != files.map(\.text), "canary setup '\(name)': target text must exist")
+            #expect(failures(mutant, expected) != [], "canary '\(name)' must be caught")
+        }
     }
 
     // MARK: - One team, the release's (#193)
@@ -391,6 +476,79 @@ struct ChannelInstallStructureTests {
             failures.append("\(checkCall) must run before the mode branch and the ad-hoc refusal")
         }
         return failures
+    }
+
+    // The reply link helper's check: the same rules, under its own names.
+    static let checkLinkPath = "LINK_HELPER=\"$APP/Contents/MacOS/napcat-link\""
+    static let checkLinkFunctionHead = "check_link_helper() {"
+    static let checkLinkCall = "check_link_helper"
+    static let checkLinkRules = [
+        "if [ ! -f \"$LINK_HELPER\" ] || [ -L \"$LINK_HELPER\" ]; then",
+        "codesign --verify --strict \"$LINK_HELPER\" || die \"$LINK_HELPER fails codesign --verify --strict.\"",
+        "[ \"$(signature_field \"$link_info\" Identifier)\" = \"$LINK_IDENTIFIER\" ] \\",
+        "codesign -d --entitlements - --xml \"$LINK_HELPER\" > \"$WORK/link.plist\" 2> /dev/null \\",
+        "&& [ \"$(plutil -convert json -o - \"$WORK/link.plist\" | jq -c .)\" != \"{}\" ]; then",
+        "if [ -z \"$app_team\" ] || [ -z \"$link_team\" ]; then",
+        "[ \"$link_team\" = \"$app_team\" ] \\",
+        "[ \"$(runtime_flag \"$link_info\")\" = \"$(runtime_flag \"$app_info\")\" ] \\",
+    ]
+
+    /// Every violation in the release check's text for the link helper: its
+    /// path defined once, checked in both modes right after the channel
+    /// server, silently, with every rule, before the ad-hoc refusal.
+    static func linkReleaseCheckFailures(_ script: String) -> [String] {
+        let code = codeLines(script)
+        var failures: [String] = []
+        if code.filter({ $0 == checkLinkPath }).count != 1 {
+            failures.append("the link helper's path must be defined once as \(checkLinkPath)")
+        }
+        guard let body = functionBody(checkLinkFunctionHead, in: script) else { return failures + ["no \(checkLinkFunctionHead)"] }
+        for rule in checkLinkRules where !body.contains(rule) {
+            failures.append("the link helper check lost: \(rule)")
+        }
+        if body.contains(where: { $0.hasPrefix("echo") || $0.hasPrefix("printf") }) {
+            failures.append("the link helper check must print nothing when it passes (the dry run compares whole outputs)")
+        }
+        let calls = code.indices.filter { code[$0] == checkLinkCall }
+        guard calls.count == 1, let call = calls.first, let channel = code.firstIndex(of: checkCall),
+              let branch = code.firstIndex(of: unentitledBranch), let refusal = code.firstIndex(of: adHocRefusal) else {
+            return failures + ["one call of \(checkLinkCall), the channel's call, the mode branch and the ad-hoc refusal must all exist"]
+        }
+        if !(channel < call && call < branch && call < refusal) {
+            failures.append("\(checkLinkCall) must run after \(checkCall), before the mode branch and the ad-hoc refusal")
+        }
+        return failures
+    }
+
+    @Test func theReleaseCheckVerifiesTheLinkHelperSilently() throws {
+        let script = try Self.read(Self.checkPath)
+        #expect(Self.linkReleaseCheckFailures(script).isEmpty, "\(Self.linkReleaseCheckFailures(script))")
+    }
+
+    /// Canaries: each rule dropped (a missing file, the identifier, the
+    /// entitlements, the team, the runtime flag), the call dropped or moved
+    /// past the ad-hoc refusal, and a success line printed.
+    @Test func theLinkReleaseCheckLockCatchesRegressionMutants() throws {
+        let script = try Self.read(Self.checkPath)
+        try #require(Self.linkReleaseCheckFailures(script).isEmpty, "canary baseline must be clean")
+        let callLine = "\n" + Self.checkLinkCall + "\n"
+        var mutants: [(String, String)] = [
+            ("call dropped", script.replacingOccurrences(of: callLine, with: "\n")),
+            ("call moved past the ad-hoc refusal", script.replacingOccurrences(of: callLine, with: "\n")
+                .replacingOccurrences(of: Self.adHocRefusal, with: Self.checkLinkCall + "\n" + Self.adHocRefusal)),
+            ("call moved into the unentitled branch", script.replacingOccurrences(of: callLine, with: "\n")
+                .replacingOccurrences(of: Self.unentitledBranch, with: Self.unentitledBranch + "\n" + Self.checkLinkCall)),
+            ("success printed", script.replacingOccurrences(
+                of: Self.checkLinkFunctionHead, with: Self.checkLinkFunctionHead + "\n    echo \"link ok\"")),
+            ("path moved", script.replacingOccurrences(of: Self.checkLinkPath, with: "LINK_HELPER=\"$APP/Contents/Resources/napcat-link\"")),
+        ]
+        for rule in Self.checkLinkRules {
+            mutants.append(("rule dropped: \(rule)", script.replacingOccurrences(of: rule, with: "true \\")))
+        }
+        for (name, mutant) in mutants {
+            #expect(mutant != script, "canary setup '\(name)': target text must exist")
+            #expect(!Self.linkReleaseCheckFailures(mutant).isEmpty, "canary '\(name)' must be caught")
+        }
     }
 
     @Test func theReleaseCheckVerifiesTheHelperBeforeItsLastRefusal() throws {

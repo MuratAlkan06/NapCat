@@ -1508,9 +1508,9 @@ struct LidGuardStructureTests {
     /// connection — so none of these three may import it either.)
     static let networkingFiles = ["NtfyMessageSender.swift", "CloudKitMessageSender.swift", "GitHubReleaseChecker.swift"]
 
-    /// The lock reads all four Mac targets (#236): Sources/NapCat by file
-    /// name, as `swiftSources()` reads it, and the other three
-    /// (`ApprovalChannelStructureTests.directories`, Package.swift's four
+    /// The lock reads all six Mac targets (#236): Sources/NapCat by file
+    /// name, as `swiftSources()` reads it, and the other five
+    /// (`ApprovalChannelStructureTests.directories`, Package.swift's six
     /// targets: `thePackageManifestIsTodaysTargetList` keeps the manifest to
     /// them) by path from the repository root, so no file there matches an
     /// allowlist name, whatever it is called.
@@ -1570,9 +1570,9 @@ struct LidGuardStructureTests {
         let sources = try Self.swiftSources() + others
         #expect(Self.networkingConfinementFailures(sources).isEmpty, "\(Self.networkingConfinementFailures(sources))")
         #expect(Self.networkingFiles.count == 3, "the allowlist is explicit: three names")
-        // All four Mac targets are read, the other three by path (vacuity:
+        // All six Mac targets are read, the other five by path (vacuity:
         // each of them holds a file the scan sees).
-        #expect(ApprovalChannelStructureTests.directories.count == 4 && Self.networkingOtherTargets.count == 3, "the four Mac targets")
+        #expect(ApprovalChannelStructureTests.directories.count == 6 && Self.networkingOtherTargets.count == 5, "the six Mac targets")
         #expect(Set(others.map { $0.name.split(separator: "/").dropLast().joined(separator: "/") }) == Set(Self.networkingOtherTargets),
                 "vacuity: every other Mac target is read, each file named by its path")
 
