@@ -904,8 +904,8 @@ arms anything.
   | `selfTestDomain` | `napcat-pair-selftest-v2` | the Mac's self-test |
 
   Replies (`ReplySigning`, in NapCatWire; see "Replies: the wire core")
-  have four domains of their own. Only the Mac's reply verifier builds a
-  message under one of them (the reply's), and nothing calls it yet.
+  have four domains of their own. The Mac's reply verifier builds the
+  reply's message alone, and the reply link's host alone calls it.
 
   | `ReplySigning` constant | Value | Opens |
   | :- | :- | :- |
@@ -1148,7 +1148,8 @@ arms anything.
     Remote approvals off through its kill switch first, whatever the
     deletion will come to (#247: so a refused or slow deletion never leaves
     it on), removes the live marker (#339), records the Unpair, and asks
-    the keychain to delete the key.
+    the keychain to delete the key. Since #382 every open reply ends
+    before all of that, and Replies are switched off too.
     When the keychain refuses
     the deletion (#240) the pane's pairing line is a warning, "Unpair
     failed — the iPhone's key couldn't be removed from your keychain",
@@ -2511,7 +2512,8 @@ which never leaves it.
   (`signer.refused.…`). It signs typed messages alone, their bytes from a
   wire builder; in this build, the self-test alone (#371 adds an offer
   and a status, which nothing calls).
-- **Unpair.** As before: the kill switch, then the live marker removed,
+- **Unpair.** As before (since #382 with every open reply ended by the
+  kill switch first): the kill switch, then the live marker removed,
   then the Unpair recorded, then the one item deleted (the phone's key
   and the Mac's block go together). Unpair asks the enclave for nothing,
   and once the marker is gone nothing is signed, also when the deletion
@@ -2534,8 +2536,8 @@ which never leaves it.
 #357 adds the pure core of replies typed on the paired iPhone, in
 NapCatWire. Since #361 the Mac's reply verifier takes the wire's rules
 from this core. Since #379 the reply link's host is the verifier's one
-caller, and no app source builds a host: no record is written or read, no
-offer is made, and nothing is armed.
+caller, and since #382 the app builds that host behind the Replies switch
+alone, which is off by default (see "The Replies switch").
 
 - **Records** (`ReplyWire`). Four types in the approvals' zone:
   `ReplyOffer` (Mac to phone), `Reply` (phone to Mac), `ReplyStatus` (Mac
@@ -2605,7 +2607,7 @@ offer is made, and nothing is armed.
   and the signer's; and to the link helper's one text-rule line), and the
   slot table's lifetime numbers and status codes are tied to the wire's
   by tests. Since #379 the reply link's host alone calls the verifier,
-  and no app source builds a host.
+  and since #382 the Replies switch alone builds a host.
 
 ## Replies on the iPhone (#362)
 
@@ -2694,10 +2696,10 @@ switch, and the admit list takes in a reply's create-only save; see
   request screen's Sent: its glyph in the accent, the words in the ink.
   While a draft is frozen its own warning says that iCloud did not confirm
   the reply, and the line below does not repeat it. VoiceOver hears each
-  outcome as it comes onto the screen, in the line's fixed words alone,
-  and reads the reply field by its header's words, and the message and the
-  preview as their plain text, without the marks. An empty message or
-  preview is not read.
+  outcome that arrives while the screen is open, in the line's fixed words
+  alone, and reads the reply field by its header's words, and the message
+  and the preview as their plain text, without the marks. An empty message
+  or preview is not read.
 - **Fail closed.** A record, offer, status or draft outside these rules
   is refused and shows nothing.
 - **Wire.** `ReplyTextPolicy` gains the drawn context's three caps and
@@ -2718,9 +2720,9 @@ switch, and the admit list takes in a reply's create-only save; see
 ## Replies on the iPhone, live (#368)
 
 #368 makes the iPhone's half of replies live, behind the phone's own
-Replies switch, and adds Stop Remote Control. The Mac's side of replies
-is not wired; the Mac reads the stop for remote approvals (see "Stop
-remote control, approvals"). Nothing is armed.
+Replies switch, and adds Stop Remote Control. The Mac has a Replies
+switch of its own (see "The Replies switch"); it reads the stop for remote
+approvals (see "Stop remote control, approvals"). Both are off by default.
 
 - **The Replies switch** (Settings › Replies, `RepliesSwitch`). Off by
   default. It takes effect only on a phone with a committed pairing
@@ -2876,7 +2878,8 @@ remote approvals stay off by default.
   stop, so from that moment the record store saves nothing and reads no
   decision; then the kill switch runs on the main actor. A write that
   does not read back still sets the fact and runs the kill switch, with
-  a closed code.
+  a closed code. Since #382 the Replies switch's off is written and read
+  back with them, and the stop's one act ends every open reply too.
 - **Kept off.** While the stop is in force no launch, no stored value
   and no menu or Settings open turns remote approvals on. The flag reads
   as stopped for anything but nothing or a false value, in NapCat's own
@@ -2893,7 +2896,9 @@ remote approvals stay off by default.
   and a line in the panel and Settings. The owner's off, Unpair, a stop
   found or quitting NapCat during these steps wins: nothing is cleared
   and nothing turns on. The deletion is sent once per switch-on: never
-  again, never queued, never remembered.
+  again, never queued, never remembered. Since #382 the Replies switch
+  asks for the same steps, and each switch comes back only if its own
+  switch-on asked (see "The Replies switch").
 - **The live database** runs three more operations: a decision fetch
   that also names the stop once; a read of the stop alone; the stop's
   deletion alone. Any other operation naming the stop is refused, a
@@ -2965,8 +2970,9 @@ built, signed or written, and nothing is armed.
 #377 gives the reply link its language, in one pure file in NapCatWire
 (`ReplyFrames.swift`). Since #379 the Mac's link host names it, at pinned
 lines, and so does the link's helper; no other app, seam, channel or
-phone source does. No app source builds a host or starts the helper:
-nothing listens, connects or delivers, and nothing is armed.
+phone source does. Since #382 the app builds the host behind the Replies
+switch alone, which is off by default. No app source starts the helper,
+no offer is made and nothing is delivered.
 
 - **One line, one spelling.** A frame is one line without its line
   break: exactly one JSON object, read by the approvals' one strict
@@ -3033,8 +3039,8 @@ nothing listens, connects or delivers, and nothing is armed.
 ## Replies: the Mac's link host (#379)
 
 #379 gives the Mac its end of the reply link, in one class
-(`ReplyLinkHost`). No app source builds it: nothing listens, mints a slot
-or writes a frame, and nothing is armed.
+(`ReplyLinkHost`). Since #382 the app builds it behind the Replies switch
+alone, which is off by default (see "The Replies switch").
 
 - **A second socket.** The host listens on a socket of its own, at the
   path it is handed, in a folder only this user can enter. Its name,
@@ -3076,7 +3082,8 @@ or writes a frame, and nothing is armed.
 - **Fail closed.** Anything outside these rules closes the link;
   nothing is repaired.
 - **Locks.** `ReplyLinkHostStructureTests` keeps every source but the
-  host's own file off its name, its imports exact and its file off
+  host's own file and the Replies switch's lines off its name, keeps it
+  built on one line, its imports exact and its file off
   Security, CloudKit, the signer, coding, files, preferences, processes,
   the network, the environment and any home; it pins the host's four
   write lines, the text's one reader, the one table, the switch's two
@@ -3093,7 +3100,9 @@ The reply link's last hop is a small helper, `napcat-link`, bundled in
 the app at `Contents/MacOS/napcat-link` and signed with it. It relays the
 link's lines between the session's side, on its own standard input and
 output, and the reply socket. No app source starts it and nothing
-registers it, and nothing is armed.
+registers it. The file that arms replies is made by the Replies switch
+alone, while Replies are on; the switch is off by default (see "The
+Replies switch").
 
 - **Two targets.** `NapCatLink` holds the helper's logic, tested at
   injected paths, descriptors and clocks. `NapCatLinkTool` is its `main`
@@ -3157,4 +3166,101 @@ registers it, and nothing is armed.
   one where it pins lines: its one connection, its one write toward the
   session, its error stream's one line and the lines that name the
   frames. Its `main` is the one file with statements at its top level, and
-  is pinned whole.
+  is pinned whole. No other target names the helper, its types or the
+  armed file, but for the never-sent floor's one line and, since #382, the
+  armed file's name on the Replies switch's one line.
+
+## The Replies switch (#382)
+
+#382 gives the Mac its Replies switch and every path that ends replies.
+The switch is off by default, and only the switch in NapCat's Settings on
+this Mac turns Replies on.
+
+- **The switch** (Settings › Claude, group Replies). The stored value
+  (`remoteApprovalsRepliesEnabled`) reads on only when NapCat's own
+  preferences and the defaults search list both hold true. Off, no reply
+  link's host is started: no socket, no link, no timer, no armed file.
+  Under the switch, Settings says that this version does not offer
+  replies yet.
+- **On.** Replies come on only in a build that can reach iCloud, with a
+  paired iPhone read at that moment and no stop in force, and only once
+  the host answers that it listens. Otherwise they read as not listening,
+  with one closed reason (no iCloud, no paired iPhone, the socket could
+  not be opened), and NapCat tries again when the menu or Settings opens.
+  The pairing is read off the main actor. The host is built at most once
+  while NapCat runs, on one line of `RepliesController.swift`.
+- **The armed file.** An empty file only this user can read,
+  `napcat-reply-armed` in the approvals folder, there while Replies are
+  on. It tells a session's side whether to try the link and is never
+  authority: the socket is the door, and NapCat never reads the file. It
+  is made fresh, following no link, after the host answered that it
+  listens, and removed with every off and at launch. The link's helper
+  holds the same place as a constant of its own; a test keeps the two
+  equal.
+- **Every off ends every open reply.** Each path hands the host its own
+  cause, waits for the host's stop, then removes the armed file. None
+  reads the pairing first.
+
+  | Path | Cause | The stored switch |
+  | :- | :- | :- |
+  | The owner's switch-off | `repliesOff` | written off, and kept |
+  | The host's own off | `repliesOff` | written off, and kept |
+  | A stop found from the iPhone | `remoteStop` | written off, and kept |
+  | Unpair, and its Try Again | `unpaired` | written off, and kept |
+  | A new pairing | `pairingReplaced` | kept as it is |
+  | No paired iPhone read | `pairingNotLive` | kept as it is |
+  | Quitting NapCat | `quit` | kept as it is |
+
+- **Unpair** ends replies before anything of the pairing is touched:
+  before the live marker's removal, the record of the Unpair and the
+  keychain.
+- **A new pairing.** Every commit of a pairing ends every open reply
+  before the pairing's one write. Once the commit has returned, the
+  switch is read again, with a fresh reading of the pairing.
+- **The host's own off.** When a session reports a reply it could not
+  confirm, reports one as a command, or sends no word after one, NapCat
+  turns Replies off on this Mac until they are turned on here. The stored
+  switch is written off and read back. One of three fixed lines says so
+  under the switch and at the panel's top level, with a warning icon, and
+  says where to turn Replies on: here under the switch, Settings › Claude
+  in the panel. The owner's switch-on at this Mac alone clears it. For a
+  reply that was not confirmed, or that no word came for, the line says
+  its words may still be in that conversation: type nothing there, and
+  clear or close it. For one reported as a command it says to check that
+  session first.
+- **A stop found from the iPhone** writes both switches off and reads them
+  back. While it is in force no launch, no stored value and no menu or
+  Settings open turns Replies on. The owner's Replies switch-on at the
+  Mac then writes nothing and asks for the one re-arm ("Stop remote
+  control, approvals"). A re-arm turns on exactly the switches whose own
+  switch-on asked for it: the Replies switch never turns remote approvals
+  on, nor the reverse. A switch-on made while a re-arm is out joins it.
+  A re-arm that fails, an owner's off, Unpair, a stop found or quitting
+  forgets who asked. The panel's line for a stop, or for a re-arm that
+  was not confirmed, names both switches and says that the Replies switch
+  is in Settings › Claude. While a re-arm is out, the panel also says
+  what Replies do: turning back on, when the Replies switch asked, alone
+  or with the other; or, when the approvals switch alone asked, a warning
+  that Replies are still stopped and where to turn them on.
+- **In reach.** The Settings window never grows past the part of the
+  screen the menu bar and the Dock leave free, and opens whole inside
+  it. A taller pane scrolls, so the Replies switch, **Unpair…** and
+  Advanced are in reach on every screen; a pane that fits has its own
+  height and does not scroll.
+- **The gear.** A host that could not listen and the line of the host's
+  own off raise the gear's badge. No iCloud and no paired iPhone show in
+  words and raise none, as on the Remote approvals row.
+- **Threads.** The main actor waits for the host in its start and its
+  stop alone. The host never waits for the main actor.
+- **Logs.** Closed codes in the category `replies`.
+- **Fail closed.** Anything that is not read as on, paired and free of a
+  stop keeps Replies off or not listening. A stored off that does not
+  read back is one closed code, and Replies stay off all the same.
+- **Locks.** `RepliesStructureTests` keeps the policy pure and changed by
+  one member; the host's doors the switch uses to its start and its stop;
+  the off path, the host's sink, the host's one construction, the
+  factory, the three lines' two maps and the stop's own write whole; the armed
+  file's name on one line of the app and on the link helper's one, its
+  making on one and its removal on three;
+  the host's file off the main queue; the lines that ask for the re-arm,
+  the stored switch's writers and every call the app makes on the switch.
