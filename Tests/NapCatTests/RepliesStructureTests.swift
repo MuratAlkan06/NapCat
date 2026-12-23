@@ -103,7 +103,10 @@ struct RepliesStructureTests {
             + Host.sites(app, #"\bReplyLinkHost\s*\.\s*(?!Halt\b)"#, [:], "outside its file the host's type is named for its construction and what it told alone")
             + Host.sites(app, #"\bmakeHost\s*\("#, [switchFile: [startLine: 1], ApprovalChannelStructureTests.toggleFile: [
                 "let host = self.host ?? makeHost(socketPath)": 1]], "a host is made where it is started")
-            + Host.sites(app, #"\.\s*mint\b"#, [Host.slotsFile: [mintRefusedCode: 1]], "nothing outside the host's file reaches its mint door")
+            // AMENDED (#388, deliberate): the offer flow's one call reaches
+            // the mint door (was: nothing outside the host's file).
+            + Host.sites(app, #"\.\s*mint\b"#, [Host.slotsFile: [mintRefusedCode: 1], ReplyOfferFlowStructureTests.file: [ReplyOfferFlowStructureTests.mintLine: 1]],
+                         "outside the host's file the offer flow's one call alone reaches its mint door")
             + Host.sites(app.filter { !$0.name.hasPrefix("Sources/") }, #"\.\s*receive\b"#,
                          [ApprovalChannelStructureTests.hostFile: ["self?.intake?.receive($0, from: key)": 1]],
                          "nothing in the app hands the reply host a record: the one call is the approvals intake's")

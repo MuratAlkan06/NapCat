@@ -1,9 +1,9 @@
 import CryptoKit
 import NapCatWire
 
-// F4 replies: what one reply offer shows (#371). Unwired: nothing in the app
-// calls the gate, so no offer is built in this build. Design:
-// design/remote-approvals.md, "Replies: the Mac's offer values".
+// F4 replies: what one reply offer shows (#371). The offer flow is its one
+// caller, on one line (lint-locked). Design: design/remote-approvals.md,
+// "Replies: the Mac's offer values".
 //
 // THE GATE (`ReplyOfferContext.shown`): from the label and the tail the link
 // claims, and from nothing else, the one value an offer shows: the label,

@@ -3,9 +3,9 @@ import NapCatSeam
 import NapCatWire
 import os
 
-// F4 replies: the Mac's end of the reply link. The app builds a host behind
-// the Replies switch alone (RepliesController), and no app source calls its
-// mint, tail or offer door, so it mints no slot and asks for no tail.
+// F4 replies: the Mac's end of the reply link. The app builds one host, on
+// one line, behind the Replies switch alone (lint-locked). With the switch
+// off nothing listens, mints a slot or writes a frame.
 //
 // The host listens on a second same-user socket, at the path it is handed,
 // in a folder only this user can enter. Each peer must run as this user, by

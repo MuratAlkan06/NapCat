@@ -1080,6 +1080,12 @@ struct ReplyVerifierTests {
         // AMENDED (the Replies switch, deliberate): the line that builds the
         // host reads the table's own cap as the lifetime.
         ReplyLinkHostStructureTests.switchFile: [ReplyLinkHostStructureTests.construction: 1],
+        // AMENDED (#388, deliberate): and the offer flow's two lines that
+        // read the table's own mint spacing (was: none).
+        ReplyOfferFlowStructureTests.file: [
+            "if let minted = mints[link], let rest = rest(of: ReplySlotTable.mintSpacing, since: minted) {": 1,
+            "mints = mints.filter { rest(of: ReplySlotTable.mintSpacing, since: $0.value) != nil }": 1,
+        ],
     ]
 
     /// `sources`: `ApprovalRecordPathStructureTests.uncutPathSources()`
@@ -1103,7 +1109,8 @@ struct ReplyVerifierTests {
     /// lines alone: the link host's, which build the one table and call the
     /// verifier once; the record file's reading of the evidence and its
     /// redaction; the latest wall time in the record file and the signer;
-    /// and the table's own cap on the line that builds the host.
+    /// the table's own cap on the line that builds the host; and its mint
+    /// spacing on the offer flow's two.
     @Test func theReplyPathsTypesAreNamedInItsOwnFilesAndOnTodaysLinesAlone() throws {
         let sources = try RecordPath.uncutPathSources()
         #expect(Self.replyTypeNameFailures(sources).isEmpty, "\(Self.replyTypeNameFailures(sources))")
@@ -1140,6 +1147,8 @@ struct ReplyVerifierTests {
             ("the Replies switch builds a table", Self.mutate(sources, ReplyLinkHostStructureTests.switchFile) {
                 $0 + "\nenum ZZ { static let zz = ReplySlotTable(repliesOn: { true }, lifetime: { 600 }) }" }),
             ("the link host reads the clock itself", Self.mutate(sources, Self.hostFile) { $0 + "\nenum ZZ { static let zz = ReplyClock.now() }" }),
+            ("the offer flow builds a table", Self.mutate(sources, ReplyOfferFlowStructureTests.file) {
+                $0 + "\nenum ZZ { static let zz = ReplySlotTable(repliesOn: { true }, lifetime: { 600 }) }" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")

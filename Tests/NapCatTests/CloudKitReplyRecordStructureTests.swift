@@ -41,9 +41,10 @@ import Testing
 ///    (#388, deliberate): and the slot deletion's holder's line (was: the
 ///    stop's two holders alone).
 ///
-/// 5. Built by no app source (#388): the remembered names' store and the
-///    status desk are each named on their declaration alone, however a
-///    construction of one is spelled.
+/// 5. Built by no app source (#388): the remembered names' store, the
+///    status desk and the offer flow are each named on their declaration,
+///    and the first two where the flow holds what it is handed, alone,
+///    however a construction of one is spelled.
 ///
 /// Each lock is a pure function over `uncutPathSources()` and fails on each
 /// of its canaries, so none can pass vacuously.
@@ -101,6 +102,9 @@ struct CloudKitReplyRecordStructureTests {
     // AMENDED (#388, deliberate): and the status desk's four lines: the
     // writer held and handed in, and a save's outcome taken twice, the
     // offer's and the status's (was: none).
+    // AMENDED (#388, deliberate): and the offer flow's five lines: the seam
+    // held and handed in with the writer, the round's one fetch, the stop's
+    // presence and the offer's save as each comes back (was: none).
     static let stopSites: [String: [String: Int]] = [
         RecordPath.recordPathFile: [
             "let operation = CKFetchRecordsOperation(recordIDs: asked.map { decisionRecordID($0) } + [CloudKitReplyRecords.stopRecordID])": 1,
@@ -137,7 +141,15 @@ struct CloudKitReplyRecordStructureTests {
             "func saved(_ slot: ReplySlotID, _ save: ReplyRecordSave) {": 1,
             "private func answered(_ slot: ReplySlotID, _ save: ReplyRecordSave) {": 1,
         ],
+        flowFile: [
+            "private let database: any ReplyRecordDatabase": 1, "private let writer: ReplyRecordWriter": 1,
+            "init(doors: ReplyOfferDoors, database: any ReplyRecordDatabase, names: ReplyRecordNames, signer: MacSigner, writer: ReplyRecordWriter,": 2,
+            ReplyOfferFlowStructureTests.roundLine: 1, ReplyOfferFlowStructureTests.presenceLine: 1,
+            "private func returned(_ slot: ReplySlotID, _ save: ReplyRecordSave) {": 1,
+        ],
     ]
+    /// #388: the offer flow holds the seam and the writer it is handed.
+    static let flowFile = ReplyOfferFlowStructureTests.file
     /// #388: the status desk holds the writer it is handed.
     static let deskFile = "ReplyStatusDesk.swift"
     /// #388: the remembered names' store holds the seam it is handed and
@@ -229,6 +241,12 @@ struct CloudKitReplyRecordStructureTests {
                 $0 + "\nfunc zz(_ d: D) -> Any { ReplyRecordWriter(database: d) }" }),
             ("the status desk deletes a slot's names", Self.mutate(sources, Self.deskFile) {
                 $0 + "\nfunc zz(_ d: D, _ s: ReplySlotID) { d.submit(CloudKitReplyRecords.makeSlotDeletionOperation(s, andStatus: true) { _ in }) }" }),
+            ("the offer flow builds a writer", Self.mutate(sources, Self.flowFile) {
+                $0 + "\nfunc zz(_ d: D) -> Any { ReplyRecordWriter(database: d) }" }),
+            ("the offer flow deletes a slot's names", Self.mutate(sources, Self.flowFile) {
+                $0 + "\nfunc zz(_ d: D, _ s: ReplySlotID) { d.submit(CloudKitReplyRecords.makeSlotDeletionOperation(s, andStatus: true) { _ in }) }" }),
+            ("the offer flow reads a reply record", Self.mutate(sources, Self.flowFile) {
+                $0 + "\nfunc zz(_ r: ReplyRecordReading) {}" }),
             ("a further stop site in the live checks", Self.mutate(sources, "CloudKitMessageSender.swift") {
                 $0 + "\nlet zz = CloudKitReplyRecords.stopRecordID" }),
             ("the record path reads the stop by a bare result", Self.mutate(sources, RecordPath.recordPathFile) {
@@ -615,17 +633,32 @@ struct CloudKitReplyRecordStructureTests {
 
     // MARK: - 5. Built by no app source
 
-    /// #388: the types no app source builds, each named on its declaration
-    /// alone, by its file.
+    /// #388: the types no app source builds, each named on its declaration,
+    /// by its file.
+    // AMENDED (#388, deliberate): three, the offer flow among them (was: the
+    // names' store and the status desk).
     static let unbuiltTypes: [(name: String, file: String, declaration: String)] = [
         ("ReplyRecordNames", namesFile, "final class ReplyRecordNames: @unchecked Sendable {"),
         ("ReplyStatusDesk", deskFile, "final class ReplyStatusDesk: @unchecked Sendable {"),
+        ("ReplyOfferFlow", flowFile, "final class ReplyOfferFlow: @unchecked Sendable {"),
+    ]
+    // AMENDED (#388, deliberate): the flow's member and the line of its
+    // initializer that takes it, for the two it is handed (was: each type on
+    // its declaration alone).
+    static let holderLines: [String: [String: [String: Int]]] = [
+        "ReplyRecordNames": [flowFile: [
+            "private let names: ReplyRecordNames": 1,
+            "init(doors: ReplyOfferDoors, database: any ReplyRecordDatabase, names: ReplyRecordNames, signer: MacSigner, writer: ReplyRecordWriter,": 1]],
+        "ReplyStatusDesk": [flowFile: [
+            "private let desk: ReplyStatusDesk": 1,
+            "desk: ReplyStatusDesk, queue: DispatchQueue, clock: @escaping @Sendable () -> ReplyClockReading, after: ReplyFlowTimer.After? = nil,": 1]],
     ]
 
     /// `sources`: `uncutPathSources()`. Each type is named on its
-    /// declaration alone, so no other line of the four targets builds it,
-    /// `.init` spelled or not; and its own file has no construction of
-    /// itself (`Self(`, `self.init`, an implicit `.init`).
+    /// declaration and its holder's lines alone, so no other line of the
+    /// four targets builds it, `.init` spelled or not; and neither its own
+    /// file nor its holder's has a construction of its own spelling (`Self(`,
+    /// `self.init`, an implicit `.init`).
     static func unbuiltFailures(_ sources: Sources) -> [String] {
         var failures: [String] = []
         for (name, file, declaration) in unbuiltTypes {
@@ -635,9 +668,9 @@ struct CloudKitReplyRecordStructureTests {
             for (source, text) in sources {
                 for copy in LidGuardStructureTests.constructorScanCopies(text) {
                     failures += RecordPath.siteFailures(#"\b"# + name + #"\b"#, in: copy, file: source,
-                                                        allowed: source == file ? [declaration: 1] : [:],
-                                                        rule: "\(name) is named on its declaration alone: no app source builds one")
-                    if source == file {
+                                                        allowed: source == file ? [declaration: 1] : holderLines[name]?[source] ?? [:],
+                                                        rule: "\(name) is named on its declaration and where the offer flow holds it alone: no app source builds one")
+                    if source == file || holderLines[name]?[source] != nil {
                         failures += RecordPath.siteFailures(#"\bSelf\s*\(|\.\s*init\b"#, in: copy, file: source, allowed: [:],
                                                             rule: "\(name)'s own file builds none")
                     }
@@ -647,7 +680,7 @@ struct CloudKitReplyRecordStructureTests {
         return RecordPath.unique(failures)
     }
 
-    @Test func theNamesStoreAndTheStatusDeskAreBuiltByNoAppSource() throws {
+    @Test func theNamesStoreTheStatusDeskAndTheOfferFlowAreBuiltByNoAppSource() throws {
         let sources = try RecordPath.uncutPathSources()
         #expect(Self.unbuiltFailures(sources).isEmpty, "\(Self.unbuiltFailures(sources))")
         let app = "NapCatApp.swift"
@@ -670,6 +703,14 @@ struct CloudKitReplyRecordStructureTests {
             ("a status desk built in its own file", Self.mutate(sources, Self.deskFile) {
                 $0.replacingOccurrences(of: "    static let graceSeconds = 600\n",
                                         with: "    static let graceSeconds = 600\n    static func zz(_ s: MacSigner, _ w: W) -> Any { Self(signer: s, writer: w) }\n") }),
+            ("an offer flow built by the app", Self.mutate(sources, app) {
+                $0 + "\nlet zz = ReplyOfferFlow(doors: d, database: b, names: n, signer: s, writer: w, desk: k, queue: q)" }),
+            ("an offer flow built, init-spelled", Self.mutate(sources, "RepliesController.swift") {
+                $0 + "\nlet zz: ReplyOfferFlow = .init(doors: d, database: b, names: n, signer: s, writer: w, desk: k, queue: q)" }),
+            ("a status desk built by the flow", Self.mutate(sources, Self.flowFile) {
+                $0 + "\nlet zz = ReplyStatusDesk(signer: s, writer: w, queue: q, clock: c, noStatusCount: n, refused: r, audit: a)" }),
+            ("the names' store built by the flow, implicitly", Self.mutate(sources, Self.flowFile) {
+                $0.replacingOccurrences(of: "        self.names = names\n", with: "        self.names = .init(stored: nil, database: database, queue: queue)\n") }),
             ("the names' store built in the channel's target", Self.mutate(sources, ApprovalChannelStructureTests.serverPath) {
                 $0 + "\nlet zz = ReplyRecordNames(stored: nil)" }),
         ]

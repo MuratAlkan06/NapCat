@@ -135,6 +135,9 @@ struct ReplyLinkHostStructureTests {
     /// host, the one construction with its signature, the trip sink's type
     /// and the main actor's step. AMENDED (the Replies switch, deliberate):
     /// the switch's lines were none.
+    // AMENDED (#388, deliberate): and the offer flow's one line, the host as
+    // it reaches it, held weakly (was: the host's own file and the Replies
+    // switch's two alone).
     static let hostNameSites: [String: [String: Int]] = [
         hostFile: [
             "final class ReplyLinkHost: @unchecked Sendable {": 1,
@@ -148,7 +151,10 @@ struct ReplyLinkHostStructureTests {
             "nonisolated static func haltSink(armedFile: String, controller: RepliesController) -> @Sendable (ReplyLinkHost.Halt) -> Void {": 1,
             "private func hostEnded(_ halt: ReplyLinkHost.Halt) {": 1,
         ],
+        offerFlowFile: ["weak var host: ReplyLinkHost?": 1],
     ]
+    /// #388: the offer flow's file, the one other source that names the host.
+    static let offerFlowFile = "ReplyOfferFlow.swift"
     /// The controller's factory type names the host as its result: the one
     /// line but the construction the pattern of an alias reads.
     static let buildSites: [String: [String: Int]] = [switchFile: [
@@ -157,7 +163,7 @@ struct ReplyLinkHostStructureTests {
     /// `sources`: `uncutPathSources()` (Sources/NapCat by file name, the
     /// other three targets by path, so a namesake elsewhere is not the host).
     static func darkFailures(_ sources: Sources) -> [String] {
-        sites(sources, #"\bReplyLinkHost\b"#, hostNameSites, "no source but the host's own file and the Replies switch's two names the host")
+        sites(sources, #"\bReplyLinkHost\b"#, hostNameSites, "no source but the host's own file, the Replies switch's two and the offer flow's one line names the host")
             + sites(sources, RecordPath.constructionPattern("ReplyLinkHost") + "|" + RecordPath.indirectConstructionPattern("ReplyLinkHost"),
                     buildSites, "one line builds the host, the Replies controller's, however spelled")
     }
@@ -187,6 +193,7 @@ struct ReplyLinkHostStructureTests {
                 $0.replacingOccurrences(of: "lifetime: { ReplySlotTable.lifetimeCapSeconds }, halted", with: "lifetime: { ReplySlotTable.lifetimeCapSeconds }, status: { _, _, _ in }, halted") }),
             ("a lifetime that reads a store", Self.mutate(sources, Self.switchFile) {
                 $0.replacingOccurrences(of: "lifetime: { ReplySlotTable.lifetimeCapSeconds }", with: "lifetime: { zzStoredSeconds() }") }),
+            ("the host named in the offer flow again", Self.appended(sources, Self.offerFlowFile, "\nlet zz: ReplyLinkHost? = nil")),
             ("the host named in the policy again", Self.appended(sources, Self.policyFile, "\nlet zz: ReplyLinkHost? = nil")),
         ]
         let controls: [(String, Sources)] = [
@@ -909,8 +916,10 @@ struct ReplyLinkHostStructureTests {
 
     /// The offer flow's files (#388), each from the commit that adds it, and
     /// their exact count.
-    static let flowFiles = ["ReplyRecordNames.swift", "ReplyStatusDesk.swift"]
-    static let flowFileCount = 2
+    // AMENDED (#388, deliberate): three, the offer flow's own file among
+    // them (was: the names' store's and the status desk's).
+    static let flowFiles = ["ReplyRecordNames.swift", "ReplyStatusDesk.swift", offerFlowFile]
+    static let flowFileCount = 3
 
     /// `patterns`' sites in the flow's files, in every scan copy, strings
     /// cut or not: none.
