@@ -1721,12 +1721,60 @@ struct RemoteApprovalsStructureTests {
                 "over-match: \(Self.rememberedKeyFailures(controls))")
     }
 
+    // MARK: - The remembered reply record names (#388)
+
+    /// #388: the remembered reply names' key is named on its declaration
+    /// alone: no source reads it or writes it.
+    static let rememberedRepliesDeclaration = "static let remoteApprovalsRememberedReplies = \"remoteApprovalsRememberedReplies\""
+    static let rememberedRepliesSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
+        (#"\bremoteApprovalsRememberedReplies\b"#, ["DefaultsKeys.swift": [rememberedRepliesDeclaration: 2]],
+         "the remembered reply names' key is named on its declaration alone"),
+    ]
+
+    static func rememberedRepliesFailures(_ sources: Sources) -> [String] {
+        let isDeclared: Bool = ApprovalChannelStructureTests.text("DefaultsKeys.swift", in: sources).contains(rememberedRepliesDeclaration)
+        var failures: [String] = isDeclared ? [] : ["the remembered reply names' key is not where the pin looks — it would be vacuous"]
+        for (pattern, allowed, rule) in rememberedRepliesSites {
+            failures += PairingStructureTests.appSiteFailures(pattern, in: sources, allowed: allowed, rule: rule)
+        }
+        return ApprovalRecordPathStructureTests.unique(failures)
+    }
+
+    @Test func theRememberedReplyNamesKeyIsNamedOnItsDeclarationAlone() throws {
+        let sources = try ApprovalRecordPathStructureTests.uncutPathSources()
+        #expect(Self.rememberedRepliesFailures(sources).isEmpty, "\(Self.rememberedRepliesFailures(sources))")
+        let mutants: [(String, Sources)] = [
+            ("the key read through the search list", Self.mutate(sources, "NapCatApp.swift") {
+                $0 + "\nfunc zz(_ d: Store) -> Any? { d.object(forKey: DefaultsKey.remoteApprovalsRememberedReplies) }" }),
+            ("a second write", Self.mutate(sources, "RepliesController.swift") {
+                $0 + "\nfunc zz(_ d: Store) { d.set([], forKey: DefaultsKey.remoteApprovalsRememberedReplies) }" }),
+            ("the key by its text", Self.mutate(sources, "MenuStateModel.swift") { $0 + "\nlet zz = \"remoteApprovalsRememberedReplies\"" }),
+            ("the key named by the names' store", Self.mutate(sources, "ReplyRecordNames.swift") {
+                $0 + "\nlet zz = DefaultsKey.remoteApprovalsRememberedReplies" }),
+            ("the declaration gone", Self.mutate(sources, "DefaultsKeys.swift") {
+                $0.replacingOccurrences(of: Self.rememberedRepliesDeclaration, with: "") }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.rememberedRepliesFailures(mutant).isEmpty, "canary '\(name)' must fail the lock")
+        }
+        // Over-match controls: a name that only contains the key's, and a
+        // whole-line comment naming it.
+        let controls: Sources = Self.mutate(sources, "MenuStateModel.swift") {
+            $0 + "\nlet zzremoteApprovalsRememberedRepliesCount = 0"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never DefaultsKey.remoteApprovalsRememberedReplies")
+        }
+        #expect(controls.map { $0.text } != sources.map { $0.text } && Self.rememberedRepliesFailures(controls).isEmpty,
+                "over-match: \(Self.rememberedRepliesFailures(controls))")
+    }
+
     // MARK: - The S2 tests touch nothing live
 
     /// The S2 test files that run anything (this file only reads sources).
     /// AMENDED (#379, deliberate): and the reply link host's two, which bind
     /// and connect under a per-test temporary root alone. AMENDED (the
-    /// Replies switch, deliberate): and its six, likewise.
+    /// Replies switch, deliberate): and its six, likewise. AMENDED (#388,
+    /// deliberate): and the remembered reply names'.
     static let s2TestFiles = ["RemoteApprovalsPolicyTests.swift", "RemoteApprovalsControllerTests.swift",
                               "RemoteApprovalsPresentationTests.swift", "WaitingPromptContextTests.swift",
                               "ApprovalSecretsFailClosedTests.swift", "ApprovalSeamLimitsTests.swift",
@@ -1734,7 +1782,8 @@ struct RemoteApprovalsStructureTests {
                               "ApprovalSeamHostLifetimeTests.swift", "ApprovalSeamCloseTests.swift",
                               "ReplyLinkHostTests.swift", "ReplyLinkHostStructureTests.swift",
                               "RepliesPolicyTests.swift", "RepliesControllerTests.swift", "RepliesStructureTests.swift",
-                              "RepliesPairingTests.swift", "RepliesStopTests.swift", "RepliesPresentationTests.swift"]
+                              "RepliesPairingTests.swift", "RepliesStopTests.swift", "RepliesPresentationTests.swift",
+                              "ReplyRecordNamesTests.swift"]
 
     /// S1's list (it bans any defaults store at all), plus what S2 could
     /// reach: the toggle's production factory (it resolves the real socket

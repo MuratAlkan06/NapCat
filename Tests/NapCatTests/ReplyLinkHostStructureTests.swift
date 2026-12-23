@@ -25,6 +25,13 @@ import Testing
 /// 9. a link's handle is built on one line;
 /// 10. one logger in the reply path, at one line, logging closed codes;
 ///     no interpolation off that line; no printer;
+/// 10b. the reply offer flow's files (#388), a second list with its own
+///     count: they log, print and interpolate nothing; hold no lock and
+///     wait on nothing; name neither the main actor nor the main queue,
+///     neither the Replies controller nor a door of the host that waits,
+///     and no preferences store; code nothing and write no file; the
+///     stored names are read at one line, by the launch's sweep; and the
+///     number of slots still kept is told at one line;
 /// 11. no word of its files says what a peer is;
 /// 12. the Replies-off rule is read once, in the executor; its path runs
 ///     from the executor alone; the trip sink is called on one line, in
@@ -37,9 +44,10 @@ import Testing
 ///     files that touch nothing live;
 /// 16. the stops are counted at two lines and read at pinned lines, and
 ///     their lock is held for one read or one raise;
-/// 17. a label and a claim are never compared, merged or ranked; the label
-///     is kept at `hello` and handed on at one line, with the tail; a tail
-///     request goes out at one line and is ended at one.
+/// 17. a label and a claim are never compared, merged or ranked, by the
+///     host or by the offer flow's files; the label is kept at `hello` and
+///     handed on at one line, with the tail; a tail request goes out at one
+///     line and is ended at one.
 struct ReplyLinkHostStructureTests {
     typealias Sources = ApprovalChannelStructureTests.Sources
     typealias RecordPath = ApprovalRecordPathStructureTests
@@ -869,6 +877,8 @@ struct ReplyLinkHostStructureTests {
                                                     rule: "the reply files interpolate a closed code's parts at today's lines alone")
             }
         }
+        // #388: the offer flow's files, a second list (10b.).
+        failures += flowLogFailures(sources)
         return RecordPath.unique(failures)
     }
 
@@ -893,6 +903,139 @@ struct ReplyLinkHostStructureTests {
                 + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never print(frame), never \\(text)"))),
         ]
         Self.expectCanaries(sources, Self.logFailures, canaries: canaries, controls: controls)
+    }
+
+    // MARK: - 10b. The reply offer flow's files
+
+    /// The offer flow's files (#388), each from the commit that adds it, and
+    /// their exact count.
+    static let flowFiles = ["ReplyRecordNames.swift"]
+    static let flowFileCount = 1
+
+    /// `patterns`' sites in the flow's files, in every scan copy, strings
+    /// cut or not: none.
+    static func flowSites(_ sources: Sources, _ patterns: [(pattern: String, rule: String)]) -> [String] {
+        var failures: [String] = Set(flowFiles).count == flowFileCount ? [] : ["the flow's files are \(flowFiles): \(flowFileCount) — the lock would be vacuous"]
+        for file in flowFiles {
+            guard let source = sources.first(where: { $0.name == file }), source.text.count > 1_000 else {
+                failures.append("\(file) is not read — the lock would be vacuous")
+                continue
+            }
+            for copy in LidGuardStructureTests.constructorScanCopies(source.text) {
+                for (pattern, rule) in patterns { failures += RecordPath.siteFailures(pattern, in: copy, file: file, allowed: [:], rule: rule) }
+            }
+        }
+        return RecordPath.unique(failures)
+    }
+
+    /// Lock 10's two rules over the flow's files, with no line listed.
+    static func flowLogFailures(_ sources: Sources) -> [String] {
+        flowSites(sources, [
+            (#"\bLogger\b|\bos_log\b"# + "|" + printerPattern, "the flow's files log nothing and print nothing"),
+            (#"\\\("#, "the flow's files interpolate nothing"),
+        ])
+    }
+
+    /// What the flow's files never name.
+    static let flowBans: [(pattern: String, rule: String)] = [
+        (#"\b\w*Lock\b|\bos_unfair_lock\w*|\bNSCondition\b|\bMutex\b|\bpthread_\w+|\b\w*Semaphore\b|\bsemaphore_\w+|\bDispatchGroup\b|\bsync\b|\bwait\b"#,
+         "the flow's files hold no lock and wait on nothing"),
+        (RepliesStructureTests.mainPattern, "the flow's files name neither the main actor nor the main queue"),
+        (#"\bRepliesController\b|\b(?:kill|start)\b|\bhost\s*[?!]?\s*\.\s*queue\b"#,
+         "the flow's files name neither the Replies controller nor a door of the host that waits"),
+        (#"\b(?:User"# + #"Defaults|NSUser"# + #"Defaults|CFPreferences\w*)\b"#, "the flow's files name no preferences store"),
+        (ReplySlotTableTests.persistencePattern, "the flow's files code nothing and write no file"),
+    ]
+    /// The stored names' reading: declared once, and called once, by the
+    /// launch's sweep; every line of the names' file naming the stored value.
+    static let namesFile = "ReplyRecordNames.swift"
+    static let storedSites: [String: Int] = [
+        "private var stored: Any?": 1,
+        "init(stored: Any?, database: any ReplyRecordDatabase, queue: DispatchQueue, clock: @escaping @Sendable () -> ReplyClockReading,": 1,
+        "self.stored = stored": 2,
+        "static func reading(_ stored: Any?) -> (named: [ReplySlotID], isExact: Bool) {": 1,
+        "guard let stored else { return ([], true) }": 1,
+        "guard let entries = stored as? [String] else { return ([], false) }": 1,
+        "let found = Self.reading(stored)": 1,
+        "stored = nil": 1,
+    ]
+    static let readingSites: [String: Int] = [
+        "static func reading(_ stored: Any?) -> (named: [ReplySlotID], isExact: Bool) {": 1, "let found = Self.reading(stored)": 1,
+    ]
+    /// Every line of the names' file naming the closure told how many slots
+    /// are still kept: it is held, handed in, and called on one line.
+    static let toldCall = "stillKept(slots.count)"
+    static let toldSites: [String: Int] = [
+        "private let stillKept: @Sendable (Int) -> Void": 1, "stillKept: @escaping @Sendable (Int) -> Void) {": 1,
+        "self.stillKept = stillKept": 2, toldCall: 1,
+    ]
+
+    /// `sources`: `uncutPathSources()`.
+    static func flowFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = flowSites(sources, flowBans)
+        guard let names = sources.first(where: { $0.name == namesFile }) else { return failures + ["\(namesFile) is not read — the lock would be vacuous"] }
+        for copy in LidGuardStructureTests.constructorScanCopies(names.text) {
+            failures += RecordPath.siteFailures(#"\bstored\b"#, in: copy, file: namesFile, allowed: storedSites,
+                                                rule: "the stored value is handed in once and taken by the launch's sweep alone")
+            failures += RecordPath.siteFailures(#"\breading\s*\("#, in: copy, file: namesFile, allowed: readingSites,
+                                                rule: "the stored value's reading has one call site, in the launch's sweep")
+            failures += RecordPath.siteFailures(#"\bstillKept\b"#, in: copy, file: namesFile, allowed: toldSites,
+                                                rule: "how many slots are still kept is told on one line, as a number alone")
+        }
+        return RecordPath.unique(failures)
+    }
+
+    @Test func theFlowsFilesLogNothingAndHoldNoLock() throws {
+        let sources = try RecordPath.uncutPathSources()
+        #expect(Self.flowLogFailures(sources).isEmpty, "\(Self.flowLogFailures(sources))")
+        for file in Self.flowFiles {
+            let canaries: [(String, String)] = [
+                ("a lock", "\nlet zz = NSLock()"), ("an unfair lock", "\nlet zz = OSAllocatedUnfairLock(initialState: 0)"),
+                ("a condition", "\nlet zz = NSCondition()"), ("a semaphore", "\nlet zz = DispatchSemaphore(value: 0)"),
+                ("a group", "\nlet zz = DispatchGroup()"), ("a queue waited on", "\nfunc zz(_ q: DispatchQueue) { q.sync {} }"),
+                ("a wait", "\nfunc zz(_ g: G) { g.wait() }"),
+                ("the main queue", "\nfunc zz() { DispatchQueue.main.async {} }"), ("the main actor", "\n@MainActor func zz() {}"),
+                ("a task", "\nfunc zz() { Task { } }"),
+                ("the Replies controller", "\nfunc zz(_ c: RepliesController) {}"), ("the host stopped", "\nfunc zz(_ h: H) { h.kill(.off) }"),
+                ("the host started", "\nfunc zz(_ h: H) { h.start() }"), ("the host's queue", "\nfunc zz(_ host: H) { host.queue.async {} }"),
+                ("the preferences", "\nlet zz = User" + "Defaults.standard"), ("the preferences, older", "\nlet zz = NSUser" + "Defaults()"),
+                ("the preferences, by their C name", "\nlet zz = CFPreferencesCopyAppValue(k, a)"),
+                ("a coded type", "\nstruct ZZ: Codable {}"), ("a file written", "\nfunc zz(_ d: Data, _ u: U) throws { try d.write(to: u) }"),
+            ]
+            for (name, text) in canaries {
+                #expect(!Self.flowFailures(Self.appended(sources, file, text)).isEmpty, "canary '\(name)' in \(file) must fail the lock")
+            }
+            for (name, text) in [("a logger", "\nlet zz = Logger(subsystem: \"zz\", category: \"zz\")"), ("a print", "\nfunc zz() { print(1) }"),
+                                 ("a system log call", "\nfunc zz() { os_log(\"zz\") }"), ("a value described", "\nlet zz = String(describing: 1)"),
+                                 ("an interpolation", "\nfunc zz(_ s: S) -> String { \"slot=\\(s.hex)\" }")] {
+                #expect(!Self.logFailures(Self.appended(sources, file, text)).isEmpty, "canary '\(name)' in \(file) must fail lock 10")
+            }
+            // A control: names that only contain the words, and a comment.
+            let control: Sources = Self.appended(sources, file,
+                "\nenum ZZ { static let waitCount = 0, started = 1, killed = 2, synced = 3, locked = 4, mainly = 5, printed = 6, writer = 7 }"
+                    + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never NSLock, never q.sync, never DispatchQueue.main, never print(\"\\(zz)\")"))
+            #expect(Self.flowFailures(control).isEmpty && Self.logFailures(control).isEmpty,
+                    "over-match: \(Self.flowFailures(control) + Self.logFailures(control))")
+        }
+    }
+
+    @Test func theStoredNamesAreReadByTheLaunchsSweepAlone() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let mark: String = "        guard slots.contains(slot) else { return }\n"
+        #expect(RecordPath.text(Self.namesFile, in: sources).contains(mark), "vacuity: the canaries' anchor")
+        func changed(_ old: String, _ new: String) -> Sources { Self.mutate(sources, Self.namesFile) { $0.replacingOccurrences(of: old, with: new) } }
+        let canaries: [(String, Sources)] = [
+            ("an end mark reads the stored value", changed(mark, "        guard slots.contains(slot) || Self.reading(stored).named.contains(slot) else { return }\n")),
+            ("the reading called again", changed(mark, mark + "        _ = Self.reading(nil)\n")),
+            ("the stored value read past the reading", changed(mark, mark + "        _ = stored as? [Int]\n")),
+            ("the stored value kept after the sweep", changed("        stored = nil\n", "")),
+            ("the sweep reads nothing", changed("let found = Self.reading(stored)", "let found = (named: [ReplySlotID](), isExact: true)")),
+            ("the number still kept told a second time", changed(mark, mark + "        \(Self.toldCall)\n")),
+        ]
+        let controls: [(String, Sources)] = [
+            ("names that only contain the words", Self.appended(sources, Self.namesFile, "\nenum ZZ { static let storedCount = 0, readings = 1, stillKeptOnes = 2 }")),
+        ]
+        Self.expectCanaries(sources, Self.flowFailures, canaries: canaries, controls: controls)
     }
 
     // MARK: - 11. Words
@@ -1124,8 +1267,10 @@ struct ReplyLinkHostStructureTests {
     // MARK: - 17. Labels, claims and the tail
 
     /// The files in which a label and a claim are never compared, merged or
-    /// ranked. A new file that holds one joins here.
-    static let claimFiles: [String] = [hostFile]
+    /// ranked.
+    // AMENDED (#388, deliberate): and the offer flow's files, each from the
+    // commit that adds it (was: the host's alone).
+    static let claimFiles: [String] = [hostFile] + flowFiles
 
     /// A comparison, a key, a set, a search or an order over a value named
     /// for a label, a claim or a context, on one line.
@@ -1197,6 +1342,10 @@ struct ReplyLinkHostStructureTests {
             ("a switch on a label", after("switch link.label { case \"\": return }")),
             ("a context searched", after("let zz = zzOffers.first { $0.context.isEmpty }")),
         ]
+        // #388: one for each of the flow's files.
+        let inTheFlow: [(String, Sources)] = Self.flowFiles.map { file in
+            ("two labels compared in \(file)", Self.appended(sources, file, "\nfunc zz(_ a: Z, _ b: Z) -> Bool { a.label == b.label }"))
+        }
         let sites: [(String, Sources)] = [
             ("the label taken from a later frame", Self.host(sources, "            links[id]?.claim = session\n",
                                                             "            links[id]?.claim = session\n            links[id]?.label = zzLabelOf(session)\n")),
@@ -1211,7 +1360,7 @@ struct ReplyLinkHostStructureTests {
             ("a whole-line comment", Self.host(sources, greeted, greeted
                 + LidGuardStructureTests.wholeLineCommentsRemoved("            // never link.label == other, never a claim ranked\n") + "\n")),
         ]
-        Self.expectCanaries(sources, Self.claimFailures, canaries: canaries, controls: controls)
+        Self.expectCanaries(sources, Self.claimFailures, canaries: canaries + inTheFlow, controls: controls)
         Self.expectCanaries(sources, Self.labelFailures, canaries: sites, controls: [
             ("names that only contain the words", after("let labels = 0, tails = 1, tailCount = 2, askedAt = 3")),
         ])

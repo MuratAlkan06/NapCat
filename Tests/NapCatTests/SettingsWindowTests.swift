@@ -2474,6 +2474,8 @@ struct SettingsWindowTests {
         "remoteControlStopped",
         // F4 replies: whether Replies are switched on.
         "remoteApprovalsRepliesEnabled",
+        // #388: the slots whose reply records are to be deleted.
+        "remoteApprovalsRememberedReplies",
     ]
     /// AMENDED (#355): and the pairing v2 item's name.
     static let keychainItems = ["ntfyTopic", "pairedPhone", "pairingV2"]

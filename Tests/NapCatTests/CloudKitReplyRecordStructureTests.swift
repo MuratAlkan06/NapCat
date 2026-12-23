@@ -41,6 +41,9 @@ import Testing
 ///    (#388, deliberate): and the slot deletion's holder's line (was: the
 ///    stop's two holders alone).
 ///
+/// 5. Built by no app source (#388): the remembered names' store is named
+///    on its declaration alone, however a construction of it is spelled.
+///
 /// Each lock is a pure function over `uncutPathSources()` and fails on each
 /// of its canaries, so none can pass vacuously.
 struct CloudKitReplyRecordStructureTests {
@@ -92,6 +95,8 @@ struct CloudKitReplyRecordStructureTests {
     // two lines, the approvals live check's and the reply live check's, and
     // the live reply database's factory, its declaration and its check's two
     // reads of a record's fields (was: the approvals live check's one line).
+    // AMENDED (#388, deliberate): and the remembered names' three lines: the
+    // seam held and handed in, and one slot's deletion (was: none).
     static let stopSites: [String: [String: Int]] = [
         RecordPath.recordPathFile: [
             "let operation = CKFetchRecordsOperation(recordIDs: asked.map { decisionRecordID($0) } + [CloudKitReplyRecords.stopRecordID])": 1,
@@ -117,7 +122,18 @@ struct CloudKitReplyRecordStructureTests {
             "case .offer?: return CloudKitReplyRecords.isWhole(record, .offer)": 1,
             "case .status?: return CloudKitReplyRecords.isWhole(record, .status)": 1,
         ],
+        namesFile: [
+            "private let database: any ReplyRecordDatabase": 1,
+            "init(stored: Any?, database: any ReplyRecordDatabase, queue: DispatchQueue, clock: @escaping @Sendable () -> ReplyClockReading,": 1,
+            namesDeletionLine: 1,
+        ],
     ]
+    /// #388: the remembered names' store holds the seam it is handed and
+    /// submits one operation on it: a deletion of a remembered slot's names,
+    /// on one line.
+    static let namesFile = "ReplyRecordNames.swift"
+    static let namesDeletionLine = "database.submit(CloudKitReplyRecords.makeSlotDeletionOperation(deletion.slot, "
+        + "andStatus: deletion.purpose != .atEnd) { [queue, weak self] confirmed in"
 
     /// The types `text` declares, by name, nested or not (whole-line
     /// comments are already removed; a trailing one is read as code).
@@ -189,6 +205,14 @@ struct CloudKitReplyRecordStructureTests {
                 $0.replacingOccurrences(of: "return CloudKitReplyRecords.isWhole(record, .offer)", with: "return true") }),
             ("the database held by the model", Self.mutate(sources, "MenuStateModel.swift") {
                 $0 + "\nlet zz: (any ReplyRecordDatabase)? = nil" }),
+            ("a second deletion in the names' store", Self.mutate(sources, Self.namesFile) {
+                $0 + "\nfunc zz(_ d: D, _ s: ReplySlotID) { d.submit(CloudKitReplyRecords.makeSlotDeletionOperation(s, andStatus: true) { _ in }) }" }),
+            ("the names' store fetches", Self.mutate(sources, Self.namesFile) {
+                $0 + "\nfunc zz(_ d: D) { d.submit(CloudKitReplyRecords.makeRoundFetchOperation(replies: []) { _, _ in }) }" }),
+            ("the names' store builds a writer", Self.mutate(sources, Self.namesFile) {
+                $0 + "\nfunc zz(_ d: D) -> Any { ReplyRecordWriter(database: d) }" }),
+            ("the status named at an end mark", Self.mutate(sources, Self.namesFile) {
+                $0.replacingOccurrences(of: "andStatus: deletion.purpose != .atEnd", with: "andStatus: true") }),
             ("a further stop site in the live checks", Self.mutate(sources, "CloudKitMessageSender.swift") {
                 $0 + "\nlet zz = CloudKitReplyRecords.stopRecordID" }),
             ("the record path reads the stop by a bare result", Self.mutate(sources, RecordPath.recordPathFile) {
@@ -570,6 +594,70 @@ struct CloudKitReplyRecordStructureTests {
         #expect(Self.presenceFailures(changed {
             $0 + "\nlet stopPresenceNote = 0, isMissingCount = 1\nlet zz: (StopPresence) -> Void = { _ in }"
                 + LidGuardStructureTests.wholeLineCommentsRemoved("\n    /// never stopPresence(nil), never isMissing(e) -> StopPresence")
+        }).isEmpty)
+    }
+
+    // MARK: - 5. Built by no app source
+
+    /// #388: the types no app source builds, each named on its declaration
+    /// alone, by its file.
+    static let unbuiltTypes: [(name: String, file: String, declaration: String)] = [
+        ("ReplyRecordNames", namesFile, "final class ReplyRecordNames: @unchecked Sendable {"),
+    ]
+
+    /// `sources`: `uncutPathSources()`. Each type is named on its
+    /// declaration alone, so no other line of the four targets builds it,
+    /// `.init` spelled or not; and its own file has no construction of
+    /// itself (`Self(`, `self.init`, an implicit `.init`).
+    static func unbuiltFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = []
+        for (name, file, declaration) in unbuiltTypes {
+            if !RecordPath.text(file, in: sources).contains(declaration) {
+                failures.append("'\(declaration)' not found in \(file) — the construction pin would be vacuous")
+            }
+            for (source, text) in sources {
+                for copy in LidGuardStructureTests.constructorScanCopies(text) {
+                    failures += RecordPath.siteFailures(#"\b"# + name + #"\b"#, in: copy, file: source,
+                                                        allowed: source == file ? [declaration: 1] : [:],
+                                                        rule: "\(name) is named on its declaration alone: no app source builds one")
+                    if source == file {
+                        failures += RecordPath.siteFailures(#"\bSelf\s*\(|\.\s*init\b"#, in: copy, file: source, allowed: [:],
+                                                            rule: "\(name)'s own file builds none")
+                    }
+                }
+            }
+        }
+        return RecordPath.unique(failures)
+    }
+
+    @Test func theNamesStoreIsBuiltByNoAppSource() throws {
+        let sources = try RecordPath.uncutPathSources()
+        #expect(Self.unbuiltFailures(sources).isEmpty, "\(Self.unbuiltFailures(sources))")
+        let app = "NapCatApp.swift"
+        let mutants: [(String, Sources)] = [
+            ("the names' store built by the app", Self.mutate(sources, app) {
+                $0 + "\nlet zz = ReplyRecordNames(stored: nil, database: d, queue: q, clock: c, keep: k)" }),
+            ("the names' store built, init-spelled", Self.mutate(sources, "RepliesController.swift") {
+                $0 + "\nlet zz = ReplyRecordNames.init(stored: nil, database: d, queue: q, clock: c, keep: k)" }),
+            ("the names' store built by an implicit init", Self.mutate(sources, "MenuStateModel.swift") {
+                $0 + "\nlet zz: ReplyRecordNames = .init(stored: nil, database: d, queue: q, clock: c, keep: k)" }),
+            ("the names' store built, backticked", Self.mutate(sources, app) { $0 + "\nlet zz = `ReplyRecordNames`(stored: nil)" }),
+            ("the names' store's metatype", Self.mutate(sources, app) { $0 + "\nlet zz = ReplyRecordNames.self" }),
+            ("the names' store built in its own file", Self.mutate(sources, Self.namesFile) {
+                $0.replacingOccurrences(of: "    static let graceSeconds = 600\n",
+                                        with: "    static let graceSeconds = 600\n    static func zz(_ d: D) -> Any { Self(stored: nil, database: d) }\n") }),
+            ("the names' store built in the channel's target", Self.mutate(sources, ApprovalChannelStructureTests.serverPath) {
+                $0 + "\nlet zz = ReplyRecordNames(stored: nil)" }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!Self.unbuiltFailures(mutant).isEmpty, "canary '\(name)' must fail the lock")
+        }
+        // Over-match controls: names that only contain the type's, and a
+        // whole-line comment naming it.
+        #expect(Self.unbuiltFailures(Self.mutate(sources, "MenuStateModel.swift") {
+            $0 + "\nlet replyRecordNamesCount = 0, zzReplyRecordNamesSeen = 1"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never ReplyRecordNames(stored:)")
         }).isEmpty)
     }
 

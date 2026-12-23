@@ -55,6 +55,8 @@ struct PersistenceTests {
         #expect(DefaultsKey.remoteControlStopped == "remoteControlStopped")
         // F4 replies: whether Replies are switched on (default off).
         #expect(DefaultsKey.remoteApprovalsRepliesEnabled == "remoteApprovalsRepliesEnabled")
+        // #388: the slots whose reply records are to be deleted (IDs only).
+        #expect(DefaultsKey.remoteApprovalsRememberedReplies == "remoteApprovalsRememberedReplies")
         // The 2026-10-18 redesign's `menuPanelStyle` scaffold is no longer a
         // live key — retired at the design freeze (RetiredDefaultsKey).
     }
