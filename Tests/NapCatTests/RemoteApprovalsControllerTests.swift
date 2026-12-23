@@ -805,6 +805,9 @@ struct RemoteApprovalsControllerTests {
         world.controller.setEnabled(true)
         world.prompt("abcde", preview: #"{"command":"sudo ls"}"#)
         world.prompt("bcdef")
+        // Both prompts are kept with this code, logged in the order they were
+        // sent: one wait for each, so both lines are in before the off.
+        #expect(world.nextPrompt(endingIn: "suppressed.notArmed") != nil, "the first prompt's own line")
         let id = try #require(world.nextPrompt(endingIn: "suppressed.notArmed"))
         world.decide(id)
         #expect(world.audits.next(where: { $0.hasSuffix("ignored.notForwarded") }) != nil)
