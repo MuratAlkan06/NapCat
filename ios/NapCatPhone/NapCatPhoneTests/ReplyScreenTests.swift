@@ -219,4 +219,250 @@ import UIKit
         #expect(card.offer == (try world.verified(try world.offer())) && card.id == ReplyWire.name(of: .offer(slot: ReplyWorld.slot)))
         #expect(card.composer != nil && card.canSend == false && card.write == .none && card.status == nil, "an empty draft")
     }
+
+    // MARK: The field above the keyboard (#392)
+
+    /// The page's visible part over the keyboard, and the space the field
+    /// keeps around it.
+    static let visible = CGRect(x: 0, y: 100, width: 400, height: 440)
+    static let space: CGFloat = 16
+
+    static func band(_ top: CGFloat, _ height: CGFloat) -> CGRect { CGRect(x: 32, y: top, width: 336, height: height) }
+
+    static func target(_ field: CGRect, line: CGRect, typing: Bool = false) -> CGRect? {
+        ReplyTextInput.target(field: field, line: line, visible: visible, margin: space, typing: typing)
+    }
+
+    /// As the keyboard comes up, the whole field and its space are brought
+    /// into view, from under the keyboard and from above the screen's top;
+    /// nothing moves once both are in view, to the point.
+    @Test func theWholeFieldAndItsSpaceAreBroughtIntoView() {
+        for top: CGFloat in [700, 500, 437, 115, 0] {
+            let field = Self.band(top, 88)
+            let whole: CGRect = Self.band(top - 16, 120)
+            #expect(Self.target(field, line: Self.band(top + 7, 24)) == whole, "\(top)")
+        }
+        for top: CGFloat in [436, 300, 116] {
+            #expect(Self.target(Self.band(top, 88), line: Self.band(top + 7, 24)) == nil, "\(top)")
+        }
+    }
+
+    /// As the reply is typed, nothing moves while the line being typed and
+    /// its space are in view, wherever the rest of the field is; once they are
+    /// not, the field comes back.
+    @Test func typingBringsTheLineBackOnlyOnceItHasLeft() {
+        let cut = Self.band(60, 88)
+        #expect(Self.target(cut, line: Self.band(120, 24), typing: true) == nil, "the last line in view, the first above the top")
+        #expect(Self.target(cut, line: Self.band(120, 24)) == Self.band(44, 120), "the keyboard still brings the whole field")
+        #expect(Self.target(cut, line: Self.band(67, 24), typing: true) == Self.band(44, 120), "the first line, above the top")
+        #expect(Self.target(Self.band(520, 88), line: Self.band(527, 24), typing: true) == Self.band(504, 120), "under the keyboard")
+    }
+
+    /// The field scrolls its own text to the line being typed, a moment
+    /// after the change: a line read outside the field counts as at its
+    /// nearer end, and one that is no place as the whole field.
+    @Test func theLineIsReadWithinTheField() {
+        let shown = Self.band(436, 88)
+        #expect(Self.target(shown, line: Self.band(522, 24), typing: true) == nil)
+        #expect(Self.target(shown, line: Self.band(4000, 24), typing: true) == nil)
+        let under = Self.band(520, 88)
+        let whole: CGRect = Self.band(504, 120)
+        #expect(Self.target(under, line: Self.band(-900, 24), typing: true) == whole)
+        #expect(Self.target(Self.band(500, 88), line: Self.band(-900, 24), typing: true) == nil, "its first line and the space around it in view")
+        for nowhere in [CGRect.null, CGRect.infinite] {
+            #expect(Self.target(shown, line: nowhere, typing: true) == nil)
+            #expect(Self.target(under, line: nowhere, typing: true) == whole)
+        }
+    }
+
+    /// A field that does not fit over the keyboard with its space: the line
+    /// being typed is brought into view, or the field while that line is
+    /// nowhere yet.
+    @Test func aFieldTooTallShowsTheLineBeingTyped() {
+        let tall = Self.band(200, 409)
+        #expect(Self.target(tall, line: Self.band(540, 60)) == Self.band(524, 92))
+        #expect(Self.target(tall, line: Self.band(207, 60)) == nil)
+        #expect(Self.target(Self.band(200, 408), line: Self.band(207, 60)) == Self.band(184, 440), "one that just fits is brought whole")
+        let whole: CGRect = Self.band(184, 441)
+        for nowhere in [CGRect.null, CGRect.infinite] {
+            #expect(Self.target(tall, line: nowhere) == whole, "a line that is nowhere is read as the field")
+        }
+    }
+
+    /// A page that keeps what it is asked to scroll to.
+    final class Page: UIScrollView {
+        var asked: [(target: CGRect, animated: Bool)] = []
+        override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
+            asked.append((rect, animated))
+            super.scrollRectToVisible(rect, animated: animated)
+        }
+    }
+
+    /// A field whose focus the test sets.
+    final class Field: UITextView {
+        var hasFocus = false
+        override var isFirstResponder: Bool { hasFocus }
+    }
+
+    /// Fields on a page 600 points tall, its last 260 under the keyboard,
+    /// each as the screen makes it, over a notification centre of its own.
+    @MainActor struct World {
+        let page = Page(frame: CGRect(x: 0, y: 0, width: 400, height: 600))
+        let center = NotificationCenter()
+        let fields: [Field]
+        let coordinators: [ReplyTextInput.Coordinator]
+
+        init(tops: [CGFloat]) {
+            page.contentInsetAdjustmentBehavior = .never
+            page.contentSize = CGSize(width: 400, height: 2000)
+            page.contentInset.bottom = 260
+            fields = tops.map { top in
+                let field = Field(frame: ReplyScreenTests.band(top, 88))
+                ReplyTextInput.configure(field)
+                return field
+            }
+            coordinators = tops.map { _ in ReplyTextInput.Coordinator(changed: { _ in }) }
+            for (field, coordinator) in zip(fields, coordinators) {
+                // The page holds the field in a view of its own.
+                let host = UIView(frame: field.frame)
+                field.frame.origin = .zero
+                host.addSubview(field)
+                page.addSubview(host)
+                field.delegate = coordinator
+                coordinator.margin = ReplyScreenTests.space
+                coordinator.followKeyboard(for: field, center: center)
+            }
+        }
+
+        func keyboardShown() { center.post(name: UIResponder.keyboardDidShowNotification, object: nil) }
+    }
+
+    /// How far a page of `World` is scrolled once a field at 700 and its
+    /// space end where the keyboard starts: 700 + 88 + 16 - 340.
+    static let raised: CGFloat = 464
+
+    /// The keyboard up, the field with the focus is scrolled above it, its
+    /// space with it.
+    @Test func theFieldWithTheFocusIsScrolledAboveTheKeyboard() {
+        let world = World(tops: [700])
+        world.coordinators[0].reduceMotion = true
+        world.fields[0].hasFocus = true
+        world.keyboardShown()
+        #expect(world.page.asked.map(\.target) == [Self.band(684, 120)])
+        #expect(world.page.contentOffset.y == Self.raised)
+        world.keyboardShown()
+        #expect(world.page.asked.count == 1, "nothing more to move")
+    }
+
+    /// Without the focus nothing moves, as the keyboard comes up or as the
+    /// text changes; with two fields, the one with the focus moves alone.
+    @Test func onlyTheFieldWithTheFocusMovesThePage() {
+        let world = World(tops: [700, 1200])
+        world.keyboardShown()
+        world.coordinators[0].textViewDidChange(world.fields[0])
+        #expect(world.page.asked.isEmpty)
+        world.fields[1].hasFocus = true
+        world.keyboardShown()
+        world.coordinators[0].textViewDidChange(world.fields[0])
+        #expect(world.page.asked.map(\.target) == [Self.band(1184, 120)])
+    }
+
+    /// A page scrolled away from the line being typed comes back as more is
+    /// typed, and not before; a page that shows it stays.
+    @Test func thePageFollowsTheLineBeingTyped() {
+        let world = World(tops: [700])
+        world.coordinators[0].reduceMotion = true
+        world.fields[0].hasFocus = true
+        world.keyboardShown()
+        world.fields[0].text = (1...14).map { "line \($0)" }.joined(separator: "\n")
+        world.coordinators[0].textViewDidChange(world.fields[0])
+        #expect(world.page.asked.count == 1, "the field scrolls its own text")
+        world.page.contentOffset.y = 0
+        #expect(world.page.asked.count == 1)
+        world.coordinators[0].textViewDidChange(world.fields[0])
+        #expect(world.page.asked.count == 2)
+        #expect(world.page.contentOffset.y == Self.raised)
+    }
+
+    /// The system's own scroll animation, and none under Reduce Motion.
+    @Test(arguments: [false, true]) func thePageMovesWithoutAnimationUnderReduceMotion(_ reduceMotion: Bool) {
+        let world = World(tops: [700])
+        world.coordinators[0].reduceMotion = reduceMotion
+        world.fields[0].hasFocus = true
+        world.keyboardShown()
+        #expect(world.page.asked.map(\.animated) == [!reduceMotion])
+    }
+
+    /// The keyboard is followed from the field's making to its removal: a
+    /// removed field moves nothing, and nothing holds it or its coordinator.
+    @Test func theKeyboardIsFollowedNoLongerThanTheField() {
+        let removed = World(tops: [700])
+        removed.fields[0].hasFocus = true
+        ReplyTextInput.dismantleUIView(removed.fields[0], coordinator: removed.coordinators[0])
+        removed.keyboardShown()
+        #expect(removed.page.asked.isEmpty)
+
+        let center = NotificationCenter()
+        weak var field: UITextView?
+        weak var coordinator: ReplyTextInput.Coordinator?
+        autoreleasepool {
+            let view = UITextView()
+            let owner = ReplyTextInput.Coordinator(changed: { _ in })
+            owner.followKeyboard(for: view, center: center)
+            (field, coordinator) = (view, owner)
+        }
+        center.post(name: UIResponder.keyboardDidShowNotification, object: nil)
+        #expect(field == nil && coordinator == nil)
+    }
+
+    /// The field as the screen lays it out at `size`: its height, and the
+    /// space it keeps.
+    static func laidOut(at size: DynamicTypeSize) throws -> (height: CGFloat, margin: CGFloat) {
+        let screen = ReplyScreen(cards: [card(composer: ReplyComposer())], now: .now, biometry: .available(.faceID), edit: { _, _ in }, send: { _ in })
+        let host = UIHostingController(rootView: screen.environment(\.dynamicTypeSize, size))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        func field(in view: UIView) -> UITextView? {
+            (view as? UITextView) ?? view.subviews.lazy.compactMap(field).first
+        }
+        let found = try #require(field(in: host.view))
+        let coordinator = try #require(found.delegate as? ReplyTextInput.Coordinator)
+        return (found.bounds.height, coordinator.margin)
+    }
+
+    /// The field is two touch targets tall, taller as the text size grows
+    /// and never less; its space is the theme's, 16 points.
+    @Test func theFieldGrowsWithTheTextSize() throws {
+        let theme = ThemeID.fallback.theme
+        #expect(theme.minTouchTarget * 2 == 88 && theme.rowGap == Self.space)
+        for size: DynamicTypeSize in [.xSmall, .large] {
+            let field = try Self.laidOut(at: size)
+            #expect(field.height == 88 && field.margin == Self.space, "\(size)")
+        }
+        let grown: [CGFloat] = try [DynamicTypeSize.large, .xxxLarge, .accessibility1, .accessibility3, .accessibility5].map { try Self.laidOut(at: $0).height }
+        #expect(grown == grown.sorted() && Set(grown).count == grown.count, "\(grown)")
+    }
+
+    // MARK: A button that is off (#392)
+
+    /// Off, a button's label is in the secondary ink, whichever answer it
+    /// is, and reads at 4.5:1 on its surface; on, it is in its own ink.
+    @Test(arguments: PaletteID.allCases, PaletteLint.schemes)
+    func aButtonThatIsOffIsInTheSecondaryInk(_ palette: PaletteID, _ scheme: ColorScheme) {
+        let theme = ThemeID.fallback.theme(palette: palette)
+        func drawn(_ emphasis: RequestButtonStyle.Emphasis, _ isEnabled: Bool) -> PaletteLint.SRGB {
+            PaletteLint.SRGB(RequestButtonStyle.ink(emphasis, isEnabled: isEnabled, in: theme), scheme)
+        }
+        let quiet = PaletteLint.SRGB(theme.inkSecondary, scheme)
+        #expect(drawn(.accent, false) == quiet)
+        #expect(drawn(.ink, false) == quiet)
+        #expect(drawn(.accent, true) == PaletteLint.SRGB(theme.accent, scheme))
+        #expect(drawn(.ink, true) == PaletteLint.SRGB(theme.ink, scheme))
+        #expect(drawn(.accent, true) != quiet && drawn(.ink, true) != quiet)
+        let ratio: Double = PaletteLint.contrast(quiet, PaletteLint.SRGB(theme.surface, scheme))
+        #expect(ratio >= PaletteLint.textMinimum, "\(palette) \(scheme): \(PaletteLint.ratio(ratio))")
+    }
 }

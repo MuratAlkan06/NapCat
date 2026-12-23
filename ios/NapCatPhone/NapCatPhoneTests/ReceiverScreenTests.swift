@@ -82,6 +82,69 @@ import UIKit
         #expect(ReceiverScreen.capLine(rowCount: feed.alerts.count) != nil)
     }
 
+    // MARK: The title and the pill (#392)
+
+    /// The pill stands under the title at the accessibility text sizes, and
+    /// beside it at every other.
+    @Test func thePillStandsUnderTheTitleAtTheAccessibilitySizes() {
+        let stacked: [DynamicTypeSize] = DynamicTypeSize.allCases.filter { ReceiverScreen.stacksTitle(at: $0) }
+        let expected: [DynamicTypeSize] = [.accessibility1, .accessibility2, .accessibility3, .accessibility4, .accessibility5]
+        #expect(stacked == expected)
+    }
+
+    /// The least of the pill's sizes under the title fits every state's
+    /// words between the margins of the narrowest screen, 320 points; at
+    /// the largest text size they would not.
+    @Test @MainActor func everyStatesPillFitsUnderTheTitle() {
+        let room: CGFloat = 320 - 2 * ThemeID.fallback.theme.margin
+        func width(_ state: ConnectionState, at size: DynamicTypeSize) -> CGFloat {
+            UIHostingController(rootView: ConnectionPill(state: state).environment(\.dynamicTypeSize, size))
+                .sizeThatFits(in: CGSize(width: 4000, height: 4000)).width
+        }
+        for state in ConnectionState.allCases {
+            let least: CGFloat = width(state, at: .xxxLarge)
+            #expect(least > 0 && least <= room, "\(state): \(least)")
+        }
+        #expect(width(.iCloudUnavailable, at: .accessibility5) > room, "vacuity: the text size counts")
+    }
+
+    /// The title's row as its source says it: one layout or the other, by
+    /// the text size read from the environment, the title before the pill in
+    /// both, a heading; side by side, the space between them; one under the
+    /// other, the pill at the largest text size at which its words fit.
+    static let titleLayout: String = "let stacked = Self.stacksTitle(at: typeSize) "
+        + "let titleRow = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: theme.innerGap)) "
+        + ": AnyLayout(HStackLayout(alignment: .center, spacing: theme.innerGap)) "
+    static let titleParts: String = "titleRow { Text(Self.title) .font(theme.titleFont) .foregroundStyle(theme.ink) "
+        + ".accessibilityAddTraits(.isHeader) if stacked { fittedPill } else { Spacer(minLength: theme.innerGap) ConnectionPill(state: connection) } }"
+    static let pillHead: String = "private var fittedPill: some View { ViewThatFits(in: .horizontal) { ConnectionPill(state: connection) "
+    static let pillSizes: [String] = ["accessibility4", "accessibility3", "accessibility2", "accessibility1", "xxxLarge"]
+    static let pillTail: String = pillSizes.map { size in "ConnectionPill(state: connection).dynamicTypeSize(...DynamicTypeSize.\(size)) " }.joined()
+    static let titleRow: [String] = ["@Environment(\\.dynamicTypeSize) private var typeSize", titleLayout + titleParts, pillHead + pillTail + "} }"]
+
+    static func titleRowFailures(_ screen: String) -> [String] {
+        let code = SettingsReachabilityTests.flat(screen)
+        return titleRow.filter { !code.contains($0) }.map { "the screen lost '\($0)'" }
+    }
+
+    @Test func theTitleRowFollowsTheTextSize() throws {
+        let app = try CloudKitStructureTests.swiftFiles(under: CloudKitStructureTests.appDir)
+        let screen = try #require(app.first { $0.path == ListStateTests.screenFile }).text
+        #expect(Self.titleRowFailures(screen).isEmpty, "\(Self.titleRowFailures(screen))")
+        let mutants: [(String, String)] = [
+            ("the row kept at every size", screen.replacingOccurrences(of: "let stacked = Self.stacksTitle(at: typeSize)", with: "let stacked = false")),
+            ("the row stacked at every size", screen.replacingOccurrences(of: "let stacked = Self.stacksTitle(at: typeSize)", with: "let stacked = true")),
+            ("the pill not parted from the title", screen.replacingOccurrences(
+                of: "                    } else {\n                        Spacer(minLength: theme.innerGap)\n", with: "                    } else {\n")),
+            ("a pill wider than the screen", screen.replacingOccurrences(of: "                        fittedPill\n",
+                                                                        with: "                        ConnectionPill(state: connection)\n")),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant != screen, "'\(name)' did not apply")
+            #expect(!Self.titleRowFailures(mutant).isEmpty, "'\(name)' did not bite")
+        }
+    }
+
     // MARK: Pull to refresh
 
     /// AMENDED (#194): the screen is handed the prompts waiting here and the
