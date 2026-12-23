@@ -3,19 +3,12 @@ import Combine
 import os
 
 /// Creates and owns the NSStatusItem and its menu, and drives the animated
-/// pixel-art cat icon through AnimationEngine (P4). If the frame PNGs are
-/// missing from the bundle, the P1 placeholder icon stays and no animation
-/// runs — the app remains fully functional.
+/// cat icon through AnimationEngine. If the frame PNGs are missing from the
+/// bundle, the placeholder icon stays and no animation runs — the app remains
+/// fully functional.
 @MainActor
 final class StatusItemController {
     private static let logger = Logger(subsystem: "com.muratalkan.napcat", category: "statusitem")
-
-    /// Menu bar icon render height in points (18 → 21 per user request,
-    /// 2026-07-10). Applies to loaded frame images and the placeholder. The
-    /// idle frames are rendered 1:1 at 21px (the hand-drawn groom→sit cycle,
-    /// 2026-11-19); run/sit remain 18px on-grid art upscaled to 21pt until
-    /// their replacements are drawn.
-    static let iconPointHeight: CGFloat = 21
 
     private let statusItem: NSStatusItem
     private let menuContent: MenuContentView
@@ -77,8 +70,8 @@ final class StatusItemController {
         button.setAccessibilityLabel(statusItemName)
     }
 
-    /// Loads every animation frame from a frames directory as an
-    /// iconPointHeight-tall template image with @1x and @2x bitmap
+    /// Loads every animation frame from a frames directory as a template image
+    /// of `FrameStripView.frameSize` with @1x and @2x bitmap
     /// representations. ANY missing or undecodable file fails the whole load
     /// (nil → caller keeps the placeholder icon). Internal so tests can point
     /// it at the repo's Resources/frames.
@@ -90,19 +83,13 @@ final class StatusItemController {
                 guard
                     let data1x = try? Data(contentsOf: directory.appendingPathComponent("\(name).png")),
                     let rep1x = NSBitmapImageRep(data: data1x),
-                    rep1x.pixelsHigh > 0,
                     let data2x = try? Data(contentsOf: directory.appendingPathComponent("\(name)@2x.png")),
                     let rep2x = NSBitmapImageRep(data: data2x)
                 else { return nil }
-                // Height renders at iconPointHeight; width follows the
-                // frame's pixel aspect ratio so non-square frames scale
-                // proportionally (all current frames are square — run/sit 18px,
-                // idle 21px → 21×21pt). Both backings cover the same point
+                // One size for every frame of every set, so the item never
+                // changes its width. Both backings cover the same point
                 // rect → 1x+2x.
-                let pointSize = NSSize(
-                    width: Self.iconPointHeight * CGFloat(rep1x.pixelsWide) / CGFloat(rep1x.pixelsHigh),
-                    height: Self.iconPointHeight
-                )
+                let pointSize = FrameStripView.frameSize
                 rep1x.size = pointSize
                 rep2x.size = pointSize
                 let image = NSImage(size: pointSize)
@@ -118,16 +105,17 @@ final class StatusItemController {
         return result
     }
 
-    /// Simple cat-ish silhouette (head + two ears) drawn in code at
-    /// iconPointHeight (square). Template image (black + alpha) so the system
-    /// tints it for the menu bar. Kept as the fallback icon when the frame
-    /// assets cannot be loaded. Internal (not private) so tests can inspect it.
+    /// Simple cat-ish silhouette (head + two ears) drawn in code, as tall as
+    /// the icon and centred in a frame's width, so the item is as wide with it
+    /// as with a frame. Template image (black + alpha) so the system tints it
+    /// for the menu bar. Kept as the fallback icon when the frame assets
+    /// cannot be loaded. Internal (not private) so tests can inspect it.
     static func placeholderIcon() -> NSImage {
-        let size = NSSize(width: iconPointHeight, height: iconPointHeight)
-        let image = NSImage(size: size, flipped: false) { rect in
+        let image = NSImage(size: FrameStripView.frameSize, flipped: false) { rect in
             // Paths are authored in the original 18×18 design space; scale
-            // the context so the silhouette fills the current icon size.
+            // the context so the silhouette fills the icon's height.
             let transform = NSAffineTransform()
+            transform.translateX(by: (rect.width - rect.height) / 2, yBy: 0)
             transform.scale(by: rect.height / 18)
             transform.concat()
 
@@ -172,9 +160,8 @@ final class StatusItemController {
 /// every menu bar.
 @MainActor
 final class FrameStripView: NSView {
-    /// One frame's size in the menu bar; every frame is square.
-    static let frameSize = NSSize(width: StatusItemController.iconPointHeight,
-                                  height: StatusItemController.iconPointHeight)
+    /// One frame's size in the menu bar, the same for every set.
+    static let frameSize = NSSize(width: FrameSet.baseSize.width, height: FrameSet.baseSize.height)
 
     private let frames: [FrameSet: [NSImage]]
     /// Drawn when a set is first shown, for the button's size at that time.

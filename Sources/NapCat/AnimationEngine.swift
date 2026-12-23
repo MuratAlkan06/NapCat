@@ -1,44 +1,51 @@
 import AppKit
 import os
 
-/// The icon animations (PLAN.md ADR §10). Frame PNGs live in the app bundle
-/// under Resources/frames/ and are rendered by scripts/render_frames.swift
-/// (`make frames`): run/sit from in-code grids, idle from the user's
-/// hand-drawn art.
+/// The icon's animations: one cat, drawn on one scale and one ground line.
+/// Frame PNGs live in the app bundle under Resources/frames/ and are rendered
+/// by scripts/render_frames.swift (`make frames`): idle from the hand-drawn
+/// art in art/idle, the other sets from the art made from it in art/run.
 enum FrameSet: String, CaseIterable, Sendable {
+    /// The running cat: six strides, looped.
     case run
-    /// The user's hand-drawn 17-frame groom→sit cycle (art/idle/).
+    /// One big jump. It starts and ends where the run loop does.
+    case rare
+    /// Getting up: from the upright sit through a stretch into the run.
+    case rise
+    /// Braking, one turn around himself, sitting down upright.
+    case down
+    /// The hand-drawn 17-frame groom→sit cycle.
     case idle
+    /// Charging is paused: the upright sit that ends the idle cycle. It uses
+    /// two frames of that set and has no files of its own.
     case sit
+
+    /// Pixels of every @1x frame, which are also the points it covers in the
+    /// menu bar (the @2x asset is exactly twice this). One size for all sets,
+    /// so the icon keeps its width whatever the cat does. The height is the
+    /// icon's locked render height (user decision 2026-07-10).
+    static let baseSize = (width: 27, height: 21)
 
     var frameCount: Int {
         switch self {
-        case .run: return 5
+        case .run: return 52
+        case .rare: return 30
+        case .rise: return 29
+        case .down: return 83
         case .idle: return 17
         case .sit: return 2
         }
     }
 
-    /// Pixel height of the @1x frame PNG for this set (the @2x asset is exactly
-    /// twice this). run/sit are 18px on-grid pixel art; idle (the hand-drawn
-    /// groom→sit cycle) is rendered at iconPointHeight = 21px, the scale the
-    /// retired grooming-cat still introduced (decision log 2026-07-11). All
-    /// frames are square.
-    var baseDimension: Int {
-        switch self {
-        case .run, .sit: return 18
-        case .idle: return 21
-        }
-    }
-
     /// Base names of the frame files on disk ("run0" → run0.png + run0@2x.png).
     var frameNames: [String] {
-        (0..<frameCount).map { "\(rawValue)\($0)" }
+        if self == .sit { return ["idle16", "idle15"] }
+        return (0..<frameCount).map { "\(rawValue)\($0)" }
     }
 
     /// The order the engine shows this set's frames in, as ASSET indices into
     /// `frameNames` (an asset may appear more than once, never twice in a
-    /// row); the engine loops it. run/sit play their frames straight through.
+    /// row). Every set but idle plays its frames straight through.
     /// idle plays the 17 frames forward (paw-lick 0–4, paw lowers 5–11,
     /// settles into the sit 12–16), then a RETURN
     /// TRANSITION of existing lowering frames in reverse, every second one —
@@ -47,8 +54,8 @@ enum FrameSet: String, CaseIterable, Sendable {
     /// 2026-11-19: no new art).
     var playbackSequence: [Int] {
         switch self {
-        case .run, .sit: return Array(0..<frameCount)
         case .idle: return Array(0..<frameCount) + [15, 13, 11, 9, 7, 5]
+        case .run, .rare, .rise, .down, .sit: return Array(0..<frameCount)
         }
     }
 }

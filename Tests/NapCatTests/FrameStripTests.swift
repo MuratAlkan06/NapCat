@@ -34,7 +34,7 @@ struct FrameStripTests {
 
     /// A button of the size the menu bar gives the icon.
     private static func makeButton(height: CGFloat = 22) -> DisplayCountingButton {
-        let button = DisplayCountingButton(frame: NSRect(x: 0, y: 0, width: 37, height: height))
+        let button = DisplayCountingButton(frame: NSRect(x: 0, y: 0, width: 43, height: height))
         button.isBordered = false
         button.title = ""
         button.imagePosition = .imageOnly
@@ -62,7 +62,7 @@ struct FrameStripTests {
     /// One window with one pixel per point and one with two, for every test
     /// of the suite and never let go.
     private static let windows: [ScaledWindow] = [CGFloat(1), 2].map { scale in
-        let window = ScaledWindow(contentRect: NSRect(x: 0, y: 0, width: 120, height: 60),
+        let window = ScaledWindow(contentRect: NSRect(x: 0, y: 0, width: 140, height: 60),
                                   styleMask: .borderless, backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.scale = scale
@@ -341,8 +341,7 @@ struct FrameStripTests {
                 #expect(button.fittingSize == reference.fittingSize, "\(set)\(index)")
             }
         }
-        let side: CGFloat = StatusItemController.iconPointHeight
-        #expect(FrameStripView.frameSize == NSSize(width: side, height: side))
+        #expect(FrameStripView.frameSize == NSSize(width: 27, height: 21))
     }
 
     /// The cat stays where the button puts its own image when the menu bar
