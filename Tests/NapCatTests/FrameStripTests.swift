@@ -218,7 +218,7 @@ struct FrameStripTests {
     @Test func theEnginesFramesReachTheButton() throws {
         let (button, strip) = try Self.makeStrip()
         let reference = Self.makeButton()
-        let run = try #require(Self.frames?[.run]), idle = try #require(Self.frames?[.idle])
+        let run = try #require(Self.frames?[.run]), down = try #require(Self.frames?[.down])
         func shows(_ image: NSImage) throws -> Bool {
             Self.alike(try Self.picture(of: button), try Self.ownPicture(of: image, in: reference))
         }
@@ -236,7 +236,8 @@ struct FrameStripTests {
         engine.handleScreensDidWake()
         #expect(try shows(run[0]))
         engine.setAppState(stayAwakeOn: false, chargePaused: false)
-        #expect(try shows(idle[0]))
+        engine.tick()
+        #expect(try shows(down[0]))
     }
 
     /// The set's other frames lie left and right of the one that shows. None

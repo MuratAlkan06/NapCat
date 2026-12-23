@@ -26,11 +26,11 @@ struct AnimationMappingTests {
 
     static let table: [Row] = [
         Row(stayAwakeOn: true, chargePaused: true, screenAwake: true,
-            expectedSet: .run, expectedFPS: 10,
+            expectedSet: .run, expectedFPS: 15,
             rationale: "PRIORITY: stay-awake beats charge-paused — run implies an awake purpose is active"),
         Row(stayAwakeOn: true, chargePaused: false, screenAwake: true,
-            expectedSet: .run, expectedFPS: 10,
-            rationale: "stay-awake ON → run @10fps"),
+            expectedSet: .run, expectedFPS: 15,
+            rationale: "stay-awake ON → run @15fps"),
         Row(stayAwakeOn: false, chargePaused: true, screenAwake: true,
             expectedSet: .sit, expectedFPS: 1,
             rationale: "charge paused at limit → sit @1fps"),
@@ -82,12 +82,12 @@ struct AnimationMappingTests {
         for set in FrameSet.allCases { #expect(set.frameNames.count == set.frameCount, "\(set)") }
     }
 
-    /// The idle cadence is the one named tunable, and the mapping uses it.
-    @Test func idleCadenceIsTheNamedTunable() {
-        let idle = AnimationEngine.frameSet(stayAwakeOn: false, chargePaused: false, screenAwake: true)
-        #expect(idle?.set == .idle)
-        #expect(idle?.fps == AnimationEngine.idleFPS)
-        #expect(AnimationEngine.idleFPS == 3.0, "user pick from previews (2026-11-19): continuous 3 fps")
+    /// Each set's rate. (Idle: user pick from previews, 2026-11-19: continuous
+    /// 3 fps.)
+    @Test(arguments: FrameSet.allCases)
+    func everySetsRateIsPinned(set: FrameSet) {
+        let rates: [FrameSet: Double] = [.run: 15, .rare: 15, .rise: 15, .down: 15, .idle: 3, .sit: 1]
+        #expect(set.fps == rates[set])
     }
 
     /// Every other set plays its frames straight through; idle plays all 17 forward,
@@ -125,15 +125,15 @@ struct AnimationMappingTests {
 
     @Test func restartOnlyWhenSelectionChanges() {
         typealias Selection = (set: FrameSet, fps: Double)
-        let run10: Selection = (.run, 10)
+        let run: Selection = (.run, 15)
         // No change → keep the current phase.
-        #expect(!AnimationEngine.shouldRestart(from: run10, to: (.run, 10)))
+        #expect(!AnimationEngine.shouldRestart(from: run, to: (.run, 15)))
         #expect(!AnimationEngine.shouldRestart(from: nil, to: nil))
-        // Any change of set, fps, or stopped-ness → restart at frame 0.
-        #expect(AnimationEngine.shouldRestart(from: run10, to: (.sit, 1)))
-        #expect(AnimationEngine.shouldRestart(from: run10, to: (.run, 5)))
-        #expect(AnimationEngine.shouldRestart(from: run10, to: nil))
-        #expect(AnimationEngine.shouldRestart(from: nil, to: run10))
+        // Any change of set, fps, or stopped-ness → on to the new selection.
+        #expect(AnimationEngine.shouldRestart(from: run, to: (.sit, 1)))
+        #expect(AnimationEngine.shouldRestart(from: run, to: (.run, 5)))
+        #expect(AnimationEngine.shouldRestart(from: run, to: nil))
+        #expect(AnimationEngine.shouldRestart(from: nil, to: run))
     }
 }
 
@@ -157,7 +157,7 @@ struct AnimationEngineBehaviorTests {
         let (engine, recorder) = makeEngine()
         engine.setAppState(stayAwakeOn: false, chargePaused: false)
         #expect(engine.currentSet == .idle)
-        #expect(engine.currentFPS == AnimationEngine.idleFPS)
+        #expect(engine.currentFPS == 3)
         #expect(engine.frameIndex == 0)
         #expect(engine.isAnimating)
         #expect(recorder.events.first?.set == .idle)
@@ -210,19 +210,26 @@ struct AnimationEngineBehaviorTests {
         #expect(engine.currentSet == .run)
     }
 
-    @Test func stateChangeRestartsAtFrameZero() {
+    /// A change of state says at once where he goes, and he goes there by the
+    /// way CatMotionTests cover.
+    @Test func aStateChangeLeadsToTheNewSet() {
         let (engine, recorder) = makeEngine()
         engine.setAppState(stayAwakeOn: true, chargePaused: true)
         #expect(engine.currentSet == .run, "priority: stay-awake beats paused")
+        #expect(engine.shownSet == .run)
         engine.tick()
         #expect(engine.frameIndex == 1)
-        // Stay-awake turns off while the pause holds → sit, reset to 0.
+        // Stay-awake turns off while the pause holds → on to the sit.
         engine.setAppState(stayAwakeOn: false, chargePaused: true)
         #expect(engine.currentSet == .sit)
         #expect(engine.currentFPS == 1)
+        #expect(engine.shownSet == .run && engine.timerFPS == 15, "he runs on to the stride start")
+        while engine.shownSet != .sit && engine.tickCount < 200 { engine.tick() }
+        #expect(engine.shownSet == .sit && engine.timerFPS == 1)
         #expect(engine.frameIndex == 0)
         #expect(recorder.events.last?.set == .sit)
         #expect(recorder.events.last?.index == 0)
+        #expect(engine.tickCount == 1 + 7 + 83 + 1)
     }
 
     @Test func screenSleepStopsTicksAndWakeResumesAtFrameZero() {
@@ -272,7 +279,8 @@ struct AnimationTimerStructureTests {
         func count(_ text: String) -> Int { source.components(separatedBy: text).count - 1 }
         #expect(count("RunLoop.main.add(newTimer, forMode: .common)") == 1)
         #expect(count("RunLoop") == 1, "one timer, added once")
-        #expect(count("let interval = 1.0 / target.fps") == 1)
+        #expect(count("let interval = 1.0 / fps") == 1)
+        #expect(count("startTimer(fps: fps)") == 2, "after a tick and after a change of state")
         #expect(count("newTimer.tolerance = interval / 10") == 1)
     }
 

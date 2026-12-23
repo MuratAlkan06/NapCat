@@ -37,6 +37,16 @@ enum FrameSet: String, CaseIterable, Sendable {
         }
     }
 
+    /// Frames a second. The slow idle cycle (its 23-step playback sequence
+    /// ≈ a 7.7 s loop) is a user pick from real-size previews, 2026-11-19.
+    var fps: Double {
+        switch self {
+        case .run, .rare, .rise, .down: return 15
+        case .idle: return 3
+        case .sit: return 1
+        }
+    }
+
     /// Base names of the frame files on disk ("run0" → run0.png + run0@2x.png).
     var frameNames: [String] {
         if self == .sit { return ["idle16", "idle15"] }
@@ -61,26 +71,28 @@ enum FrameSet: String, CaseIterable, Sendable {
 }
 
 /// Drives the animated status-item icon: a pure state → (frame set, fps)
-/// mapping plus a main-runloop timer that walks the set's `playbackSequence`
-/// and reports each frame's asset index through `onFrame` (PLAN.md ADR §10).
+/// mapping plus a main-runloop timer that shows one frame after the other and
+/// reports each frame's asset index through `onFrame`.
 ///
 /// Locked mapping (user decision 2026-07-09; idle amended 2026-11-19):
-///   stay-awake ON            → run  @ 10 fps
-///   else charging paused     → sit  @  1 fps
-///   else                     → idle @ `idleFPS` (3 fps)
+///   stay-awake ON            → run
+///   else charging paused     → sit
+///   else                     → idle
 ///   screens asleep           → nil  (timer stopped)
-///
-/// Idle is the user's hand-drawn 17-frame groom→sit cycle (it replaced the
-/// static grooming-cat "sleep" still, user ruling 2026-11-19), looped
-/// continuously at `idleFPS`: forward through the 17 frames, then the
-/// reversed paw-raise return transition (`FrameSet.playbackSequence`).
 ///
 /// PRIORITY: stay-awake beats charge-paused — while both are true the cat
 /// runs, because running signals "an awake purpose is active"; the sit pose
 /// returns as soon as stay-awake turns off while the pause holds.
 ///
-/// The timer restarts cleanly on any state change (sequence position and
-/// frame index reset to 0); a no-op state update never resets the phase.
+/// The mapping says what the cat ends up doing. A change of it takes him there
+/// by the way `CatMotion` plans: he gets up before he runs, and brakes, turns
+/// round once and sits down when he stops. At launch and when the screens wake
+/// there is no way: he is in the set at once, from its start. While he runs he
+/// makes a big jump now and then (`CatMotion.loopsBeforeAJump`).
+///
+/// The timer runs at the rate of the set on screen and restarts when a change
+/// of state moves the cat to another frame at once; a no-op state update never
+/// resets the phase.
 /// `tickCount` is cumulative and is logged when the screens sleep and when
 /// the animation resumes, so the morning `pmset displaysleepnow` check can
 /// prove the timer stopped (identical counts across the dark window).
@@ -97,16 +109,28 @@ final class AnimationEngine: NSObject {
 
     // MARK: Outputs / state
 
-    /// nil while the animation is stopped (screens asleep).
+    /// The set the state asks for, by the mapping, and its rate; nil while the
+    /// animation is stopped (screens asleep).
     private(set) var currentSet: FrameSet?
     private(set) var currentFPS: Double = 0
+    /// The set on screen (what `onFrame` last reported): `currentSet`, or one
+    /// on the way to it.
+    private(set) var shownSet = FrameSet.idle
     /// The ASSET index on screen (what `onFrame` last reported) — always
     /// `sequence[sequencePosition]`.
     private(set) var frameIndex = 0
-    /// Cursor into the current set's `playbackSequence`.
+    /// Cursor into the shown set's `playbackSequence`.
     private(set) var sequencePosition = 0
-    /// The current set's `playbackSequence`, captured when the set starts.
+    /// The shown set's `playbackSequence`.
     private var sequence: [Int] = []
+    /// The rate the timer runs at: the shown set's, on the way to the run the
+    /// run's.
+    private(set) var timerFPS: Double = 0
+    /// Loops of the run to go before the next big jump; nil when he does not
+    /// run.
+    private var loopsLeft: Int?
+    /// False until the app has told its state for the first time.
+    private var knowsState = false
     /// Cumulative timer fires — the hook for the display-sleep pause check.
     private(set) var tickCount = 0
 
@@ -120,19 +144,18 @@ final class AnimationEngine: NSObject {
     /// Tests pass false so no real Timer ever lands on the main runloop
     /// (they drive `tick()` manually); production uses the default.
     private let schedulesTimers: Bool
+    /// Chooses how many loops he runs before a big jump; tests fix it.
+    private let chooseLoops: () -> Int
     private var timer: Timer?
 
-    init(schedulesTimers: Bool = true) {
+    init(schedulesTimers: Bool = true,
+         chooseLoops: @escaping () -> Int = { Int.random(in: CatMotion.loopsBeforeAJump) }) {
         self.schedulesTimers = schedulesTimers
+        self.chooseLoops = chooseLoops
         super.init()
     }
 
     // MARK: - Pure mapping (unit-tested; the locked table above)
-
-    /// Cadence of the idle groom→sit cycle — the ONE tunable for how fast the
-    /// idle cat moves (its 23-step playback sequence at 3 fps ≈ a 7.7 s
-    /// loop). User pick from real-size previews, 2026-11-19: continuous 3 fps.
-    nonisolated static let idleFPS: Double = 3.0
 
     nonisolated static func frameSet(
         stayAwakeOn: Bool,
@@ -140,14 +163,14 @@ final class AnimationEngine: NSObject {
         screenAwake: Bool
     ) -> (set: FrameSet, fps: Double)? {
         guard screenAwake else { return nil }
-        if stayAwakeOn { return (.run, 10) }
-        if chargePaused { return (.sit, 1) }
-        return (.idle, idleFPS)
+        if stayAwakeOn { return (.run, FrameSet.run.fps) }
+        if chargePaused { return (.sit, FrameSet.sit.fps) }
+        return (.idle, FrameSet.idle.fps)
     }
 
-    /// Pure restart decision: any change of set or fps (including to/from
-    /// stopped) restarts the animation at frame 0; identical selections keep
-    /// the current phase.
+    /// Pure restart decision: any change of what the state asks for (including
+    /// to/from stopped) sets the cat on his way there; identical selections
+    /// keep the current phase.
     nonisolated static func shouldRestart(
         from old: (set: FrameSet, fps: Double)?,
         to new: (set: FrameSet, fps: Double)?
@@ -170,14 +193,16 @@ final class AnimationEngine: NSObject {
 
     /// App-state inputs come from the SAME observed state the menu renders
     /// (MenuStateModel mirrors): observed pmset state and
-    /// ChargeLimiter.featureState == .paused.
+    /// ChargeLimiter.featureState == .paused. The first one is no change of
+    /// state: it shows straight away, like the idle cat `start()` shows.
     func setAppState(stayAwakeOn: Bool, chargePaused: Bool) {
         self.stayAwakeOn = stayAwakeOn
         self.chargePaused = chargePaused
         apply()
+        knowsState = true
     }
 
-    // MARK: - Screen sleep / wake (ADR §10)
+    // MARK: - Screen sleep / wake
 
     @objc private func screensDidSleepNotification(_ notification: Notification) {
         handleScreensDidSleep()
@@ -200,15 +225,16 @@ final class AnimationEngine: NSObject {
 
     // MARK: - Timer
 
-    /// One animation step: advance the cursor through the playback sequence
-    /// (wrapping to its start) and show that asset. Called by the repeating
-    /// timer; internal so tests can advance frames without real time.
+    /// One animation step: show the frame that follows the one on screen.
+    /// Called by the repeating timer; internal so tests can advance frames
+    /// without real time.
     func tick() {
-        guard let set = currentSet else { return }
+        guard let goal = currentSet else { return }
         tickCount += 1
-        sequencePosition = (sequencePosition + 1) % sequence.count
-        frameIndex = sequence[sequencePosition]
-        onFrame?(set, frameIndex)
+        if shownSet == .run && sequencePosition == sequence.count - 1 { loopsLeft = loopsLeft.map { $0 - 1 } }
+        play(CatMotion.next(after: shownSet, at: sequencePosition, goal: goal, jumpIsDue: (loopsLeft ?? 0) <= 0))
+        let fps = CatMotion.fps(of: shownSet, goal: goal)
+        if fps != timerFPS { startTimer(fps: fps) }
     }
 
     @objc private func timerFired(_ timer: Timer) {
@@ -224,38 +250,60 @@ final class AnimationEngine: NSObject {
         let current: (set: FrameSet, fps: Double)? = currentSet.map { (set: $0, fps: currentFPS) }
         guard Self.shouldRestart(from: current, to: target) else { return }
 
-        timer?.invalidate()
-        timer = nil
-
         guard let target else {
+            timer?.invalidate()
+            timer = nil
             currentSet = nil
             currentFPS = 0
+            loopsLeft = nil
             Self.logger.notice("animation paused (screens asleep) tickCount=\(self.tickCount)")
             return
         }
 
         currentSet = target.set
         currentFPS = target.fps
-        sequence = target.set.playbackSequence
-        sequencePosition = 0
-        frameIndex = sequence[0]
-        onFrame?(target.set, frameIndex)
-
-        if schedulesTimers {
-            let interval = 1.0 / target.fps
-            let newTimer = Timer(
-                timeInterval: interval,
-                target: self,
-                selector: #selector(timerFired(_:)),
-                userInfo: nil,
-                repeats: true
-            )
-            newTimer.tolerance = interval / 10
-            // .common so the animation keeps running while the menu is open
-            // (menu tracking runs the runloop in event-tracking mode).
-            RunLoop.main.add(newTimer, forMode: .common)
-            timer = newTimer
-        }
+        move(straight: current == nil || !knowsState)
         Self.logger.notice("animation → \(target.set.rawValue, privacy: .public) @ \(target.fps, privacy: .public) fps, tickCount=\(self.tickCount)")
+    }
+
+    /// Takes the cat to the set the state asks for now: straight into its
+    /// start, or on his way there from the frame he is in.
+    private func move(straight: Bool) {
+        guard let goal = currentSet else { return }
+        let here: CatMotion.Place = (shownSet, sequencePosition)
+        let place: CatMotion.Place = straight ? (goal, 0) : CatMotion.turn(from: shownSet, at: sequencePosition, to: goal)
+        let isMoved = straight || place != here
+        if isMoved { play(place) }
+        let fps = CatMotion.fps(of: shownSet, goal: goal)
+        if isMoved || fps != timerFPS { startTimer(fps: fps) }
+    }
+
+    /// Shows one frame, and counts his loops anew when he starts to run.
+    private func play(_ target: CatMotion.Place) {
+        (shownSet, sequencePosition) = target
+        loopsLeft = shownSet == .run ? loopsLeft ?? chooseLoops() : nil
+        sequence = target.set.playbackSequence
+        frameIndex = sequence[sequencePosition]
+        onFrame?(target.set, frameIndex)
+    }
+
+    private func startTimer(fps: Double) {
+        timer?.invalidate()
+        timer = nil
+        timerFPS = fps
+        guard schedulesTimers else { return }
+        let interval = 1.0 / fps
+        let newTimer = Timer(
+            timeInterval: interval,
+            target: self,
+            selector: #selector(timerFired(_:)),
+            userInfo: nil,
+            repeats: true
+        )
+        newTimer.tolerance = interval / 10
+        // .common so the animation keeps running while the menu is open
+        // (menu tracking runs the runloop in event-tracking mode).
+        RunLoop.main.add(newTimer, forMode: .common)
+        timer = newTimer
     }
 }
