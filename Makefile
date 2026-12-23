@@ -141,7 +141,13 @@ release-artifacts: all
 # Only the run is sensitive to machine load, so a caller sharing this Mac can
 # hold its test slot for the run alone:
 #   make build-tests && <take the slot> && make run-tests
-# Each phase keeps its output in .build/make-<phase>.log.
+# Each phase keeps its output in .build/make-<phase>.log and starts by
+# removing the old log, so its checks read only what this run printed. A
+# phase that cannot remove the old log or start a new one says so and fails
+# before anything is built or run. A log that could not be written whole
+# fails the phase too, whatever swift returned. When the compile is retried,
+# the first attempt's log is kept as .build/make-build-tests.first.log until
+# the next build-tests.
 #
 # run-tests takes an optional test filter, read from the make command line
 # only:
@@ -175,14 +181,23 @@ override RUN_TESTS_FILTER_NONE := printf 'run-tests: no test matched TEST_FILTER
 override RUN_TESTS_ENV_FILTER = $(if $(filter environment%,$(origin TEST_FILTER)),$(info run-tests: TEST_FILTER from the environment is ignored (a filter is read from the make command line only); running the whole suite))
 
 define RUN_TESTS
-$(RUN_TESTS_ENV_FILTER)$(if $(RUN_TESTS_FILTERED),$(RUN_TESTS_FILTER_FIRST))bin=`swift build --show-bin-path $(SWIFT_TEST_FLAGS)` || exit 1; \
+$(RUN_TESTS_ENV_FILTER)$(if $(RUN_TESTS_FILTERED),$(RUN_TESTS_FILTER_FIRST))log=.build/make-run-tests.log; st=.build/make-run-tests.status; \
+if ! { mkdir -p .build && rm -f "$$log" && touch "$$log"; } 2>/dev/null; then \
+	echo "run-tests: could not remove the old $$log or start a new one; nothing was run"; \
+	exit 1; \
+fi; \
+bin=`swift build --show-bin-path $(SWIFT_TEST_FLAGS)` || exit 1; \
 if ! ls -d "$$bin"/*.xctest >/dev/null 2>&1; then \
 	echo "run-tests: no test build in $$bin; run make build-tests first"; \
 	exit 1; \
 fi; \
-log=.build/make-run-tests.log; st=.build/make-run-tests.status; rm -f "$$st"; \
-{ swift test --skip-build $(SWIFT_TEST_FLAGS)$(if $(RUN_TESTS_FILTERED), --filter "$$RUN_TESTS_FILTER"); echo $$? > "$$st"; } 2>&1 | tee "$$log"; \
+rm -f "$$st"; \
+{ swift test --skip-build $(SWIFT_TEST_FLAGS)$(if $(RUN_TESTS_FILTERED), --filter "$$RUN_TESTS_FILTER"); echo $$? > "$$st"; } 2>&1 | tee "$$log"; logged=$$?; \
 rc=`cat "$$st" 2>/dev/null`; rm -f "$$st"; \
+if [ $$logged != 0 ]; then \
+	echo "run-tests: $$log does not hold everything the run printed, so the run does not count"; \
+	exit 1; \
+fi; \
 [ "$$rc" = 0 ] || exit $${rc:-1}; \
 if ! grep -Eq 'Test run with [1-9][0-9]* tests? .*passed' "$$log"; then \
 	$(if $(RUN_TESTS_FILTERED),$(RUN_TESTS_FILTER_NONE))echo "run-tests: swift test exited 0 but reported no test run (no \"Test run with N tests ... passed\" line with N >= 1)"; \
@@ -191,14 +206,26 @@ fi
 endef
 
 build-tests:
-	@mkdir -p .build; log=.build/make-build-tests.log; st=.build/make-build-tests.status; \
+	@log=.build/make-build-tests.log; first=.build/make-build-tests.first.log; st=.build/make-build-tests.status; \
+	if ! { mkdir -p .build && rm -f "$$log" "$$first" && touch "$$log"; } 2>/dev/null; then \
+		echo "build-tests: could not remove the old $$log and $$first or start a new log; nothing was built"; \
+		exit 1; \
+	fi; \
 	attempt=1; \
 	while :; do \
 		rm -f "$$st"; \
-		{ swift build --build-tests $(SWIFT_TEST_FLAGS); echo $$? > "$$st"; } 2>&1 | tee "$$log"; \
+		{ swift build --build-tests $(SWIFT_TEST_FLAGS); echo $$? > "$$st"; } 2>&1 | tee "$$log"; logged=$$?; \
 		rc=`cat "$$st" 2>/dev/null`; rm -f "$$st"; \
+		if [ $$logged != 0 ]; then \
+			echo "build-tests: $$log does not hold everything the build printed, so the build does not count"; \
+			exit 1; \
+		fi; \
 		[ "$$rc" = 0 ] && exit 0; \
 		if [ $$attempt = 1 ] && grep -F 'error:' "$$log" | grep -Fq "$(TEST_COMPILE_FLAKE)"; then \
+			if ! mv -f "$$log" "$$first" 2>/dev/null; then \
+				echo "build-tests: could not keep the first attempt's log as $$first, so the compile is not retried"; \
+				exit $${rc:-1}; \
+			fi; \
 			echo "build-tests: the compile failed with the known flake ($(TEST_COMPILE_FLAKE)); retrying it once"; \
 			attempt=2; \
 		else \
