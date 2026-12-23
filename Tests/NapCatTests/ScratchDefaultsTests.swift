@@ -4,8 +4,7 @@
 import AppKit
 import Testing
 
-/// `ScratchDefaults` (#286): a real domain of a test's own, whose file goes
-/// with it.
+/// `ScratchDefaults` (#286): defaults of a test's own, kept in this process.
 struct ScratchDefaultsTests {
     static let key = "scratchValue"
 
@@ -13,24 +12,27 @@ struct ScratchDefaultsTests {
         defaults.persistentDomain(forName: scratch.suite)?[Self.key] as? String
     }
 
-    private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+    /// A count that many threads add to.
+    private final class Count: @unchecked Sendable {
+        private let lock = NSLock()
+        private var counted = 0
 
-    /// A value set is the domain's own, a second instance reads it as a
-    /// relaunch would, and it is kept in the one file of the test's folder.
-    @Test func aValueIsTheDomainsOwnAndASecondInstanceReadsIt() throws {
+        var value: Int { lock.withLock { counted } }
+        func add() { lock.withLock { counted += 1 } }
+    }
+
+    /// A value set is the domain's own, and a second instance reads it as a
+    /// relaunch would.
+    @Test func aValueIsTheDomainsOwnAndASecondInstanceReadsIt() {
         let scratch = ScratchDefaults()
         defer { scratch.discard() }
         #expect(own(scratch, scratch) == nil, "nothing set yet")
         scratch.set("mine", forKey: Self.key)
-        let relaunched = UserDefaults(over: scratch)
+        let relaunched = ScratchDefaults(over: scratch)
         #expect(own(relaunched, scratch) == "mine")
         #expect(relaunched.string(forKey: Self.key) == "mine")
         relaunched.set("changed", forKey: Self.key)
         #expect(own(scratch, scratch) == "changed", "and what it writes is read back")
-
-        #expect(scratch.synchronize())
-        let files: [String] = try FileManager.default.contentsOfDirectory(atPath: scratch.folder.path)
-        #expect(files == ["suite.plist"], "its file lies in its own folder")
     }
 
     /// Two are apart, and one that searches the other sees its value
@@ -47,29 +49,113 @@ struct ScratchDefaultsTests {
         scratch.addSuite(named: other.suite)
         #expect(scratch.string(forKey: Self.key) == "theirs", "vacuity: the search list holds it")
         #expect(own(scratch, scratch) == nil, "not its own")
+        #expect(ScratchDefaults(over: scratch).string(forKey: Self.key) == nil, "a search list is its instance's own")
 
         scratch.set("mine", forKey: Self.key)
         #expect(scratch.string(forKey: Self.key) == "mine", "its own comes first")
         scratch.removeObject(forKey: Self.key)
         #expect(own(scratch, scratch) == nil)
         #expect(own(other, other) == "theirs", "a removal reaches its own domain alone")
+        scratch.removeSuite(named: other.suite)
+        #expect(scratch.string(forKey: Self.key) == nil, "searched no more")
     }
 
-    /// Discarded, its folder and file are gone. A write that comes later
-    /// makes the folder again, inside the run's folder, which goes when the
-    /// test process ends (`theRunsFolderGoesWithTheProcess`).
+    /// What is registered is read last, and is nobody's own.
+    @Test func aRegisteredValueIsReadLastAndIsNoOnesOwn() {
+        let scratch = ScratchDefaults()
+        defer { scratch.discard() }
+        scratch.register(defaults: [Self.key: "registered"])
+        #expect(scratch.string(forKey: Self.key) == "registered")
+        #expect(scratch.dictionaryRepresentation()[Self.key] as? String == "registered")
+        #expect(own(scratch, scratch) == nil, "not its own")
+        scratch.set("mine", forKey: Self.key)
+        #expect(scratch.string(forKey: Self.key) == "mine")
+        #expect(scratch.dictionaryRepresentation()[Self.key] as? String == "mine")
+    }
+
+    /// Each getter reads what the preferences would give: a number as text
+    /// and text as a number, a switch as 0 or 1, and nothing for a value of
+    /// another kind.
+    @Test func aGetterReadsAValueAsThePreferencesDo() {
+        let scratch = ScratchDefaults()
+        defer { scratch.discard() }
+        scratch.set(true, forKey: "switch")
+        scratch.set(7, forKey: "number")
+        scratch.set(1.5, forKey: "fraction")
+        scratch.set("12", forKey: "text")
+        scratch.set(["a", "b"], forKey: "list")
+        #expect(scratch.bool(forKey: "switch"))
+        #expect(scratch.object(forKey: "switch") as? Bool == true)
+        #expect(scratch.integer(forKey: "switch") == 1)
+        #expect(scratch.string(forKey: "number") == "7")
+        #expect(scratch.double(forKey: "number") == 7)
+        #expect(scratch.object(forKey: "fraction") as? Double == 1.5)
+        #expect(scratch.integer(forKey: "text") == 12)
+        #expect(scratch.stringArray(forKey: "list") == ["a", "b"])
+        #expect(scratch.string(forKey: "list") == nil, "a list is no text")
+        #expect(!scratch.bool(forKey: "absent"))
+        scratch.set(nil, forKey: "number")
+        #expect(scratch.object(forKey: "number") == nil, "nil removes")
+        scratch.set(URL(fileURLWithPath: "/Users/someone/file.txt"), forKey: "file")
+        #expect(scratch.string(forKey: "file") == "/Users/someone/file.txt", "a file is kept as its path")
+        #expect(scratch.url(forKey: "file")?.path == "/Users/someone/file.txt")
+        scratch.set(URL(string: "https://example.com/page"), forKey: "page")
+        #expect(scratch.url(forKey: "page")?.absoluteString == "https://example.com/page")
+        #expect(scratch.url(forKey: "list") == nil, "a list is no address")
+    }
+
+    /// Every read gives the last value written, on the writing instance and
+    /// on another, with many domains written and discarded at once.
+    @Test func everyReadGivesTheLastValueWritten() {
+        let wrong = Count()
+        DispatchQueue.concurrentPerform(iterations: 200) { _ in
+            let scratch = ScratchDefaults()
+            let second = ScratchDefaults(over: scratch)
+            for round in 0 ..< 50 {
+                let on: Bool = round % 2 == 0
+                scratch.set(on, forKey: Self.key)
+                let own: Bool? = scratch.persistentDomain(forName: scratch.suite)?[Self.key] as? Bool
+                if scratch.bool(forKey: Self.key) != on || second.bool(forKey: Self.key) != on || own != on {
+                    wrong.add()
+                }
+            }
+            scratch.discard()
+        }
+        #expect(wrong.value == 0)
+    }
+
+    /// Discarded, the domain is empty; and nothing it was given, before or
+    /// after, ever was in a file.
     @Test func nothingIsLeftOnceItIsDiscarded() {
         let scratch = ScratchDefaults()
+        let folder: String = (scratch.suite as NSString).deletingLastPathComponent
+        #expect(folder.hasPrefix(FileManager.default.temporaryDirectory.path), "a temporary folder")
         scratch.set("mine", forKey: Self.key)
-        #expect(exists(scratch.folder), "vacuity: it was there")
+        #expect(scratch.synchronize())
+        #expect(!FileManager.default.fileExists(atPath: folder))
         scratch.discard()
-        #expect(!exists(scratch.folder))
-        #expect(own(scratch, scratch) == nil, "and the domain is empty")
-
+        #expect(own(scratch, scratch) == nil, "the domain is empty")
+        #expect(scratch.object(forKey: Self.key) == nil)
         scratch.set("late", forKey: Self.key)
-        #expect(scratch.folder.deletingLastPathComponent().path == ScratchDefaults.runFolder.path)
-        scratch.discard()
-        #expect(!exists(scratch.folder))
+        #expect(own(scratch, scratch) == nil, "and stays forgotten")
+        #expect(!FileManager.default.fileExists(atPath: folder))
+    }
+
+    /// The calls that read or write a value. None is left to
+    /// `UserDefaults`, which would ask the preferences daemon.
+    static let calls: [String] = [
+        "objectForKey:", "setObject:forKey:", "removeObjectForKey:", "stringForKey:", "arrayForKey:",
+        "dictionaryForKey:", "dataForKey:", "stringArrayForKey:", "integerForKey:", "floatForKey:", "doubleForKey:",
+        "boolForKey:", "URLForKey:", "setInteger:forKey:", "setFloat:forKey:", "setDouble:forKey:", "setBool:forKey:",
+        "setURL:forKey:", "registerDefaults:", "addSuiteNamed:", "removeSuiteNamed:", "dictionaryRepresentation",
+        "persistentDomainForName:", "setPersistentDomain:forName:", "removePersistentDomainForName:",
+    ]
+
+    @Test(arguments: calls) func noCallIsLeftToThePreferences(_ name: String) {
+        let selector = NSSelectorFromString(name)
+        #expect(class_getInstanceMethod(UserDefaults.self, selector) != nil, "vacuity: it is one of its calls")
+        #expect(class_getMethodImplementation(ScratchDefaults.self, selector)
+                != class_getMethodImplementation(UserDefaults.self, selector))
     }
 }
 
@@ -149,18 +235,13 @@ struct ScratchDefaultsStructureTests {
         #expect(stale.isEmpty, "open none by name any more, take them off the list: \(stale)")
     }
 
-    /// The run's folder, with all that is left in it, is removed as the test
-    /// process ends: registered once, where its name is made.
-    @Test func theRunsFolderGoesWithTheProcess() throws {
+    /// The helper hands nothing on to the real suite it opens: opening it is
+    /// its only use of `super`.
+    @Test func theHelperOnlyOpensItsRealSuite() throws {
         let text: String = try #require(try Self.testSources()[Self.helper])
-        let made: String = """
-            static let runFolder: URL = {
-                atexit { try? FileManager.default.removeItem(at: ScratchDefaults.runFolder) }
-                return FileManager.default.temporaryDirectory.
-        """
-        #expect(text.contains(made))
-        let name: String = ScratchDefaults.runFolder.path
-        #expect(name.hasPrefix(FileManager.default.temporaryDirectory.path), "a temporary folder")
+        let opened: Int = text.components(separatedBy: "super.init(suite" + "Name: suite)!").count - 1
+        #expect(opened == 2)
+        #expect(text.components(separatedBy: "super.").count - 1 == opened)
     }
 
     /// Canary: each way of opening one by name, added to each moved file

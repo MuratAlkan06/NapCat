@@ -3,50 +3,186 @@
 // CLT frameworks dir does not ship.
 import AppKit
 
-/// Defaults of a test's own that leave nothing behind (#286): a real
-/// persistent domain, whose name is a path, so its file lies in a temporary
-/// folder of its own and not in ~/Library/Preferences. Removing a domain
-/// empties its file and keeps it, and the preferences daemon writes a
-/// deleted one again; a folder removed with its file stays gone.
+/// Defaults of a test's own, kept in this process alone (#286): no file, and
+/// no preferences daemon between a write and the read that follows it. A
+/// value set is the value read, however busy the machine is.
 ///
-/// Everything else is as for any suite: the values are the domain's own
-/// (`persistentDomain(forName: suite)`), the search list is searched after
-/// it, and another instance over it (`UserDefaults(over:)`) reads them.
+/// They answer as a real suite does. A value is the domain's own
+/// (`persistentDomain(forName: suite)`), then the suites added to the search
+/// list are searched, then what was registered. Another instance over the
+/// same domain, as a relaunch opens it, is `ScratchDefaults(over:)`.
 ///
-/// End it with `defer { defaults.discard() }`. Where it outlives the
-/// function that makes it (the caller's model holds it), it goes with the
-/// run's folder when the test process ends, and so does whatever is written
-/// after `discard()`: the daemon makes the folder again for that.
-final class ScratchDefaults: UserDefaults {
-    /// Holds the folder of every one this process makes.
-    static let runFolder: URL = {
-        atexit { try? FileManager.default.removeItem(at: ScratchDefaults.runFolder) }
-        return FileManager.default.temporaryDirectory.appendingPathComponent("napcat-defaults-\(UUID().uuidString)")
-    }()
-
-    /// The folder that holds the domain's one file.
-    let folder: URL
+/// `synchronize()` is the real one, over a real domain of this name that is
+/// never written. Whatever a test asks of the preferences system itself needs
+/// a real suite (`PersistenceTests`).
+///
+/// End it with `defer { defaults.discard() }`.
+class ScratchDefaults: UserDefaults {
     /// The domain's name, for `persistentDomain(forName:)` and for code that
-    /// is handed the name of the app's own domain.
+    /// is handed the name of the app's own domain. It is a path in the
+    /// temporary folder, so a real suite opened by it stays out of
+    /// ~/Library/Preferences.
     let suite: String
 
+    private let own: Domain
+    private let lock = NSLock()
+    private var searched: [Domain] = []
+    private var registered: [String: Any] = [:]
+
     init() {
-        folder = Self.runFolder.appendingPathComponent(UUID().uuidString)
+        let folder: URL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("napcat-defaults-\(UUID().uuidString)")
         suite = folder.appendingPathComponent("suite").path
-        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        own = Domain()
+        Domain.named.keep(own, as: suite)
         super.init(suiteName: suite)!
     }
 
-    /// Empties the domain, then removes its folder and the file in it.
-    func discard() {
-        removePersistentDomain(forName: suite)
-        try? FileManager.default.removeItem(at: folder)
+    /// Another instance over `scratch`'s domain, as a relaunch opens it: the
+    /// domain's values are there, the search list and what was registered
+    /// are its own.
+    init(over scratch: ScratchDefaults) {
+        suite = scratch.suite
+        own = scratch.own
+        super.init(suiteName: suite)!
     }
-}
 
-extension UserDefaults {
-    /// Another instance over `scratch`'s domain, as a relaunch opens it.
-    convenience init(over scratch: ScratchDefaults) {
-        self.init(suiteName: scratch.suite)!
+    /// Empties the domain and forgets its name.
+    func discard() {
+        own.replace(with: [:])
+        Domain.named.keep(nil, as: suite)
+    }
+
+    // MARK: - Reading
+
+    override func object(forKey defaultName: String) -> Any? {
+        let (suites, fallback): ([Domain], Any?) = lock.withLock { (searched, registered[defaultName]) }
+        for domain in [own] + suites {
+            if let value = domain.all[defaultName] { return value }
+        }
+        return fallback
+    }
+
+    override func dictionaryRepresentation() -> [String: Any] {
+        let (suites, fallback): ([Domain], [String: Any]) = lock.withLock { (searched, registered) }
+        return ([own] + suites).reversed().reduce(fallback) { found, domain in
+            found.merging(domain.all) { $1 }
+        }
+    }
+
+    override func bool(forKey defaultName: String) -> Bool {
+        let value: Any? = object(forKey: defaultName)
+        return (value as? NSNumber)?.boolValue ?? (value as? NSString)?.boolValue ?? false
+    }
+
+    override func integer(forKey defaultName: String) -> Int {
+        let value: Any? = object(forKey: defaultName)
+        return (value as? NSNumber)?.intValue ?? (value as? NSString)?.integerValue ?? 0
+    }
+
+    override func double(forKey defaultName: String) -> Double {
+        let value: Any? = object(forKey: defaultName)
+        return (value as? NSNumber)?.doubleValue ?? (value as? NSString)?.doubleValue ?? 0
+    }
+
+    override func float(forKey defaultName: String) -> Float { Float(double(forKey: defaultName)) }
+
+    override func string(forKey defaultName: String) -> String? {
+        let value: Any? = object(forKey: defaultName)
+        return (value as? String) ?? (value as? NSNumber)?.stringValue
+    }
+
+    override func data(forKey defaultName: String) -> Data? { object(forKey: defaultName) as? Data }
+    override func array(forKey defaultName: String) -> [Any]? { object(forKey: defaultName) as? [Any] }
+    override func stringArray(forKey defaultName: String) -> [String]? { object(forKey: defaultName) as? [String] }
+    override func dictionary(forKey defaultName: String) -> [String: Any]? { object(forKey: defaultName) as? [String: Any] }
+
+    /// A file URL is kept as its path, any other as its archive, as the
+    /// preferences keep one.
+    override func url(forKey defaultName: String) -> URL? {
+        let value: Any? = object(forKey: defaultName)
+        if let path = value as? String { return URL(fileURLWithPath: (path as NSString).expandingTildeInPath) }
+        guard let archive = value as? Data else { return nil }
+        return (try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSURL.self, from: archive)) as URL?
+    }
+
+    // MARK: - Writing
+
+    override func set(_ value: Any?, forKey defaultName: String) {
+        own.set(value.map(Self.propertyList), forKey: defaultName)
+    }
+
+    override func set(_ value: Bool, forKey defaultName: String) { set(value as Any?, forKey: defaultName) }
+    override func set(_ value: Int, forKey defaultName: String) { set(value as Any?, forKey: defaultName) }
+    override func set(_ value: Double, forKey defaultName: String) { set(value as Any?, forKey: defaultName) }
+    override func set(_ value: Float, forKey defaultName: String) { set(value as Any?, forKey: defaultName) }
+
+    /// `set(nil, forKey:)` comes here, and removes.
+    override func set(_ url: URL?, forKey defaultName: String) {
+        guard let url else { return set(nil as Any?, forKey: defaultName) }
+        guard !url.isFileURL else { return set((url.path as NSString).abbreviatingWithTildeInPath as Any?, forKey: defaultName) }
+        set(try? NSKeyedArchiver.archivedData(withRootObject: url, requiringSecureCoding: true), forKey: defaultName)
+    }
+
+    override func removeObject(forKey defaultName: String) { own.set(nil, forKey: defaultName) }
+
+    override func register(defaults registrationDictionary: [String: Any]) {
+        let values: [String: Any] = registrationDictionary.mapValues(Self.propertyList)
+        lock.withLock { registered.merge(values) { $1 } }
+    }
+
+    // MARK: - Domains by name: those of this process's `ScratchDefaults`
+
+    override func addSuite(named suiteName: String) {
+        guard let domain = Domain.named.domain(suiteName) else { preconditionFailure("no ScratchDefaults: \(suiteName)") }
+        lock.withLock { searched.append(domain) }
+    }
+
+    override func removeSuite(named suiteName: String) {
+        let domain: Domain? = Domain.named.domain(suiteName)
+        lock.withLock { searched.removeAll { $0 === domain } }
+    }
+
+    override func persistentDomain(forName domainName: String) -> [String: Any]? {
+        let values: [String: Any] = Domain.named.domain(domainName)?.all ?? [:]
+        return values.isEmpty ? nil : values
+    }
+
+    override func setPersistentDomain(_ domain: [String: Any], forName domainName: String) {
+        Domain.named.domain(domainName)?.replace(with: domain.mapValues(Self.propertyList))
+    }
+
+    override func removePersistentDomain(forName domainName: String) {
+        Domain.named.domain(domainName)?.replace(with: [:])
+    }
+
+    /// A copy as the preferences hold it (`NSNumber`, `NSString` …). They
+    /// raise for a value that is no property list; so does this.
+    private static func propertyList(_ value: Any) -> Any {
+        guard let copy = CFPropertyListCreateDeepCopy(nil, value as CFPropertyList, 0) else {
+            preconditionFailure("not a property list: \(type(of: value))")
+        }
+        return copy
+    }
+
+    /// The values of one domain. Every instance over it holds this one.
+    private final class Domain: @unchecked Sendable {
+        /// The domains of this process, by name.
+        static let named = Names()
+
+        private let lock = NSLock()
+        private var values: [String: Any] = [:]
+
+        var all: [String: Any] { lock.withLock { values } }
+        func set(_ value: Any?, forKey key: String) { lock.withLock { values[key] = value } }
+        func replace(with new: [String: Any]) { lock.withLock { values = new } }
+
+        final class Names: @unchecked Sendable {
+            private let lock = NSLock()
+            private var domains: [String: Domain] = [:]
+
+            func domain(_ name: String) -> Domain? { lock.withLock { domains[name] } }
+            func keep(_ domain: Domain?, as name: String) { lock.withLock { domains[name] = domain } }
+        }
     }
 }
