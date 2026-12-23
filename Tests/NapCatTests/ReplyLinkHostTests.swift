@@ -1101,6 +1101,74 @@ struct ReplyLinkHostTests {
         #expect([first, second, third].allSatisfy { $0.lines.all == [World.tailRequest] }, "one request each")
     }
 
+    // MARK: - The offer door
+
+    /// An offer that was not saved ends its open slot with no status, and one
+    /// not known to be saved with one, `withdrawn`; the link stays and no
+    /// reply is taken for the slot after it. A slot that took a reply goes
+    /// on, and no slot is one closed code.
+    @Test(arguments: ReplyOfferEnd.allCases)
+    func anOfferNotSavedEndsItsOpenSlotThroughTheDoor(_ how: ReplyOfferEnd) throws {
+        let world = try World()
+        let host = world.started
+        let (session, id) = try world.idle("zz-claim-open")
+        let slot = try world.mint(id)
+        host.offerEnded(slot, how)
+        #expect(world.audits.next(where: { $0 == World.ended(slot, .withdrawn, "offer." + how.rawValue) }) != nil, "\(how)")
+        world.settle()
+        #expect(world.statuses.all == (how == .notConfirmed ? [World.Status(slot: slot, code: .withdrawn, reply: [])] : []), "\(how)")
+        host.offerEnded(slot, how)
+        #expect(world.audits.next(where: { $0.contains("reply.slot.ignored.") }) == "reply.slot.ignored.noSlot", "\(how): no slot")
+        host.receive(try Fixtures.signed(slot: slot, shown: Fixtures.shown))
+        #expect(world.audits.next(where: { $0.hasPrefix("reply.unverified.") }) != nil, "\(how): a reply for it is refused")
+        // A preparing slot, inside its `ready` window, then the same slot
+        // committed, inside its start window: it goes on to its own end.
+        let (held, heldID) = try world.idle("zz-claim-held")
+        let (heldSlot, _) = try world.prepared(held, heldID)
+        let ignored: String = "slot=" + heldSlot.hex + " reply.slot.ignored.notOpen"
+        host.offerEnded(heldSlot, how)
+        #expect(world.audits.next(where: { $0.contains("reply.slot.ignored.notOpen") }) == ignored, "\(how), preparing")
+        #expect(held.say(.ready(slot: World.slot(heldSlot), session: World.claim(held.claim))))
+        #expect(held.lines.next(where: { $0.contains(#""frame":"commit""#) }) != nil, "\(how): the text is still handed over")
+        host.offerEnded(heldSlot, how)
+        #expect(world.audits.next(where: { $0.contains("reply.slot.ignored.notOpen") }) == ignored, "\(how), committed")
+        let before: Int = world.statuses.all.count
+        #expect(before == (how == .notConfirmed ? 1 : 0), "\(how): no status for a slot that took a reply")
+        #expect(held.say(.result(slot: World.slot(heldSlot), dropped: nil)))
+        #expect(world.audits.next(where: { $0 == World.ended(heldSlot, .delivered, "started") }) != nil, "\(how): its result decides")
+        #expect(session.closes.next(within: Self.short) == nil && session.lines.all.isEmpty, "\(how): the first link stays, unwritten to")
+        #expect(world.halts.all.isEmpty, "\(how): Replies stay on")
+    }
+
+    /// The offer door reads the switch: on a stopped host, and once a stop is
+    /// asked, it changes nothing and is one closed code.
+    @Test(arguments: ReplyOfferEnd.allCases)
+    func theOfferDoorDoesNothingOnceAStopIsAsked(_ how: ReplyOfferEnd) throws {
+        let world = try World()
+        let (session, id) = try world.idle("zz-claim-a")
+        let slot = try world.mint(id)
+        let (other, _) = try world.idle("zz-claim-b")
+        world.hold.next { $0 == World.clockName }
+        #expect(other.say(.busy))
+        #expect(world.hold.reached.next() != nil, "a turn is under way")
+        world.started.offerEnded(slot, how)
+        let stop = world.askStop(.remoteStop)
+        #expect(stop.counted.next(within: World.threadSeconds) != nil, "read counted from a third thread")
+        world.hold.release()
+        guard world.returns(stop) else {
+            Issue.record("\(how): the stop returns")
+            return
+        }
+        #expect(session.closed() && other.closed(), "\(how): every link ends")
+        #expect(world.audits.next(where: { $0.hasPrefix("reply.offer.") }) == "reply.offer.idle", "\(how)")
+        #expect(world.statuses.all == [World.Status(slot: slot, code: .withdrawn, reply: [])], "\(how): the stop's own status")
+        #expect(world.audits.all.contains(World.ended(slot, .withdrawn, "kill.remoteStop")), "\(how): the stop ends the slot")
+        world.started.offerEnded(slot, how)
+        #expect(world.audits.next(where: { $0.hasPrefix("reply.offer.") }) == "reply.offer.idle", "\(how): after the stop")
+        world.settle()
+        #expect(world.statuses.all.count == 1 && !world.audits.all.contains { $0.contains("offer." + how.rawValue) }, "\(how)")
+    }
+
     // MARK: - The road to the reply's text
 
     @Test func theReplysTextLeavesOnceOnItsOwnLinkAndIsHeldNowhereAfter() throws {

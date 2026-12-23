@@ -499,6 +499,14 @@ struct ReplyLinkHostStructureTests {
         "{ audit(.dropped(dropped)) } answered(.result(slotID, link: id, dropped == nil ? .started : .dropped),",
         "on: id, at: reading) case .trip(let code): apply(.trip(id), at: reading, heard: code) } }",
     ].joined(separator: " ")
+    static let offerEndedWhole: String = [
+        "} func offerEnded(_ slot: ReplySlotID, _ how: ReplyOfferEnd) { queue.async { [weak self] in",
+        "self?.endOffer(slot, how) } }",
+    ].joined(separator: " ")
+    static let endOfferWhole: String = [
+        "} private func endOffer(_ slot: ReplySlotID, _ how: ReplyOfferEnd) { guard isOn else { return",
+        "audit(.offerIdle) } apply(.offerEnded(slot, how), at: now()) }",
+    ].joined(separator: " ")
     static let requestTailWhole: String = [
         "} private func requestTail(on id: ReplyLinkID, episode: Int) { guard isOn else { return",
         "audit(.tailRefused(.notRunning)) } guard let link = links[id] else { return audit(.tailRefused(.noLink))",
@@ -606,7 +614,7 @@ struct ReplyLinkHostStructureTests {
     /// executor and the Replies-off path, the write door, a bad frame, a
     /// close, a link's own end, part 1, the tick, and the verify hop's two
     /// steps on the host's queue. AMENDED (#388, deliberate): the tail
-    /// door and its step join.
+    /// door and its step join, then the offer door and its step.
     static let pins: [WholePin] = [
         (hostFile, #"\bfunc\s+heard\b"#, heardWhole), (hostFile, #"\bfunc\s+start\b"#, startWhole),
         (hostFile, #"\bfunc\s+kill\b"#, killWhole), (hostFile, #"\bfunc\s+mint\b"#, mintWhole),
@@ -622,6 +630,7 @@ struct ReplyLinkHostStructureTests {
         (hostFile, #"\bfunc\s+stopAll\b"#, stopAllWhole), (hostFile, #"\bfunc\s+tickWhileHolding\b"#, tickWhileHoldingWhole),
         (hostFile, #"\bfunc\s+hand\b"#, handWhole), (hostFile, #"\bfunc\s+settle\b"#, settleWhole),
         (hostFile, #"\bfunc\s+askTail\b"#, askTailWhole), (hostFile, #"\bfunc\s+requestTail\b"#, requestTailWhole),
+        (hostFile, #"\bfunc\s+offerEnded\b"#, offerEndedWhole), (hostFile, #"\bfunc\s+endOffer\b"#, endOfferWhole),
     ]
 
     /// A canary per pin, each caught by its own pin alone among the host's:
@@ -666,6 +675,10 @@ struct ReplyLinkHostStructureTests {
         ("settle", "a refusal not counted", "            if let id = ReplySlotID(hex: slot) { apply(.unverified(id), at: reading) }\n", "            break\n"),
         ("askTail", "a request made on the caller's queue", "        queue.async { [weak self] in self?.requestTail(on: id, episode: episode) }\n",
          "        queue.sync { requestTail(on: id, episode: episode) }\n"),
+        ("offerEnded", "an offer's end taken on the caller's queue", "        queue.async { [weak self] in self?.endOffer(slot, how) }\n",
+         "        queue.sync { endOffer(slot, how) }\n"),
+        ("endOffer", "one end of an offer told as the other", "        apply(.offerEnded(slot, how), at: now())\n",
+         "        apply(.offerEnded(slot, .notSaved), at: now())\n"),
         ("requestTail", "a second request while one is out", "        guard link.asked == nil else { return audit(.tailRefused(.requestOut)) }\n", ""),
     ]
 
@@ -717,11 +730,12 @@ struct ReplyLinkHostStructureTests {
     /// THE switch's one line.
     static let switchLine = "private var isOn: Bool { running && stops.all == startedAt }"
     /// The lines that read the switch, beside its own: the table's, the mint
-    /// door's, the write door's, the evidence door's first step and the tail
-    /// door's.
+    /// door's, the write door's, the evidence door's first step, the tail
+    /// door's and the offer door's.
     static let switchSites: [String: Int] = [
         switchLine: 1, tableLine: 1, "guard isOn else { return refuseDoor(.notRunning) }": 1, "guard isOn else { return nil }": 1,
         "guard isOn else { return audit(.evidenceIdle) }": 1, "guard isOn else { return audit(.tailRefused(.notRunning)) }": 1,
+        "guard isOn else { return audit(.offerIdle) }": 1,
     ]
     /// Its two writes (beside its declaration): on in `start()`, off in part 1.
     static let runningWrites: [String: Int] = ["private var running = false": 1, "running = true": 1, "running = false": 1]

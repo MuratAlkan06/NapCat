@@ -33,10 +33,12 @@ import Foundation
 //   else, a start reported late among them;
 // - local input, the session moving on, the lifetime and the Mac having
 //   slept end an open or preparing slot (a committed one waits for its
-//   result); a closed link, a tripwire or a bad frame ends any slot; `trip`
-//   does too and asks for the kill path; a kill ends every slot, and asks
-//   for no status when its cause is an Unpair, a pairing that is not live
-//   or a pairing that is being replaced.
+//   result); an offer that was not saved ends its open slot with no status,
+//   and one not known to be saved ends it `withdrawn`: once the slot took a
+//   reply, neither changes it; a closed link, a tripwire or a bad frame ends
+//   any slot; `trip` does too and asks for the kill path; a kill ends every
+//   slot, and asks for no status when its cause is an Unpair, a pairing that
+//   is not live or a pairing that is being replaced.
 // Any other end asks for one status, carrying the digest of the reply the
 // slot took once it left `open`, and no digest when it ended open.
 //
@@ -164,6 +166,13 @@ enum ReplyKillCause: String, CaseIterable, Sendable {
     }
 }
 
+/// What became of the saving of a slot's offer, when it did not succeed.
+enum ReplyOfferEnd: String, CaseIterable, Sendable {
+    case notSaved
+    /// Whether it was saved is not known.
+    case notConfirmed
+}
+
 /// What a link reported for a committed slot.
 enum ReplyLinkResult: String, Equatable, Sendable {
     case started
@@ -184,6 +193,8 @@ enum ReplySlotEvent: Sendable {
     case local(ReplyLinkID, ReplyLocalAction)
     case withdrawal(ReplyLinkID, ReplyWithdrawal)
     case linkEnded(ReplyLinkID, ReplyLinkEnd)
+    /// The slot's offer was not saved, or is not known to be.
+    case offerEnded(ReplySlotID, ReplyOfferEnd)
     /// The link's tripwire: the session's side sent `trip`, with one of its
     /// closed codes.
     case trip(ReplyLinkID)
@@ -227,6 +238,7 @@ enum ReplyEndCause: Equatable, Sendable {
     case local(ReplyLocalAction)
     case withdrawal(ReplyWithdrawal)
     case linkEnd(ReplyLinkEnd)
+    case offer(ReplyOfferEnd)
     case kill(ReplyKillCause)
 
     var code: String {
@@ -246,6 +258,7 @@ enum ReplyEndCause: Equatable, Sendable {
         case .local(let action): "local." + action.rawValue
         case .withdrawal(let withdrawal): "withdrawal." + withdrawal.rawValue
         case .linkEnd(let end): "link." + end.rawValue
+        case .offer(let end): "offer." + end.rawValue
         case .kill(let cause): "kill." + cause.rawValue
         }
     }
@@ -263,6 +276,8 @@ enum ReplyIgnoredReason: String, Equatable, Sendable {
     /// Local input or the session moving on while the text is committed:
     /// the result decides.
     case resultDecides
+    /// An offer's end for a slot that already took a reply.
+    case notOpen
     /// An event for no live slot.
     case noSlot
 }
@@ -436,6 +451,7 @@ struct ReplySlotTable {
         case .local(let link, let action): moveOn(link, .answeredAtMac, .local(action), now, &step)
         case .withdrawal(let link, let withdrawal): moveOn(link, .withdrawn, .withdrawal(withdrawal), now, &step)
         case .linkEnded(let link, let end): linkEnded(link, end, now, &step)
+        case .offerEnded(let id, let end): offerEnded(id, end, now, &step)
         case .trip(let link): trip(link, now, &step)
         case .kill(let cause): kill(cause, &step)
         case .tick: break
@@ -538,6 +554,15 @@ struct ReplySlotTable {
         linkMints[link] = nil
         guard let index = live(on: link, now, &step) else { return }
         endByLink(index, .linkEnd(how), &step)
+    }
+
+    /// An offer that was not saved, or is not known to be: its open slot
+    /// ends `withdrawn`, with a status only when it is not known; a slot
+    /// that took a reply does not change.
+    private mutating func offerEnded(_ id: ReplySlotID, _ how: ReplyOfferEnd, _ now: ReplyClockReading, _ step: inout ReplySlotStep) {
+        guard let index = live(id, now, &step) else { return step.audit.append(.ignored(id, .noSlot)) }
+        guard case .open = slots[index].phase else { return step.audit.append(.ignored(id, .notOpen)) }
+        end(index, .withdrawn, .offer(how), &step, status: how == .notConfirmed)
     }
 
     /// `trip`: the tripwire row, and the kill path asked for.

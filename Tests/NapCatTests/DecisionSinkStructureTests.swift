@@ -4797,7 +4797,9 @@ struct DecisionSinkStructureTests {
             "enum ReplyKillCause": 1, "enum ReplyMint": 1, "enum ReplySlotEvent": 1,
             // The Replies switch: the table's own type, whose cap its
             // construction line hands the host.
-            "struct ReplySlotTable": 1],
+            "struct ReplySlotTable": 1,
+            // #388: the offer's end, which the table's and the host's lines name.
+            "enum ReplyOfferEnd": 1],
         // The Replies switch's own types, which its whole pins name.
         ReplyLinkHostStructureTests.switchFile: ["class RepliesController": 1, "enum RepliesArmedFile": 1, "enum RepliesLog": 1],
         ReplyLinkHostStructureTests.policyFile: ["enum RepliesEffect": 1, "enum RepliesNote": 1],
@@ -4926,9 +4928,10 @@ struct DecisionSinkStructureTests {
         // the reply road's twenty-two, which its whole pins name; then one
         // hundred and twenty-four, with the link host's fifteen, which the
         // host's whole pins name; then one hundred and thirty-four, with
-        // the Replies switch's ten, which its whole pins name.
+        // the Replies switch's ten, which its whole pins name. AMENDED
+        // (#388): one hundred and thirty-five, with the offer's end.
         let homes: [String] = Self.homeDeclarations.values.flatMap { $0.keys }
-        #expect(homes.count == 134 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
+        #expect(homes.count == 135 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
         let imported: Set<String> = modules.union(["DispatchSource", "DispatchQueue", "P256", "SHA256", "Int32", "Sendable", "Equatable"])
         #expect(homes.allSatisfy { !imported.contains(Self.asciiWords($0).last ?? "") }, "a home borrows an imported name: \(homes.sorted())")
         let intake: String = ApprovalChannelStructureTests.intakeFile
@@ -5001,7 +5004,7 @@ struct DecisionSinkStructureTests {
         }
     }
 
-    /// The reply road joins every whole pin (#379): its eleven pins are read
+    /// The reply road joins every whole pin (#379): its twelve pins are read
     /// with this suite's, so no type in the four targets is declared with a
     /// name their lines spell but at its home. A type named like the system
     /// random source the slot ID's pinned body draws from, in a new file, is
@@ -5009,10 +5012,11 @@ struct DecisionSinkStructureTests {
     /// inside the table is caught too.
     @Test func theReplyRoadJoinsEveryWholePin() throws {
         let sources = try Self.uncutSources()
-        // AMENDED (#388, deliberate): the host's tail door and its step join
-        // (was: 26).
-        #expect(Self.replyPins.count == 11 + ReplyLinkHostStructureTests.pins.count + RepliesStructureTests.pins.count
-                && ReplyLinkHostStructureTests.pins.count == 28 && RepliesStructureTests.pins.count == 17,
+        // AMENDED (#388, deliberate): the host's tail door and its step join,
+        // and its offer door and that step (was: 26); the table's pin of an
+        // offer's end joins (was: 11).
+        #expect(Self.replyPins.count == 12 + ReplyLinkHostStructureTests.pins.count + RepliesStructureTests.pins.count
+                && ReplyLinkHostStructureTests.pins.count == 30 && RepliesStructureTests.pins.count == 17,
                 "the reply road's pins: \(Self.replyPins.count)")
         for pin in Self.replyPins {
             #expect(Self.allWholePins.contains { $0.file == pin.file && $0.declared == pin.declared && $0.whole == pin.whole },

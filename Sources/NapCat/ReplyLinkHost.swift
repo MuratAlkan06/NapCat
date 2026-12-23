@@ -5,7 +5,7 @@ import os
 
 // F4 replies: the Mac's end of the reply link. The app builds a host behind
 // the Replies switch alone (RepliesController), and no app source calls its
-// mint door or its tail door, so it mints no slot and asks for no tail.
+// mint, tail or offer door, so it mints no slot and asks for no tail.
 //
 // The host listens on a second same-user socket, at the path it is handed,
 // in a folder only this user can enter. Each peer must run as this user, by
@@ -139,6 +139,7 @@ final class ReplyLinkHost: @unchecked Sendable {
         case doorRefused(DoorRefusal)
         case tailRefused(TailRefusal)
         case tailDropped
+        case offerIdle
         case halted(Halt)
         case table(ReplySlotAudit)
         case verifier(ReplyVerifierAudit)
@@ -162,6 +163,7 @@ final class ReplyLinkHost: @unchecked Sendable {
             case .doorRefused(let reason): "reply.mint.door." + reason.rawValue
             case .tailRefused(let reason): "reply.tail.door." + reason.rawValue
             case .tailDropped: "reply.tail.dropped"
+            case .offerIdle: "reply.offer.idle"
             case .halted(let halt): "reply.link.halted." + halt.token
             case .table(.ignored(_, .noSlot)): ReplySlotAudit.ignored(nil, .noSlot).code
             case .table(let line): line.code
@@ -224,8 +226,8 @@ final class ReplyLinkHost: @unchecked Sendable {
     /// The count of every stop as `start()` read it when the latch went on.
     private var startedAt = 0
     /// THE switch: on while the latch is on and no stop was counted since.
-    /// The mint door, the tail door, the evidence door and every write to a
-    /// link read it, and the table right before the reply's text leaves.
+    /// The mint, tail, offer and evidence doors and every write to a link
+    /// read it, and the table right before the reply's text leaves.
     private var isOn: Bool { running && stops.all == startedAt }
     /// The one slot table, built at its first use, on the host's queue.
     private lazy var table: ReplySlotTable = ReplySlotTable(repliesOn: { [weak self] in self?.isOn == true }, lifetime: lifetime)
@@ -337,6 +339,13 @@ final class ReplyLinkHost: @unchecked Sendable {
     /// `tail` comes back through the tail sink; a refusal is one closed code.
     func askTail(on id: ReplyLinkID, episode: Int) {
         queue.async { [weak self] in self?.requestTail(on: id, episode: episode) }
+    }
+
+    /// The offer door, from any queue; never waits: the offer of a slot was
+    /// not saved, or is not known to be. The table ends the slot while it is
+    /// open; a slot that took a reply does not change.
+    func offerEnded(_ slot: ReplySlotID, _ how: ReplyOfferEnd) {
+        queue.async { [weak self] in self?.endOffer(slot, how) }
     }
 
     /// A reply record's evidence, from any queue; never waits. The verify
@@ -551,6 +560,13 @@ final class ReplyLinkHost: @unchecked Sendable {
     }
 
     // MARK: - The table
+
+    /// The offer door's step, on the host's queue: the table's event, while
+    /// the switch is on.
+    private func endOffer(_ slot: ReplySlotID, _ how: ReplyOfferEnd) {
+        guard isOn else { return audit(.offerIdle) }
+        apply(.offerEnded(slot, how), at: now())
+    }
 
     /// One event, its step executed.
     @discardableResult
