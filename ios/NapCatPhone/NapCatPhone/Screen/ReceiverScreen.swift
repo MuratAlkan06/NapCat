@@ -176,7 +176,7 @@ struct ReceiverScreen: View {
                     EmptyStateView(hero: hero)
                         .checkAgainAction(offered: list.offersCheckAgain, refresh: refresh)
                         .frame(maxWidth: .infinity)
-                        .containerRelativeFrame(.vertical) { length, _ in length * 0.7 }
+                        .modifier(HeroBox())
                 case .rows, .staleRows:
                     Text(Self.recentHeader)
                         .font(theme.sectionFont)
@@ -211,6 +211,18 @@ struct ReceiverScreen: View {
         .tint(theme.accent)
         .onAppear { revealed = true }
         .onDisappear { revealed = false }
+    }
+}
+
+/// The empty state's box: 0.7 of the screen's height, the hero in its
+/// middle, and taller where the hero's text needs more, so the text grows
+/// downwards and never over what stands above it (#392).
+private struct HeroBox: ViewModifier {
+    func body(content: Content) -> some View {
+        ZStack {
+            Color.clear.containerRelativeFrame(.vertical) { length, _ in length * 0.7 }
+            content
+        }
     }
 }
 

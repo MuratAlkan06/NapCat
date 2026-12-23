@@ -467,12 +467,16 @@ struct ReplyTextInput: UIViewRepresentable {
         }
 
         /// The system says so each time the keyboard has come up, and again
-        /// as the focus moves to another field under it.
+        /// as the focus moves to another field under it or as a taller
+        /// keyboard takes its place. The page learns the new height only
+        /// after that, so it is moved one turn of the main queue later; a
+        /// field removed by then moves nothing.
         func followKeyboard(for view: UITextView, center: NotificationCenter = .default) {
-            keyboard = center.publisher(for: UIResponder.keyboardDidShowNotification).sink { [weak self, weak view] _ in
-                guard let self, let view else { return }
-                self.reveal(view, typing: false)
-            }
+            keyboard = center.publisher(for: UIResponder.keyboardDidShowNotification).receive(on: DispatchQueue.main)
+                .sink { [weak self, weak view] _ in
+                    guard let self, let view else { return }
+                    self.reveal(view, typing: false)
+                }
         }
 
         func stopFollowingKeyboard() {

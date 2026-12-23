@@ -335,6 +335,18 @@ import UIKit
         }
 
         func keyboardShown() { center.post(name: UIResponder.keyboardDidShowNotification, object: nil) }
+
+        /// The keyboard said to be up, and the turn of the main queue the
+        /// page moves in.
+        func keyboardSettled() async {
+            keyboardShown()
+            await ReplyScreenTests.turn()
+        }
+    }
+
+    /// One turn of the main queue: what was put on it before has run.
+    static func turn() async {
+        await withCheckedContinuation { turned in DispatchQueue.main.async { turned.resume() } }
     }
 
     /// How far a page of `World` is scrolled once a field at 700 and its
@@ -343,37 +355,64 @@ import UIKit
 
     /// The keyboard up, the field with the focus is scrolled above it, its
     /// space with it.
-    @Test func theFieldWithTheFocusIsScrolledAboveTheKeyboard() {
+    @Test func theFieldWithTheFocusIsScrolledAboveTheKeyboard() async {
         let world = World(tops: [700])
         world.coordinators[0].reduceMotion = true
         world.fields[0].hasFocus = true
-        world.keyboardShown()
+        await world.keyboardSettled()
         #expect(world.page.asked.map(\.target) == [Self.band(684, 120)])
         #expect(world.page.contentOffset.y == Self.raised)
-        world.keyboardShown()
+        await world.keyboardSettled()
         #expect(world.page.asked.count == 1, "nothing more to move")
+    }
+
+    /// The page's visible part ends where the keyboard starts: a field on
+    /// the page's lower half, under the keyboard, is scrolled above it.
+    @Test func theFieldUnderTheKeyboardIsScrolledAboveIt() async {
+        let world = World(tops: [400])
+        world.coordinators[0].reduceMotion = true
+        world.fields[0].hasFocus = true
+        await world.keyboardSettled()
+        #expect(world.page.asked.map(\.target) == [Self.band(384, 120)])
+        #expect(world.page.contentOffset.y == 164, "400 + 88 + 16 - 340")
+    }
+
+    /// A taller keyboard is said to be up before the page knows its height:
+    /// the page moves a turn later, and to that height.
+    @Test func aTallerKeyboardIsFollowedOnceThePageKnowsItsHeight() async {
+        let world = World(tops: [400])
+        world.coordinators[0].reduceMotion = true
+        world.fields[0].hasFocus = true
+        world.keyboardShown()
+        #expect(world.page.asked.isEmpty, "nothing before the turn")
+        await Self.turn()
+        #expect(world.page.contentOffset.y == 164, "400 + 88 + 16 - 340")
+        world.keyboardShown()
+        world.page.contentInset.bottom = 330
+        await Self.turn()
+        #expect(world.page.contentOffset.y == 234, "400 + 88 + 16 - 270")
     }
 
     /// Without the focus nothing moves, as the keyboard comes up or as the
     /// text changes; with two fields, the one with the focus moves alone.
-    @Test func onlyTheFieldWithTheFocusMovesThePage() {
+    @Test func onlyTheFieldWithTheFocusMovesThePage() async {
         let world = World(tops: [700, 1200])
-        world.keyboardShown()
+        await world.keyboardSettled()
         world.coordinators[0].textViewDidChange(world.fields[0])
         #expect(world.page.asked.isEmpty)
         world.fields[1].hasFocus = true
-        world.keyboardShown()
+        await world.keyboardSettled()
         world.coordinators[0].textViewDidChange(world.fields[0])
         #expect(world.page.asked.map(\.target) == [Self.band(1184, 120)])
     }
 
     /// A page scrolled away from the line being typed comes back as more is
     /// typed, and not before; a page that shows it stays.
-    @Test func thePageFollowsTheLineBeingTyped() {
+    @Test func thePageFollowsTheLineBeingTyped() async {
         let world = World(tops: [700])
         world.coordinators[0].reduceMotion = true
         world.fields[0].hasFocus = true
-        world.keyboardShown()
+        await world.keyboardSettled()
         world.fields[0].text = (1...14).map { "line \($0)" }.joined(separator: "\n")
         world.coordinators[0].textViewDidChange(world.fields[0])
         #expect(world.page.asked.count == 1, "the field scrolls its own text")
@@ -385,33 +424,44 @@ import UIKit
     }
 
     /// The system's own scroll animation, and none under Reduce Motion.
-    @Test(arguments: [false, true]) func thePageMovesWithoutAnimationUnderReduceMotion(_ reduceMotion: Bool) {
+    @Test(arguments: [false, true]) func thePageMovesWithoutAnimationUnderReduceMotion(_ reduceMotion: Bool) async {
         let world = World(tops: [700])
         world.coordinators[0].reduceMotion = reduceMotion
         world.fields[0].hasFocus = true
-        world.keyboardShown()
+        await world.keyboardSettled()
         #expect(world.page.asked.map(\.animated) == [!reduceMotion])
     }
 
     /// The keyboard is followed from the field's making to its removal: a
-    /// removed field moves nothing, and nothing holds it or its coordinator.
-    @Test func theKeyboardIsFollowedNoLongerThanTheField() {
+    /// removed field moves nothing, not even in the turn after a keyboard
+    /// that came up before, and nothing holds it or its coordinator.
+    @Test func theKeyboardIsFollowedNoLongerThanTheField() async {
         let removed = World(tops: [700])
         removed.fields[0].hasFocus = true
-        ReplyTextInput.dismantleUIView(removed.fields[0], coordinator: removed.coordinators[0])
         removed.keyboardShown()
+        ReplyTextInput.dismantleUIView(removed.fields[0], coordinator: removed.coordinators[0])
+        await Self.turn()
+        #expect(removed.page.asked.isEmpty, "its turn came after the removal")
+        await removed.keyboardSettled()
         #expect(removed.page.asked.isEmpty)
 
         let center = NotificationCenter()
         weak var field: UITextView?
         weak var coordinator: ReplyTextInput.Coordinator?
         autoreleasepool {
-            let view = UITextView()
             let owner = ReplyTextInput.Coordinator(changed: { _ in })
-            owner.followKeyboard(for: view, center: center)
-            (field, coordinator) = (view, owner)
+            autoreleasepool {
+                let view = UITextView()
+                owner.followKeyboard(for: view, center: center)
+                (field, coordinator) = (view, owner)
+                center.post(name: UIResponder.keyboardDidShowNotification, object: nil)
+            }
+            withExtendedLifetime(owner) { #expect(field == nil, "its coordinator does not hold it") }
         }
+        #expect(field == nil && coordinator == nil, "not held by a turn to come")
+        await Self.turn()
         center.post(name: UIResponder.keyboardDidShowNotification, object: nil)
+        await Self.turn()
         #expect(field == nil && coordinator == nil)
     }
 

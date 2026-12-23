@@ -635,10 +635,11 @@ import Testing
 
     static let buttonFile = "\(appDir)/Screen/RequestButtonStyle.swift"
     /// The field's part of the page, from its making to its removal: the
-    /// keyboard followed for this view alone and let go of with it; the
-    /// space around it from the theme and Reduce Motion from the
-    /// environment, read at every update; the focus asked for first; one
-    /// scroll, the system's own.
+    /// keyboard followed for this view alone, one turn of the main queue
+    /// after the system says it is up, and let go of with it; the space
+    /// around it from the theme and Reduce Motion from the environment, read
+    /// at every update; the focus asked for first; one scroll, the system's
+    /// own.
     static let keyboardPins: [(head: String, body: String, what: String)] = [
         ("func makeUIView(context: Context) -> UITextView {",
          "let view = UITextView() Self.configure(view) view.font = UIFont.preferredFont(forTextStyle: .body) "
@@ -651,8 +652,8 @@ import Testing
         ("static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {", "coordinator.stopFollowingKeyboard()", "the field's removal"),
         ("func textViewDidChange(_ textView: UITextView) {", "changed(textView.text ?? \"\") reveal(textView, typing: true)", "a change handed on"),
         ("func followKeyboard(for view: UITextView, center: NotificationCenter = .default) {",
-         "keyboard = center.publisher(for: UIResponder.keyboardDidShowNotification).sink { [weak self, weak view] _ in "
-            + "guard let self, let view else { return } self.reveal(view, typing: false) }", "the keyboard followed"),
+         "keyboard = center.publisher(for: UIResponder.keyboardDidShowNotification).receive(on: DispatchQueue.main) "
+            + ".sink { [weak self, weak view] _ in guard let self, let view else { return } self.reveal(view, typing: false) }", "the keyboard followed"),
         ("func stopFollowingKeyboard() {", "keyboard?.cancel() keyboard = nil", "the keyboard let go of"),
         ("private func reveal(_ view: UITextView, typing: Bool) {",
          "guard view.isFirstResponder else { return } var parent = view.superview "
@@ -664,7 +665,7 @@ import Testing
     ]
     /// The app's one follower of the keyboard and its one scroll by code.
     static let keyboardSites: [String: Int] = CloudKitStructureTests.appSites(["Screen/ReplyScreen.swift": [
-        "keyboard = center.publisher(for: UIResponder.keyboardDidShowNotification).sink { [weak self, weak view] _ in": 1,
+        "keyboard = center.publisher(for: UIResponder.keyboardDidShowNotification).receive(on: DispatchQueue.main)": 1,
     ]])
     static let scrollSites: [String: Int] = CloudKitStructureTests.appSites(["Screen/ReplyScreen.swift": [
         "page.scrollRectToVisible(target, animated: !reduceMotion)": 1,
@@ -735,6 +736,7 @@ import Testing
             ("the keyboard not followed", screen("        context.coordinator.followKeyboard(for: view)\n", "")),
             ("the keyboard followed past the field", screen("        coordinator.stopFollowingKeyboard()\n", "")),
             ("the field held by its follower", screen("[weak self, weak view]", "[self, view]")),
+            ("the page moved before it knows the keyboard's height", screen(".receive(on: DispatchQueue.main)\n", "\n")),
             ("a second follower of the keyboard", Self.mutate(app, Self.settingsFile) {
                 $0 + "\nlet spare = NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)" }),
             ("a second scroll by code", Self.mutate(app, Self.settingsFile) {
