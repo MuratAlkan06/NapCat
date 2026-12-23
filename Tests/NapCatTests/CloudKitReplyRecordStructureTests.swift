@@ -41,8 +41,9 @@ import Testing
 ///    (#388, deliberate): and the slot deletion's holder's line (was: the
 ///    stop's two holders alone).
 ///
-/// 5. Built by no app source (#388): the remembered names' store is named
-///    on its declaration alone, however a construction of it is spelled.
+/// 5. Built by no app source (#388): the remembered names' store and the
+///    status desk are each named on their declaration alone, however a
+///    construction of one is spelled.
 ///
 /// Each lock is a pure function over `uncutPathSources()` and fails on each
 /// of its canaries, so none can pass vacuously.
@@ -97,6 +98,9 @@ struct CloudKitReplyRecordStructureTests {
     // reads of a record's fields (was: the approvals live check's one line).
     // AMENDED (#388, deliberate): and the remembered names' three lines: the
     // seam held and handed in, and one slot's deletion (was: none).
+    // AMENDED (#388, deliberate): and the status desk's four lines: the
+    // writer held and handed in, and a save's outcome taken twice, the
+    // offer's and the status's (was: none).
     static let stopSites: [String: [String: Int]] = [
         RecordPath.recordPathFile: [
             "let operation = CKFetchRecordsOperation(recordIDs: asked.map { decisionRecordID($0) } + [CloudKitReplyRecords.stopRecordID])": 1,
@@ -127,7 +131,15 @@ struct CloudKitReplyRecordStructureTests {
             "init(stored: Any?, database: any ReplyRecordDatabase, queue: DispatchQueue, clock: @escaping @Sendable () -> ReplyClockReading,": 1,
             namesDeletionLine: 1,
         ],
+        deskFile: [
+            "private let writer: ReplyRecordWriter": 1,
+            "init(signer: MacSigner, writer: ReplyRecordWriter, queue: DispatchQueue, clock: @escaping @Sendable () -> ReplyClockReading,": 1,
+            "func saved(_ slot: ReplySlotID, _ save: ReplyRecordSave) {": 1,
+            "private func answered(_ slot: ReplySlotID, _ save: ReplyRecordSave) {": 1,
+        ],
     ]
+    /// #388: the status desk holds the writer it is handed.
+    static let deskFile = "ReplyStatusDesk.swift"
     /// #388: the remembered names' store holds the seam it is handed and
     /// submits one operation on it: a deletion of a remembered slot's names,
     /// on one line.
@@ -213,6 +225,10 @@ struct CloudKitReplyRecordStructureTests {
                 $0 + "\nfunc zz(_ d: D) -> Any { ReplyRecordWriter(database: d) }" }),
             ("the status named at an end mark", Self.mutate(sources, Self.namesFile) {
                 $0.replacingOccurrences(of: "andStatus: deletion.purpose != .atEnd", with: "andStatus: true") }),
+            ("the status desk builds a writer", Self.mutate(sources, Self.deskFile) {
+                $0 + "\nfunc zz(_ d: D) -> Any { ReplyRecordWriter(database: d) }" }),
+            ("the status desk deletes a slot's names", Self.mutate(sources, Self.deskFile) {
+                $0 + "\nfunc zz(_ d: D, _ s: ReplySlotID) { d.submit(CloudKitReplyRecords.makeSlotDeletionOperation(s, andStatus: true) { _ in }) }" }),
             ("a further stop site in the live checks", Self.mutate(sources, "CloudKitMessageSender.swift") {
                 $0 + "\nlet zz = CloudKitReplyRecords.stopRecordID" }),
             ("the record path reads the stop by a bare result", Self.mutate(sources, RecordPath.recordPathFile) {
@@ -603,6 +619,7 @@ struct CloudKitReplyRecordStructureTests {
     /// alone, by its file.
     static let unbuiltTypes: [(name: String, file: String, declaration: String)] = [
         ("ReplyRecordNames", namesFile, "final class ReplyRecordNames: @unchecked Sendable {"),
+        ("ReplyStatusDesk", deskFile, "final class ReplyStatusDesk: @unchecked Sendable {"),
     ]
 
     /// `sources`: `uncutPathSources()`. Each type is named on its
@@ -630,7 +647,7 @@ struct CloudKitReplyRecordStructureTests {
         return RecordPath.unique(failures)
     }
 
-    @Test func theNamesStoreIsBuiltByNoAppSource() throws {
+    @Test func theNamesStoreAndTheStatusDeskAreBuiltByNoAppSource() throws {
         let sources = try RecordPath.uncutPathSources()
         #expect(Self.unbuiltFailures(sources).isEmpty, "\(Self.unbuiltFailures(sources))")
         let app = "NapCatApp.swift"
@@ -646,6 +663,13 @@ struct CloudKitReplyRecordStructureTests {
             ("the names' store built in its own file", Self.mutate(sources, Self.namesFile) {
                 $0.replacingOccurrences(of: "    static let graceSeconds = 600\n",
                                         with: "    static let graceSeconds = 600\n    static func zz(_ d: D) -> Any { Self(stored: nil, database: d) }\n") }),
+            ("a status desk built by the app", Self.mutate(sources, app) {
+                $0 + "\nlet zz = ReplyStatusDesk(signer: s, writer: w, queue: q, clock: c, noStatusCount: n, refused: r, audit: a)" }),
+            ("a status desk built, init-spelled", Self.mutate(sources, "RepliesController.swift") {
+                $0 + "\nlet zz: ReplyStatusDesk = .init(signer: s, writer: w, queue: q, clock: c, noStatusCount: n, refused: r, audit: a)" }),
+            ("a status desk built in its own file", Self.mutate(sources, Self.deskFile) {
+                $0.replacingOccurrences(of: "    static let graceSeconds = 600\n",
+                                        with: "    static let graceSeconds = 600\n    static func zz(_ s: MacSigner, _ w: W) -> Any { Self(signer: s, writer: w) }\n") }),
             ("the names' store built in the channel's target", Self.mutate(sources, ApprovalChannelStructureTests.serverPath) {
                 $0 + "\nlet zz = ReplyRecordNames(stored: nil)" }),
         ]
@@ -656,7 +680,7 @@ struct CloudKitReplyRecordStructureTests {
         // Over-match controls: names that only contain the type's, and a
         // whole-line comment naming it.
         #expect(Self.unbuiltFailures(Self.mutate(sources, "MenuStateModel.swift") {
-            $0 + "\nlet replyRecordNamesCount = 0, zzReplyRecordNamesSeen = 1"
+            $0 + "\nlet replyRecordNamesCount = 0, zzReplyRecordNamesSeen = 1, replyStatusDesks = 2"
                 + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never ReplyRecordNames(stored:)")
         }).isEmpty)
     }

@@ -1774,7 +1774,7 @@ struct RemoteApprovalsStructureTests {
     /// AMENDED (#379, deliberate): and the reply link host's two, which bind
     /// and connect under a per-test temporary root alone. AMENDED (the
     /// Replies switch, deliberate): and its six, likewise. AMENDED (#388,
-    /// deliberate): and the remembered reply names'.
+    /// deliberate): and the remembered reply names' and the status desk's.
     static let s2TestFiles = ["RemoteApprovalsPolicyTests.swift", "RemoteApprovalsControllerTests.swift",
                               "RemoteApprovalsPresentationTests.swift", "WaitingPromptContextTests.swift",
                               "ApprovalSecretsFailClosedTests.swift", "ApprovalSeamLimitsTests.swift",
@@ -1783,7 +1783,7 @@ struct RemoteApprovalsStructureTests {
                               "ReplyLinkHostTests.swift", "ReplyLinkHostStructureTests.swift",
                               "RepliesPolicyTests.swift", "RepliesControllerTests.swift", "RepliesStructureTests.swift",
                               "RepliesPairingTests.swift", "RepliesStopTests.swift", "RepliesPresentationTests.swift",
-                              "ReplyRecordNamesTests.swift"]
+                              "ReplyRecordNamesTests.swift", "ReplyStatusDeskTests.swift"]
 
     /// S1's list (it bans any defaults store at all), plus what S2 could
     /// reach: the toggle's production factory (it resolves the real socket

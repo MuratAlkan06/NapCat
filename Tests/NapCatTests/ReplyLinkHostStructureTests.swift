@@ -909,8 +909,8 @@ struct ReplyLinkHostStructureTests {
 
     /// The offer flow's files (#388), each from the commit that adds it, and
     /// their exact count.
-    static let flowFiles = ["ReplyRecordNames.swift"]
-    static let flowFileCount = 1
+    static let flowFiles = ["ReplyRecordNames.swift", "ReplyStatusDesk.swift"]
+    static let flowFileCount = 2
 
     /// `patterns`' sites in the flow's files, in every scan copy, strings
     /// cut or not: none.
