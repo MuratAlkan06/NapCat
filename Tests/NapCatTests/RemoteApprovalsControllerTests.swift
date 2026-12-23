@@ -531,7 +531,10 @@ struct RemoteApprovalsControllerTests {
             }
             usleep(200_000)
             #expect(world.host?.isPollingDecisions == false)
-            if round == 0 { world.controller.setEnabled(false) }
+            if round == 0 {
+                world.controller.setEnabled(false)
+                #expect(world.waitForNote(.seamClosed), "the off disconnects the server; the next prompt connects anew")
+            }
         }
         #expect(Set(kept).count == 20, "twenty prompts, each kept")
         #expect(!world.audits.all.contains { $0.hasSuffix(" forwarded") }, "nothing was forwarded")
@@ -1335,6 +1338,7 @@ struct RemoteApprovalsWithdrawalTests {
         }
         #expect(world.host?.isWithdrawalTimerScheduled == false)
         world.controller.setEnabled(false)
+        #expect(world.waitForNote(.seamClosed), "the off disconnects the server; the next prompt connects anew")
         #expect(world.host?.isWithdrawalTimerScheduled == false)
         world.controller.setEnabled(true)
         for letter in letters.dropFirst(10) {
