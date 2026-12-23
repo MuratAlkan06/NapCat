@@ -531,7 +531,10 @@ struct RemoteApprovalsControllerTests {
             }
             usleep(200_000)
             #expect(world.host?.isPollingDecisions == false)
-            if round == 0 { world.controller.setEnabled(false) }
+            if round == 0 {
+                world.controller.setEnabled(false)
+                #expect(world.waitForNote(.seamClosed), "the off disconnects the server; the next prompt connects anew")
+            }
         }
         #expect(Set(kept).count == 20, "twenty prompts, each kept")
         #expect(!world.audits.all.contains { $0.hasSuffix(" forwarded") }, "nothing was forwarded")
@@ -805,6 +808,9 @@ struct RemoteApprovalsControllerTests {
         world.controller.setEnabled(true)
         world.prompt("abcde", preview: #"{"command":"sudo ls"}"#)
         world.prompt("bcdef")
+        // Both prompts are kept with this code, logged in the order they were
+        // sent: one wait for each, so both lines are in before the off.
+        #expect(world.nextPrompt(endingIn: "suppressed.notArmed") != nil, "the first prompt's own line")
         let id = try #require(world.nextPrompt(endingIn: "suppressed.notArmed"))
         world.decide(id)
         #expect(world.audits.next(where: { $0.hasSuffix("ignored.notForwarded") }) != nil)
@@ -1332,6 +1338,7 @@ struct RemoteApprovalsWithdrawalTests {
         }
         #expect(world.host?.isWithdrawalTimerScheduled == false)
         world.controller.setEnabled(false)
+        #expect(world.waitForNote(.seamClosed), "the off disconnects the server; the next prompt connects anew")
         #expect(world.host?.isWithdrawalTimerScheduled == false)
         world.controller.setEnabled(true)
         for letter in letters.dropFirst(10) {
