@@ -480,6 +480,7 @@ struct CloudKitMessageSenderTests {
         try #require(!CloudKitEntitlementProbe.isEntitled,
                      "the test runner must be unentitled — otherwise the calls below would reach iCloud")
         #expect(CloudKitMessageSender.makeLiveStore() == nil)
+        #expect(CloudKitMessageSender.makeLiveReplyDatabase() == nil, "#388: no entitlement, no reply database")
         let outcomes = OutcomeLog()
         CloudKitMessageSender().send(.test, to: Self.destination, at: Self.firedAt) { outcomes.append($0) }
         #expect(outcomes.values == [.sendFailed(CloudKitMessageSender.notEntitledText)])

@@ -49,7 +49,9 @@ import Testing
 ///    one live database, on its declaration's line in the container's file.
 ///    AMENDED (deliberate, #365): the reply records' file may import
 ///    CloudKit too, by path, held to the same checks with an exact list of
-///    its own, and nothing in the four targets adopts its seam;
+///    its own. AMENDED (#388, deliberate): its seam has one adoption in the
+///    four targets, the live reply database's, on its declaration's line in
+///    the container's file (was: none);
 /// 5. the S3 test files touch nothing live;
 /// 6. the prompt record is written only through the wire;
 /// 7. (#146) the record store writes the gate's forward answer exactly as
@@ -1876,7 +1878,9 @@ struct ApprovalRecordPathStructureTests {
     /// AMENDED (#365, deliberate): the reply records' file is the third, by
     /// the same path rule. It is held as the record path is: no iCloud
     /// token, an exact list of CloudKit names of its own, no way to run an
-    /// operation, and a seam of its own that nothing in the app adopts.
+    /// operation, and a seam of its own.
+    // AMENDED (#388, deliberate): the live reply database alone adopts that
+    // seam (`replySeamConformerSites`; was: nothing in the app did).
     static let cloudKitFiles: Set<String> = ["CloudKitMessageSender.swift", recordPathFile, replyRecordsFile]
 
     /// #365: the reply records' one Mac file (Sources/NapCat).
@@ -1901,8 +1905,16 @@ struct ApprovalRecordPathStructureTests {
         recordPathFile: recordPathCloudKitIdentifiers, replyRecordsFile: replyRecordsCloudKitIdentifiers,
     ]
 
-    /// #365: the reply records' seam. Nothing in the four targets adopts it.
+    /// #365: the reply records' seam.
     static let replySeam = "ReplyRecordDatabase"
+    /// Its one conformer, pinned per file as `seamConformerSites` is: the
+    /// live reply database, on its declaration's exact line in the
+    /// container's file.
+    // AMENDED (#388, deliberate): one adoption (was: none in the four
+    // targets).
+    static let replySeamConformerSites: [String: [String: Int]] = [
+        "CloudKitMessageSender.swift": [PhoneTransportStructureTests.replyDatabaseHead: 1],
+    ]
 
     /// Lock 4's sources (#241): the files and the form of `uncutSources()`
     /// (whole-line comments removed), Sources/NapCat named by file name and
@@ -1953,11 +1965,17 @@ struct ApprovalRecordPathStructureTests {
         for file in seamConformerSites.keys where !sources.contains(where: { $0.name == file }) {
             failures.append("\(file) is not where the seam's conformer pin looks — it would be vacuous")
         }
-        // #365: the reply records' seam, adopted nowhere, however declared.
+        // #365: the reply records' seam, however an adoption is declared.
+        // AMENDED (#388, deliberate): adopted on its one conformer's line
+        // (was: nowhere).
         for (name, text) in sources {
-            for copy in LidGuardStructureTests.constructorScanCopies(text) where !siteTally(adoptionPattern(replySeam), in: copy).isEmpty {
-                failures.append("\(name) adopts \(replySeam): \(siteTally(adoptionPattern(replySeam), in: copy)) — no app type conforms to it")
+            for copy in LidGuardStructureTests.constructorScanCopies(text)
+            where siteTally(adoptionPattern(replySeam), in: copy) != replySeamConformerSites[name] ?? [:] {
+                failures.append("\(name) adopts \(replySeam) off its pin: \(siteTally(adoptionPattern(replySeam), in: copy)) — the live reply database alone, once")
             }
+        }
+        for file in replySeamConformerSites.keys where !sources.contains(where: { $0.name == file }) {
+            failures.append("\(file) is not where the reply seam's conformer pin looks — it would be vacuous")
         }
         if !text(replyRecordsFile, in: sources).contains("protocol \(replySeam): AnyObject, Sendable {") {
             failures.append("the reply records' seam is not in \(replyRecordsFile) — its conformer check would be vacuous")
@@ -2048,6 +2066,15 @@ struct ApprovalRecordPathStructureTests {
                 $0 + "\nfinal class SpareReplies: ReplyRecordDatabase { func submit(_ o: Op) {} }" }),
             ("the reply seam adopted in the container's file", Self.mutate(withFile, "CloudKitMessageSender.swift") {
                 $0 + "\nprivate final class SpareReplies:\n    ReplyRecordDatabase, @unchecked Sendable {}" }),
+            // #388: the one conformer's line, twice, gone or changed.
+            ("the live reply database's line, twice", Self.mutate(withFile, "CloudKitMessageSender.swift") {
+                $0 + "\n" + PhoneTransportStructureTests.replyDatabaseHead + "\n}" }),
+            ("the live reply database adopting nothing", Self.mutate(withFile, "CloudKitMessageSender.swift") {
+                $0.replacingOccurrences(of: PhoneTransportStructureTests.replyDatabaseHead,
+                                        with: "private final class LiveReplyRecordDatabase: @unchecked Sendable {") }),
+            ("the live reply database adopting a second seam", Self.mutate(withFile, "CloudKitMessageSender.swift") {
+                $0.replacingOccurrences(of: "LiveReplyRecordDatabase: ReplyRecordDatabase,",
+                                        with: "LiveReplyRecordDatabase: ReplyRecordDatabase, ApprovalRecordDatabase,") }),
             ("the reply seam adopted in its own file", Self.mutate(withFile, reply) {
                 $0 + "\nextension CreateResult: ReplyRecordDatabase {}" }),
             ("an alias of the reply seam", Self.mutate(withFile, "MenuStateModel.swift") { $0 + "\ntypealias SpareSeam = ReplyRecordDatabase" }),

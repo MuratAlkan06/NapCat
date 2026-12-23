@@ -629,7 +629,16 @@ struct ReplyVerifierTests {
     /// The wire's records and tokens: on the verifier's three lines; in the
     /// record file, the signing file and the gate's file, by member
     /// (`wireMemberFiles`).
-    static let wireSites: [String: [String: Int]] = [verifierFile: [kindRead: 1, versionCheck: 1, messageBuilt: 1]]
+    // AMENDED (#388, deliberate): and on the live reply database's check's
+    // four lines in the container's file, a name's reading and the zone (was:
+    // the verifier's three lines alone).
+    static let wireSites: [String: [String: Int]] = [verifierFile: [kindRead: 1, versionCheck: 1, messageBuilt: 1],
+                                                     "CloudKitMessageSender.swift": replyCheckWireLines]
+    static let replyCheckWireLines: [String: Int] = [
+        "guard isInApprovalsZone(id), case .reply? = ReplyWire.readName(id.recordName) else { return false }": 1,
+        "switch ReplyWire.readName(id.recordName) {": 1, "switch ReplyWire.readName(record.recordID.recordName) {": 1,
+        "id.zoneID.zoneName == ReplyWire.zoneName && id.zoneID.ownerName == CKCurrentUserDefaultName": 1,
+    ]
     /// What the record file may name of `ReplyWire`, each as
     /// `ReplyWire.<member>`, and nothing else of it: the record types, the
     /// zone, the version, the field tables and their encrypted lists, the
@@ -683,7 +692,7 @@ struct ReplyVerifierTests {
                                                     rule: "the app names the offer's and the status's message on the signer's one line each alone")
                 guard let listed = wireMemberFiles[name] else {
                     failures += RecordPath.siteFailures(#"\bReplyWire\b"#, in: copy, file: name, allowed: wireSites[name] ?? [:],
-                                                        rule: "the app names the reply wire on the verifier's pinned lines and, by member, in its listed files alone")
+                                                        rule: "the app names the reply wire on the verifier's and the live reply check's pinned lines and, by member, in its listed files alone")
                     continue
                 }
                 let members: [String] = wireMembers(in: copy)
@@ -920,6 +929,11 @@ struct ReplyVerifierTests {
                 $0 + "\nlet zz: Any = (\\Box.offerMessage)" }),
             ("the status message named in a seam source", Self.mutate(sources, "Sources/NapCatSeam/SeamSocket.swift") {
                 $0 + "\nlet zz = \"x\".statusMessage" }),
+            // #388: the live reply check's lines in the container's file.
+            ("a further wire name in the container's file", Self.mutate(sources, "CloudKitMessageSender.swift") {
+                $0 + "\nenum ZZ { static let zz = ReplyWire.remoteStopName }" }),
+            ("the live reply check reading a name otherwise", Self.mutate(sources, "CloudKitMessageSender.swift") {
+                $0.replacingOccurrences(of: "case .reply? = ReplyWire.readName(id.recordName) else", with: "ReplyWire.readName(id.recordName) != nil else") }),
             // #371: the signing file and the gate's file, each at its lines.
             ("a second offer message in the signer", Self.mutate(sources, Self.signerFile) {
                 $0 + "\nenum ZZ { static let zz = ReplySigning.offerMessage }" }),

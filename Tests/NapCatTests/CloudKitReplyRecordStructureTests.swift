@@ -15,23 +15,31 @@ import Testing
 ///    approvals record path's stop read (the stop's ID in the decision
 ///    fetch, the round's presence, the selection of the stop's own result)
 ///    and the approvals live check's stop ID — and by no other line of the
-///    four targets, however spelled.
+///    four targets, however spelled. AMENDED (#388, deliberate): and the
+///    live reply database's lines in the container's file — its factory, its
+///    declaration and its check's lines (was: the stop's lines alone).
 /// 2. Create-only: two record constructions and one save operation, each on
 ///    its pinned line, however spelled; one save policy,
 ///    `.ifServerRecordUnchanged`; atomic; nothing deleted, and no word of a
 ///    deletion but the save's empty list — AMENDED (stop remote control,
 ///    deliberate): and the stop record's one deletion, its builder's and its
 ///    result holder's lines alone (its builder pinned whole by
-///    `RemoteStopStructureTests`).
+///    `RemoteStopStructureTests`). AMENDED (#388, deliberate): and one
+///    slot's deletion, not atomic, its builder's lines alone, pinned whole
+///    here (`pins`) with the live check's reading of a record's fields (was:
+///    the stop's deletion alone).
 /// 3. Every operation goes to the seam: the factory is named by its
 ///    declaration and the writer's two submits alone, the seam's `submit` by
 ///    its requirement and those two, and the operation by the factory's own
-///    lines.
+///    lines. AMENDED (#388, deliberate): the seam has two requirements, a
+///    modify operation's and a fetch's (was: one).
 /// 4. The stop's own result, judged at one site (stop remote control): the
 ///    judgment, the missing check and the selection by the stop's full
 ///    record ID, each pinned whole; every line of the file naming the
 ///    judgment or the missing check, and every one returning a presence,
-///    each exactly so often (the result holders' lines included).
+///    each exactly so often (the result holders' lines included). AMENDED
+///    (#388, deliberate): and the slot deletion's holder's line (was: the
+///    stop's two holders alone).
 ///
 /// Each lock is a pure function over `uncutPathSources()` and fails on each
 /// of its canaries, so none can pass vacuously.
@@ -48,6 +56,8 @@ struct CloudKitReplyRecordStructureTests {
     /// the offer's and the status's plain field structs are gone; the
     /// builders take the values the Mac signed (the signing file's, held by
     /// `ReplyOfferValueStructureTests`).
+    // AMENDED (#388, deliberate): eleven types, the slot deletion's result
+    // holder among them (was: ten).
     static let types: [(name: String, declaration: String)] = [
         ("ReplyRecordDatabase", "protocol ReplyRecordDatabase: AnyObject, Sendable {"),
         ("ReplyRecordReading", "enum ReplyRecordReading: Sendable {"),
@@ -59,6 +69,7 @@ struct CloudKitReplyRecordStructureTests {
         ("CreateResult", "private final class CreateResult: @unchecked Sendable {"),
         ("StopResults", "private final class StopResults: @unchecked Sendable {"),
         ("StopDeletion", "private final class StopDeletion: @unchecked Sendable {"),
+        ("SlotRemoval", "private final class SlotRemoval: @unchecked Sendable {"),
     ]
     /// Aliases local to one function of the file: declared there, and no
     /// name another file could reach.
@@ -77,6 +88,10 @@ struct CloudKitReplyRecordStructureTests {
     /// rule's reading of it, the writer's stop-only read and its answer, the
     /// writer's one stop deletion. The approvals live check: the stop's ID.
     /// The toggle: the re-arm's read of the stop.
+    // AMENDED (#388, deliberate): in the container's file, the stop's ID on
+    // two lines, the approvals live check's and the reply live check's, and
+    // the live reply database's factory, its declaration and its check's two
+    // reads of a record's fields (was: the approvals live check's one line).
     static let stopSites: [String: [String: Int]] = [
         RecordPath.recordPathFile: [
             "let operation = CKFetchRecordsOperation(recordIDs: asked.map { decisionRecordID($0) } + [CloudKitReplyRecords.stopRecordID])": 1,
@@ -96,7 +111,11 @@ struct CloudKitReplyRecordStructureTests {
             "private func rearmRead(_ presence: StopPresence, number: Int, generation: Int) {": 1,
         ],
         "CloudKitMessageSender.swift": [
-            "isInApprovalsZone(id) && id.recordName == CloudKitReplyRecords.stopRecordID.recordName": 1,
+            "isInApprovalsZone(id) && id.recordName == CloudKitReplyRecords.stopRecordID.recordName": 2,
+            PhoneTransportStructureTests.replyFactoryHead: 1,
+            PhoneTransportStructureTests.replyDatabaseHead: 1,
+            "case .offer?: return CloudKitReplyRecords.isWhole(record, .offer)": 1,
+            "case .status?: return CloudKitReplyRecords.isWhole(record, .status)": 1,
         ],
     ]
 
@@ -122,7 +141,7 @@ struct CloudKitReplyRecordStructureTests {
         for (name, text) in sources where name != file {
             for copy in LidGuardStructureTests.constructorScanCopies(text) {
                 failures += RecordPath.siteFailures(typePattern, in: copy, file: name, allowed: stopSites[name] ?? [:],
-                                                    rule: "outside the file, the reply records' types are named by the stop's pinned lines alone")
+                                                    rule: "outside the file, the reply records' types are named on pinned lines alone")
             }
         }
         for site in stopSites.keys where !sources.contains(where: { $0.name == site }) {
@@ -131,7 +150,10 @@ struct CloudKitReplyRecordStructureTests {
         return RecordPath.unique(failures)
     }
 
-    @Test func noAppSourceNamesTheReplyRecords() throws {
+    // AMENDED (#388, deliberate): the types are named on pinned lines alone,
+    // the live reply database's among them (was: by no app source, but for
+    // the stop's).
+    @Test func theReplyRecordsTypesAreNamedOnPinnedLinesAlone() throws {
         let sources = try RecordPath.uncutPathSources()
         #expect(Self.unwiredFailures(sources).isEmpty, "\(Self.unwiredFailures(sources))")
         #expect(sources.contains { $0.name == ApprovalChannelStructureTests.serverPath }, "vacuity: the channel's files are read, by path")
@@ -154,11 +176,20 @@ struct CloudKitReplyRecordStructureTests {
                 $0 + "\nlet zz = ReplyRecordFault.allCases" }),
             ("a declaration renamed", Self.mutate(sources, Self.file) {
                 $0.replacingOccurrences(of: "enum StopPresence: String, Equatable, Sendable {", with: "enum StopPresence: String, Sendable {") }),
-            ("a tenth type in the file", Self.mutate(sources, Self.file) { $0 + "\nstruct ReplySpare {}" }),
+            ("a further type in the file", Self.mutate(sources, Self.file) { $0 + "\nstruct ReplySpare {}" }),
             ("a private type in the file", Self.mutate(sources, Self.file) { $0 + "\nprivate enum Spare { case one }" }),
             ("a nested type in the file", Self.mutate(sources, Self.file) {
                 $0.replacingOccurrences(of: "enum CloudKitReplyRecords {", with: "enum CloudKitReplyRecords {\n    typealias Spare = Int") }),
-            ("a third stop site in the live check", Self.mutate(sources, "CloudKitMessageSender.swift") {
+            // #388: the live reply database's lines, each at its one site.
+            ("a second conformer in the container's file", Self.mutate(sources, "CloudKitMessageSender.swift") {
+                $0 + "\nprivate final class SpareDatabase: ReplyRecordDatabase, @unchecked Sendable {}" }),
+            ("the container's file builds a reply operation", Self.mutate(sources, "CloudKitMessageSender.swift") {
+                $0 + "\nlet zz = CloudKitReplyRecords.makeRoundFetchOperation(replies: []) { _, _ in }" }),
+            ("the check's reading of an offer gone", Self.mutate(sources, "CloudKitMessageSender.swift") {
+                $0.replacingOccurrences(of: "return CloudKitReplyRecords.isWhole(record, .offer)", with: "return true") }),
+            ("the database held by the model", Self.mutate(sources, "MenuStateModel.swift") {
+                $0 + "\nlet zz: (any ReplyRecordDatabase)? = nil" }),
+            ("a further stop site in the live checks", Self.mutate(sources, "CloudKitMessageSender.swift") {
                 $0 + "\nlet zz = CloudKitReplyRecords.stopRecordID" }),
             ("the record path reads the stop by a bare result", Self.mutate(sources, RecordPath.recordPathFile) {
                 $0 + "\nlet zz = CloudKitReplyRecords.stopPresence(nil)" }),
@@ -192,14 +223,21 @@ struct CloudKitReplyRecordStructureTests {
     static let stopFetchConstruction = "let fetch = CKFetchRecordsOperation(recordIDs: [stopRecordID])"
     static let stopFetchHead = "static func makeStopFetchOperation(completion: @escaping @Sendable (StopPresence) -> Void) -> CKFetchRecordsOperation {"
     static let stopDeletionConstruction = "let deletion = CKModifyRecordsOperation(recordsToSave: nil, recordIDsToDelete: [stopRecordID])"
+    static let roundConstruction = "let round = CKFetchRecordsOperation(recordIDs: [stopRecordID] + slots.compactMap { replyRecordID(of: $0) })"
+    static let slotDeletionConstruction = "let removal = CKModifyRecordsOperation(recordsToSave: nil, recordIDsToDelete: doomed)"
+    // AMENDED (#388, deliberate): one slot's deletion and the round's fetch,
+    // each built once (was: the save, the stop's deletion and the stop-only
+    // fetch).
     static let constructions: [String: [String: Int]] = [
         "CKRecord": [offerConstruction: 1, statusConstruction: 1],
-        "CKModifyRecordsOperation": [operationConstruction: 1, stopDeletionConstruction: 1],
-        "CKFetchRecordsOperation": [stopFetchConstruction: 1],
+        "CKModifyRecordsOperation": [operationConstruction: 1, stopDeletionConstruction: 1, slotDeletionConstruction: 1],
+        "CKFetchRecordsOperation": [stopFetchConstruction: 1, roundConstruction: 1],
     ]
     /// Every line of the file with a word of a deletion: the save's empty
     /// list, and the stop's one deletion (its builder and its result's
     /// holder), each exactly so often.
+    // AMENDED (#388, deliberate): and one slot's deletion, its builder's
+    // three lines (was: the save's empty list and the stop's deletion).
     static let deletionWordSites: [String: Int] = [
         operationConstruction: 1,
         RemoteStopStructureTests.deletionHead: 1,
@@ -211,18 +249,29 @@ struct CloudKitReplyRecordStructureTests {
         "guard let gone = deleted.finish() else { return }": 1,
         "return deletion": 1,
         "private final class StopDeletion: @unchecked Sendable {": 1,
+        slotDeletionHead: 1,
+        slotDeletionConstruction: 1,
+        "removal.perRecordDeleteBlock = { id, result in answers.note(id, result) }": 1,
     ]
+    static let slotDeletionHead =
+        "static func makeSlotDeletionOperation(_ slot: ReplySlotID, andStatus: Bool, completion: @escaping @Sendable (Bool) -> Void)"
     static let savePolicy = "operation.savePolicy = .ifServerRecordUnchanged"
     static let atomic = "operation.isAtomic = true"
+    static let notAtomic = "removal.isAtomic = false"
     static let factoryHead = "static func makeCreateOperation(_ record: CKRecord, completion: @escaping @Sendable (ReplyRecordSave) -> Void)"
     static let submitLine = "database.submit(CloudKitReplyRecords.makeCreateOperation(record, completion: completion))"
     static let requirement = "func submit(_ operation: CKModifyRecordsOperation)"
+    static let fetchRequirement = "func submit(_ operation: CKFetchRecordsOperation)"
     static let factorySites: [String: Int] = [factoryHead: 1, submitLine: 2]
-    static let submitSites: [String: Int] = [requirement: 1, submitLine: 2]
+    // AMENDED (#388, deliberate): the seam's fetch requirement (was: its one
+    // requirement and the writer's two submits).
+    static let submitSites: [String: Int] = [requirement: 1, fetchRequirement: 1, submitLine: 2]
     /// Every line naming `operation`: the seam's parameter, then the factory
     /// building, configuring and returning it.
+    // AMENDED (#388, deliberate): the fetch requirement's parameter too (was:
+    // the modify requirement's alone).
     static let operationSites: [String: Int] = [
-        requirement: 1, operationConstruction: 1, savePolicy: 1, atomic: 1, "operation.configuration = configuration": 1,
+        requirement: 1, fetchRequirement: 1, operationConstruction: 1, savePolicy: 1, atomic: 1, "operation.configuration = configuration": 1,
         "operation.perRecordSaveBlock = { _, result in saved.note(result.map { _ in () }) }": 1,
         "operation.modifyRecordsResultBlock = { batch in": 1, "return operation": 1,
     ]
@@ -237,14 +286,16 @@ struct CloudKitReplyRecordStructureTests {
         for copy in LidGuardStructureTests.constructorScanCopies(records) {
             failures += RecordPath.siteFailures(#"\bsavePolicy\b"#, in: copy, file: file, allowed: [savePolicy: 1],
                                                 rule: "one save policy: create-only")
-            failures += RecordPath.siteFailures(#"\bisAtomic\b"#, in: copy, file: file, allowed: [atomic: 1],
-                                                rule: "the one save is atomic")
+            // AMENDED (#388, deliberate): one slot's deletion is not atomic
+            // (was: the save's line alone).
+            failures += RecordPath.siteFailures(#"\bisAtomic\b"#, in: copy, file: file, allowed: [atomic: 1, notAtomic: 1],
+                                                rule: "the one save is atomic, and one slot's deletion is not: each name on its own")
             failures += RecordPath.siteFailures(#"(?i)delet"#, in: copy, file: file, allowed: deletionWordSites,
-                                                rule: "nothing deleted but the stop, once: no word of a deletion but the save's empty list and the stop's one deletion")
+                                                rule: "nothing deleted but the stop, once, and one slot's names: no word of a deletion but the save's empty list and the two deletions' lines")
             failures += RecordPath.siteFailures(#"\bmakeCreateOperation\b"#, in: copy, file: file, allowed: factorySites,
                                                 rule: "the save's factory is reached by the writer's two submits alone")
             failures += RecordPath.siteFailures(#"\bsubmit\b"#, in: copy, file: file, allowed: submitSites,
-                                                rule: "the seam is named by its requirement and the writer's two submits alone")
+                                                rule: "the seam is named by its two requirements and the writer's two submits alone")
             failures += RecordPath.siteFailures(#"\boperation\b"#, in: copy, file: file, allowed: operationSites,
                                                 rule: "the factory builds, configures and returns its operation, nothing else")
         }
@@ -301,6 +352,20 @@ struct CloudKitReplyRecordStructureTests {
                 $0.replacingOccurrences(of: Self.stopFetchConstruction, with: "let fetch = CKFetchRecordsOperation(recordIDs: [stopRecordID, zz])") }),
             ("the stop fetch reached from the toggle", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
                 $0 + "\nlet zz = CloudKitReplyRecords.makeStopFetchOperation { _ in }" }),
+            // #388: one slot's deletion and the round's fetch.
+            ("one slot's deletion set atomic", changed { $0.replacingOccurrences(of: Self.notAtomic, with: "removal.isAtomic = true") }),
+            ("one slot's deletion left at the framework's default", changed {
+                $0.replacingOccurrences(of: "        " + Self.notAtomic + "\n", with: "") }),
+            ("the stop among a slot's names", changed {
+                $0.replacingOccurrences(of: "recordIDsToDelete: doomed)", with: "recordIDsToDelete: doomed + [stopRecordID])") }),
+            ("a second deletion of a slot's names", changed {
+                $0 + "\nfunc zz(_ s: ReplySlotID) { _ = CloudKitReplyRecords.makeSlotDeletionOperation(s, andStatus: true) { _ in } }" }),
+            ("the round's fetch without the stop", changed {
+                $0.replacingOccurrences(of: "recordIDs: [stopRecordID] + slots", with: "recordIDs: slots") }),
+            ("a second round's fetch", changed { $0 + "\nlet zz = CKFetchRecordsOperation(recordIDs: [])" }),
+            ("a third requirement of the seam", changed {
+                $0.replacingOccurrences(of: "    " + Self.fetchRequirement + "\n",
+                                        with: "    " + Self.fetchRequirement + "\n    func submit(_ operation: CKQueryOperation)\n") }),
             ("the stop fetch reached twice by the record path", Self.mutate(sources, RecordPath.recordPathFile) {
                 $0 + "\nfunc zz(d: D) { d.submit(CloudKitReplyRecords.makeStopFetchOperation { _ in }) }" }),
         ]
@@ -315,6 +380,78 @@ struct CloudKitReplyRecordStructureTests {
             $0 + "\nfunc zz(_ operations: [Int], submitted: Bool, isAtomicSave: Bool) -> CKRecord.ID { CKRecord.ID(recordName: \"x\") }"
                 + LidGuardStructureTests.wholeLineCommentsRemoved("\n    /// never delete it, never .allKeys, never a second submit(operation)")
         }).isEmpty)
+    }
+
+    // MARK: - The slot deletion's builder and the check's reading of the fields, whole (#388)
+
+    /// One slot's deletion, whole: the slot's own offer and reply names and,
+    /// when asked for, its status name; nothing saved; not atomic, so each
+    /// name is answered on its own; and the answer of its holder, which asks
+    /// for every one of those names.
+    static let slotDeletionWhole: String = [
+        slotDeletionHead, "-> CKModifyRecordsOperation {",
+        "var names = [ReplyWire.name(of: .offer(slot: slot.bytes)), ReplyWire.name(of: .reply(slot: slot.bytes))]",
+        "if andStatus { names.append(ReplyWire.name(of: .status(slot: slot.bytes))) }",
+        "let doomed = names.compactMap { $0 }.map { CKRecord.ID(recordName: $0, zoneID: zoneID) }",
+        slotDeletionConstruction, notAtomic,
+        "let configuration = CKOperation.Configuration()", "configuration.qualityOfService = .userInitiated",
+        "configuration.isLongLived = false", "configuration.timeoutIntervalForRequest = LidGuardTuning.requestTimeout",
+        "configuration.timeoutIntervalForResource = LidGuardTuning.requestTimeout", "removal.configuration = configuration",
+        "let answers = SlotRemoval(doomed)", "removal.perRecordDeleteBlock = { id, result in answers.note(id, result) }",
+        "removal.modifyRecordsResultBlock = { _ in", "guard let confirmed = answers.finish() else { return }",
+        "completion(confirmed)", "}", "return removal", "}",
+    ].joined(separator: " ")
+    /// A new record's fields as the live check reads them, whole: the wire's
+    /// fields of its type, each on its side, and no other key.
+    static let isWholeWhole: String = [
+        "static func isWhole(_ record: CKRecord, _ type: ReplyWire.RecordType) -> Bool {",
+        "let fields: [String]", "let encrypted: [String]", "let leftOut: [String]", "switch type {", "case .offer:",
+        "fields = ReplyWire.OfferField.allCases.map(\\.rawValue)", "encrypted = ReplyWire.encryptedOfferFields.map(\\.rawValue)",
+        "leftOut = [ReplyWire.OfferField.label.rawValue, ReplyWire.OfferField.context.rawValue]", "case .status:",
+        "fields = ReplyWire.StatusField.allCases.map(\\.rawValue)", "encrypted = ReplyWire.encryptedStatusFields.map(\\.rawValue)",
+        "leftOut = [ReplyWire.StatusField.reply.rawValue]", "case .reply, .remoteStop:", "return false", "}",
+        "let hidden = Set(record.encryptedValues.allKeys())", "let clear = Set(record.allKeys()).subtracting(hidden)",
+        "return record.recordType == type.rawValue && clear == Set(fields).subtracting(encrypted)",
+        "&& hidden.isSubset(of: encrypted) && hidden.isSuperset(of: Set(encrypted).subtracting(leftOut))", "}",
+    ].joined(separator: " ")
+    /// Read with every whole pin (`DecisionSinkStructureTests`).
+    static let pins: [DecisionSinkStructureTests.WholePin] = [
+        (file, #"\bfunc\s+makeSlotDeletionOperation\b"#, slotDeletionWhole),
+        (file, #"\bfunc\s+isWhole\b"#, isWholeWhole),
+    ]
+
+    @Test func theSlotDeletionAndTheChecksReadingArePinnedWhole() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let failures = DecisionSinkStructureTests.wholeFailures(sources, Self.pins)
+        #expect(failures.isEmpty, "\(failures)")
+        func changed(_ transform: (String) -> String) -> Sources { Self.mutate(sources, Self.file, transform) }
+        let mutants: [(String, Sources)] = [
+            ("the slot's deletion set atomic", changed { $0.replacingOccurrences(of: Self.notAtomic, with: "removal.isAtomic = true") }),
+            ("the slot's deletion left at the framework's default", changed {
+                $0.replacingOccurrences(of: "        " + Self.notAtomic + "\n", with: "") }),
+            ("the reply's name left out", changed {
+                $0.replacingOccurrences(of: ", ReplyWire.name(of: .reply(slot: slot.bytes))]", with: "]") }),
+            ("the status's name always deleted", changed { $0.replacingOccurrences(of: "        if andStatus { names", with: "        do { names") }),
+            ("one name never asked about", changed { $0.replacingOccurrences(of: "SlotRemoval(doomed)", with: "SlotRemoval(Array(doomed.dropLast()))") }),
+            ("confirmed whatever the names' results", changed { $0.replacingOccurrences(of: "completion(confirmed)", with: "completion(true)") }),
+            ("a second builder of the same name", changed {
+                $0 + "\nenum Spare { static func makeSlotDeletionOperation() {} }" }),
+            ("any key in the clear passed", changed {
+                $0.replacingOccurrences(of: "clear == Set(fields).subtracting(encrypted)", with: "clear.isSuperset(of: Set(fields).subtracting(encrypted))") }),
+            ("any encrypted key passed", changed { $0.replacingOccurrences(of: "hidden.isSubset(of: encrypted) && ", with: "") }),
+            ("any field left out", changed {
+                $0.replacingOccurrences(of: "&& hidden.isSuperset(of: Set(encrypted).subtracting(leftOut))", with: "") }),
+            ("the record's type unread", changed { $0.replacingOccurrences(of: "record.recordType == type.rawValue && clear", with: "clear") }),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
+            #expect(!DecisionSinkStructureTests.wholeFailures(mutant, Self.pins).isEmpty, "canary '\(name)' must fail the pin")
+        }
+        // Whitespace and a whole-line comment are free.
+        #expect(DecisionSinkStructureTests.wholeFailures(changed {
+            $0.replacingOccurrences(of: Self.notAtomic, with: Self.notAtomic + "\n\n")
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never func makeSlotDeletionOperation again")
+        }, Self.pins).isEmpty)
     }
 
     // MARK: - 4. The stop's own result, judged at one site
@@ -341,6 +478,9 @@ struct CloudKitReplyRecordStructureTests {
     /// each exactly so often: the declarations, the judgment's use of the
     /// check, the selection, and the result holders' lines (the stop-only
     /// fetch's and the stop deletion's).
+    // AMENDED (#388, deliberate): and the slot deletion's holder's use of the
+    // missing check (was: the stop's two holders' lines). The round's fetch
+    // judges the stop by the stop-only fetch's holder: no line of its own.
     static let presenceSites: [String: Int] = [
         presenceHead: 1,
         "case .failure(let error)?: return isMissing(error) ? .absent : .unreached": 1,
@@ -349,6 +489,7 @@ struct CloudKitReplyRecordStructureTests {
         selectionBody: 1,
         holderLine: 1,
         "case .failure(let error)?: return CloudKitReplyRecords.isMissing(error)": 1,
+        "case .failure(let error): CloudKitReplyRecords.isMissing(error)": 1,
     ]
     /// Every line of the file returning a presence: the judgment, the
     /// selection and the stop-only fetch's holder.
@@ -413,6 +554,12 @@ struct CloudKitReplyRecordStructureTests {
             ("the deletion's holder reading another code as gone", changed {
                 $0.replacingOccurrences(of: "return CloudKitReplyRecords.isMissing(error)",
                                         with: "return CloudKitReplyRecords.isMissing(error) || (error as? CKError)?.code == .zoneNotFound") }),
+            ("the slot deletion's holder reading another code as gone", changed {
+                $0.replacingOccurrences(of: "case .failure(let error): CloudKitReplyRecords.isMissing(error)",
+                                        with: "case .failure(let error): CloudKitReplyRecords.isMissing(error) || (error as? CKError)?.code == .zoneNotFound") }),
+            ("the round judging the stop alone", changed {
+                $0.replacingOccurrences(of: "guard let stop = fetched.finish() else { return }",
+                                        with: "let stop = stopPresence(nil)") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")
