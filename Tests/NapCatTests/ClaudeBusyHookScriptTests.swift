@@ -48,7 +48,14 @@ enum HookChildStdin {
 /// a BEHAVIORAL run against the shipped script, and a PARITY byte-match of the
 /// shell constants against the Swift source of truth (the watchdog byte-match
 /// precedent applied to Track B).
-@MainActor
+///
+/// The suite is off the main actor, so its tests run side by side: each one
+/// that runs a script does so in a temporary HOME of its own, and most of its
+/// time goes into waiting for that child. The three tests that hold a hook
+/// run to under 3 s of real time (a FIFO at the marker's path) stay on the
+/// main actor, where nothing else of this suite runs: they go one at a time,
+/// and in a full run usually after the tests of the thread pool, so the clock
+/// reads the hook, not its neighbours.
 struct ClaudeBusyHookScriptTests {
     /// SIGPIPE ignored before any test here writes a hook's stdin (#119;
     /// process-global — see `HookChildStdin`).
@@ -575,7 +582,12 @@ struct ClaudeBusyHookScriptTests {
         home.appendingPathComponent(ClaudeBusyConstants.markerDirRelativePath)
     }
 
-    private func waitForFile(_ url: URL, present: Bool, timeout: Double = 3) -> Bool {
+    /// How long the polls below wait for a marker (or for its removal)
+    /// before they give up. Each returns as soon as it sees what it waits
+    /// for, so only a failing test waits this long.
+    private static let pollLimit: Double = 30
+
+    private func waitForFile(_ url: URL, present: Bool, timeout: Double = Self.pollLimit) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if FileManager.default.fileExists(atPath: url.path) == present { return true }
@@ -587,7 +599,7 @@ struct ClaudeBusyHookScriptTests {
     /// Polls a marker until its content records `event=<event>` and returns it.
     /// The keep path re-writes an ALREADY-PRESENT marker in the background, so
     /// `waitForFile(present:true)` alone can observe the pre-reconcile content.
-    private func waitForMarkerEvent(_ url: URL, event: String, timeout: Double = 3) -> String {
+    private func waitForMarkerEvent(_ url: URL, event: String, timeout: Double = Self.pollLimit) -> String {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if let c = try? String(contentsOf: url, encoding: .utf8), c.contains("event=\(event) ") { return c }
@@ -2665,7 +2677,7 @@ struct ClaudeBusyHookScriptTests {
 
     /// Polls until the marker holds a hook-written (`src=unknown`, hook v7
     /// `ep=` last) line with `event=<token>`; returns the last content seen.
-    private func waitForRewrite(_ url: URL, event token: String, timeout: Double = 3) -> String {
+    private func waitForRewrite(_ url: URL, event token: String, timeout: Double = Self.pollLimit) -> String {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if let c = try? String(contentsOf: url, encoding: .utf8),
@@ -2972,7 +2984,7 @@ struct ClaudeBusyHookScriptTests {
     /// UX safety: a FIFO planted under the marker's name must never block the
     /// hook (opening a FIFO for reading waits for a writer). The probe reads
     /// regular files only, so the run returns at once with phase "none".
-    @Test func aFifoAtTheMarkerPathNeverBlocksTheHook() {
+    @Test @MainActor func aFifoAtTheMarkerPathNeverBlocksTheHook() {
         withHome { home in
             let session = "b2f00003-0059-4abc-8def-000000000059"
             let marker = markerDir(home).appendingPathComponent(session)
@@ -3105,7 +3117,7 @@ struct ClaudeBusyHookScriptTests {
     /// UX safety on the new read: a FIFO planted under the marker's name never
     /// blocks the backgrounded write (the probe reads regular files only); the
     /// write replaces it with a fresh-episode marker and the hook returns at once.
-    @Test func aFifoAtTheMarkerPathNeverBlocksTheEpisodeRead() {
+    @Test @MainActor func aFifoAtTheMarkerPathNeverBlocksTheEpisodeRead() {
         withHome { home in
             let session = "e7000004-0074-4abc-8def-000000000074"
             let marker = markerDir(home).appendingPathComponent(session)
@@ -4466,7 +4478,7 @@ struct ClaudeBusyHookScriptTests {
 
     /// UX safety on the new read: a FIFO planted under the marker's name
     /// never blocks PostToolUse (the probe reads regular files only).
-    @Test func aFifoAtTheMarkerPathNeverBlocksTheQuestionProbe() {
+    @Test @MainActor func aFifoAtTheMarkerPathNeverBlocksTheQuestionProbe() {
         withHome { home in
             let session = "a9000006-0206-4abc-8def-000000000206"
             let marker = markerDir(home).appendingPathComponent(session)
@@ -4887,7 +4899,7 @@ struct ClaudeBusyHookScriptTests {
 /// the main actor, which on a loaded full run approaches the whole run's wall
 /// time. Nothing here touches a main-actor type, so the limit measures the
 /// hook run itself. The helpers are copies of `ClaudeBusyHookScriptTests`'
-/// (whose statics are main-actor isolated there).
+/// (which are private there).
 struct ClaudeBusyHookSignalWindowTests {
     /// SIGPIPE ignored before any test here writes a hook's stdin (#119;
     /// process-global — see `HookChildStdin`).
