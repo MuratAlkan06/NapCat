@@ -307,8 +307,8 @@ mechanism macOS offers: **sudoers entries with exact argument matching.**
 ## Network use and privacy
 
 NapCat has no telemetry and no account. It makes exactly three kinds of
-network request, and the code that may make them lives in four files: the
-ntfy sender, the update check and two CloudKit files (structure tests fail
+network request, and the code that may make them lives in five files: the
+ntfy sender, the update check and three CloudKit files (structure tests fail
 if any other file of the four Mac targets names URL loading or imports
 CloudKit):
 
@@ -340,6 +340,17 @@ CloudKit):
   **Remote approvals** is set to: if NapCat still remembers a
   remote-approval prompt whose records it may have saved, it asks iCloud
   to delete that prompt's two records, by their names.
+  While **Replies** is on and an iPhone is paired: when a Claude Code
+  session reports that it is idle, a look for the stop record, by its name,
+  and then at most one record for the reply NapCat offers; one record for
+  that offer's outcome; and deletions of both and of any reply to it, by
+  their names (see
+  [Remote approvals](#remote-approvals-register-the-channel-server-preview)).
+  Switching Replies off does not stop a deletion or an outcome still owed.
+  And at launch, whatever **Replies** is set to: if NapCat still remembers
+  reply offers whose records it may have saved, it asks iCloud to delete
+  those records, by their names, and once more twenty minutes later or at
+  the next launch.
 - **The update check** — one unauthenticated HTTPS `GET` to `api.github.com`
   for this repository's latest release.
 
@@ -1005,6 +1016,26 @@ iPhone and quitting NapCat each end every open reply. When a session reports
 a reply it could not confirm, reports one as a command, or sends no word
 after one, NapCat turns Replies off until you turn them on here, and the
 menu and **Settings › Claude** say so.
+
+While Replies are on, NapCat offers at most one reply each time a session
+reports that it is idle after finishing a turn. An offer is one record in
+your private iCloud database, signed by this Mac, and it ends within ten
+minutes. It carries the project label the session states and the end of
+Claude's last message, both as received. NapCat looks for the stop record
+before every offer: while it is there, or while a look does not find it
+gone, no offer is made. When an offer ends, NapCat writes its outcome as one
+signed record; it starts no such write after **Unpair…** or a new pairing.
+No reply from a phone is read or delivered by this build.
+
+While a reply offer is open, the end of Claude's last message, as it was
+written, and your reply are stored in your private iCloud database until
+NapCat deletes them, normally when the offer ends. With Advanced Data
+Protection off, Apple can read them; NapCat recommends turning it on. The
+project label a session states is stored with its offer in the same way, can
+be read by Apple on the same condition, and is deleted with it. NapCat
+deletes these records by the names of its own offers, which it keeps in its
+preferences until the last deletion is confirmed, and at launch whatever a
+past run left.
 
 Registering the
 channel server connects the Claude Code sessions you start with the flag

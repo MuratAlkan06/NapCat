@@ -157,7 +157,43 @@ new pairing before its key is stored. When a session reports a reply it
 could not confirm, reports one as a command, or sends no word after one,
 NapCat turns Replies off on this Mac until they are turned on here, and the
 menu and Settings › Claude say so. A pairing, a stop or a stored switch that
-cannot be read as it should be keeps Replies off or not listening.
+cannot be read as it should be keeps Replies off or not listening. An offer
+or a status that NapCat cannot sign is not written.
+
+While Replies are on, NapCat offers at most one reply each time a session
+reports that it is idle after finishing a turn. An offer is one record in
+your own private iCloud database, in Remote approvals' zone, named by a
+random ID and signed by the Mac's pairing key. It holds the project label
+the session states, the end of Claude's last message, whether that end was
+cut, a digest of the pairing and the signature, each encrypted; and, not
+encrypted, its kind, when it was made, when it ends (within ten minutes) and
+the record format's version number. The label and the end of the message are
+the session's own statements, shown as received. NapCat reads the stop
+record before every offer: while it is there, or while it is not read as
+gone, no offer is made. A stop found ends every open reply. No reply from a
+phone is read or delivered by this build.
+
+Each offer gets at most one status, its outcome, as one more signed record.
+It holds the outcome, a digest of the pairing, a digest of the reply where
+one was taken, and the signature, each encrypted; and, not encrypted, its
+time and the record format's version number. When Replies are switched off or
+stopped on this Mac, NapCat starts no further write to a session. NapCat
+starts no status write after an Unpair or a replaced pairing.
+
+While a reply offer is open, the end of Claude's last message, as it was
+written, and your reply are stored in your private iCloud database until
+NapCat deletes them, normally when the offer ends. With Advanced Data
+Protection off, Apple can read them; NapCat recommends turning it on. The
+project label a session states is stored with its offer in the same way, can
+be read by Apple on the same condition, and is deleted with it.
+
+NapCat deletes these records by the names of its own offers alone. It stores
+those names in its own preferences before it saves an offer, and forgets
+them only once the last deletion of that offer's records is confirmed. An
+offer and any reply to it are deleted normally when the offer ends, and all
+of an offer's records once more ten minutes after the time it was to end. At
+launch, whatever the switch says, NapCat deletes the records of every name a
+past run left, and once more twenty minutes later or at the next launch.
 
 ## The paired iPhone key
 
@@ -177,16 +213,17 @@ build; any other build cannot save a pairing.
 The Mac's pairing key is made in the Secure Enclave as a pairing begins,
 for signing alone, with no prompt, one key per pairing. Before the code is
 shown, NapCat checks that the new key signs; a Mac that cannot make such a
-key cannot pair. In this version the Mac signs nothing but that local
-check: no message the Mac signs leaves it. A pairing made by an earlier
-version is not this item: after updating, pair the iPhone again.
+key cannot pair. Besides that local check, the key signs only NapCat's reply
+offers and their statuses, which NapCat writes to your private iCloud
+database (see [Replies](#replies)). A pairing made by an earlier version is
+not this item: after updating, pair the iPhone again.
 
 A read of the paired iPhone's key waits at most two seconds for the
 keychain, and one such read is made at a time. A read the keychain has not
-answered by then counts as unreadable: the prompt stays on the Mac, and an
-answer signed by that key is not verified. Its late answer is discarded;
-the next read asks the keychain again. Settings › Claude and the menu read
-the key the same way.
+answered by then counts as unreadable: the prompt stays on the Mac, an
+answer signed by that key is not verified, and a reply offer or its status
+is not signed. Its late answer is discarded; the next read asks the keychain
+again. Settings › Claude and the menu read the key the same way.
 
 The phone's key in it is not a secret, but it is what the Mac would trust a
 signed answer by, so its integrity matters: NapCat writes the item only when
