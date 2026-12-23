@@ -87,14 +87,7 @@ struct FrameStripTests {
         window.contentView?.addSubview(view)
         defer { view.removeFromSuperview() }
         view.layoutSubtreeIfNeeded()
-        let size: NSSize = view.bounds.size
-        let rep = try #require(NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: Int(size.width * window.scale), pixelsHigh: Int(size.height * window.scale),
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        ))
-        rep.size = size
+        let rep = try bitmap(view.bounds.size, scale: window.scale)
         view.cacheDisplay(in: view.bounds, to: rep)
         let data = try #require(rep.bitmapData)
         var pixels = Pixels()
@@ -106,6 +99,52 @@ struct FrameStripTests {
             }
         }
         return pixels
+    }
+
+    private static func bitmap(_ size: NSSize, scale: CGFloat) throws -> NSBitmapImageRep {
+        let rep = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        rep.size = size
+        return rep
+    }
+
+    /// What the strip is held against: a frame as the button's own image.
+    ///
+    /// Before macOS 27 a button does not follow the scale its window states:
+    /// on a Mac whose screen has one pixel per point it puts a frame on whole
+    /// points and may take the art made for that scale. So with two pixels per
+    /// point the button gets the frame inside an image of its own size, which
+    /// leaves it nothing to place and nothing to choose. With a further
+    /// display no strip shows: both buttons draw the frame by themselves.
+    private static func ownPicture(of frame: NSImage, in button: NSButton, displays: Int = 1) throws -> Picture {
+        button.image = frame
+        guard displays == 1 else { return try picture(of: button) }
+        let whole = try buttonSized(frame, in: button)
+        let onePixel = try pixels(of: button, in: windows[0])
+        button.image = whole
+        return [onePixel, try pixels(of: button, in: windows[1])]
+    }
+
+    /// An image as big as the button: the frame's finest art, drawn with two
+    /// pixels per point where the button's cell puts the frame.
+    private static func buttonSized(_ frame: NSImage, in button: NSButton) throws -> NSImage {
+        let size: NSSize = button.bounds.size
+        let art = try #require(frame.representations.max { $0.pixelsWide < $1.pixelsWide })
+        var place: NSRect = try #require(button.cell).imageRect(forBounds: button.bounds)
+        if button.isFlipped { place.origin.y = size.height - place.maxY }
+        let rep = try bitmap(size, scale: 2)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        #expect(art.draw(in: place))
+        let image = NSImage(size: size)
+        image.addRepresentation(rep)
+        image.isTemplate = true
+        return image
     }
 
     /// The largest difference between two pictures, of 255, in each window.
@@ -148,14 +187,29 @@ struct FrameStripTests {
         let images = try #require(Self.frames?[set])
         for index in set.playbackSequence {
             strip.show(set, index)
-            reference.image = images[index]
-            let shown = try Self.picture(of: button), wanted = try Self.picture(of: reference)
+            let shown = try Self.picture(of: button)
+            let wanted = try Self.ownPicture(of: images[index], in: reference)
             #expect(Self.showsACat(wanted), "\(set)\(index): vacuity: the reference shows a cat")
             #expect(Self.alike(shown, wanted), "\(set)\(index): \(Self.differences(shown, wanted, in: \.ink))")
             let other: Int = (index + 1) % set.frameCount
-            reference.image = images[other]
-            let wrong = try Self.picture(of: reference)
+            let wrong = try Self.ownPicture(of: images[other], in: reference)
             #expect(!Self.alike(shown, wrong), "\(set)\(index) cannot be told from frame \(other)")
+        }
+    }
+
+    /// The picture the strip is held against is the button's own: also with
+    /// two pixels per point, where the button gets it in an image of its own
+    /// size. Checked where a button follows the scale its window states.
+    @Test(.enabled(if: ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27),
+          arguments: FrameSet.allCases)
+    func theReferenceIsTheButtonsOwnPicture(set: FrameSet) throws {
+        let button = Self.makeButton(), reference = Self.makeButton()
+        for (index, image) in try #require(Self.frames?[set]).enumerated() {
+            button.image = image
+            let own = try Self.picture(of: button), wanted = try Self.ownPicture(of: image, in: reference)
+            #expect(Self.showsACat(own), "\(set)\(index): vacuity: the button shows a cat")
+            #expect(Self.alike(own, wanted), "\(set)\(index): \(Self.differences(own, wanted, in: \.ink))")
+            #expect(Self.alike(own, wanted, in: \.light), "\(set)\(index): not the system's tint")
         }
     }
 
@@ -166,8 +220,7 @@ struct FrameStripTests {
         let reference = Self.makeButton()
         let run = try #require(Self.frames?[.run]), idle = try #require(Self.frames?[.idle])
         func shows(_ image: NSImage) throws -> Bool {
-            reference.image = image
-            return Self.alike(try Self.picture(of: button), try Self.picture(of: reference))
+            Self.alike(try Self.picture(of: button), try Self.ownPicture(of: image, in: reference))
         }
         let engine = AnimationEngine(schedulesTimers: false)
         engine.onFrame = { set, index in strip.show(set, index) }
@@ -304,8 +357,7 @@ struct FrameStripTests {
             strip.show(.run, index)
             #expect(strip.frame == button.bounds)
             let reference = Self.makeButton(height: height)
-            reference.image = run[index]
-            let shown = try Self.picture(of: button), wanted = try Self.picture(of: reference)
+            let shown = try Self.picture(of: button), wanted = try Self.ownPicture(of: run[index], in: reference)
             #expect(Self.showsACat(wanted), "vacuity: the reference shows a cat")
             #expect(Self.alike(shown, wanted), "\(height) points: \(Self.differences(shown, wanted, in: \.ink))")
         }
@@ -342,7 +394,7 @@ struct FrameStripTests {
     func theTintFollowsTheMenuBar(displays: Int) throws {
         let (button, strip) = try Self.makeStrip(displays: displays)
         let reference = Self.makeButton()
-        reference.image = try #require(Self.frames?[.run]?[3])
+        let frame = try #require(Self.frames?[.run]?[3])
         strip.show(.run, 0)
         strip.show(.run, 3)
         #expect(button.image?.isTemplate == true)
@@ -351,7 +403,8 @@ struct FrameStripTests {
         for look in looks {
             button.appearance = NSAppearance(named: look)
             reference.appearance = NSAppearance(named: look)
-            let shown = try Self.picture(of: button), wanted = try Self.picture(of: reference)
+            let shown = try Self.picture(of: button)
+            let wanted = try Self.ownPicture(of: frame, in: reference, displays: displays)
             #expect(Self.alike(shown, wanted), "\(look.rawValue): not frame 3")
             #expect(Self.alike(shown, wanted, in: \.light), "\(look.rawValue): not the system's tint")
             brightest[look] = shown.last?.light.max()
@@ -372,8 +425,8 @@ struct FrameStripTests {
         let button = Self.makeButton(), reference = Self.makeButton()
         let strip = FrameStripView(button: button, frames: images, displayCount: { displays })
         func shows(_ image: NSImage) throws -> Bool {
-            reference.image = image
-            return Self.alike(try Self.picture(of: button), try Self.picture(of: reference))
+            let wanted = try Self.ownPicture(of: image, in: reference, displays: displays)
+            return Self.alike(try Self.picture(of: button), wanted)
         }
         strip.show(.run, 0)
         #expect(!run.contains { $0 === button.image })
