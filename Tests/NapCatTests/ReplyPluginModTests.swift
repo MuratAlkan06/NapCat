@@ -19,8 +19,9 @@ import Testing
 
     // MARK: - Fixtures
 
-    /// A reply with a letter outside ASCII and a line break.
-    static let reply = "go on\nwith the na\u{EF}ve one"
+    /// A reply with a letter outside ASCII, a line break, and a space and a
+    /// line break at its edges.
+    static let reply = " go on\nwith the na\u{EF}ve one\n"
     static let otherText = "typed words"
     static let onTime = Plugin.startWindow
     static let tooLate = Plugin.startWindow + 1
@@ -80,6 +81,15 @@ import Testing
     static let deliveredShown = "log " + Fixed.delivered
     static func tripped(_ code: ReplyFrames.TripCode) -> [String] { [Line.trip(code), tripShown] }
     static let passed = ["next", "return"]
+
+    /// The story of a start that is cancelled as it begins and passed on, with these lines after the cancel.
+    static func cancelledStart(_ turn: String, _ lines: [String]) -> [String] {
+        var story: [String] = ["cancel " + turn]
+        story += lines
+        story.append(Line.busy)
+        story += passed
+        return story
+    }
 
     /// Runs a test on one module and ends it with the closing check.
     static func plugin(substitute: (find: String, put: String)? = nil, sourceLocation: SourceLocation = #_sourceLocation,
@@ -778,6 +788,13 @@ import Testing
             plugin.begin()
             #expect(plugin.story(of: Line.tailRequest) == [Line.tail("")], "nothing is held")
         }
+        // An empty answer takes the place of the one before it.
+        try Self.plugin { plugin in
+            plugin.begin()
+            plugin.report("The answer.")
+            plugin.report("")
+            #expect(plugin.story(of: Line.tailRequest) == [Line.tail("")])
+        }
     }
 
     @Test func noTailIsSentUnasked() throws {
@@ -804,6 +821,7 @@ import Testing
         var ends: [End] = [
             ("the helper ends", { $0.giveExit() }),
             ("an error piece", { $0.give(piece: ["stream": "stderr", "text": "word\n"]) }),
+            ("an error piece that holds a frame", { $0.give(piece: ["stream": "stderr", "text": Line.tailRequest + "\n"]) }),
             ("a read that rejects", { $0.rejectRead() }),
             ("a piece with no text", { $0.give(piece: ["stream": "stdout"]) }),
             ("a goodbye", { $0.giveLine(Line.bye) }),
@@ -1297,13 +1315,14 @@ import Testing
             ("late", { $0.clock += Self.tooLate }, late),
             ("before its time", { $0.clock -= 1 }, late),
             ("a second one", { $0.startAsExpected() }, late),
+            ("after a second hearing", { $0.hear(.hearing(Self.reply)); $0.hear(.hearing(Self.reply)) }, []),
         ]
         for row in rows {
             try Self.plugin { plugin in
                 plugin.beginAndDeliver()
                 row.before(plugin)
                 let start = plugin.hear(.turnStart(Self.reply, "turn-9"))
-                #expect(start.story == ["cancel turn-9"] + row.lines + [Line.busy] + Self.passed, "\(row.label): \(start.story)")
+                #expect(start.story == Self.cancelledStart("turn-9", row.lines), "\(row.label): \(start.story)")
                 #expect(start.isPassedOn && !start.isFailed, "\(row.label)")
                 #expect(plugin.prepare(Self.second) == [Line.notReady(Self.second)], "\(row.label)")
                 plugin.entered(Self.reply)
@@ -1340,7 +1359,7 @@ import Testing
             #expect(start.isPassedOn && start.story == Self.passed, "\(start.story)")
             #expect(plugin.cancels().isEmpty)
             let own = plugin.hear(.turnStart(Self.reply))
-            #expect(own.story == ["cancel turn-1"] + Self.tripped(.late) + [Line.busy] + Self.passed, "\(own.story)")
+            #expect(own.story == Self.cancelledStart("turn-1", Self.tripped(.late)), "\(own.story)")
         }
     }
 
@@ -1368,7 +1387,7 @@ import Testing
                 #expect(plugin.hear(.hearing(Self.reply)).isPassedOn, "\(label)")
                 before(plugin)
                 let start = plugin.hear(.turnStart(Self.reply, "turn-9"))
-                #expect(start.story == ["cancel turn-9"] + Self.tripped(.late) + [Line.busy] + Self.passed, "\(label): \(start.story)")
+                #expect(start.story == Self.cancelledStart("turn-9", Self.tripped(.late)), "\(label): \(start.story)")
                 #expect(plugin.trips.count == 1, "\(label)")
             }
         }
@@ -1600,6 +1619,60 @@ import Testing
             plugin.hear(.turnStart(Self.otherText, "turn-2"))
             plugin.hear(.cancelledTurn("turn-1"))
             #expect(plugin.hear(.turnStart(Self.reply, "turn-3")).story == [Line.busy] + Self.passed)
+        }
+    }
+
+    /// A result goes to the link its reply came on, and a report to the link
+    /// that is open.
+    @Test func aLineGoesToTheLinkItIsFor() throws {
+        try Self.plugin { plugin in
+            plugin.beginAndDeliver()
+            plugin.giveExit()
+            plugin.hear(.turnComplete("", "turn-9", reason: "error"))
+            #expect(plugin.opened == 2)
+            let before: Int = plugin.count
+            plugin.dropped()
+            #expect(plugin.lines(since: before).isEmpty, "a drop is not told on another link")
+        }
+        try Self.plugin { plugin in
+            plugin.beginAndDeliver()
+            plugin.startAsExpected()
+            plugin.giveExit()
+            plugin.hear(.turnComplete("", "turn-9", reason: "error"))
+            #expect(plugin.opened == 2)
+            let before: Int = plugin.count
+            plugin.entered(Self.reply)
+            #expect(plugin.lines(since: before).isEmpty, "a start is not told on another link")
+            #expect(plugin.shown() == [Fixed.delivered])
+        }
+        try Self.plugin { plugin in
+            plugin.beginAndDeliver()
+            plugin.giveExit()
+            plugin.hear(.turnComplete("", "turn-9", reason: "error"))
+            #expect(plugin.opened == 2)
+            #expect(plugin.hear(.turnStart(Self.reply)).story.first == "cancel turn-1")
+            #expect(plugin.trips == [Line.trip(.late)], "the report goes to the open link")
+        }
+    }
+
+    @Test func oneLinkOpensAtATime() throws {
+        try Self.plugin { plugin in
+            plugin.mode("process.open", "hold")
+            plugin.begin()
+            plugin.hear(.turnComplete())
+            #expect(plugin.held("process.open") == 1 && plugin.calls("env.get") == 1)
+        }
+    }
+
+    /// The first cancelled turn's end ends the watch, also with a second one
+    /// still open.
+    @Test func theFirstCancelledTurnsEndEndsTheWatch() throws {
+        try Self.plugin { plugin in
+            plugin.deliverAndCancel("turn-1")
+            plugin.entered(Self.reply)
+            #expect(plugin.hear(.turnStart(Self.reply, "turn-2")).story.first == "cancel turn-2")
+            plugin.hear(.cancelledTurn("turn-1"))
+            #expect(plugin.hear(.hearing(Self.reply)).isPassedOn, "the watch has ended")
         }
     }
 
@@ -1960,7 +2033,8 @@ import Testing
     @Test func anotherTextGoesOnAndCountsAsSomethingElse() throws {
         try Self.plugin { plugin in
             plugin.beginAndDeliver()
-            for text in [Self.otherText, Self.reply + " ", String(Self.reply.dropLast()), Self.reply.uppercased(), ""] {
+            for text in [Self.otherText, Self.reply + " ", String(Self.reply.dropLast()), Self.reply.uppercased(), "",
+                         Self.reply.decomposedStringWithCanonicalMapping] {
                 let hearing = plugin.hear(.hearing(text))
                 #expect(hearing.isPassedOn && hearing.story == Self.passed, "\(hearing.story)")
             }
@@ -2104,7 +2178,7 @@ import Testing
                 plugin.hear(.hearing(Self.reply))
                 plugin.clock += moment
                 let start = plugin.hear(.turnStart(Self.reply))
-                #expect(start.story == ["cancel turn-1"] + Self.tripped(.late) + [Line.busy] + Self.passed, "\(start.story)")
+                #expect(start.story == Self.cancelledStart("turn-1", Self.tripped(.late)), "\(start.story)")
                 plugin.entered(Self.reply)
                 Self.expectNeverStarted(plugin, "late")
             }
@@ -2271,6 +2345,8 @@ private extension ReplyPluginHarness {
         begin()
         report()
         prepare(ReplyPluginModTests.first)
+        // The start window counts from the submission, not from the ready.
+        clock += 1_500
         commit(ReplyPluginModTests.first)
         #expect(held("prompt.submit") == 1, "the reply was not submitted")
     }

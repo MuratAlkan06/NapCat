@@ -653,8 +653,9 @@ struct ChannelInstallStructureTests {
     ]
 
     /// Every violation in the release check's text for the plugin's files:
-    /// its folders defined once, the check whole, and called once, in both
-    /// modes, right after the link helper's, before the ad-hoc refusal.
+    /// its folders defined once, the check whole, defined once and called
+    /// once, in both modes, right after the link helper's, before the ad-hoc
+    /// refusal.
     static func pluginReleaseCheckFailures(_ script: String) -> [String] {
         let code = codeLines(script)
         var failures: [String] = []
@@ -663,6 +664,9 @@ struct ChannelInstallStructureTests {
             if code.filter({ $0.hasPrefix(name + "=") }) != [variable] { failures.append("\(name) must be defined once as \(variable)") }
         }
         if functionBody(checkPluginWhole[0], in: script) != checkPluginWhole { failures.append("the plugin's check is not as pinned") }
+        // Beside its call, the one line that names the check is its definition.
+        let definitions: [String] = code.filter { $0.contains(checkPluginCall) && $0 != checkPluginCall }
+        if definitions != [checkPluginWhole[0]] { failures.append("\(checkPluginCall) must be defined once: \(definitions)") }
         let calls = code.indices.filter { code[$0] == checkPluginCall }
         guard calls.count == 1, let call = calls.first, let link = code.firstIndex(of: checkLinkCall),
               let branch = code.firstIndex(of: unentitledBranch), let refusal = code.firstIndex(of: adHocRefusal) else {
@@ -676,14 +680,18 @@ struct ChannelInstallStructureTests {
 
     /// The release check compares the bundle's plugin files with the
     /// committed ones and prints nothing when they are equal. Canaries: each
-    /// line of it dropped, the call dropped or moved, a success line printed,
-    /// and either folder another one.
+    /// line of it dropped, the check defined a second time, the call dropped
+    /// or moved, a success line printed, and either folder another one.
     @Test func theReleaseCheckComparesTheReplyPluginSilently() throws {
         let script = try Self.read(Self.checkPath)
         #expect(Self.pluginReleaseCheckFailures(script).isEmpty, "\(Self.pluginReleaseCheckFailures(script))")
         let callLine = "\n" + Self.checkPluginCall + "\n"
         let without: String = script.replacingOccurrences(of: callLine, with: "\n")
+        let second: String = "\n\(Self.checkPluginCall)() { :; }\(callLine)"
+        let secondByKeyword: String = "\nfunction \(Self.checkPluginCall) { :; }\(callLine)"
         var mutants: [(String, String)] = [
+            ("the check defined again", script.replacingOccurrences(of: callLine, with: second)),
+            ("the check defined again by keyword", script.replacingOccurrences(of: callLine, with: secondByKeyword)),
             ("call dropped", without),
             ("call moved past the ad-hoc refusal", without.replacingOccurrences(of: Self.adHocRefusal, with: Self.checkPluginCall + "\n" + Self.adHocRefusal)),
             ("call moved into the unentitled branch", without
