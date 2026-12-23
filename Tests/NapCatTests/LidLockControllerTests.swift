@@ -107,14 +107,11 @@ struct LidLockHarness {
     let clock: LidLockManualClock
     let controller: LidLockController
 
-    /// On an isolated defaults suite, removed again if anything was written.
+    /// On isolated defaults, removed again.
     static func with(hasLid: Bool = true, lid: LidState? = .open, stayAwake: Bool? = true,
                      _ body: (LidLockHarness) throws -> Void) rethrows {
-        let suite = "com.muratalkan.napcat.tests.lidlock.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer {
-            if defaults.persistentDomain(forName: suite) != nil { defaults.removePersistentDomain(forName: suite) }
-        }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         let source = FakeLidStateSource(hasLid: hasLid, state: lid)
         let mirror = ObservedStayAwakeMirror()
         mirror.set(stayAwake)
@@ -127,7 +124,7 @@ struct LidLockHarness {
             after: { delay, fire in clock.schedule(delay, fire) })
         controller.setLockHooks(request: { knobs.requests += 1 }, inFlight: { knobs.inFlight })
         controller.setChangeHandler { knobs.changes += 1 }
-        try body(LidLockHarness(defaults: defaults, suite: suite, source: source, mirror: mirror, knobs: knobs,
+        try body(LidLockHarness(defaults: defaults, suite: defaults.suite, source: source, mirror: mirror, knobs: knobs,
                                 clock: clock, controller: controller))
     }
 }

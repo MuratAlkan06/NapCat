@@ -83,9 +83,9 @@ struct RemoteStopGateTests {
     /// that store again (a relaunch) starts stopped; a domain the write
     /// does not reach does not read back.
     @Test func theWriteReadsBackAndSurvivesARelaunch() throws {
-        let suite = "com.example.stopgate.tests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
+        let suite = defaults.suite
         defaults.set(true, forKey: DefaultsKey.remoteApprovalsAnswersEnabled)
         defaults.set(true, forKey: DefaultsKey.remoteApprovalsRepliesEnabled)
         #expect(RemoteStopGate.persistStop(defaults, domain: suite), "read back")

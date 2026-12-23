@@ -102,15 +102,14 @@ struct CompositeMessageSenderTests {
         .accepted, .rejected(429), .timedOutUnconfirmed, .sendFailed("the ntfy server refused the connection"),
     ]
 
-    /// Two scripted transports behind a composite on an isolated defaults
-    /// suite (removed again when the rig goes away).
+    /// Two scripted transports behind a composite on isolated defaults
+    /// (removed again when the rig goes away).
     final class Rig {
         let log: TransportLog
         let ntfy: ScriptedSender
         let phone: ScriptedSender
         let probe: CallCounter
-        let suite: String
-        let defaults: UserDefaults
+        let defaults = ScratchDefaults()
         let composite: CompositeMessageSender
 
         init(enabled: Bool?, entitled: Bool = true,
@@ -121,8 +120,6 @@ struct CompositeMessageSenderTests {
             self.probe = probe
             ntfy = ScriptedSender("ntfy", log: log, outcome: ntfyOutcome)
             phone = ScriptedSender("phone", log: log, outcome: phoneOutcome)
-            suite = "com.muratalkan.napcat.tests.composite.\(UUID().uuidString)"
-            defaults = UserDefaults(suiteName: suite)!
             if let enabled { defaults.set(enabled, forKey: DefaultsKey.phoneTransportEnabled) }
             composite = CompositeMessageSender(ntfy: ntfy, phone: phone, defaults: defaults,
                                                isEntitled: {
@@ -133,7 +130,7 @@ struct CompositeMessageSenderTests {
         }
 
         deinit {
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discard()
         }
 
         func send(_ kind: LidGuardMessageKind = .test, at firedAt: Date = CompositeMessageSenderTests.firedAt)
