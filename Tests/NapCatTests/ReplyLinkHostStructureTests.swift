@@ -13,7 +13,7 @@ import Testing
 /// 2. its imports are exact, and it names nothing of Security, CloudKit,
 ///    the signer, the enclave, coding, files, preferences, a process, the
 ///    network, the environment, a home, a token or a code check;
-/// 3. it writes to a link at four lines alone, each through the one door
+/// 3. it writes to a link at five lines alone, each through the one door
 ///    that reads the switch;
 /// 4. the reply's text has one reader, on the line before its one write;
 /// 5. one table: one construction, one stored property, named at pinned
@@ -29,14 +29,17 @@ import Testing
 /// 12. the Replies-off rule is read once, in the executor; its path runs
 ///     from the executor alone; the trip sink is called on one line, in
 ///     that path; no `default` arm;
-/// 13. the writer's line stands at the four writes and the claim's one
+/// 13. the writer's line stands at the five writes and the claim's one
 ///     line; the claim's text is made at one line and handed to the table
 ///     on two;
 /// 14. the lowest version stands on its one line, as its pin builds it;
 /// 15. the host's test files and the slot table's join the lists of test
 ///     files that touch nothing live;
 /// 16. the stops are counted at two lines and read at pinned lines, and
-///     their lock is held for one read or one raise.
+///     their lock is held for one read or one raise;
+/// 17. a label and a claim are never compared, merged or ranked; the label
+///     is kept at `hello` and handed on at one line, with the tail; a tail
+///     request goes out at one line and is ended at one.
 struct ReplyLinkHostStructureTests {
     typealias Sources = ApprovalChannelStructureTests.Sources
     typealias RecordPath = ApprovalRecordPathStructureTests
@@ -253,22 +256,24 @@ struct ReplyLinkHostStructureTests {
         Self.expectCanaries(sources, Self.nameFailures, canaries: canaries, controls: controls)
     }
 
-    // MARK: - 3. Four write sites
+    // MARK: - 3. Five write sites
 
     static let byeLine = "writable(id)?.send(ReplyFrames.line(.bye, form: .link))"
     static let prepareLine = "writable(id)?.send(ReplyFrames.line(.prepare(slot: slot, digest: sum), form: .link))"
     static let textLine = "writable(payload.link)?.send(ReplyFrames.line(.replyText(slot: slot, text: text), form: .link))"
     static let cancelLine = "writable(id)?.send(ReplyFrames.line(.cancel(slot: slot), form: .link))"
-    static let writeSites: [String: Int] = [byeLine: 1, prepareLine: 1, textLine: 1, cancelLine: 1]
+    static let requestLine = "writable(id)?.send(ReplyFrames.line(.tailRequest, form: .link))"
+    // AMENDED (#388, deliberate): the tail request's line joins (was: four).
+    static let writeSites: [String: Int] = [requestLine: 1, byeLine: 1, prepareLine: 1, textLine: 1, cancelLine: 1]
     static let writableSites: [String: Int] = writeSites.merging(["private func writable(_ id: ReplyLinkID) -> SeamConnection? {": 1]) { $1 }
 
     /// `sources`: `uncutPathSources()`.
     static func writeFailures(_ sources: Sources) -> [String] {
-        hostSites(sources, #"\bsend\b"#, writeSites, "the host writes to a link at four lines alone: prepare, the reply's text, cancel and bye")
+        hostSites(sources, #"\bsend\b"#, writeSites, "the host writes to a link at five lines alone: the tail request, prepare, the reply's text, cancel and bye")
             + hostSites(sources, #"\bwritable\b"#, writableSites, "every write goes through the one door that reads the switch")
     }
 
-    @Test func theHostWritesAtFourLinesAlone() throws {
+    @Test func theHostWritesAtFiveLinesAlone() throws {
         let sources = try RecordPath.uncutPathSources()
         let closeHandler: String = "        close(id, at: now())\n"
         let stopTail: String = "        listener?.stop()\n"
@@ -281,8 +286,11 @@ struct ReplyLinkHostStructureTests {
             ("a write in the stop", Self.host(sources, stopTail, stopTail
                 + "        for link in links.values { link.connection.send(ReplyFrames.line(.bye, form: .link)) }\n")),
             ("a write at accept", Self.host(sources, accepted, accepted + "        connection.send(ReplyFrames.line(.bye, form: .link))\n")),
-            ("a fifth frame through the door", Self.host(sources, "            audit(.helloRefused)\n",
+            // AMENDED (#388, deliberate): the request has its own line now
+            // (was: a frame the host never writes).
+            ("the tail request written at a second place", Self.host(sources, "            audit(.helloRefused)\n",
                                                          "            audit(.helloRefused)\n            writable(id)?.send(ReplyFrames.line(.tailRequest, form: .link))\n")),
+            ("a sixth write through the door", Self.host(sources, accepted, accepted + "        writable(id)?.send(ReplyFrames.line(.stop, form: .link))\n")),
             ("the send backticked", Self.host(sources, Self.byeLine, "writable(id)?.`send`(ReplyFrames.line(.bye, form: .link))")),
             ("the send taken unapplied", Self.appended(sources, Self.hostFile, "\nenum ZZ { static let zz = SeamConnection.send }")),
             ("a write around the door", Self.host(sources, Self.byeLine, "links[id]?.connection.send(ReplyFrames.line(.bye, form: .link))")),
@@ -416,6 +424,10 @@ struct ReplyLinkHostStructureTests {
         "(answer, step) = table.mint(on: binding, sessionID: Self.claimText(claim), shown: shown, now: reading)",
         "if case .minted = answer { links[id]?.stray = 0 } execute(step, at: reading) return answer } }",
     ].joined(separator: " ")
+    static let askTailWhole: String = [
+        "} func askTail(on id: ReplyLinkID, episode: Int) { queue.async { [weak self] in self?.requestTail(on: id,",
+        "episode: episode) } }",
+    ].joined(separator: " ")
     static let receiveWhole: String = [
         "} func receive(_ evidence: ReplyEvidence) { queue.async { [weak self] in self?.hand(evidence) } }",
     ].joined(separator: " ")
@@ -447,21 +459,28 @@ struct ReplyLinkHostStructureTests {
         "id, at: reading) case .anotherVersion: audit(.badFrame) badFrame(id, at: reading) case .refused(let",
         "reason): audit(.lineRefused(reason)) badFrame(id, at: reading) } }",
     ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the label of an admitted `hello` is kept
+    // (was: its session ID alone).
     static let greetWhole: String = [
         "} private func greet(_ read: ReplyFrames.Reading, on id: ReplyLinkID, at reading: ReplyClockReading) {",
         "switch read { case .frame(.hello(let hello)) where Self.admits(hello, lowest: Self.lowestVersion,",
         "refused: Self.refusedVersions): links[id]?.helloTimer?.cancel() links[id]?.helloTimer = nil",
-        "links[id]?.admitted = true links[id]?.claim = hello.session audit(.admitted) case .frame(.hello),",
+        "links[id]?.admitted = true links[id]?.claim = hello.session links[id]?.label = hello.label audit(.admitted) case .frame(.hello),",
         ".anotherVersion: audit(.helloRefused) writable(id)?.send(ReplyFrames.line(.bye, form: .link))",
         "badFrame(id, at: reading) case .frame: audit(.beforeHello) badFrame(id, at: reading) case .refused(let",
         "reason): audit(.lineRefused(reason)) badFrame(id, at: reading) } }",
     ].joined(separator: " ")
     // AMENDED (#388, deliberate): the idle sink gets the handle and the
-    // episode the report just raised (was: the handle alone).
+    // episode the report just raised (was: the handle alone); and a `tail`
+    // has its own arm (was: a bad frame, which it still is with no request
+    // out).
     static let handleWhole: String = [
         "} private func handle(_ frame: ReplyFrame, on id: ReplyLinkID, at reading: ReplyClockReading) { switch",
-        "frame { case .hello, .tail, .tailRequest, .prepare, .replyText, .cancel, .bye: audit(.badFrame)",
-        "badFrame(id, at: reading) case .turnEnd(let session): links[id]?.episode += 1 links[id]?.claim = session",
+        "frame { case .hello, .tailRequest, .prepare, .replyText, .cancel, .bye: audit(.badFrame)",
+        "badFrame(id, at: reading) case .tail(let end): guard let link = links[id], let asked = link.asked else {",
+        "audit(.badFrame) return badFrame(id, at: reading) } links[id]?.asked = nil guard link.idle, link.episode",
+        "== asked else { return audit(.tailDropped) } tail(id, asked, link.label, end.bytes)",
+        "case .turnEnd(let session): links[id]?.episode += 1 links[id]?.claim = session",
         "links[id]?.idle = true if let link = links[id] { idle(id, link.episode) }",
         "case .state: links[id]?.idle = false apply(.withdrawal(id, .leftIdle),",
         "at: reading) case .busy: links[id]?.idle = false apply(.withdrawal(id, .turnStarted), at: reading) case",
@@ -479,6 +498,14 @@ struct ReplyLinkHostStructureTests {
         "dropped): guard let slotID = Self.slotID(slot) else { return badFrame(id, at: reading) } if let dropped",
         "{ audit(.dropped(dropped)) } answered(.result(slotID, link: id, dropped == nil ? .started : .dropped),",
         "on: id, at: reading) case .trip(let code): apply(.trip(id), at: reading, heard: code) } }",
+    ].joined(separator: " ")
+    static let requestTailWhole: String = [
+        "} private func requestTail(on id: ReplyLinkID, episode: Int) { guard isOn else { return",
+        "audit(.tailRefused(.notRunning)) } guard let link = links[id] else { return audit(.tailRefused(.noLink))",
+        "} guard link.admitted else { return audit(.tailRefused(.noHello)) } guard link.idle, link.episode ==",
+        "episode else { return audit(.tailRefused(.notIdle)) } guard link.asked == nil else { return",
+        "audit(.tailRefused(.requestOut)) } links[id]?.asked = episode",
+        "writable(id)?.send(ReplyFrames.line(.tailRequest, form: .link)) }",
     ].joined(separator: " ")
     static let answeredWhole: String = [
         "} private func answered(_ event: ReplySlotEvent, on id: ReplyLinkID, at reading: ReplyClockReading) {",
@@ -578,7 +605,8 @@ struct ReplyLinkHostStructureTests {
     /// answer, the claim's text, an event applied, the Replies-off rule, the
     /// executor and the Replies-off path, the write door, a bad frame, a
     /// close, a link's own end, part 1, the tick, and the verify hop's two
-    /// steps on the host's queue.
+    /// steps on the host's queue. AMENDED (#388, deliberate): the tail
+    /// door and its step join.
     static let pins: [WholePin] = [
         (hostFile, #"\bfunc\s+heard\b"#, heardWhole), (hostFile, #"\bfunc\s+start\b"#, startWhole),
         (hostFile, #"\bfunc\s+kill\b"#, killWhole), (hostFile, #"\bfunc\s+mint\b"#, mintWhole),
@@ -593,6 +621,7 @@ struct ReplyLinkHostStructureTests {
         (hostFile, #"\bfunc\s+close\b"#, closeWhole), (hostFile, #"\bfunc\s+ended\b"#, endedWhole),
         (hostFile, #"\bfunc\s+stopAll\b"#, stopAllWhole), (hostFile, #"\bfunc\s+tickWhileHolding\b"#, tickWhileHoldingWhole),
         (hostFile, #"\bfunc\s+hand\b"#, handWhole), (hostFile, #"\bfunc\s+settle\b"#, settleWhole),
+        (hostFile, #"\bfunc\s+askTail\b"#, askTailWhole), (hostFile, #"\bfunc\s+requestTail\b"#, requestTailWhole),
     ]
 
     /// A canary per pin, each caught by its own pin alone among the host's:
@@ -635,6 +664,9 @@ struct ReplyLinkHostStructureTests {
         ("hand", "a ninth evidence queued", "        guard verifying < limits.maxEvidences else { return audit(.evidenceFull) }\n",
          "        guard verifying <= limits.maxEvidences else { return audit(.evidenceFull) }\n"),
         ("settle", "a refusal not counted", "            if let id = ReplySlotID(hex: slot) { apply(.unverified(id), at: reading) }\n", "            break\n"),
+        ("askTail", "a request made on the caller's queue", "        queue.async { [weak self] in self?.requestTail(on: id, episode: episode) }\n",
+         "        queue.sync { requestTail(on: id, episode: episode) }\n"),
+        ("requestTail", "a second request while one is out", "        guard link.asked == nil else { return audit(.tailRefused(.requestOut)) }\n", ""),
     ]
 
     @Test func theHostsRoadIsPinnedWhole() throws {
@@ -685,10 +717,11 @@ struct ReplyLinkHostStructureTests {
     /// THE switch's one line.
     static let switchLine = "private var isOn: Bool { running && stops.all == startedAt }"
     /// The lines that read the switch, beside its own: the table's, the mint
-    /// door's, the write door's and the evidence door's first step.
+    /// door's, the write door's, the evidence door's first step and the tail
+    /// door's.
     static let switchSites: [String: Int] = [
         switchLine: 1, tableLine: 1, "guard isOn else { return refuseDoor(.notRunning) }": 1, "guard isOn else { return nil }": 1,
-        "guard isOn else { return audit(.evidenceIdle) }": 1,
+        "guard isOn else { return audit(.evidenceIdle) }": 1, "guard isOn else { return audit(.tailRefused(.notRunning)) }": 1,
     ]
     /// Its two writes (beside its declaration): on in `start()`, off in part 1.
     static let runningWrites: [String: Int] = ["private var running = false": 1, "running = true": 1, "running = false": 1]
@@ -948,7 +981,7 @@ struct ReplyLinkHostStructureTests {
 
     /// `sources`: `uncutPathSources()`.
     static func lineFailures(_ sources: Sources) -> [String] {
-        hostSites(sources, #"ReplyFrames\s*\.\s*line\s*\("#, lineSites, "the writer's line stands at the four writes and the claim's one line")
+        hostSites(sources, #"ReplyFrames\s*\.\s*line\s*\("#, lineSites, "the writer's line stands at the five writes and the claim's one line")
             + hostSites(sources, #"\.\s*turnEnd\s*\(\s*session\s*:"#, [claimLine: 1], "an idle report is built as a value on the claim's line alone")
             + hostSites(sources, #"\bclaimText\b"#, claimTextSites, "the claim's text is handed to the table at the mint and at ready alone")
     }
@@ -1072,5 +1105,101 @@ struct ReplyLinkHostStructureTests {
                 + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never stopCounts.withLock { audit($0) }, never DispatchSemaphore"))),
         ]
         Self.expectCanaries(sources, Self.countFailures, canaries: canaries, controls: controls)
+    }
+
+    // MARK: - 17. Labels, claims and the tail
+
+    /// The files in which a label and a claim are never compared, merged or
+    /// ranked. A new file that holds one joins here.
+    static let claimFiles: [String] = [hostFile]
+
+    /// A comparison, a key, a set, a search or an order over a value named
+    /// for a label, a claim or a context, on one line.
+    static let claimComparisons: String = {
+        let name: String = #"\b\w*(?:[lL]abel|[cC]laim|[cC]ontext)s?\b"#
+        let chain: String = #"[\w.?!() \[\]$]*"#
+        let compares: String = #"(?:[=!]==?|~=|<=|>=|(?<![-=<])>(?!>)|<(?!<))"#
+        let calls: String = #"\.\s*(?:elementsEqual|contains|starts|hasPrefix|hasSuffix|first|last|firstIndex|lastIndex|filter|allSatisfy|removeAll"#
+            + #"|sorted|sort|min|max|lexicographicallyPrecedes|compare|caseInsensitiveCompare|localized\w*Compare|hash|hashValue|combine|insert|update"#
+            + #"|union|formUnion|intersection|subtracting|merge|merging|removeValue|index)\b"#
+        return [name + chain + compares, compares + chain + name, name + chain + calls, calls + #"[^\n]*"# + name,
+                #"[\w\])?!]\[[\w.?!() ]*"# + name + #"[\w.?!() ]*\]"#, #"\b(?:Set|Dictionary|NSCountedSet)\b[^\n]*"# + name, #"\b(?:switch|case)\b[^\n:]*"# + name,
+                #"\\\s*\w*\.[\w.?]*"# + name].joined(separator: "|")
+    }()
+
+    static let labelSites: [String: Int] = [
+        #"let queue = DispatchQueue(label: "com.muratalkan.napcat.replies.link")"#: 1,
+        #"private let verifyQueue = DispatchQueue(label: "com.muratalkan.napcat.replies.verify")"#: 1,
+        #"var label = """#: 1, "links[id]?.label = hello.label": 2, tailCall: 1,
+    ]
+    static let tailCall = "tail(id, asked, link.label, end.bytes)"
+    static let tailSites: [String: Int] = [
+        "private let tail: (ReplyLinkID, Int, String, [UInt8]) -> Void": 1,
+        "tail: @escaping (ReplyLinkID, Int, String, [UInt8]) -> Void = { _, _, _, _ in },": 1, "self.tail = tail": 2,
+        "case .tail(let end):": 1, tailCall: 1,
+        #"case .tailRefused(let reason): "reply.tail.door." + reason.rawValue"#: 1, #"case .tailDropped: "reply.tail.dropped""#: 1,
+    ]
+
+    /// `sources`: `uncutPathSources()`. With the pins of `greet`, `handle`
+    /// and `requestTail` (6.), which hold the order of each line.
+    static func labelFailures(_ sources: Sources) -> [String] {
+        hostSites(sources, #"\blabel\b"#, labelSites, "a link's label is kept at its hello and handed on at one line alone")
+            + hostSites(sources, #"\btail\b"#, tailSites, "the tail sink is called on one line, in the tail's arm")
+            + hostSites(sources, #"\.\s*asked\s*=(?!=)"#, ["links[id]?.asked = nil": 1, "links[id]?.asked = episode": 1],
+                        "a tail request goes out at one line and is ended at one, the tail's arm")
+    }
+
+    /// `sources`: `uncutPathSources()`. No source of `claimFiles` compares,
+    /// merges or ranks by a label, a claim or a context.
+    static func claimFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = []
+        for file in claimFiles {
+            guard let source = sources.first(where: { $0.name == file }) else {
+                failures.append("\(file) is not read — the lock would be vacuous")
+                continue
+            }
+            for copy in LidGuardStructureTests.constructorScanCopies(source.text) {
+                failures += RecordPath.siteFailures(claimComparisons, in: copy, file: file, allowed: [:],
+                                                    rule: "no label, claim or context is compared, merged or ranked")
+            }
+        }
+        return RecordPath.unique(failures)
+    }
+
+    @Test func noLabelOrClaimIsComparedMergedOrRanked() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let greeted: String = "            links[id]?.label = hello.label\n"
+        let after: (String) -> Sources = { line in Self.host(sources, greeted, greeted + "            " + line + "\n") }
+        let canaries: [(String, Sources)] = [
+            ("two labels compared", after("let zz = links.values.contains { $0.label == hello.label }")),
+            ("a label compared the other way", after("let zz = zzName != link.label")),
+            ("two claims compared", after("if let claim = links[id]?.claim, claim == hello.session { return }")),
+            ("two claims compared by their bytes", after("let zz = link.claim?.bytes.elementsEqual(zzBytes)")),
+            ("a link looked up by its label", after("zzByName[link.label] = id")),
+            ("links ranked by their labels", after("let zz = links.values.sorted { $0.label < $1.label }")),
+            ("links ranked by a key path", after("let zz = zzLinks.map(\\.label)")),
+            ("labels gathered in a set", after("let zz = Set(zzLinks.map { $0.label })")),
+            ("links grouped by claim", after("let zz = Dictionary(grouping: links.values) { zzText($0.claim) }")),
+            ("a switch on a label", after("switch link.label { case \"\": return }")),
+            ("a context searched", after("let zz = zzOffers.first { $0.context.isEmpty }")),
+        ]
+        let sites: [(String, Sources)] = [
+            ("the label taken from a later frame", Self.host(sources, "            links[id]?.claim = session\n",
+                                                            "            links[id]?.claim = session\n            links[id]?.label = zzLabelOf(session)\n")),
+            ("the tail handed on at a second line", Self.host(sources, "            links[id]?.idle = true\n",
+                                                             "            links[id]?.idle = true\n            tail(id, 0, \"\", [])\n")),
+            ("a request ended by a new report", Self.host(sources, "            links[id]?.idle = true\n",
+                                                         "            links[id]?.idle = true\n            links[id]?.asked = nil\n")),
+        ]
+        let controls: [(String, Sources)] = [
+            ("a claim replaced, handed on and tested for being there", after("links[id]?.claim = hello.session; if links[id]?.idle == true { zzHand(link.claim) }")),
+            ("names that only contain the words", after("let zz = zzLabels2 == 3 && zzClaimant != 4 && contextStates > 5")),
+            ("a whole-line comment", Self.host(sources, greeted, greeted
+                + LidGuardStructureTests.wholeLineCommentsRemoved("            // never link.label == other, never a claim ranked\n") + "\n")),
+        ]
+        Self.expectCanaries(sources, Self.claimFailures, canaries: canaries, controls: controls)
+        Self.expectCanaries(sources, Self.labelFailures, canaries: sites, controls: [
+            ("names that only contain the words", after("let labels = 0, tails = 1, tailCount = 2, askedAt = 3")),
+        ])
     }
 }

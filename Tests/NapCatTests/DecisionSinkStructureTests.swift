@@ -5009,8 +5009,10 @@ struct DecisionSinkStructureTests {
     /// inside the table is caught too.
     @Test func theReplyRoadJoinsEveryWholePin() throws {
         let sources = try Self.uncutSources()
+        // AMENDED (#388, deliberate): the host's tail door and its step join
+        // (was: 26).
         #expect(Self.replyPins.count == 11 + ReplyLinkHostStructureTests.pins.count + RepliesStructureTests.pins.count
-                && ReplyLinkHostStructureTests.pins.count == 26 && RepliesStructureTests.pins.count == 17,
+                && ReplyLinkHostStructureTests.pins.count == 28 && RepliesStructureTests.pins.count == 17,
                 "the reply road's pins: \(Self.replyPins.count)")
         for pin in Self.replyPins {
             #expect(Self.allWholePins.contains { $0.file == pin.file && $0.declared == pin.declared && $0.whole == pin.whole },

@@ -5,7 +5,7 @@ import os
 
 // F4 replies: the Mac's end of the reply link. The app builds a host behind
 // the Replies switch alone (RepliesController), and no app source calls its
-// mint door, so it mints no slot.
+// mint door or its tail door, so it mints no slot and asks for no tail.
 //
 // The host listens on a second same-user socket, at the path it is handed,
 // in a folder only this user can enter. Each peer must run as this user, by
@@ -22,12 +22,18 @@ import os
 // The host owns the one slot table. A link's first frame must be a `hello`
 // the host admits; after it, each frame is one of the table's events, and
 // every step the table returns is executed in its order (`execute`). The
-// host writes to a link at four lines: `prepare`, the reply's text, `cancel`,
-// and `bye`, the first and only write to a link whose `hello` it refuses.
+// host writes to a link at five lines: the tail request, `prepare`, the
+// reply's text, `cancel`, and `bye`, the first and only write to a link whose
+// `hello` it refuses.
 // The stop (`kill`) writes nothing. It is counted as it is asked, on its
 // caller's thread, and from then on the switch reads off: the host starts no
 // further write to a link. Then, on the host's queue, every slot ends, every
 // link closes, the timers stop and the socket goes.
+//
+// The tail, the end of a session's last message, is asked for through a door
+// that never waits, for one idle report, and one request at a time is out on
+// a link. The link's `tail` is handed on with the label of the link's own
+// `hello` only while that report stands. Both are the link's claims.
 //
 // Replies stop from inside a turn, as for a `trip`, when a reply handed to
 // a link is not confirmed started in time or its link ends first: the stop
@@ -106,6 +112,11 @@ final class ReplyLinkHost: @unchecked Sendable {
         case notRunning, noLink, noHello, notIdle
     }
 
+    /// Why the tail door asked for nothing.
+    enum TailRefusal: String, Equatable, Sendable {
+        case notRunning, noLink, noHello, notIdle, requestOut
+    }
+
     /// One audit line: a closed code, the table's and the verifier's among
     /// them. Never a frame's value, a session ID, a label or a text, and
     /// never the slot a record names: the verifier's line is its reason
@@ -126,6 +137,8 @@ final class ReplyLinkHost: @unchecked Sendable {
         case evidenceIdle
         case evidenceFull
         case doorRefused(DoorRefusal)
+        case tailRefused(TailRefusal)
+        case tailDropped
         case halted(Halt)
         case table(ReplySlotAudit)
         case verifier(ReplyVerifierAudit)
@@ -147,6 +160,8 @@ final class ReplyLinkHost: @unchecked Sendable {
             case .evidenceIdle: "reply.evidence.idle"
             case .evidenceFull: "reply.evidence.full"
             case .doorRefused(let reason): "reply.mint.door." + reason.rawValue
+            case .tailRefused(let reason): "reply.tail.door." + reason.rawValue
+            case .tailDropped: "reply.tail.dropped"
             case .halted(let halt): "reply.link.halted." + halt.token
             case .table(.ignored(_, .noSlot)): ReplySlotAudit.ignored(nil, .noSlot).code
             case .table(let line): line.code
@@ -165,6 +180,12 @@ final class ReplyLinkHost: @unchecked Sendable {
         /// The session ID it claims: from its `hello`, replaced at each idle
         /// report. Compared through the table alone; never logged.
         var claim: ReplyFrames.SessionID?
+        /// The label its `hello` claims, as it came; empty: none. Handed to
+        /// the tail sink alone; never compared, never logged.
+        var label = ""
+        /// The episode its tail request is out for; nil while none is. Ended
+        /// by the link's `tail`, or with the link, and by nothing else.
+        var asked: Int?
         /// Whether its last idle report stands: set by the report, ended by
         /// the link's next frame that says its session moved on.
         var idle = false
@@ -189,6 +210,7 @@ final class ReplyLinkHost: @unchecked Sendable {
     private let now: () -> ReplyClockReading
     private let peerReader: (Int32) -> SeamPeer?
     private let idle: (ReplyLinkID, Int) -> Void
+    private let tail: (ReplyLinkID, Int, String, [UInt8]) -> Void
     private let status: (ReplySlotID, ReplyStatusCode, [UInt8]) -> Void
     private let halted: (Halt) -> Void
     private let audit: (Audit) -> Void
@@ -202,8 +224,8 @@ final class ReplyLinkHost: @unchecked Sendable {
     /// The count of every stop as `start()` read it when the latch went on.
     private var startedAt = 0
     /// THE switch: on while the latch is on and no stop was counted since.
-    /// The mint door, the evidence door and every write to a link read it,
-    /// and the table right before the reply's text leaves.
+    /// The mint door, the tail door, the evidence door and every write to a
+    /// link read it, and the table right before the reply's text leaves.
     private var isOn: Bool { running && stops.all == startedAt }
     /// The one slot table, built at its first use, on the host's queue.
     private lazy var table: ReplySlotTable = ReplySlotTable(repliesOn: { [weak self] in self?.isOn == true }, lifetime: lifetime)
@@ -218,12 +240,15 @@ final class ReplyLinkHost: @unchecked Sendable {
     /// Runs exactly while the table holds a slot.
     private var tickTimer: DispatchSourceTimer?
 
-    /// The four sinks run on the host's queue, must return at once and must
+    /// The five sinks run on the host's queue, must return at once and must
     /// not call the host back. The idle sink gets a link's handle and the
-    /// episode its report just raised. `peerReader` is injectable so tests
-    /// can present a foreign peer.
+    /// episode its report just raised; the tail sink a link's handle, the
+    /// episode the tail was asked for, the label of the link's `hello` and
+    /// the tail's bytes. `peerReader` is injectable so tests can present a
+    /// foreign peer.
     init(socketPath: String, keys: PairedKeyStore, lifetime: @escaping () -> Int,
          idle: @escaping (ReplyLinkID, Int) -> Void = { _, _ in },
+         tail: @escaping (ReplyLinkID, Int, String, [UInt8]) -> Void = { _, _, _, _ in },
          status: @escaping (ReplySlotID, ReplyStatusCode, [UInt8]) -> Void = { _, _, _ in },
          halted: @escaping (Halt) -> Void = { _ in }, audit: @escaping (Audit) -> Void = ReplyLinkHost.log,
          now: @escaping () -> ReplyClockReading = ReplyClock.now,
@@ -231,6 +256,7 @@ final class ReplyLinkHost: @unchecked Sendable {
         self.keys = keys
         self.lifetime = lifetime
         self.idle = idle
+        self.tail = tail
         self.status = status
         self.halted = halted
         self.audit = audit
@@ -304,6 +330,13 @@ final class ReplyLinkHost: @unchecked Sendable {
             execute(step, at: reading)
             return answer
         }
+    }
+
+    /// The tail door, from any queue; never waits: asks a link for the end
+    /// of its session's last message, for the idle report of `episode`. The
+    /// `tail` comes back through the tail sink; a refusal is one closed code.
+    func askTail(on id: ReplyLinkID, episode: Int) {
+        queue.async { [weak self] in self?.requestTail(on: id, episode: episode) }
     }
 
     /// A reply record's evidence, from any queue; never waits. The verify
@@ -388,6 +421,7 @@ final class ReplyLinkHost: @unchecked Sendable {
             links[id]?.helloTimer = nil
             links[id]?.admitted = true
             links[id]?.claim = hello.session
+            links[id]?.label = hello.label
             audit(.admitted)
         case .frame(.hello), .anotherVersion:
             audit(.helloRefused)
@@ -419,9 +453,17 @@ final class ReplyLinkHost: @unchecked Sendable {
     /// before the table hears its event.
     private func handle(_ frame: ReplyFrame, on id: ReplyLinkID, at reading: ReplyClockReading) {
         switch frame {
-        case .hello, .tail, .tailRequest, .prepare, .replyText, .cancel, .bye:
+        case .hello, .tailRequest, .prepare, .replyText, .cancel, .bye:
             audit(.badFrame)
             badFrame(id, at: reading)
+        case .tail(let end):
+            guard let link = links[id], let asked = link.asked else {
+                audit(.badFrame)
+                return badFrame(id, at: reading)
+            }
+            links[id]?.asked = nil
+            guard link.idle, link.episode == asked else { return audit(.tailDropped) }
+            tail(id, asked, link.label, end.bytes)
         case .turnEnd(let session):
             links[id]?.episode += 1
             links[id]?.claim = session
@@ -467,6 +509,19 @@ final class ReplyLinkHost: @unchecked Sendable {
         case .trip(let code):
             apply(.trip(id), at: reading, heard: code)
         }
+    }
+
+    /// The tail door's step, on the host's queue: one request, for a link
+    /// whose `hello` was admitted and whose idle report of `episode` stands,
+    /// while the switch is on and no request is out on the link.
+    private func requestTail(on id: ReplyLinkID, episode: Int) {
+        guard isOn else { return audit(.tailRefused(.notRunning)) }
+        guard let link = links[id] else { return audit(.tailRefused(.noLink)) }
+        guard link.admitted else { return audit(.tailRefused(.noHello)) }
+        guard link.idle, link.episode == episode else { return audit(.tailRefused(.notIdle)) }
+        guard link.asked == nil else { return audit(.tailRefused(.requestOut)) }
+        links[id]?.asked = episode
+        writable(id)?.send(ReplyFrames.line(.tailRequest, form: .link))
     }
 
     /// A link's answer for a slot: the table's event; one the table finds
