@@ -452,12 +452,11 @@ struct UnpairRecordTests {
 
     // MARK: - #268: the preferences store (a suite of the test's own)
 
-    /// A defaults suite of the test's own, removed after it.
-    static func withSuite(_ body: (UserDefaults, String) throws -> Void) throws {
-        let suite = "unpair-copy-tests." + UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        try body(defaults, suite)
+    /// Defaults of the test's own, removed after it.
+    static func withSuite(_ body: (ScratchDefaults, String) throws -> Void) throws {
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
+        try body(defaults, defaults.suite)
     }
 
     /// The copy is read from the own domain alone: no value is no copy;
@@ -523,12 +522,12 @@ struct UnpairRecordTests {
             flushed.answer(true)
             #expect(store.delete() && store.read() == .notFound && flushed.count == 5)
         }
-        try Self.withSuite { _, suite in
-            let unkept = try #require(UnkeptDefaults(suiteName: suite))
+        try Self.withSuite { defaults, suite in
+            let unkept = UnkeptDefaults(over: defaults)
             let store = UnpairRecordPreference(defaults: unkept, domain: suite, flush: { true })
             #expect(!store.write(Self.text(naming: Self.item)), "taken but not read back: not kept")
             #expect(store.read() == .notFound)
-            UserDefaults(suiteName: suite)?.set(Self.text(naming: Self.item), forKey: DefaultsKey.remoteApprovalsUnpairOutstanding)
+            UserDefaults(over: defaults).set(Self.text(naming: Self.item), forKey: DefaultsKey.remoteApprovalsUnpairOutstanding)
             #expect(store.read() != .notFound, "vacuity: a copy stands")
             #expect(!store.delete(), "taken but still there: not gone")
         }
@@ -538,8 +537,9 @@ struct UnpairRecordTests {
     /// true, and a write and a removal over it count.
     @Test func aRealFlushOfTheTestsOwnSuiteAnswersTrue() throws {
         try Self.withSuite { defaults, suite in
+            nonisolated(unsafe) let own = defaults      // UserDefaults is thread-safe
             let store = UnpairRecordPreference(defaults: defaults, domain: suite, flush: {
-                UserDefaults(suiteName: suite)?.synchronize() ?? false
+                UserDefaults(over: own).synchronize()
             })
             #expect(store.write(Self.text(naming: Self.item)), "written, flushed and read back")
             #expect(defaults.synchronize(), "the flush answers true")

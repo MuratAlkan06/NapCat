@@ -83,8 +83,8 @@ struct LidLockStructureTests {
 
     @Test @MainActor func theLidLockIsAbsentInDebugSimulatorMode() throws {
         #expect(!LidLockPolicy.lidLockMayBeConstructed(debugBattery: true))
-        // Never written, so nothing is left behind.
-        let defaults = try #require(UserDefaults(suiteName: "com.muratalkan.napcat.tests.lidlock.structure.\(UUID().uuidString)"))
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         #expect(LidLockController.makeIfEnabled(debugBattery: true, defaults: defaults,
                                                 stayAwakeMirror: ObservedStayAwakeMirror()) == nil,
                 "debugBattery mode must not construct the lid lock")

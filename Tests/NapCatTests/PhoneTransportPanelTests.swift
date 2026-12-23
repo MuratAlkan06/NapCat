@@ -87,9 +87,8 @@ struct PhoneTransportPanelTests {
     /// builds it.
     private func withRig(entitled: Bool = true, phoneOutcome: MessageSendOutcome = .accepted,
                          _ body: (Rig, MenuStateModel) throws -> Void) throws {
-        let suite = "com.muratalkan.napcat.tests.phone.panel.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         let log = TransportLog()
         let phone = ScriptedSender("phone", log: log, outcome: phoneOutcome)
         let probe = CallCounter()
@@ -199,9 +198,8 @@ struct PhoneTransportPanelTests {
     /// Without a lid guard (debugBattery wiring) there is no delivery group,
     /// so the toggle and its line are absent — even with the key stored on.
     @Test func withoutTheLidGuardThereIsNoPhoneUI() {
-        let suite = "com.muratalkan.napcat.tests.phone.panel.absent.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         defaults.set(true, forKey: DefaultsKey.phoneTransportEnabled)
         let power = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true)
         let model = MenuStateModel(power: power, sleep: SleepStateController(),

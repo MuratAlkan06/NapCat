@@ -9,14 +9,11 @@ import Testing
 /// building these objects runs no external process.
 @MainActor
 struct ScaffoldTests {
-    /// Isolated defaults suite so tests never touch com.muratalkan.napcat.
-    private static let testSuite = "com.muratalkan.napcat.tests"
-
+    /// Over defaults of its own (never com.muratalkan.napcat), which go when the run ends.
     private func makeMenuContent(simulator: DebugPowerSimulator = DebugPowerSimulator(batteryPercent: 80,
                                                                                         adapterConnected: true))
         -> MenuContentView {
-        let defaults = UserDefaults(suiteName: Self.testSuite)!
-        defaults.removePersistentDomain(forName: Self.testSuite)
+        let defaults = ScratchDefaults()
         let limiter = ChargeLimiter(power: simulator, isAppleSilicon: true, defaults: defaults)
         return MenuContentView(
             sleep: SleepStateController(),
@@ -565,7 +562,8 @@ struct ScaffoldTests {
         #expect(menuContent.model.debugControlsVisible, "built with a simulator here")
 
         // Real-interface wiring (simulator: nil) hides the debug section.
-        let defaults = UserDefaults(suiteName: Self.testSuite)!
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         let power = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true)
         let limiter = ChargeLimiter(power: power, isAppleSilicon: true, defaults: defaults)
         let model = MenuStateModel(power: power, sleep: SleepStateController(), limiter: limiter, simulator: nil)

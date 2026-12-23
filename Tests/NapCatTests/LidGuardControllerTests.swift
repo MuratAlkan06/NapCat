@@ -220,10 +220,9 @@ func withLidGuardHarness(
     topicStore: FakeTopicStore = FakeTopicStore(),
     _ body: (LidGuardHarness) -> Void
 ) {
-    let suite = "com.muratalkan.napcat.tests.lidguard.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suite)!
-    defer { defaults.removePersistentDomain(forName: suite) }
-    body(LidGuardHarness(defaults: defaults, domain: suite, sender: sender, topicStore: topicStore))
+    let defaults = ScratchDefaults()
+    defer { defaults.discard() }
+    body(LidGuardHarness(defaults: defaults, domain: defaults.suite, sender: sender, topicStore: topicStore))
 }
 
 // MARK: - Tests
@@ -1015,15 +1014,14 @@ struct TopicItemRow: Sendable, CustomTestStringConvertible {
     /// A lid guard launched over this row's defaults and store (both fakes:
     /// an isolated suite and a `FakeTopicStore`).
     func launch(_ body: (LidGuardHarness) -> Void) {
-        let suite = "com.muratalkan.napcat.tests.lidguard.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         if let legacy { defaults.set(legacy, forKey: RetiredDefaultsKey.lidGuardNtfyTopic) }
         let store = FakeTopicStore(item)
         store.setFailWrites(failWrites)
         store.setFailDeletes(failDeletes)
         if let readAnswer { store.setReadAnswer(readAnswer) }
-        body(LidGuardHarness(defaults: defaults, domain: suite, sender: RecordingMessageSender(), topicStore: store))
+        body(LidGuardHarness(defaults: defaults, domain: defaults.suite, sender: RecordingMessageSender(), topicStore: store))
     }
 
     /// The floor's topic as a `Reading` (its bytes as text: the rows' values
@@ -1214,12 +1212,14 @@ final class RemovalRecordingDefaults: UserDefaults {
 /// another domain in the search list, and a fresh lid guard over them and
 /// the item.
 struct TopicRelaunches {
-    let suite: String
+    let own: ScratchDefaults
     let store: FakeTopicStore
     let alsoSearched: String?
 
+    var suite: String { own.suite }
+
     func launch() -> (harness: LidGuardHarness, defaults: RemovalRecordingDefaults) {
-        let defaults = RemovalRecordingDefaults(suiteName: suite)!
+        let defaults = RemovalRecordingDefaults(over: own)
         if let alsoSearched { defaults.addSuite(named: alsoSearched) }
         return (LidGuardHarness(defaults: defaults, domain: suite, sender: RecordingMessageSender(), topicStore: store),
                 defaults)
@@ -1230,22 +1230,20 @@ struct TopicRelaunches {
 /// topic key: another domain for a `TopicRelaunches` to search. Its domain
 /// is removed again afterwards.
 func withAnotherDomain(holding value: String, _ body: (String) -> Void) {
-    let other = "com.muratalkan.napcat.tests.lidguard.other.\(UUID().uuidString)"
-    let outside = UserDefaults(suiteName: other)!
-    defer { outside.removePersistentDomain(forName: other) }
+    let outside = ScratchDefaults()
+    defer { outside.discard() }
     outside.set(value, forKey: RetiredDefaultsKey.lidGuardNtfyTopic)
-    body(other)
+    body(outside.suite)
 }
 
 /// `body` over one Mac whose defaults hold `legacy` under the retired key
 /// (nil: no key) and whose keychain item holds `item` (nil: no item).
 func withTopicRelaunches(legacy: String?, item: String?, alsoSearched: String? = nil,
                          _ body: (TopicRelaunches) -> Void) {
-    let suite = "com.muratalkan.napcat.tests.lidguard.\(UUID().uuidString)"
-    let seed = UserDefaults(suiteName: suite)!
-    defer { seed.removePersistentDomain(forName: suite) }
+    let seed = ScratchDefaults()
+    defer { seed.discard() }
     if let legacy { seed.set(legacy, forKey: RetiredDefaultsKey.lidGuardNtfyTopic) }
-    body(TopicRelaunches(suite: suite, store: FakeTopicStore(item), alsoSearched: alsoSearched))
+    body(TopicRelaunches(own: seed, store: FakeTopicStore(item), alsoSearched: alsoSearched))
 }
 
 /// Issue #262: a launch that could not finish moving the topic into the
@@ -1588,7 +1586,7 @@ struct TopicCopyOutsideTheOwnDomainTests {
     /// launch moves the copy and it is gone.
     @Test func aDeleteThatDoesNotTakeLeavesTheMoveUnfinished() {
         withTopicRelaunches(legacy: Self.kept, item: Self.older) { mac in
-            let defaults = RemovalRecordingDefaults(suiteName: mac.suite)!
+            let defaults = RemovalRecordingDefaults(over: mac.own)
             defaults.refuseRemovals(true)
             #expect(TopicKeychainMigration.run(defaults: defaults, domain: mac.suite, store: mac.store) == .kept(Self.kept))
             #expect(defaults.removals(of: Self.legacyKey) == 1, "the delete was tried")
