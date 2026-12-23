@@ -1175,33 +1175,58 @@ struct LidGuardApprovalSecretsTests {
 
 // MARK: - #262: a topic saved or cleared after an unfinished move survives a relaunch
 
-/// Defaults that record the NAMES of the keys removed through them — never
-/// a value — so a test can tell a removal that never ran from one that
-/// found nothing to remove. `refuseRemovals(true)` makes each removal
-/// record its name and remove nothing: a delete that does not take.
-final class RemovalRecordingDefaults: UserDefaults {
+/// The NAMES of the keys a test's defaults were asked to remove — never a
+/// value — so a test can tell a removal that never ran from one that found
+/// nothing to remove.
+final class RemovalRecord {
     private let lock = NSLock()
     private var removed: [String] = []
     private var refusing = false
 
-    func removals(of key: String) -> Int {
+    func count(of key: String) -> Int {
         lock.lock()
         defer { lock.unlock() }
         return removed.filter { $0 == key }.count
     }
 
-    func refuseRemovals(_ on: Bool) {
+    func refuse(_ on: Bool) {
         lock.lock()
         refusing = on
         lock.unlock()
     }
 
-    override func removeObject(forKey defaultName: String) {
+    /// Records the name; false when removals are refused.
+    func takes(_ key: String) -> Bool {
         lock.lock()
-        removed.append(defaultName)
-        let refused = refusing
-        lock.unlock()
-        if !refused { super.removeObject(forKey: defaultName) }
+        defer { lock.unlock() }
+        removed.append(key)
+        return !refusing
+    }
+}
+
+/// Defaults over a real suite that record the names of the keys removed
+/// through them. `refuseRemovals(true)` makes each removal record its name
+/// and remove nothing: a delete that does not take.
+final class RemovalRecordingDefaults: UserDefaults {
+    private let record = RemovalRecord()
+
+    func removals(of key: String) -> Int { record.count(of: key) }
+    func refuseRemovals(_ on: Bool) { record.refuse(on) }
+
+    override func removeObject(forKey defaultName: String) {
+        if record.takes(defaultName) { super.removeObject(forKey: defaultName) }
+    }
+}
+
+/// The same over a test's own `ScratchDefaults`.
+final class RemovalRecordingScratchDefaults: ScratchDefaults {
+    private let record = RemovalRecord()
+
+    func removals(of key: String) -> Int { record.count(of: key) }
+    func refuseRemovals(_ on: Bool) { record.refuse(on) }
+
+    override func removeObject(forKey defaultName: String) {
+        if record.takes(defaultName) { super.removeObject(forKey: defaultName) }
     }
 }
 
@@ -1218,8 +1243,8 @@ struct TopicRelaunches {
 
     var suite: String { own.suite }
 
-    func launch() -> (harness: LidGuardHarness, defaults: RemovalRecordingDefaults) {
-        let defaults = RemovalRecordingDefaults(over: own)
+    func launch() -> (harness: LidGuardHarness, defaults: RemovalRecordingScratchDefaults) {
+        let defaults = RemovalRecordingScratchDefaults(over: own)
         if let alsoSearched { defaults.addSuite(named: alsoSearched) }
         return (LidGuardHarness(defaults: defaults, domain: suite, sender: RecordingMessageSender(), topicStore: store),
                 defaults)
@@ -1258,7 +1283,7 @@ struct TopicSavedAfterAnUnfinishedMoveTests {
     static let rotated = "alerts-rotated-7q4w2e"
     static let legacyKey = RetiredDefaultsKey.lidGuardNtfyTopic
 
-    typealias Launch = (harness: LidGuardHarness, defaults: RemovalRecordingDefaults)
+    typealias Launch = (harness: LidGuardHarness, defaults: RemovalRecordingScratchDefaults)
 
     /// How a launch's read-back of the topic it moved can fail to match.
     enum ReadBack: CaseIterable {
@@ -1586,7 +1611,7 @@ struct TopicCopyOutsideTheOwnDomainTests {
     /// launch moves the copy and it is gone.
     @Test func aDeleteThatDoesNotTakeLeavesTheMoveUnfinished() {
         withTopicRelaunches(legacy: Self.kept, item: Self.older) { mac in
-            let defaults = RemovalRecordingDefaults(over: mac.own)
+            let defaults = RemovalRecordingScratchDefaults(over: mac.own)
             defaults.refuseRemovals(true)
             #expect(TopicKeychainMigration.run(defaults: defaults, domain: mac.suite, store: mac.store) == .kept(Self.kept))
             #expect(defaults.removals(of: Self.legacyKey) == 1, "the delete was tried")

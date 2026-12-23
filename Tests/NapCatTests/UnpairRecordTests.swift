@@ -35,7 +35,7 @@ final class ScriptedFlush: @unchecked Sendable {
 
 /// #268: defaults that take no write and no removal (a preferences store
 /// that does not keep what it is handed), over a suite of the test's own.
-final class UnkeptDefaults: UserDefaults {
+final class UnkeptDefaults: ScratchDefaults {
     override func set(_ value: Any?, forKey defaultName: String) {}
     override func removeObject(forKey defaultName: String) {}
 }
@@ -527,19 +527,19 @@ struct UnpairRecordTests {
             let store = UnpairRecordPreference(defaults: unkept, domain: suite, flush: { true })
             #expect(!store.write(Self.text(naming: Self.item)), "taken but not read back: not kept")
             #expect(store.read() == .notFound)
-            UserDefaults(over: defaults).set(Self.text(naming: Self.item), forKey: DefaultsKey.remoteApprovalsUnpairOutstanding)
+            ScratchDefaults(over: defaults).set(Self.text(naming: Self.item), forKey: DefaultsKey.remoteApprovalsUnpairOutstanding)
             #expect(store.read() != .notFound, "vacuity: a copy stands")
             #expect(!store.delete(), "taken but still there: not gone")
         }
     }
 
-    /// The real flush (`synchronize()`), on the test's own suite: it answers
-    /// true, and a write and a removal over it count.
+    /// The real flush (`synchronize()`, which `ScratchDefaults` leaves to the
+    /// preferences) answers true, and a write and a removal over it count.
     @Test func aRealFlushOfTheTestsOwnSuiteAnswersTrue() throws {
         try Self.withSuite { defaults, suite in
             nonisolated(unsafe) let own = defaults      // UserDefaults is thread-safe
             let store = UnpairRecordPreference(defaults: defaults, domain: suite, flush: {
-                UserDefaults(over: own).synchronize()
+                ScratchDefaults(over: own).synchronize()
             })
             #expect(store.write(Self.text(naming: Self.item)), "written, flushed and read back")
             #expect(defaults.synchronize(), "the flush answers true")
