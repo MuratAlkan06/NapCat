@@ -132,6 +132,38 @@ struct ReleaseEntitlementsTests {
         return failures
     }
 
+    /// Every violation: each line of the build that puts one of the reply
+    /// plugin's files into the bundle comes before the first signing line,
+    /// so the app's signature covers the files, and no signing line names
+    /// them: they are no code and take no entitlements.
+    static func pluginSealingFailures(_ makefile: String) -> [String] {
+        let recipe = makefile.components(separatedBy: "\n").filter { $0.hasPrefix("\t") }
+        let placed = recipe.indices.filter { recipe[$0].contains("$(PLUGIN_COPY)") }
+        let signed = recipe.indices.filter { recipe[$0].contains("$(CODESIGN)") }
+        guard let last = placed.last, let first = signed.first else { return ["the plugin is bundled and the app is signed"] }
+        var failures: [String] = []
+        if last > first { failures.append("a plugin file is written after something was signed: \(recipe[last])") }
+        if !Set(placed).isDisjoint(with: signed) { failures.append("a signing line names the plugin's files") }
+        return failures
+    }
+
+    /// The reply plugin's files are sealed by the app's own signature.
+    @Test func theReplyPluginIsInPlaceBeforeAnythingIsSigned() throws {
+        let makefile = try String(contentsOf: Self.repoRoot.appendingPathComponent("Makefile"), encoding: .utf8)
+        #expect(Self.pluginSealingFailures(makefile).isEmpty, "\(Self.pluginSealingFailures(makefile))")
+        let app = "\t$(CODESIGN)$(if $(strip $(ENTITLEMENTS)), --entitlements \"$(strip $(ENTITLEMENTS))\") $(APP)\n"
+        let copy = "\tinstall -m 0644 $(PLUGIN_SOURCE)/plugins/napcat/hooks/register.js $(PLUGIN_COPY)/plugins/napcat/hooks/register.js\n"
+        let mutants: [(String, String)] = [
+            ("copied after the signing", makefile.replacingOccurrences(of: copy, with: "").replacingOccurrences(of: app, with: app + copy)),
+            ("signed by itself", makefile.replacingOccurrences(of: app, with: "\t$(CODESIGN) $(PLUGIN_COPY)\n" + app)),
+            ("not bundled", makefile.replacingOccurrences(of: "$(PLUGIN_COPY)", with: "dist/claude")),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant != makefile, "canary setup '\(name)': target text must exist")
+            #expect(!Self.pluginSealingFailures(mutant).isEmpty, "canary '\(name)' must be caught")
+        }
+    }
+
     /// The reply link helper is signed like the channel server: never with
     /// entitlements, whatever `make` is given.
     @Test func theNestedHelpersAreNeverSignedWithEntitlements() throws {

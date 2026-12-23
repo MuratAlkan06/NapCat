@@ -82,11 +82,51 @@ struct ChannelInstallStructureTests {
     static let installLink = "\tinstall -m 0755 $(LINK_BINARY) $(APP)/Contents/MacOS/$(LINK)"
     static let signLink = "\t$(CODESIGN) --identifier $(LINK_IDENTIFIER) $(APP)/Contents/MacOS/$(LINK)"
 
+    // AMENDED (the reply plugin's files, deliberate): four files that are no
+    // code join the bundle, copied one by one and each compared with its
+    // source, in one run of lines right before the first signing line. Every
+    // rule the lines above kept still holds; the signing lines stay three.
+    static let pluginFiles = ReplyPluginStructureTests.files
+    static let pluginVariables = ["PLUGIN_SOURCE := Resources/claude", "PLUGIN_COPY   := $(APP)/Contents/Resources/claude"]
+    static let pluginFolders =
+        "\tmkdir -p $(PLUGIN_COPY)/.claude-plugin $(PLUGIN_COPY)/plugins/napcat/.claude-plugin $(PLUGIN_COPY)/plugins/napcat/hooks"
+    static let pluginCopies: [String] = pluginFiles.map { "\tinstall -m 0644 $(PLUGIN_SOURCE)/\($0) $(PLUGIN_COPY)/\($0)" }
+    static let pluginComparisons: [String] = pluginFiles.map { "\tcmp $(PLUGIN_SOURCE)/\($0) $(PLUGIN_COPY)/\($0)" }
+
+    /// Every violation in how a Makefile text bundles the reply plugin: its
+    /// two folders defined once; its files copied, then each compared with
+    /// the committed one, inside `all`, with nothing between the last
+    /// comparison and the first signing line; and no other line that names
+    /// either folder.
+    static func pluginFailures(_ makefile: String) -> [String] {
+        let all = lines(makefile)
+        let expected: [String] = [pluginFolders] + pluginCopies + pluginComparisons
+        var failures: [String] = []
+        for variable in pluginVariables where all.filter({ $0 == variable }).count != 1 {
+            failures.append("'\(variable)' must be defined exactly once")
+        }
+        let naming = all.filter { line in
+            !line.hasPrefix("#") && !pluginVariables.contains(line)
+                && ["PLUGIN_SOURCE", "PLUGIN_COPY", "Resources/claude", "plugins/napcat"].contains { line.contains($0) }
+        }
+        if naming != expected {
+            failures.append("the plugin's folders are named to copy its files and to compare them, once each: \(naming)")
+        }
+        guard let start = all.firstIndex(of: "all: smc") else { return failures + ["no `all: smc` target"] }
+        let recipe = Array(all[(start + 1)...].prefix { $0.hasPrefix("\t") })
+        guard let sign = recipe.firstIndex(where: { $0.contains("$(CODESIGN)") }) else { return failures + ["nothing is signed"] }
+        if Array(recipe[..<sign].suffix(expected.count)) != expected {
+            failures.append("the plugin's files are copied and compared right before the first signing line")
+        }
+        return failures
+    }
+
     /// Every violation in a Makefile text: the channel server and then the
     /// reply link helper are installed and signed inside `all`, BEFORE the
     /// profile is embedded and the app is signed (nested code first), with
     /// exactly three signing lines in all — the channel server's and the
-    /// link helper's, which never take entitlements, then the app's.
+    /// link helper's, which never take entitlements, then the app's; and the
+    /// reply plugin's files are in place before the first of them.
     static func makefileFailures(_ makefile: String) -> [String] {
         let all = lines(makefile)
         var failures: [String] = []
@@ -117,7 +157,7 @@ struct ChannelInstallStructureTests {
         if signing != [signHelper, signLink, recipe[app]] {
             failures.append("exactly three signing lines, the channel server's, the link helper's, then the app's: \(signing)")
         }
-        return failures
+        return failures + pluginFailures(makefile)
     }
 
     @Test func makeBundlesTheHelperAndSignsItBeforeTheApp() throws {
@@ -165,6 +205,44 @@ struct ChannelInstallStructureTests {
         for (name, mutant) in mutants {
             #expect(mutant != makefile, "canary setup '\(name)': target text must exist")
             #expect(!Self.makefileFailures(mutant).isEmpty, "canary '\(name)' was NOT caught")
+        }
+    }
+
+    /// `make` copies the reply plugin's four files and compares each copy
+    /// with the committed file before it signs. Canaries: each line dropped,
+    /// a copy or a comparison after the signing, a comparison that stops
+    /// nothing, a copy changed before or after its comparison, another
+    /// source, another place, and the whole folder copied.
+    @Test func makeCopiesTheReplyPluginAndComparesItBeforeSigning() throws {
+        let makefile = try Self.read(Self.makefilePath)
+        #expect(Self.pluginFailures(makefile).isEmpty, "\(Self.pluginFailures(makefile))")
+        #expect(Self.pluginFiles.count == 4, "vacuity: \(Self.pluginFiles)")
+        let signApp = try #require(Self.lines(makefile).first { $0.hasPrefix(Self.signAppPrefix) })
+        let module = "$(PLUGIN_COPY)/" + Self.pluginFiles[3]
+        let copy: String = Self.pluginCopies[3] + "\n", comparison: String = Self.pluginComparisons[3] + "\n"
+        func moved(_ line: String, after other: String) -> String {
+            makefile.replacingOccurrences(of: line, with: "").replacingOccurrences(of: other + "\n", with: other + "\n" + line)
+        }
+        var mutants: [(String, String)] = [
+            ("a copy after the app's signing", moved(copy, after: signApp)),
+            ("a comparison after the app's signing", moved(comparison, after: signApp)),
+            ("a comparison after the first signing", moved(comparison, after: Self.signHelper)),
+            ("a comparison that stops nothing", makefile.replacingOccurrences(of: comparison, with: "\t-" + comparison.dropFirst())),
+            ("a comparison with itself", makefile.replacingOccurrences(of: comparison, with: "\tcmp \(module) \(module)\n")),
+            ("a byte changed before the comparison", makefile.replacingOccurrences(of: copy, with: copy + "\tprintf ' ' >> \(module)\n")),
+            ("a byte changed after the comparison", makefile.replacingOccurrences(of: comparison, with: comparison + "\tprintf ' ' >> \(module)\n")),
+            ("another source", makefile.replacingOccurrences(of: Self.pluginVariables[0], with: "PLUGIN_SOURCE := dist/claude")),
+            ("another place", makefile.replacingOccurrences(of: Self.pluginVariables[1], with: "PLUGIN_COPY   := $(APP)/Contents/Resources/plugin")),
+            ("a source defined again", makefile + "\nPLUGIN_SOURCE := dist/claude\n"),
+            ("the whole folder copied", makefile.replacingOccurrences(of: signApp + "\n", with: "\tcp -R Resources/claude $(APP)/Contents/Resources/\n" + signApp + "\n")),
+        ]
+        for line in [Self.pluginFolders] + Self.pluginCopies + Self.pluginComparisons {
+            mutants.append(("line dropped: \(line)", makefile.replacingOccurrences(of: line + "\n", with: "")))
+        }
+        for (name, mutant) in mutants {
+            #expect(mutant != makefile, "canary setup '\(name)': target text must exist")
+            #expect(!Self.pluginFailures(mutant).isEmpty, "canary '\(name)' must be caught")
+            #expect(!Self.makefileFailures(mutant).isEmpty, "canary '\(name)': the recipe's own lock sees it too")
         }
     }
 
@@ -548,6 +626,81 @@ struct ChannelInstallStructureTests {
         for (name, mutant) in mutants {
             #expect(mutant != script, "canary setup '\(name)': target text must exist")
             #expect(!Self.linkReleaseCheckFailures(mutant).isEmpty, "canary '\(name)' must be caught")
+        }
+    }
+
+    // The reply plugin's files. AMENDED (the reply plugin's files,
+    // deliberate): the release check gains a third silent check, right after
+    // the two helpers'. The helpers' rules and places are unchanged.
+    static let checkPluginVariables = [
+        "REPO_ROOT=\"$(cd \"$(dirname \"$0\")/..\" && pwd -P)\"", "PLUGIN_SOURCE=\"$REPO_ROOT/Resources/claude\"",
+        "PLUGIN_COPY=\"$APP/Contents/Resources/claude\"",
+    ]
+    static let checkPluginCall = "check_plugin_files"
+    /// The check, whole: each file there, no link, and equal to its source.
+    static let checkPluginWhole = [
+        "check_plugin_files() {",
+        "local file",
+        "for file in \(pluginFiles[0]) \(pluginFiles[1]) \\",
+        "\(pluginFiles[2]) \(pluginFiles[3]); do",
+        "if [ ! -f \"$PLUGIN_COPY/$file\" ] || [ -L \"$PLUGIN_COPY/$file\" ]; then",
+        "die \"$APP has no plugin file at Contents/Resources/claude/$file.\"",
+        "fi",
+        "cmp -s \"$PLUGIN_SOURCE/$file\" \"$PLUGIN_COPY/$file\" \\",
+        "|| die \"$PLUGIN_COPY/$file is not the committed Resources/claude/$file.\"",
+        "done",
+        "}",
+    ]
+
+    /// Every violation in the release check's text for the plugin's files:
+    /// its folders defined once, the check whole, and called once, in both
+    /// modes, right after the link helper's, before the ad-hoc refusal.
+    static func pluginReleaseCheckFailures(_ script: String) -> [String] {
+        let code = codeLines(script)
+        var failures: [String] = []
+        for variable in checkPluginVariables {
+            let name = String(variable.prefix { $0 != "=" })
+            if code.filter({ $0.hasPrefix(name + "=") }) != [variable] { failures.append("\(name) must be defined once as \(variable)") }
+        }
+        if functionBody(checkPluginWhole[0], in: script) != checkPluginWhole { failures.append("the plugin's check is not as pinned") }
+        let calls = code.indices.filter { code[$0] == checkPluginCall }
+        guard calls.count == 1, let call = calls.first, let link = code.firstIndex(of: checkLinkCall),
+              let branch = code.firstIndex(of: unentitledBranch), let refusal = code.firstIndex(of: adHocRefusal) else {
+            return failures + ["one call of \(checkPluginCall), the link's call, the mode branch and the ad-hoc refusal must all exist"]
+        }
+        if !(link < call && call < branch && call < refusal) {
+            failures.append("\(checkPluginCall) must run after \(checkLinkCall), before the mode branch and the ad-hoc refusal")
+        }
+        return failures
+    }
+
+    /// The release check compares the bundle's plugin files with the
+    /// committed ones and prints nothing when they are equal. Canaries: each
+    /// line of it dropped, the call dropped or moved, a success line printed,
+    /// and either folder another one.
+    @Test func theReleaseCheckComparesTheReplyPluginSilently() throws {
+        let script = try Self.read(Self.checkPath)
+        #expect(Self.pluginReleaseCheckFailures(script).isEmpty, "\(Self.pluginReleaseCheckFailures(script))")
+        let callLine = "\n" + Self.checkPluginCall + "\n"
+        let without: String = script.replacingOccurrences(of: callLine, with: "\n")
+        var mutants: [(String, String)] = [
+            ("call dropped", without),
+            ("call moved past the ad-hoc refusal", without.replacingOccurrences(of: Self.adHocRefusal, with: Self.checkPluginCall + "\n" + Self.adHocRefusal)),
+            ("call moved into the unentitled branch", without
+                .replacingOccurrences(of: Self.unentitledBranch, with: Self.unentitledBranch + "\n" + Self.checkPluginCall)),
+            ("success printed", script.replacingOccurrences(
+                of: Self.checkPluginWhole[0], with: Self.checkPluginWhole[0] + "\n    echo \"plugin ok\"")),
+            ("the bundle compared with itself", script.replacingOccurrences(
+                of: Self.checkPluginVariables[1], with: "PLUGIN_SOURCE=\"$APP/Contents/Resources/claude\"")),
+            ("another folder", script.replacingOccurrences(of: Self.checkPluginVariables[2], with: "PLUGIN_COPY=\"$REPO_ROOT/Resources/claude\"")),
+            ("a source defined again", script + "\nPLUGIN_SOURCE=\"$APP\"\n"),
+        ]
+        for line in Self.checkPluginWhole[1...8] where line != "fi" {
+            mutants.append(("line dropped: \(line)", script.replacingOccurrences(of: line + "\n", with: "\n")))
+        }
+        for (name, mutant) in mutants {
+            #expect(mutant != script, "canary setup '\(name)': target text must exist")
+            #expect(!Self.pluginReleaseCheckFailures(mutant).isEmpty, "canary '\(name)' must be caught")
         }
     }
 

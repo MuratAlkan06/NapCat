@@ -1,0 +1,8 @@
+{
+  "name": "napcat",
+  "version": "1.0.0",
+  "description": "Takes replies for an idle Claude Code session from NapCat's local link.",
+  "author": {
+    "name": "NapCat"
+  }
+}
