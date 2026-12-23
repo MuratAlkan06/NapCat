@@ -5050,12 +5050,14 @@ struct DecisionSinkStructureTests {
         // the counts of the lists before them). And the Replies switch's
         // class of refused signatures, the closure it runs, its launch
         // member and the host's three sinks (was: 17). One count a line.
+        // AMENDED (#395, deliberate): 32 of the link host's, its door for a
+        // record that does not read as a reply and that step (was: 30).
         let hostPins: Int = ReplyLinkHostStructureTests.pins.count
         let switchPins: Int = RepliesStructureTests.pins.count
         let recordPins: Int = CloudKitReplyRecordStructureTests.pins.count
         let road: Int = 12 + hostPins + switchPins + recordPins
         #expect(Self.replyPins.count == road, "the reply road's pins: \(Self.replyPins.count)")
-        #expect(hostPins == 30, "the reply road's pins, the link host's: \(hostPins)")
+        #expect(hostPins == 32, "the reply road's pins, the link host's: \(hostPins)")
         #expect(switchPins == 23, "the reply road's pins, the Replies switch's: \(switchPins)")
         #expect(recordPins == 2, "the reply road's pins, the reply records': \(recordPins)")
         for pin in Self.replyPins {

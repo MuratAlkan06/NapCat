@@ -1168,6 +1168,268 @@ struct ReplyLinkHostTests {
         #expect(world.statuses.all.count == 1 && !world.audits.all.contains { $0.contains("offer." + how.rawValue) }, "\(how)")
     }
 
+    // MARK: - The door for a record that does not read as a reply
+
+    /// The table's line for the `count`th record of `slot` that is no reply.
+    static func counted(_ slot: ReplySlotID, _ count: Int) -> String {
+        "slot=" + slot.hex + " reply.slot.unverified count=\(count)"
+    }
+
+    /// Whether `line` is the table's for such a record: counted, or an end.
+    static func tellsOfASlot(_ line: String) -> Bool {
+        line.contains(" reply.slot.unverified ") || line.contains(" reply.slot.ended.")
+    }
+
+    /// One record of `slot` that is no reply: `door`, one that does not read
+    /// as a reply; else an evidence whose signature is not the phone's.
+    static func noReply(_ kind: String, _ slot: ReplySlotID, to host: ReplyLinkHost) throws {
+        guard kind != "door" else { return host.recordRefused(slot) }
+        let good = try Fixtures.signed(slot: slot, shown: Fixtures.shown)
+        host.receive(Fixtures.evidence(good, signature: Data(repeating: 1, count: 64)))
+    }
+
+    /// One record is one event of its own slot and of no other: no line is
+    /// written to a link and no key is read. The slot stays open for its
+    /// reply.
+    @Test func aRecordThatIsNoReplyReachesItsOwnSlotAlone() throws {
+        let world = try World()
+        let host = world.started
+        let (session, id) = try world.idle("zz-claim-a")
+        let slot = try world.mint(id)
+        let (other, otherID) = try world.idle("zz-claim-b")
+        let otherSlot = try world.mint(otherID)
+        let reads: Int = world.keyReads.count
+        let before: Int = world.audits.all.count
+        host.recordRefused(slot)
+        world.settle()
+        let first: [String] = Array(world.audits.all.dropFirst(before))
+        #expect(first == [Self.counted(slot, 1)], "one line, its own slot's")
+        // The other slot is as it was: its own first record is its first.
+        host.recordRefused(otherSlot)
+        world.settle()
+        let both: [String] = Array(world.audits.all.dropFirst(before + 1))
+        #expect(both == [Self.counted(otherSlot, 1)], "the other slot starts from its own first")
+        #expect(world.keyReads.count == reads, "no key read")
+        #expect(session.lines.next(within: Self.short) == nil && other.lines.all.isEmpty, "nothing written to a link")
+        #expect(world.statuses.all.isEmpty && world.halts.all.isEmpty, "no slot ended, Replies stay on")
+        host.receive(try Fixtures.signed(slot: slot, shown: Fixtures.shown))
+        #expect(session.lines.next(where: { $0.contains(#""frame":"prepare""#) }) != nil, "the slot is still open for its reply")
+    }
+
+    /// Records of both kinds, in each order, and of the door's alone, at a
+    /// slot that is open, preparing and committed: each is the table's one
+    /// event for a record that does not verify, and a slot that took a reply
+    /// goes on to its own end.
+    @Test(arguments: [
+        "door door evidence", "door evidence door", "evidence door door",
+        "door evidence evidence", "evidence door evidence", "evidence evidence door", "door door door",
+    ])
+    func recordsOfBothKindsMeetTheSlotInEachOfItsStates(_ order: String) throws {
+        let world = try World()
+        let host = world.started
+        let kinds: [String] = order.split(separator: " ").map { String($0) }
+        let (session, id) = try world.idle("zz-claim-open")
+        let slot = try world.mint(id)
+        for (index, kind) in kinds.enumerated() {
+            try Self.noReply(kind, slot, to: host)
+            let line: String = index < 2 ? Self.counted(slot, index + 1) : World.ended(slot, .refused, "thirdUnverified")
+            #expect(world.audits.next(where: Self.tellsOfASlot) == line, "\(order), open, \(index + 1)")
+        }
+        let refused = World.Status(slot: slot, code: .refused, reply: [])
+        #expect(world.statuses.next() == refused, "\(order): its one status")
+        let (held, heldID) = try world.idle("zz-claim-held")
+        let (heldSlot, _) = try world.prepared(held, heldID)
+        #expect(world.audits.next(where: { $0.hasSuffix(" reply.slot.prepared") }) != nil)
+        for (index, kind) in kinds.enumerated() {
+            try Self.noReply(kind, heldSlot, to: host)
+            #expect(world.audits.next(where: Self.tellsOfASlot) == Self.counted(heldSlot, index + 1), "\(order), preparing, \(index + 1)")
+        }
+        #expect(held.say(.ready(slot: World.slot(heldSlot), session: World.claim(held.claim))))
+        #expect(held.lines.next(where: { $0.contains(#""frame":"commit""#) }) != nil, "\(order): its text is handed over")
+        #expect(world.audits.next(where: { $0.hasSuffix(" reply.slot.committed") }) != nil)
+        for (index, kind) in kinds.enumerated() {
+            try Self.noReply(kind, heldSlot, to: host)
+            #expect(world.audits.next(where: Self.tellsOfASlot) == Self.counted(heldSlot, index + 4), "\(order), committed, \(index + 1)")
+        }
+        #expect(held.say(.result(slot: World.slot(heldSlot), dropped: nil)))
+        let delivered = World.Status(slot: heldSlot, code: .delivered, reply: Array(SHA256.hash(data: Fixtures.text)))
+        #expect(world.statuses.next() == delivered, "\(order): its result decides")
+        world.settle()
+        #expect(world.statuses.all.count == 2 && world.halts.all.isEmpty, "\(order): one status each, Replies stay on")
+        #expect(session.closes.next(within: Self.short) == nil && session.lines.all.isEmpty, "\(order): the first link stays, unwritten to")
+        #expect(held.lines.all.count == 2, "\(order): `prepare` and the text alone")
+    }
+
+    /// A record for a slot that is not there is one closed code without the
+    /// slot. A slot on another link is as it was, and no link closes for it.
+    @Test(arguments: ["never minted", "ended", "expired", "over in the door's own turn"])
+    func aRecordForASlotThatIsNotThereIsOneClosedCode(_ row: String) throws {
+        let world = try World()
+        let host = world.started
+        let (session, id) = try world.idle("zz-claim-gone")
+        let slot: ReplySlotID = row == "never minted" ? Fixtures.otherSlotID : try world.mint(id)
+        world.clock.set(300)
+        let (other, otherID) = try world.idle("zz-claim-open")
+        let openSlot = try world.mint(otherID)
+        let (third, _) = try world.idle("zz-claim-third")
+        let expired: String = World.ended(slot, .expired, "lifetime")
+        switch row {
+        case "ended":
+            #expect(session.say(.busy))
+            #expect(world.audits.next(where: { $0 == World.ended(slot, .withdrawn, "withdrawal.turnStarted") }) != nil)
+        case "expired":
+            world.clock.set(601)
+            #expect(third.say(.busy))
+            #expect(world.audits.next(where: { $0 == expired }) != nil)
+        case "over in the door's own turn":
+            world.clock.set(601)
+        default: break
+        }
+        world.settle()
+        let before: Int = world.audits.all.count
+        for _ in 0..<5 { host.recordRefused(slot) }
+        world.settle()
+        let ignored: [String] = Array(repeating: "reply.slot.ignored.noSlot", count: 5)
+        let lines: [String] = Array(world.audits.all.dropFirst(before))
+        let expected: [String] = row == "over in the door's own turn" ? [expired] + ignored : ignored
+        #expect(lines == expected, "\(row): \(lines)")
+        host.recordRefused(openSlot)
+        world.settle()
+        #expect(world.audits.all.last == Self.counted(openSlot, 1), "\(row): the open slot starts from its own first")
+        for link in [session, other, third] {
+            #expect(link.closes.all.isEmpty && link.lines.all.isEmpty, "\(row): each link stays, unwritten to")
+        }
+        #expect(world.halts.all.isEmpty, "\(row)")
+    }
+
+    /// The door reads the switch before anything else: with the host never
+    /// started, stopped, or a stop asked whose turn is still to come, a
+    /// record is one closed code and no event. After an off and an on its
+    /// slot is gone, and a record for it is one closed code too.
+    @Test(arguments: ["never started", "stopped", "a stop asked"])
+    func theRecordDoorDoesNothingWhileRepliesAreOff(_ row: String) throws {
+        let world = try World(start: row != "never started")
+        let host = world.started
+        let reads: Int = world.keyReads.count
+        var slot: ReplySlotID = Fixtures.slotID
+        var links: [ReplyLinkSession] = []
+        if row != "never started" {
+            let (session, id) = try world.idle("zz-claim-a")
+            slot = try world.mint(id)
+            links.append(session)
+        }
+        if row == "a stop asked" {
+            let (other, _) = try world.idle("zz-claim-b")
+            links.append(other)
+            world.hold.next { $0 == World.clockName }
+            #expect(other.say(.busy))
+            #expect(world.hold.reached.next() != nil, "a turn is under way")
+            host.recordRefused(slot)
+            let stop = world.askStop(.repliesOff)
+            #expect(stop.counted.next(within: World.threadSeconds) != nil, "read counted from a third thread")
+            world.hold.release()
+            guard world.returns(stop) else {
+                Issue.record("the stop returns")
+                return
+            }
+        } else {
+            if row == "stopped" { host.kill(.repliesOff) }
+            host.recordRefused(slot)
+        }
+        world.settle()
+        let off: [String] = world.audits.all
+        #expect(off.filter { $0 == "reply.record.idle" }.count == 1, "\(row): one closed code")
+        #expect(!off.contains { $0.contains("reply.slot.unverified") || $0.contains("reply.slot.ignored") }, "\(row): no event")
+        #expect(world.keyReads.count == reads, "\(row): no key read")
+        for link in links { #expect(link.closed() && link.lines.all.isEmpty, "\(row): the link ended, unwritten to") }
+        let statuses: Int = world.statuses.all.count
+        #expect(statuses == (row == "never started" ? 0 : 1), "\(row): the stop's own status alone")
+        #expect(host.start(), "\(row): on again")
+        host.recordRefused(slot)
+        world.settle()
+        let on: [String] = Array(world.audits.all.dropFirst(off.count))
+        #expect(on == ["reply.slot.ignored.noSlot"], "\(row): \(on)")
+        #expect(world.statuses.all.count == statuses, "\(row): no status for it")
+    }
+
+    /// The door returns while the host's queue is held in a write that its
+    /// peer does not read, with more such writes to come. A stop asked then
+    /// lets the queue go, so a door that waited fails here and does not
+    /// hang.
+    @Test func theRecordDoorReturnsWhileAWriteIsUnderWay() throws {
+        let digest = try #require(ReplyFrames.Digest(Array(SHA256.hash(data: Fixtures.text))))
+        let first: Int = Self.written([.prepare(slot: World.slot(Fixtures.slotID), digest: digest)]).count
+        let world = try World(peer: Self.room(Int32(first + 10)))
+        let host = world.started
+        var peers: [ReplyLinkRawPeer] = []
+        for index in 0..<7 {
+            let (peer, id) = try world.bare("zz-claim-\(index)")
+            let slot = try world.mint(id)
+            host.receive(try Fixtures.signed(slot: slot, shown: Fixtures.shown))
+            #expect(world.audits.next(where: { $0 == "slot=" + slot.hex + " reply.slot.prepared" }) != nil)
+            peers.append(peer)
+        }
+        let (open, openID) = try world.idle("zz-claim-open")
+        let openSlot = try world.mint(openID)
+        let (other, _) = try world.idle("zz-claim-other")
+        // One turn ends the seven, each with its `cancel`, one by one.
+        world.clock.set(2.5)
+        #expect(other.say(.busy))
+        for _ in 0..<10_000 where peers[0].unread <= first { Thread.sleep(forTimeInterval: 0.001) }
+        #expect(peers[0].unread > first, "vacuity: the first write is under way")
+        let returned = ApprovalsInbox<Void>()
+        Thread {
+            host.recordRefused(openSlot)
+            returned.put(())
+        }.start()
+        let isBack: Bool = returned.next(within: World.threadSeconds) != nil
+        let begun: Int = peers.filter { $0.unread > first }.count
+        let stop = world.askStop(.remoteStop)
+        #expect(isBack && begun < peers.count, "the door returned with \(begun) of \(peers.count) writes begun")
+        guard world.returns(stop) else {
+            Issue.record("the stop returns")
+            return
+        }
+        world.settle()
+        #expect(world.audits.all.filter { $0 == "reply.record.idle" }.count == 1, "its step ran behind that turn, with the switch off")
+        #expect(!world.audits.all.contains(Self.counted(openSlot, 1)) && open.lines.all.isEmpty)
+    }
+
+    /// Every line the door brings is a closed code, a slot's random ID and a
+    /// count: never what a link claims, its label or a reply's text.
+    @Test func theRecordDoorsLinesHoldCodesAndCountsAlone() throws {
+        let world = try World()
+        let host = world.started
+        let label = "zz-unlogged label (9), reply.slot"
+        let claim = "zz-unlogged-claim-5c2a"
+        let text: [UInt8] = Array("zz-unlogged text of a reply, count 9".utf8)
+        let (session, id) = try world.idle(claim, label: label)
+        let (slot, _) = try world.prepared(session, id, text: text)
+        let (other, otherID) = try world.idle(claim, label: label)
+        let openSlot = try world.mint(otherID)
+        let before: Int = world.audits.all.count
+        host.recordRefused(slot)
+        for _ in 0..<4 { host.recordRefused(openSlot) }
+        world.settle()
+        let expected: [String] = [
+            Self.counted(slot, 1), Self.counted(openSlot, 1), Self.counted(openSlot, 2),
+            World.ended(openSlot, .refused, "thirdUnverified"), "reply.slot.ignored.noSlot",
+        ]
+        let lines: [String] = Array(world.audits.all.dropFirst(before))
+        #expect(lines == expected, "\(lines)")
+        host.kill(.repliesOff)
+        host.recordRefused(slot)
+        world.settle()
+        #expect(world.audits.all.last == "reply.record.idle")
+        let hidden: [String] = [
+            "unlogged", label, claim, ReplyFrames.line(.turnEnd(session: World.claim(claim)), form: .link), ApprovalSigning.base64URL(text),
+        ]
+        for line in world.audits.all {
+            #expect(!hidden.contains(where: line.contains), "\(line)")
+        }
+        #expect(session.closed() && other.closed())
+    }
+
     // MARK: - The road to the reply's text
 
     @Test func theReplysTextLeavesOnceOnItsOwnLinkAndIsHeldNowhereAfter() throws {

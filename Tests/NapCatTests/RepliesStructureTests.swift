@@ -11,6 +11,8 @@ import Testing
 /// 2. of the host's members the controller names the initializer, `start`,
 ///    `kill` and what it told alone, at pinned lines: never its queue, its
 ///    mint door or its evidence door;
+/// 2b. the host's door for a record that does not read as a reply (#395) is
+///    named by no other source;
 /// 3. the road is pinned whole: the off funnel, the trip sink, the
 ///    construction, the start, the owner's gesture, the stored off, the
 ///    armed file's making and removal, and the map from what the host told
@@ -147,6 +149,37 @@ struct RepliesStructureTests {
                 + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never host.mint(on:), never host.queue"))),
         ]
         Host.expectCanaries(sources, Self.memberFailures, canaries: canaries, controls: controls)
+    }
+
+    // MARK: - 2b. The host's door for a record that does not read as a reply
+
+    /// The door's one line, its declaration.
+    static let recordDoorLine = "func recordRefused(_ slot: ReplySlotID) {"
+    static let recordDoorSites: [String: [String: Int]] = [Host.hostFile: [recordDoorLine: 1]]
+
+    /// `sources`: `uncutPathSources()`.
+    static func recordDoorFailures(_ sources: Sources) -> [String] {
+        Host.sites(sources, #"\brecordRefused\b"#, recordDoorSites,
+                   "nothing hands the reply host a record that does not read as a reply: its door has no caller")
+    }
+
+    @Test func theRecordDoorHasNoCaller() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let funnel: String = "        host?.kill(cause)\n"
+        let taken: String = "        queue.async { [weak self] in self?.refuseRecord(slot) }\n"
+        let canaries: [(String, Sources)] = [
+            ("a call from the app", Host.appended(sources, "NapCatApp.swift", "\nfunc zz(_ h: Spare, _ s: S) { h.recordRefused(s) }")),
+            ("a call from the Replies switch", Self.swapped(sources, funnel, funnel + "        host?.recordRefused(slot)\n")),
+            ("a call from the offer flow", Host.appended(sources, Host.offerFlowFile, "\nfunc zz(_ h: H, _ s: S) { h.recordRefused(s) }")),
+            ("the door taken unapplied", Host.appended(sources, "MenuStateModel.swift", "\nfunc zz(_ h: H) -> (S) -> Void { h.recordRefused }")),
+            ("a call in the host's own file", Host.appended(sources, Host.hostFile, "\nfunc zz(_ h: H, _ s: S) { h.recordRefused(s) }")),
+            ("the door gone", Host.host(sources, "    " + Self.recordDoorLine + "\n" + taken, "    func zz(_ slot: ReplySlotID) {\n" + taken)),
+        ]
+        let controls: [(String, Sources)] = [
+            ("names that only contain the word", Host.appended(sources, Self.switchFile, "\nenum ZZ { static let recordRefusedCount = 0, zzrecordRefused = 1 }"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never host.recordRefused(slot)"))),
+        ]
+        Host.expectCanaries(sources, Self.recordDoorFailures, canaries: canaries, controls: controls)
     }
 
     // MARK: - 3. The road, whole
