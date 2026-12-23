@@ -3324,15 +3324,15 @@ alone, which is off by default (see "The Replies switch").
   transcript, takes no further reply and opens no link in that
   session. One fixed line then says what became of a cancelled turn
   and tells the owner to close the session.
-- **Everything else passes.** Every prompt, command and event the
-  plugin did not start goes on unchanged, and no hook waits for the
-  helper. While no reply is watched, the prompt hook reads nothing of
-  a prompt. While one is watched, the plugin compares each prompt's
-  and each new turn's text with the reply's, and holds the newest
-  turn's text in memory for that until the watch ends. It sends, logs
-  and writes none of these texts: the helper hears that an event
-  happened, never what it said. The one text it sends is the end of
-  the last answer it reported, and only when the helper asks.
+- **Everything else passes.** Every other prompt, command and event
+  goes on unchanged, and no hook waits for the helper. While no reply
+  is watched, the prompt hook reads nothing of a prompt. While one is
+  watched, the plugin compares each prompt's and each new turn's text
+  with the reply's, and holds the newest turn's text in memory for
+  that until the watch ends. It sends, logs and writes none of these
+  texts: the helper hears that an event happened, never what it said.
+  The one text it sends is the end of the last answer it reported, and
+  only when the helper asks.
 - **Never-sent floor.** NapCat's own names gain `napcat-app`, the
   marketplace's name. A prompt that holds it is never sent
   (`floor.ownNames`, under every setting). No name is removed or changed,
