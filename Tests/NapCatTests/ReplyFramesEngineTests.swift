@@ -1,6 +1,6 @@
 // AppKit, not Foundation: an explicit `import Foundation` next to `import
 // Testing` triggers the _Testing_Foundation cross-import overlay, which the
-// CLT frameworks dir does not ship. JavaScriptCore stands in this one file.
+// CLT frameworks dir does not ship.
 import AppKit
 import JavaScriptCore
 @testable import NapCatWire

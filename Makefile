@@ -24,6 +24,14 @@ LINK            := napcat-link
 LINK_BINARY     := .build/release/$(LINK)
 LINK_IDENTIFIER := com.muratalkan.napcat.link
 
+# F4 replies: Claude Code's plugin for replies, a local marketplace of four
+# files, ships inside the bundle as Contents/Resources/claude. `make` copies
+# the committed files and compares each copy with its source before anything
+# is signed; a copy that differs stops the build. Nothing here, in the app or
+# in a script puts the plugin into Claude Code.
+PLUGIN_SOURCE := Resources/claude
+PLUGIN_COPY   := $(APP)/Contents/Resources/claude
+
 # Code-signing identity for the bundle. The default `-` is the ad-hoc signature
 # a plain `make` has always produced: no certificate, no network. The release
 # workflow passes a Developer ID identity instead (make SIGN_IDENTITY="...");
@@ -87,6 +95,15 @@ all: smc
 	install -m 0755 Resources/napcat-watchdog.sh $(APP)/Contents/Resources/napcat-watchdog.sh
 	install -m 0644 Resources/frames/*.png $(APP)/Contents/Resources/frames/
 	iconutil -c icns Resources/AppIcon.iconset -o $(APP)/Contents/Resources/AppIcon.icns
+	mkdir -p $(PLUGIN_COPY)/.claude-plugin $(PLUGIN_COPY)/plugins/napcat/.claude-plugin $(PLUGIN_COPY)/plugins/napcat/hooks
+	install -m 0644 $(PLUGIN_SOURCE)/.claude-plugin/marketplace.json $(PLUGIN_COPY)/.claude-plugin/marketplace.json
+	install -m 0644 $(PLUGIN_SOURCE)/plugins/napcat/.claude-plugin/plugin.json $(PLUGIN_COPY)/plugins/napcat/.claude-plugin/plugin.json
+	install -m 0644 $(PLUGIN_SOURCE)/plugins/napcat/hooks/hooks.json $(PLUGIN_COPY)/plugins/napcat/hooks/hooks.json
+	install -m 0644 $(PLUGIN_SOURCE)/plugins/napcat/hooks/register.js $(PLUGIN_COPY)/plugins/napcat/hooks/register.js
+	cmp $(PLUGIN_SOURCE)/.claude-plugin/marketplace.json $(PLUGIN_COPY)/.claude-plugin/marketplace.json
+	cmp $(PLUGIN_SOURCE)/plugins/napcat/.claude-plugin/plugin.json $(PLUGIN_COPY)/plugins/napcat/.claude-plugin/plugin.json
+	cmp $(PLUGIN_SOURCE)/plugins/napcat/hooks/hooks.json $(PLUGIN_COPY)/plugins/napcat/hooks/hooks.json
+	cmp $(PLUGIN_SOURCE)/plugins/napcat/hooks/register.js $(PLUGIN_COPY)/plugins/napcat/hooks/register.js
 	$(CODESIGN) --identifier $(CHANNEL_IDENTIFIER) $(APP)/Contents/MacOS/$(CHANNEL)
 	$(CODESIGN) --identifier $(LINK_IDENTIFIER) $(APP)/Contents/MacOS/$(LINK)
 	$(if $(strip $(PROVISIONING_PROFILE)),install -m 0644 "$(strip $(PROVISIONING_PROFILE))" $(APP)/Contents/embedded.provisionprofile)

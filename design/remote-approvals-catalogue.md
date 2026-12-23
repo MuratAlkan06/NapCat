@@ -140,10 +140,11 @@ order, that matches:
 - `ownNames`: NapCat's bundle and keychain names, its preference keys, its
   two helpers (`napcat-channel` and the reply link's `napcat-link`, in a
   command, a path, a file's text or a description), its watchdog and
-  receipt, the seam's socket and the reply link's (`replies.sock`), its
-  record zone, subscriptions, policy header and signing domains, its
-  connector's tools (`mcp__napcat…`), and the word `napcat` (`pkill -x
-  NapCat`, a folder named `NapCat`).
+  receipt, the seam's socket and the reply link's (`replies.sock`), the
+  marketplace its Claude Code plugin comes in (`napcat-app`, in the same
+  four), its record zone, subscriptions, policy header and signing
+  domains, its connector's tools (`mcp__napcat…`), and the word `napcat`
+  (`pkill -x NapCat`, a folder named `NapCat`).
 - `privilegedFootprint`: the root helper's folder (`/usr/local/napcat`),
   the sleep setting (`pmset -a disablesleep 1`), the sudoers file, the
   failsafe login item, the busy hook and the install scripts.

@@ -1,0 +1,14 @@
+{
+  "name": "napcat-app",
+  "description": "The Claude Code plugin that comes with NapCat.",
+  "owner": {
+    "name": "NapCat"
+  },
+  "plugins": [
+    {
+      "name": "napcat",
+      "source": "./plugins/napcat",
+      "description": "Takes replies for an idle Claude Code session from NapCat's local link."
+    }
+  ]
+}

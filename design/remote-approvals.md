@@ -3264,3 +3264,89 @@ this Mac turns Replies on.
   making on one and its removal on three;
   the host's file off the main queue; the lines that ask for the re-arm,
   the stored switch's writers and every call the app makes on the switch.
+
+## Replies: the plugin in Claude Code (#387)
+
+#387 gives Claude Code its end of the reply link: a plugin in NapCat's
+bundle that starts the link's helper and submits a reply. Nothing puts it
+into Claude Code: neither `make`, the app nor a script registers it. The
+file it looks for before it opens a link is made by the Replies switch
+alone, which is off by default (see "The Replies switch").
+
+- **Four files.** `Resources/claude` is a local marketplace with one
+  plugin, `napcat`: `.claude-plugin/marketplace.json`, and under
+  `plugins/napcat` the manifest `.claude-plugin/plugin.json`,
+  `hooks/hooks.json` and the module `hooks/register.js`. `make` copies
+  them into the app as `Contents/Resources/claude` and compares each
+  copy with the committed file before it signs; the release check
+  compares them again. The module imports nothing, and a test pins its
+  bytes.
+- **What it follows and calls.** Eleven events: `session.start`,
+  `session.load`, `session.state`, `session.stop`, `session.end`,
+  `session.receive`, `turn.start`, `turn.complete`, `prompt.submit`,
+  `command.run` and the prompt hook, `classic.UserPromptSubmit`.
+  Thirteen calls: `env.get` (for `HOME` alone), `fs.exists`,
+  `session.surfaces`, `session.info`, `session.version`, `session.id`,
+  `process.open`, `process.read`, `process.send`, `process.close`,
+  `prompt.submit`, `turn.abort` and `ui.log`; it also reads its own
+  folder, `plugin.root`. Claude Code's checker lists `process.spawn`
+  beside `process.open`. The plugin writes no file, makes no network
+  call and sets no environment variable.
+- **A reply's text** is submitted through `prompt.submit` and nothing
+  else, as bare text and as the user's own words. Claude Code marks
+  that prompt as the plugin's. When the reply's turn has begun, one
+  fixed line under the plugin's name says so in the transcript.
+- **Where it acts.** Only from
+  `/Applications/NapCat.app/Contents/Resources/claude/plugins/napcat`:
+  loaded from any other folder, each hook passes its event on and does
+  nothing else. It opens its link only in an interactive, local
+  terminal session (not hosted, not on a remote workspace, not an
+  agent's), on Claude Code 2.1.355 or later and on no version it lists
+  as refused, and only while NapCat's armed file exists. It starts one
+  program, the link's helper, by its full path and with no argument.
+  The session ID it sends is held to the form the link's lines carry.
+- **One reply at a time.** It answers ready for a slot only while the
+  session is idle, nothing was heard since its own idle report, no
+  earlier reply is still open and the slot is new. It submits the text
+  only if all of that still holds, for that slot, within two seconds
+  of its ready; otherwise it drops the text and says why, with a
+  closed reason. It reports a reply as started only when the prompt
+  hook heard the text once, its turn began at once with the same text,
+  nothing else was heard between, and the submission settled into that
+  turn with the same text.
+- **A reply that does not start at once.** The prompt hook refuses the
+  reply's text when it is heard late, after anything else or a second
+  time, before it enters the conversation. The plugin cancels a turn
+  that begins with that text late, after anything else or a second
+  time, as it begins. A command raised by a reply's text is answered
+  in place and does not run. After any of these, and after any reply
+  it could not confirm, it reports once to NapCat and in the
+  transcript, takes no further reply and opens no link in that
+  session. One fixed line then says what became of a cancelled turn
+  and tells the owner to close the session.
+- **Everything else passes.** Every other prompt, command and event
+  goes on unchanged, and no hook waits for the helper. While no reply
+  is watched, the prompt hook reads nothing of a prompt. While one is
+  watched, the plugin compares each prompt's and each new turn's text
+  with the reply's, and holds the newest turn's text in memory for
+  that until the watch ends. It sends, logs and writes none of these
+  texts: the helper hears that an event happened, never what it said.
+  The one text it sends is the end of the last answer it reported, and
+  only when the helper asks.
+- **Never-sent floor.** NapCat's own names gain `napcat-app`, the
+  marketplace's name. A prompt that holds it is never sent
+  (`floor.ownNames`, under every setting). No name is removed or changed,
+  and the floor can only keep a prompt.
+- **Fail closed.** Whatever is not as described here opens no link,
+  submits no reply, or ends in the one report above.
+- **Tests and locks.** `ReplyPluginModTests` runs the committed module in
+  a JavaScript engine against a recorder in Claude Code's place, and holds
+  it to each rule above, also in seeded orders of events.
+  `ReplyPluginStructureTests` pins the folder's four files, the three
+  manifests and the module's bytes, and keeps its events, its calls, its
+  submission, its cancels, its answers and every text it shows to closed
+  lists. Each name of Claude Code's that the module uses is called where
+  it stands. Each value it shares with the wire, the host or the link's
+  helper equals the one defined there. No file registers the plugin.
+  `ChannelInstallStructureTests` pins the build's copies and comparisons
+  and the release check's, whole.

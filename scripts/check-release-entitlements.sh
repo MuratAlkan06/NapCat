@@ -26,6 +26,10 @@
 # The bundled reply link helper, Contents/MacOS/napcat-link, is held to the
 # same rules under LINK_IDENTIFIER (the Makefile's), right after the channel
 # server; its check also prints nothing unless it fails.
+# Claude Code's plugin for replies, Contents/Resources/claude, comes after
+# the two helpers: each of its four files is a regular file, byte for byte
+# the one committed under Resources/claude in this script's own checkout.
+# That check prints nothing unless it fails.
 #
 # Read-only: it signs, installs and changes nothing. It prints entitlement key
 # names, the plist's own application identifier and the profile's expiry date,
@@ -68,6 +72,10 @@ HELPER="$APP/Contents/MacOS/napcat-channel"
 # LINK_IDENTIFIER in the Makefile (ChannelInstallStructureTests).
 LINK_IDENTIFIER="com.muratalkan.napcat.link"
 LINK_HELPER="$APP/Contents/MacOS/napcat-link"
+# The plugin's files as committed, and as `make` copied them.
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+PLUGIN_SOURCE="$REPO_ROOT/Resources/claude"
+PLUGIN_COPY="$APP/Contents/Resources/claude"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/napcat-entitlements.XXXXXXXX")"
 cleanup() {
@@ -155,6 +163,21 @@ check_link_helper() {
         || die "$LINK_HELPER is signed with $(runtime_flag "$link_info"), but $APP with $(runtime_flag "$app_info")."
 }
 check_link_helper
+
+# Claude Code's plugin for replies (see the header). Prints nothing when it
+# passes.
+check_plugin_files() {
+    local file
+    for file in .claude-plugin/marketplace.json plugins/napcat/.claude-plugin/plugin.json \
+        plugins/napcat/hooks/hooks.json plugins/napcat/hooks/register.js; do
+        if [ ! -f "$PLUGIN_COPY/$file" ] || [ -L "$PLUGIN_COPY/$file" ]; then
+            die "$APP has no plugin file at Contents/Resources/claude/$file."
+        fi
+        cmp -s "$PLUGIN_SOURCE/$file" "$PLUGIN_COPY/$file" \
+            || die "$PLUGIN_COPY/$file is not the committed Resources/claude/$file."
+    done
+}
+check_plugin_files
 
 if [ "$MODE" = "unentitled" ]; then
     if [ -s "$WORK/signed.plist" ] \
