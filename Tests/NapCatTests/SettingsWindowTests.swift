@@ -1193,10 +1193,11 @@ struct SettingsWindowTests {
 
     /// Turns the wheel down over the pane, further than any pane is tall;
     /// how far the pane moved. A pane scrolls only in a window that lies on
-    /// a screen (it is never ordered front); nil on a machine without one.
+    /// a screen that is awake (it is never ordered front); nil on a machine
+    /// without a screen, and while the main display is asleep.
     @MainActor
     static func wheeledDown(_ window: NSWindow) throws -> CGFloat? {
-        guard let screen = NSScreen.screens.first else { return nil }
+        guard let screen = NSScreen.screens.first, CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return nil }
         window.setFrameOrigin(screen.visibleFrame.origin)
         Self.settle(window)
         let content = try #require(window.contentView)
