@@ -93,7 +93,7 @@ final class RepliesWorld {
     nonisolated static func host(_ link: ReplyLinkWorld, told: ApprovalsInbox<ReplyLinkHost.Halt>,
                                  halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {
         let (audits, statuses, idles, clock) = (link.audits, link.statuses, link.idles, link.clock)
-        let host = ReplyLinkHost(socketPath: link.socketPath, keys: link.keys, lifetime: { 600 }, idle: { idles.put($0) },
+        let host = ReplyLinkHost(socketPath: link.socketPath, keys: link.keys, lifetime: { 600 }, idle: { idles.put($0, $1) },
                                  status: { statuses.put(ReplyLinkWorld.Status(slot: $0, code: $1, reply: $2)) },
                                  halted: { halted($0); told.put($0) }, audit: { audits.put($0.code) }, now: { clock.reading() },
                                  limits: ReplyLinkWorld.slow)

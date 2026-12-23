@@ -3,9 +3,9 @@ import NapCatSeam
 import NapCatWire
 import os
 
-// F4 replies: the Mac's end of the reply link. Unwired: no app source builds
-// a host, so nothing listens, mints a slot or writes a frame, and nothing is
-// armed.
+// F4 replies: the Mac's end of the reply link. The app builds a host behind
+// the Replies switch alone (RepliesController), and no app source calls its
+// mint door, so it mints no slot.
 //
 // The host listens on a second same-user socket, at the path it is handed,
 // in a folder only this user can enter. Each peer must run as this user, by
@@ -98,7 +98,9 @@ final class ReplyLinkHost: @unchecked Sendable {
     }
 
     /// One audit line: a closed code, the table's and the verifier's among
-    /// them. Never a frame's value, a session ID, a label or a text.
+    /// them. Never a frame's value, a session ID, a label or a text, and
+    /// never the slot a record names: the verifier's line is its reason
+    /// alone.
     enum Audit: Equatable, Sendable {
         case peerRefused
         case acceptLimit
@@ -139,7 +141,7 @@ final class ReplyLinkHost: @unchecked Sendable {
             case .halted(let halt): "reply.link.halted." + halt.token
             case .table(.ignored(_, .noSlot)): ReplySlotAudit.ignored(nil, .noSlot).code
             case .table(let line): line.code
-            case .verifier(let line): line.code
+            case .verifier(let line): ReplyVerifierAudit(slot: nil, reason: line.reason).code
             }
         }
     }
@@ -177,7 +179,7 @@ final class ReplyLinkHost: @unchecked Sendable {
     private let lifetime: () -> Int
     private let now: () -> ReplyClockReading
     private let peerReader: (Int32) -> SeamPeer?
-    private let idle: (ReplyLinkID) -> Void
+    private let idle: (ReplyLinkID, Int) -> Void
     private let status: (ReplySlotID, ReplyStatusCode, [UInt8]) -> Void
     private let halted: (Halt) -> Void
     private let audit: (Audit) -> Void
@@ -199,10 +201,11 @@ final class ReplyLinkHost: @unchecked Sendable {
     private var tickTimer: DispatchSourceTimer?
 
     /// The four sinks run on the host's queue, must return at once and must
-    /// not call the host back. `peerReader` is injectable so tests can
-    /// present a foreign peer.
+    /// not call the host back. The idle sink gets a link's handle and the
+    /// episode its report just raised. `peerReader` is injectable so tests
+    /// can present a foreign peer.
     init(socketPath: String, keys: PairedKeyStore, lifetime: @escaping () -> Int,
-         idle: @escaping (ReplyLinkID) -> Void = { _ in },
+         idle: @escaping (ReplyLinkID, Int) -> Void = { _, _ in },
          status: @escaping (ReplySlotID, ReplyStatusCode, [UInt8]) -> Void = { _, _, _ in },
          halted: @escaping (Halt) -> Void = { _ in }, audit: @escaping (Audit) -> Void = ReplyLinkHost.log,
          now: @escaping () -> ReplyClockReading = ReplyClock.now,
@@ -256,16 +259,18 @@ final class ReplyLinkHost: @unchecked Sendable {
 
     /// The mint door, from any queue but the host's own (it waits on it):
     /// for a running host, on a link whose `hello` was admitted and whose
-    /// last idle report stands, bound to the host's handle, the link's two
-    /// counters and the session ID it claimed at that report. The table's
-    /// own answer; nil, with a closed code, when the host refuses first.
-    func mint(on id: ReplyLinkID, shown: [UInt8]) -> ReplyMint? {
+    /// last idle report stands and is the report of `episode`, the number
+    /// the idle sink gave with it. The slot is bound to the host's handle,
+    /// the link's two counters and the session ID it claimed at that report.
+    /// The table's own answer; nil, with a closed code, when the host
+    /// refuses first.
+    func mint(on id: ReplyLinkID, episode: Int, shown: [UInt8]) -> ReplyMint? {
         dispatchPrecondition(condition: .notOnQueue(queue))
         return queue.sync {
             guard running else { return refuseDoor(.notRunning) }
             guard let link = links[id] else { return refuseDoor(.noLink) }
             guard link.admitted, let claim = link.claim else { return refuseDoor(.noHello) }
-            guard link.idle else { return refuseDoor(.notIdle) }
+            guard link.idle, link.episode == episode else { return refuseDoor(.notIdle) }
             let reading = now()
             let binding = ReplyLinkBinding(link: id, conversation: link.conversation, episode: link.episode)
             let (answer, step) = table.mint(on: binding, sessionID: Self.claimText(claim), shown: shown, now: reading)
@@ -395,7 +400,7 @@ final class ReplyLinkHost: @unchecked Sendable {
             links[id]?.episode += 1
             links[id]?.claim = session
             links[id]?.idle = true
-            idle(id)
+            if let link = links[id] { idle(id, link.episode) }
         case .state:
             links[id]?.idle = false
             apply(.withdrawal(id, .leftIdle), at: reading)

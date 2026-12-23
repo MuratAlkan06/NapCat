@@ -393,11 +393,14 @@ struct ReplyLinkHostStructureTests {
         "} func kill(_ cause: ReplyKillCause) { dispatchPrecondition(condition: .notOnQueue(queue)) queue.sync {",
         "stopAll(cause) } }",
     ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the door reads the standing and the episode
+    // it is called for (was: the standing alone).
     static let mintWhole: String = [
-        "} func mint(on id: ReplyLinkID, shown: [UInt8]) -> ReplyMint? { dispatchPrecondition(condition:",
-        ".notOnQueue(queue)) return queue.sync { guard running else { return refuseDoor(.notRunning) } guard let",
-        "link = links[id] else { return refuseDoor(.noLink) } guard link.admitted, let claim = link.claim else {",
-        "return refuseDoor(.noHello) } guard link.idle else { return refuseDoor(.notIdle) } let reading = now()",
+        "} func mint(on id: ReplyLinkID, episode: Int, shown: [UInt8]) -> ReplyMint? {",
+        "dispatchPrecondition(condition: .notOnQueue(queue)) return queue.sync { guard running else { return",
+        "refuseDoor(.notRunning) } guard let link = links[id] else { return refuseDoor(.noLink) } guard",
+        "link.admitted, let claim = link.claim else { return refuseDoor(.noHello) } guard link.idle, link.episode",
+        "== episode else { return refuseDoor(.notIdle) } let reading = now()",
         "let binding = ReplyLinkBinding(link: id, conversation: link.conversation, episode: link.episode) let",
         "(answer, step) = table.mint(on: binding, sessionID: Self.claimText(claim), shown: shown, now: reading)",
         "if case .minted = answer { links[id]?.stray = 0 } execute(step, at: reading) return answer } }",
@@ -442,11 +445,14 @@ struct ReplyLinkHostStructureTests {
         "badFrame(id, at: reading) case .frame: audit(.beforeHello) badFrame(id, at: reading) case .refused(let",
         "reason): audit(.lineRefused(reason)) badFrame(id, at: reading) } }",
     ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the idle sink gets the handle and the
+    // episode the report just raised (was: the handle alone).
     static let handleWhole: String = [
         "} private func handle(_ frame: ReplyFrame, on id: ReplyLinkID, at reading: ReplyClockReading) { switch",
         "frame { case .hello, .tail, .tailRequest, .prepare, .replyText, .cancel, .bye: audit(.badFrame)",
         "badFrame(id, at: reading) case .turnEnd(let session): links[id]?.episode += 1 links[id]?.claim = session",
-        "links[id]?.idle = true idle(id) case .state: links[id]?.idle = false apply(.withdrawal(id, .leftIdle),",
+        "links[id]?.idle = true if let link = links[id] { idle(id, link.episode) }",
+        "case .state: links[id]?.idle = false apply(.withdrawal(id, .leftIdle),",
         "at: reading) case .busy: links[id]?.idle = false apply(.withdrawal(id, .turnStarted), at: reading) case",
         ".local: links[id]?.idle = false apply(.local(id, .prompt), at: reading) case .command: links[id]?.idle",
         "= false apply(.local(id, .command), at: reading) case .stop: links[id]?.idle = false apply(.local(id,",
@@ -578,7 +584,10 @@ struct ReplyLinkHostStructureTests {
         ("heard", "a trip code told as another", "            case .late: .late\n", "            case .late: .kept\n"),
         ("start", "the switch on whatever the listener answers", "}) == true else { return false }", "}) != nil else { return false }"),
         ("kill", "the stop's cause replaced", "        queue.sync { stopAll(cause) }\n", "        queue.sync { stopAll(.quit) }\n"),
-        ("mint", "a mint for a link that has not reported idle", "            guard link.idle else { return refuseDoor(.notIdle) }\n", ""),
+        // AMENDED (#388, deliberate): the plant takes out the guard as it now
+        // stands (was: the guard of the standing alone).
+        ("mint", "a mint for a link that has not reported idle",
+         "            guard link.idle, link.episode == episode else { return refuseDoor(.notIdle) }\n", ""),
         ("receive", "the hop's first step taken on the caller's queue", "        queue.async { [weak self] in self?.hand(evidence) }\n",
          "        queue.sync { hand(evidence) }\n"),
         ("screened", "an accept not counted", "        accepts.append(at)\n", ""),
@@ -918,8 +927,10 @@ struct ReplyLinkHostStructureTests {
         let greeted: String = "            audit(.admitted)\n"
         let canaries: [(String, Sources)] = [
             ("the claim's text on the audit path", Self.host(sources, greeted, greeted + "            Self.log(.badFrame); _ = Self.claimText(hello.session)\n")),
-            ("an idle report written", Self.host(sources, "            idle(id)\n",
-                                                 "            idle(id)\n            writable(id)?.send(ReplyFrames.line(.turnEnd(session: session), form: .link))\n")),
+            // AMENDED (#388, deliberate): at the idle sink's line with the
+            // episode (was: at its line with the handle alone).
+            ("an idle report written", Self.host(sources, "            if let link = links[id] { idle(id, link.episode) }\n",
+                                                 "            if let link = links[id] { idle(id, link.episode) }\n            writable(id)?.send(ReplyFrames.line(.turnEnd(session: session), form: .link))\n")),
             ("the claim's text kept", Self.host(sources, "            links[id]?.claim = session\n",
                                                 "            links[id]?.claim = session\n            zzText = Self.claimText(session)\n")),
         ]

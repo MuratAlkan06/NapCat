@@ -68,6 +68,26 @@ final class ReplyLinkWorld: @unchecked Sendable {
         }
     }
 
+    /// The idle sink's calls: each report's handle, in order, and the
+    /// episode each link last reported.
+    final class IdleReports: @unchecked Sendable {
+        private let arrived = ApprovalsInbox<ReplyLinkID>()
+        private let lock = NSLock()
+        private var episodes: [ReplyLinkID: Int] = [:]
+
+        func put(_ id: ReplyLinkID, _ episode: Int) {
+            lock.withLock { episodes[id] = episode }
+            arrived.put(id)
+        }
+
+        /// The episode `id` last reported; 0 before its first report.
+        func episode(_ id: ReplyLinkID) -> Int { lock.withLock { episodes[id] ?? 0 } }
+
+        func next(within seconds: Double = ApprovalsInbox<Void>.arrivalSeconds) -> ReplyLinkID? { arrived.next(within: seconds) }
+
+        var all: [ReplyLinkID] { arrived.all }
+    }
+
     /// A status as the sink got it.
     struct Status: Equatable {
         let slot: ReplySlotID
@@ -83,7 +103,7 @@ final class ReplyLinkWorld: @unchecked Sendable {
     let audits = ApprovalsInbox<String>()
     let statuses = ApprovalsInbox<Status>()
     let halts = ApprovalsInbox<ReplyLinkHost.Halt>()
-    let idles = ApprovalsInbox<ReplyLinkID>()
+    let idles = IdleReports()
     let readerCalls = Counter()
     let keyReads = KeyReads()
     let items = FakeTopicStore()
@@ -109,7 +129,7 @@ final class ReplyLinkWorld: @unchecked Sendable {
         }
         let (audits, statuses, halts, idles, clock, calls) = (audits, statuses, halts, idles, clock, readerCalls)
         let reader: (Int32) -> SeamPeer? = peer ?? SeamSocket.peer(of:)
-        let host = ReplyLinkHost(socketPath: socketPath, keys: keys, lifetime: { 600 }, idle: { idles.put($0) },
+        let host = ReplyLinkHost(socketPath: socketPath, keys: keys, lifetime: { 600 }, idle: { idles.put($0, $1) },
                                  status: { statuses.put(Status(slot: $0, code: $1, reply: $2)) }, halted: { halts.put($0) },
                                  audit: { audits.put($0.code) }, now: { clock.reading() },
                                  peerReader: { calls.bump(); return reader($0) }, limits: limits)
@@ -155,9 +175,12 @@ final class ReplyLinkWorld: @unchecked Sendable {
         return (session, try #require(idles.next()))
     }
 
+    /// The mint door's answer for `id`'s last idle report.
+    func door(_ id: ReplyLinkID) -> ReplyMint? { started.mint(on: id, episode: idles.episode(id), shown: Fixtures.shown) }
+
     /// A slot minted on `id`.
     func mint(_ id: ReplyLinkID) throws -> ReplySlotID {
-        guard case .minted(let slot, _, _)? = started.mint(on: id, shown: Fixtures.shown) else { throw WorldError.refused }
+        guard case .minted(let slot, _, _)? = door(id) else { throw WorldError.refused }
         return slot
     }
 
@@ -315,7 +338,7 @@ struct ReplyLinkHostTests {
         let refused = try World(start: false)
         try FileManager.default.createDirectory(atPath: refused.socketPath, withIntermediateDirectories: true)
         #expect(!refused.started.start(), "a directory where the socket goes is refused")
-        #expect(refused.started.mint(on: ReplyLinkID(value: 1), shown: Fixtures.shown) == nil, "the switch stays off")
+        #expect(refused.door(ReplyLinkID(value: 1)) == nil, "the switch stays off")
         #expect(refused.audits.all.contains("reply.mint.door.notRunning"))
     }
 
@@ -674,7 +697,7 @@ struct ReplyLinkHostTests {
     @Test func theDoorMintsOnlyForAnAdmittedIdleLinkOfARunningHost() throws {
         let world = try World()
         let host = world.started
-        #expect(host.mint(on: ReplyLinkID(value: 99), shown: Fixtures.shown) == nil)
+        #expect(world.door(ReplyLinkID(value: 99)) == nil)
         #expect(world.audits.next(where: { $0 == "reply.mint.door.noLink" }) != nil)
         let raw = world.session()
         _ = raw.say(.state)
@@ -686,7 +709,7 @@ struct ReplyLinkHostTests {
         let id = try #require(world.idles.next())
         let fresh = ReplyLinkID(value: id.value + 1)
         let later = try world.admitted("zz-claim-later")
-        #expect(host.mint(on: fresh, shown: Fixtures.shown) == nil, "a link that has not reported idle")
+        #expect(world.door(fresh) == nil, "a link that has not reported idle")
         #expect(world.audits.next(where: { $0 == "reply.mint.door.notIdle" }) != nil)
         let calls = world.readerCalls.count
         let unhello = world.session()
@@ -694,16 +717,16 @@ struct ReplyLinkHostTests {
         // Its accept has run once the injected reader was called for it.
         for _ in 0..<600 where world.readerCalls.count == calls { _ = world.idles.next(within: 0.05) }
         world.settle()
-        #expect(host.mint(on: ReplyLinkID(value: fresh.value + 1), shown: Fixtures.shown) == nil, "a link with no hello")
+        #expect(world.door(ReplyLinkID(value: fresh.value + 1)) == nil, "a link with no hello")
         #expect(world.audits.next(where: { $0 == "reply.mint.door.noHello" }) != nil)
-        guard case .minted? = host.mint(on: id, shown: Fixtures.shown) else {
+        guard case .minted? = world.door(id) else {
             Issue.record("an admitted link that reported idle mints")
             return
         }
         // The table's own refusals pass through.
-        #expect(host.mint(on: id, shown: Fixtures.shown) == .refused(.linkHasSlot))
+        #expect(world.door(id) == .refused(.linkHasSlot))
         host.kill(.quit)
-        #expect(host.mint(on: id, shown: Fixtures.shown) == nil, "a stopped host mints nothing")
+        #expect(world.door(id) == nil, "a stopped host mints nothing")
         #expect(world.audits.next(where: { $0 == "reply.mint.door.notRunning" }) != nil)
         _ = (later, unhello)
     }
@@ -715,7 +738,6 @@ struct ReplyLinkHostTests {
     func aLinksIdleReportStandsUntilItsSessionMovesOn(_ name: String) throws {
         let row = try #require(Self.mapped.first { $0.name == name })
         let world = try World()
-        let host = world.started
         let (session, id) = try world.idle()
         // With no slot: the frame, then an answer for a slot the table does
         // not hold. A link's frames are read in order, so once the answer is
@@ -723,20 +745,43 @@ struct ReplyLinkHostTests {
         #expect(session.say(row.frame), "\(name)")
         #expect(session.say(.notReady(slot: World.slot(Fixtures.otherSlotID))), "\(name)")
         #expect(world.audits.next(where: { $0 == "reply.slot.ignored.noSlot" }) != nil, "\(name): the frame was handled")
-        #expect(host.mint(on: id, shown: Fixtures.shown) == nil, "\(name), no slot: the idle report no longer stands")
+        #expect(world.door(id) == nil, "\(name), no slot: the idle report no longer stands")
         #expect(world.audits.next(where: { $0 == "reply.mint.door.notIdle" }) != nil, "\(name), no slot: one closed code")
         // Only a new idle report restores it.
         #expect(session.say(.turnEnd(session: World.claim(session.claim))), "\(name)")
         #expect(world.idles.next() == id, "\(name): the same handle")
-        guard case .minted(let slot, _, _)? = host.mint(on: id, shown: Fixtures.shown) else {
+        guard case .minted(let slot, _, _)? = world.door(id) else {
             Issue.record("\(name): a new idle report mints")
             return
         }
         // With a slot: the frame ends the slot, and the report with it.
         #expect(session.say(row.frame), "\(name)")
         #expect(world.audits.next(where: { $0 == World.ended(slot, row.code, row.cause) }) != nil, "\(name): the slot ends")
-        #expect(host.mint(on: id, shown: Fixtures.shown) == nil, "\(name), with a slot: the idle report no longer stands")
+        #expect(world.door(id) == nil, "\(name), with a slot: the idle report no longer stands")
         #expect(world.audits.next(where: { $0 == "reply.mint.door.notIdle" }) != nil, "\(name), with a slot: one closed code")
+    }
+
+    /// The door is called for one idle report, by the episode the idle sink
+    /// gave with it: once the link has reported again, whatever came between
+    /// the two reports, the first report's episode mints nothing, and the
+    /// second's does.
+    @Test(arguments: ReplyLinkHostTests.mapped.map(\.name) + ["no frame"])
+    func theDoorMintsForTheReportItIsCalledForAlone(_ name: String) throws {
+        let world = try World()
+        let host = world.started
+        let (session, id) = try world.idle()
+        let first: Int = world.idles.episode(id)
+        if let row = Self.mapped.first(where: { $0.name == name }) { #expect(session.say(row.frame), "\(name)") }
+        #expect(session.say(.turnEnd(session: World.claim(session.claim))), "\(name)")
+        #expect(world.idles.next() == id, "\(name): the same handle")
+        let second: Int = world.idles.episode(id)
+        #expect(second != first, "\(name): another number for another report")
+        #expect(host.mint(on: id, episode: first, shown: Fixtures.shown) == nil, "\(name): the first report's episode")
+        #expect(world.audits.next(where: { $0.hasPrefix("reply.mint.") || $0.contains("reply.slot.minted") }) == "reply.mint.door.notIdle", "\(name)")
+        guard case .minted? = host.mint(on: id, episode: second, shown: Fixtures.shown) else {
+            Issue.record("\(name): the second report's episode mints")
+            return
+        }
     }
 
     // MARK: - The road to the reply's text
@@ -873,6 +918,23 @@ struct ReplyLinkHostTests {
         _ = (session, second)
     }
 
+    /// The verifier's line for a refused record reaches the audit sink as
+    /// its reason alone, whatever slot the record names.
+    @Test func aRefusedRecordsLineIsItsReasonAlone() throws {
+        let world = try World()
+        let (session, id) = try world.idle()
+        let slot = try world.mint(id)
+        let good = try Fixtures.signed(slot: slot, shown: Fixtures.shown)
+        world.started.receive(Fixtures.evidence(good, signature: Data(repeating: 1, count: 64)))
+        #expect(world.audits.next(where: { $0.contains("reply.unverified.") }) == "reply.unverified.signatureInvalid")
+        for reason in ReplyUnverifiedReason.allCases {
+            let line = ReplyVerifierAudit(slot: slot, reason: reason)
+            #expect(line.code.contains(slot.hex), "vacuity: the line names the slot")
+            #expect(ReplyLinkHost.Audit.verifier(line).code == "reply.unverified." + reason.rawValue)
+        }
+        _ = session
+    }
+
     @Test func evidenceForAHostNotRunningIsDroppedUnread() throws {
         let world = try World(start: false)
         let before = world.keyReads.count
@@ -982,14 +1044,14 @@ struct ReplyLinkHostTests {
         host.kill(.quit)
         #expect(session.closed())
         #expect(!session.say(.ready(slot: World.slot(slot), session: World.claim("zz-claim-2"))), "the link is gone")
-        #expect(host.mint(on: id, shown: Fixtures.shown) == nil, "the door refuses")
+        #expect(world.door(id) == nil, "the door refuses")
         let reads = world.keyReads.count
         host.receive(try Fixtures.signed(slot: slot, shown: Fixtures.shown))
         #expect(world.audits.next(where: { $0 == "reply.evidence.idle" }) != nil && world.keyReads.count == reads, "the switch is off")
         #expect(!session.lines.all.contains { $0.contains(#""frame":"commit""#) }, "nothing commits")
         #expect(host.start(), "a start listens again")
         let (fresh, freshID) = try world.idle("zz-claim-new")
-        #expect(host.mint(on: freshID, shown: Fixtures.shown) == .refused(.hourly), "with no slot, the hourly count kept")
+        #expect(world.door(freshID) == .refused(.hourly), "with no slot, the hourly count kept")
         _ = fresh
     }
 
@@ -1153,7 +1215,7 @@ struct ReplyLinkHostTests {
                 "the slot's own status, then the stop's, then the sink: \(world.statuses.all)")
         for each in [session, bystander] { #expect(each.closed()) }
         #expect(session.lines.all.count == heard, "no byte after the slot ended")
-        #expect(!world.socketExists && world.started.mint(on: id, shown: Fixtures.shown) == nil)
+        #expect(!world.socketExists && world.door(id) == nil)
         #expect(world.halts.next(within: Self.short) == nil && world.halts.all.count == 1)
     }
 
@@ -1186,7 +1248,7 @@ struct ReplyLinkHostTests {
         case "a frame on another link":
             #expect(other.say(.busy))
         case "the mint door for another link":
-            guard case .minted(let minted, _, _)? = world.started.mint(on: otherID, shown: Fixtures.shown) else {
+            guard case .minted(let minted, _, _)? = world.door(otherID) else {
                 Issue.record("the door's answer is the table's own")
                 return
             }
