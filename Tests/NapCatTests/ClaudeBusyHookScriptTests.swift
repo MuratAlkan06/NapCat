@@ -2996,14 +2996,15 @@ struct ClaudeBusyHookScriptTests {
             try? FileManager.default.createDirectory(at: markerDir(home), withIntermediateDirectories: true)
             #expect(mkfifo(marker.path, 0o600) == 0, "setup: FIFO created")
             // Belt and braces: if a regression ever blocks on the FIFO, open
-            // it for writing (non-blocking) so the reader gets EOF and the
-            // test fails instead of hanging; again and again until the test's
-            // HOME is gone, for a hook that reads it more than once.
+            // it for reading and writing (non-blocking) so a waiting reader or
+            // writer goes on and the test fails instead of hanging; again and
+            // again until the test's HOME is gone, for a hook that opens it
+            // more than once.
             // `@Sendable`: the block runs on a background queue, so it must
             // not belong to the main actor.
             let unblocker = DispatchWorkItem { @Sendable in
                 while FileManager.default.fileExists(atPath: marker.path) {
-                    let fd = open(marker.path, O_WRONLY | O_NONBLOCK)
+                    let fd = open(marker.path, O_RDWR | O_NONBLOCK)
                     if fd >= 0 { close(fd) }
                     Thread.sleep(forTimeInterval: 0.03)
                 }
@@ -3136,7 +3137,7 @@ struct ClaudeBusyHookScriptTests {
             #expect(mkfifo(marker.path, 0o600) == 0, "setup: FIFO created")
             let unblocker = DispatchWorkItem { @Sendable in
                 while FileManager.default.fileExists(atPath: marker.path) {
-                    let fd = open(marker.path, O_WRONLY | O_NONBLOCK)
+                    let fd = open(marker.path, O_RDWR | O_NONBLOCK)
                     if fd >= 0 { close(fd) }
                     Thread.sleep(forTimeInterval: 0.03)
                 }
@@ -4502,7 +4503,7 @@ struct ClaudeBusyHookScriptTests {
             #expect(mkfifo(marker.path, 0o600) == 0, "setup: FIFO created")
             let unblocker = DispatchWorkItem { @Sendable in
                 while FileManager.default.fileExists(atPath: marker.path) {
-                    let fd = open(marker.path, O_WRONLY | O_NONBLOCK)
+                    let fd = open(marker.path, O_RDWR | O_NONBLOCK)
                     if fd >= 0 { close(fd) }
                     Thread.sleep(forTimeInterval: 0.03)
                 }
