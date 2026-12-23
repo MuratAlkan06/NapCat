@@ -996,9 +996,9 @@ Mac then removes the stop and confirms it is gone, and both stay off if it
 cannot. Each of the two switches comes back only when you switch that one on.
 
 **Replies.** The Replies switch in **Settings › Claude** is off by default,
-and only that switch, on this Mac, turns Replies on. This version does not
-offer replies yet. While the switch is on, an iPhone is paired and this
-build can reach iCloud, NapCat listens on this Mac for Claude Code sessions
+and only that switch, on this Mac, turns Replies on. While the switch is on,
+an iPhone is paired and this build can reach iCloud, NapCat listens on this
+Mac for Claude Code sessions
 that take replies from the paired iPhone, at a socket only your user can
 reach. Switching it off, **Unpair…**, a new pairing, a stop found from the
 iPhone and quitting NapCat each end every open reply. When a session reports

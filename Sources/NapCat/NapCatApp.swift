@@ -148,7 +148,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // F4 replies: the Replies switch, beside the toggle whose stopped
         // fact and re-arm it shares, over the same slot. Construction
         // removes an armed file a past run left; the reply link's host is
-        // built only once the switch is on and an iPhone reads paired.
+        // built only once the switch is on and an iPhone reads paired. The
+        // records of the reply offers a past run remembered are deleted by
+        // their names below, whatever the switch says, before a host can
+        // start.
         let replies = RepliesController.makeIfEnabled(remoteApprovals: approvals, keys: keys, defaults: defaults)
         self.replies = replies
         // F4 slice S-PAIR-C1 (pairing): beside the two switches it stops on
@@ -166,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.pairing = pairing
         pairing?.deleteRememberedRecord()
         approvals?.withdrawRememberedPrompts()
+        replies?.deleteRememberedRecords()
 
         // Track C (finish alert + waiting buzz). Same wiring-predicate gate;
         // shares the lid guard's destination/priming and the ONE sender. The

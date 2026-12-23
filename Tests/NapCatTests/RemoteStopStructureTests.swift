@@ -12,7 +12,9 @@ import Testing
 ///    names it.
 /// 3. The gate is built at one site (its stored factory, reached by the app
 ///    once), its act set by the toggle's factory alone, and the handler run
-///    by the record store's two stop judgments alone; the toggle's kill on
+///    by the record store's two stop judgments and handed to the reply
+///    offers' round on the toggle's one line alone (AMENDED, #388,
+///    deliberate; was: by the two judgments alone); the toggle's kill on
 ///    a stop is reached by that act alone.
 /// 4. One deletion of the stop record: its builder pinned whole, reached by
 ///    the record writer's one stop deletion alone, which the toggle's
@@ -149,8 +151,11 @@ struct RemoteStopStructureTests {
          "the toggle's kill on a stop is reached by the gate's act alone"),
         (#"\bstopFound\b"#, [gateFile: ["func stopFound() {": 1],
                              RecordPath.recordPathFile: ["if hold == .stopped { stop.stopFound() }": 1,
-                                                         "if read.presence == .stopped { stop.stopFound() }": 1]],
-         "the handler runs where the record store judges a stop found, alone"),
+                                                         "if read.presence == .stopped { stop.stopFound() }": 1],
+                             // AMENDED (#388, deliberate): the one line that
+                             // hands it to the reply offers (was: none).
+                             toggleFile: [offersLine: 1]],
+         "the handler runs where the record store judges a stop found and where the reply offers' round does, handed over on one line, alone"),
         (#"\bclear\s*\(\s*ifGeneration\b"#, [gateFile: ["func clear(ifGeneration expected: Int) -> Bool {": 1],
                                                toggleFile: ["guard stopGate.clear(ifGeneration: generation) else { return rearmEnded(.rearmNotCleared) }": 1]],
          "the flag and the fact are cleared by the re-arm alone"),
@@ -169,6 +174,9 @@ struct RemoteStopStructureTests {
         (#"\brearm\s*\(\s*\)"#, [toggleFile: ["private func rearm() {": 1, "rearm()": 1]],
          "the re-arm is reached by the toggle's .rearm effect alone"),
     ]
+    /// #388: the stopped fact's read and the handler, handed to the reply
+    /// offers together.
+    static let offersLine = "({ [stopGate] in stopGate.isStopped }, { [stopGate] in stopGate.stopFound() })"
     static let deletionHead =
         "static func makeStopDeletionOperation(completion: @escaping @Sendable (Bool) -> Void) -> CKModifyRecordsOperation {"
     static let rearmDeletes =
@@ -198,6 +206,9 @@ struct RemoteStopStructureTests {
             ("the handler run at launch", Self.mutate(sources, "NapCatApp.swift") { $0 + "\nfunc zz(g: RemoteStopGate) { g.stopFound() }" }),
             ("the handler run on unreached", Self.mutate(sources, RecordPath.recordPathFile) {
                 $0.replacingOccurrences(of: "if hold == .stopped { stop.stopFound() }", with: "if hold != nil { stop.stopFound() }") }),
+            // #388: the toggle's one line.
+            ("the handler run by the toggle itself", Self.mutate(sources, Self.toggleFile) { $0 + "\nfunc zz(g: RemoteStopGate) { g.stopFound() }" }),
+            ("the handler run by the Replies wiring", Self.mutate(sources, "RepliesController.swift") { $0 + "\nfunc zz(g: RemoteStopGate) { g.stopFound() }" }),
             ("the flag cleared by an absent round", Self.mutate(sources, RecordPath.recordPathFile) {
                 $0 + "\nfunc zz(g: RemoteStopGate) { _ = g.clear(ifGeneration: 0) }" }),
             ("a second deletion site", Self.mutate(sources, "PairingController.swift") {

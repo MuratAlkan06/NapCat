@@ -125,10 +125,19 @@ struct ReplyLinkHostStructureTests {
     static let policyFile = "RepliesPolicy.swift"
     static let switchFile = "RepliesController.swift"
     /// The host's one construction: the app's slot, the table's own cap as
-    /// the lifetime, which reads nothing, and the trip sink. It hands the
-    /// host no `idle` and no `status` sink.
+    /// the lifetime, which reads nothing, the offers' three sinks and the
+    /// trip sink.
+    // AMENDED (#388, deliberate): it hands the host its idle, tail and
+    // status sinks (was: "It hands the host no `idle` and no `status` sink.").
     static let construction =
-        "ReplyLinkHost(socketPath: socketPath, keys: keys, lifetime: { ReplySlotTable.lifetimeCapSeconds }, halted: halted)"
+        "let host = ReplyLinkHost(socketPath: socketPath, keys: keys, lifetime: { ReplySlotTable.lifetimeCapSeconds }, idle: idleSink(flow, on: queue),"
+        + " tail: tailSink(flow, on: queue), status: statusSink(flow, on: queue), halted: halted)"
+    /// The controller's factory type and the end of `liveHost`'s head.
+    // AMENDED (#388, deliberate): the factory takes the closure that tells
+    // the policy of no pairing beside the trip sink (was: the trip sink
+    // alone).
+    static let factoryLine = "typealias HostFactory = (_ unpaired: @escaping @Sendable () -> Void, _ halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void)"
+        + " -> ReplyLinkHost"
     /// The host's name in its own file (its declaration and its audit's
     /// default) and in the Replies switch's two: the policy's two readings
     /// of what the host told; the controller's factory type, its one stored
@@ -145,7 +154,7 @@ struct ReplyLinkHostStructureTests {
         ],
         policyFile: ["init(_ halt: ReplyLinkHost.Halt) {": 1, "case halted(ReplyLinkHost.Halt)": 1],
         switchFile: [
-            "typealias HostFactory = (_ halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost": 2,
+            factoryLine: 2,
             "private var host: ReplyLinkHost?": 1, "halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {": 2,
             construction: 1,
             "nonisolated static func haltSink(armedFile: String, controller: RepliesController) -> @Sendable (ReplyLinkHost.Halt) -> Void {": 1,
@@ -158,7 +167,7 @@ struct ReplyLinkHostStructureTests {
     /// The controller's factory type names the host as its result: the one
     /// line but the construction the pattern of an alias reads.
     static let buildSites: [String: [String: Int]] = [switchFile: [
-        construction: 1, "typealias HostFactory = (_ halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost": 1]]
+        construction: 1, factoryLine: 1]]
 
     /// `sources`: `uncutPathSources()` (Sources/NapCat by file name, the
     /// other three targets by path, so a namesake elsewhere is not the host).
@@ -187,10 +196,11 @@ struct ReplyLinkHostStructureTests {
             // The Replies switch's own file: its one line, as it is.
             ("a second host in the switch's file", Self.appended(sources, Self.switchFile, "\nextension RepliesController { nonisolated static func zz("
                 + "_ p: String, _ k: PairedKeyStore) -> Any { ReplyLinkHost(socketPath: p, keys: k, lifetime: { 600 }) } }")),
-            ("an idle sink handed over", Self.mutate(sources, Self.switchFile) {
-                $0.replacingOccurrences(of: "lifetime: { ReplySlotTable.lifetimeCapSeconds }, halted", with: "lifetime: { ReplySlotTable.lifetimeCapSeconds }, idle: { _ in }, halted") }),
-            ("a status sink handed over", Self.mutate(sources, Self.switchFile) {
-                $0.replacingOccurrences(of: "lifetime: { ReplySlotTable.lifetimeCapSeconds }, halted", with: "lifetime: { ReplySlotTable.lifetimeCapSeconds }, status: { _, _, _ in }, halted") }),
+            // AMENDED (#388, deliberate): each of the three sinks left out
+            // (was: an idle and a status sink handed over).
+            ("the idle sink left out", Self.mutate(sources, Self.switchFile) { $0.replacingOccurrences(of: " idle: idleSink(flow, on: queue),", with: "") }),
+            ("the tail sink left out", Self.mutate(sources, Self.switchFile) { $0.replacingOccurrences(of: " tail: tailSink(flow, on: queue),", with: "") }),
+            ("the status sink left out", Self.mutate(sources, Self.switchFile) { $0.replacingOccurrences(of: " status: statusSink(flow, on: queue),", with: "") }),
             ("a lifetime that reads a store", Self.mutate(sources, Self.switchFile) {
                 $0.replacingOccurrences(of: "lifetime: { ReplySlotTable.lifetimeCapSeconds }", with: "lifetime: { zzStoredSeconds() }") }),
             ("the host named in the offer flow again", Self.appended(sources, Self.offerFlowFile, "\nlet zz: ReplyLinkHost? = nil")),

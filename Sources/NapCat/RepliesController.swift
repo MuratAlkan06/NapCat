@@ -11,10 +11,11 @@ import os
 // BEHIND THE SWITCH ONLY (lint-locked, RepliesStructureTests): the host is
 // built in exactly one place, `liveHost`, and started only by `listen()`,
 // the state machine's `.start` effect, which it returns for a switched-on
-// switch alone, once the pairing read paired. Off — the default — nothing
-// exists: no socket, no link, no timer, no armed file. The host is built at
-// most once a run and kept, stopped, after an off, so its hourly count
-// outlives an off and an on.
+// switch alone, once the pairing read paired. Off — the default — no host is
+// started: no socket, no link, no armed file and no offer. The deletion of
+// the reply records NapCat remembers runs whatever the switch says. The host
+// is built at most once a run and kept, stopped, after an off, so its hourly
+// count outlives an off and an on.
 //
 // ONE OFF FUNNEL (`end`, pinned whole): every way Replies end hands the host
 // its cause and waits for the host's own stop, then removes the armed file.
@@ -31,8 +32,9 @@ import os
 // `kill` alone; the link queue never waits on the main actor. The pairing is
 // read off the main actor, since the keychain can be slow to answer.
 //
-// UNPRIVILEGED — no sudo, no subprocess, no CloudKit. Nothing here makes an
-// offer, reads an answer or signs a status.
+// UNPRIVILEGED — no sudo, no subprocess. This file builds the sources that
+// offer, sign and delete, and hands each what it needs; it makes no offer and
+// signs nothing itself.
 
 /// The controller's log lines: a closed vocabulary. What the host turned
 /// Replies off for is the host's own line, once.
@@ -45,6 +47,15 @@ enum RepliesAudit: Equatable, Sendable {
     /// The stored switch did not read back as off: this run stays off all
     /// the same.
     case offNotReadBack
+    /// A slot's reply records are confirmed deleted for the last time, and
+    /// how many slots are still kept: that number alone.
+    case recordsDeleted(stillKept: Int)
+    /// What became of a report or its offer, and of a slot's status: each
+    /// that part's own closed code.
+    case offer(ReplyOfferLine)
+    case offerStatus(ReplyStatusLine)
+    /// The build's own iCloud database is not there: no offer is made.
+    case noOffers
 
     var code: String {
         switch self {
@@ -54,6 +65,10 @@ enum RepliesAudit: Equatable, Sendable {
         case .armedFileNotMade: "replies.armed.notMade"
         case .armedFileNotRemoved: "replies.armed.notRemoved"
         case .offNotReadBack: "replies.off.notReadBack"
+        case .recordsDeleted(let stillKept): "replies.records.deleted.stillKept.\(stillKept)"
+        case .offer(let line): line.code
+        case .offerStatus(let line): line.code
+        case .noOffers: "replies.offers.none"
         }
     }
 }
@@ -99,9 +114,10 @@ enum RepliesArmedFile {
 
 @MainActor
 final class RepliesController {
-    /// Builds the host around the sink its own off is told to (`liveHost` in
-    /// the app; tests inject their own socket and slot).
-    typealias HostFactory = (_ halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost
+    /// Builds the host around the one closure that tells the policy of a
+    /// reading and the sink its own off is told to (`liveHost` in the app;
+    /// tests inject their own socket and slot).
+    typealias HostFactory = (_ unpaired: @escaping @Sendable () -> Void, _ halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost
 
     private let armedFile: String
     /// Whether this build reaches iCloud: a fact of the build, read once.
@@ -117,6 +133,8 @@ final class RepliesController {
     private let askRearm: () -> Void
     private let dropRearm: () -> Void
     private let makeHost: HostFactory
+    /// Hands the sweep of the remembered reply records to their queue.
+    private let sweepRecords: () -> Void
     private let audit: (RepliesAudit) -> Void
 
     private(set) var state = RepliesState()
@@ -133,6 +151,7 @@ final class RepliesController {
          writeSwitch: @escaping (Bool) -> Void,
          readSlot: @escaping (@escaping @Sendable (Bool) -> Void) -> Void,
          stopInForce: @escaping () -> Bool, askRearm: @escaping () -> Void, dropRearm: @escaping () -> Void,
+         sweepRecords: @escaping () -> Void,
          makeHost: @escaping HostFactory, audit: @escaping (RepliesAudit) -> Void = RepliesLog.record) {
         self.armedFile = armedFile
         self.reachable = reachable
@@ -142,6 +161,7 @@ final class RepliesController {
         self.stopInForce = stopInForce
         self.askRearm = askRearm
         self.dropRearm = dropRearm
+        self.sweepRecords = sweepRecords
         self.makeHost = makeHost
         self.audit = audit
         RepliesArmedFile.remove(at: armedFile)
@@ -153,12 +173,24 @@ final class RepliesController {
     /// toggle's, reached through it alone; with it gone, a stop reads in
     /// force. `keys` is the app's one paired-key slot. The switch is read
     /// from the app's own domain and the search list (`stored`), and written
-    /// here and by the stop's own write alone.
+    /// here and by the stop's own write alone. The remembered reply record
+    /// names are read here from the app's own domain alone and handed to
+    /// their one store, built here whatever the switch says over the reply
+    /// records' database, asked for here once. Nothing that offers or signs
+    /// is built here.
     static func makeIfEnabled(remoteApprovals: RemoteApprovalsController?, keys: PairedKeyStore,
                               defaults: UserDefaults) -> RepliesController? {
         guard let remoteApprovals, let home = SeamPaths.homeDirectory() else { return nil }
         let domain = Bundle.main.bundleIdentifier ?? ""
         let socketPath = home + "/" + SeamPaths.directoryRelativePath + "/" + ReplyLinkPaths.socketName
+        let queue = DispatchQueue(label: "com.muratalkan.napcat.replies.offers")
+        let database = CloudKitMessageSender.makeLiveReplyDatabase()
+        let names = database.map {
+            ReplyRecordNames(stored: Self.storedRecordNames(defaults, domain: domain), database: $0, queue: queue, clock: ReplyClock.now,
+                             keep: { @Sendable in UserDefaults.standard.set($0, forKey: DefaultsKey.remoteApprovalsRememberedReplies) },
+                             stillKept: { RepliesLog.record(.recordsDeleted(stillKept: $0)) })
+        }
+        let stop = remoteApprovals.stopForOffers
         let controller = RepliesController(
             armedFile: RepliesArmedFile.path(home: home),
             reachable: remoteApprovals.recordPath,
@@ -168,17 +200,56 @@ final class RepliesController {
             stopInForce: { [weak remoteApprovals] in remoteApprovals?.stopInForce ?? true },
             askRearm: { [weak remoteApprovals] in remoteApprovals?.rearmForReplies() },
             dropRearm: { [weak remoteApprovals] in remoteApprovals?.dropRearm() },
-            makeHost: { Self.liveHost(socketPath: socketPath, keys: keys, halted: $0) })
+            sweepRecords: { queue.async { names?.sweep() } },
+            makeHost: { Self.liveHost(socketPath: socketPath, keys: keys, database: database, names: names, queue: queue, stop: stop, unpaired: $0, halted: $1) })
         remoteApprovals.join(controller)
         return controller
     }
 
     /// The host's ONE construction (lint-locked): the app's one slot for the
     /// verifier, the table's own cap as the lifetime, which reads nothing,
-    /// and the sink its own off is told to.
-    nonisolated static func liveHost(socketPath: String, keys: PairedKeyStore,
+    /// the sink its own off is told to, and the offers' three sinks, each one
+    /// hand-over that never waits. Built with it, at the first start and not
+    /// before, each on one line: the writer, the signer, the status desk and
+    /// the offer flow (lint-locked).
+    nonisolated static func liveHost(socketPath: String, keys: PairedKeyStore, database: (any ReplyRecordDatabase)?, names: ReplyRecordNames?,
+                                     queue: DispatchQueue, stop: (isStopped: @Sendable () -> Bool, isThere: @Sendable () -> Void),
+                                     unpaired: @escaping @Sendable () -> Void,
                                      halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {
-        ReplyLinkHost(socketPath: socketPath, keys: keys, lifetime: { ReplySlotTable.lifetimeCapSeconds }, halted: halted)
+        let doors = ReplyOfferDoors()
+        let flow: ReplyOfferFlow?
+        if let database, let names {
+            let refused: @Sendable (MacSignerRefusal) -> Void = { if Self.saysUnpaired($0) { unpaired() } }
+            let writer = ReplyRecordWriter(database: database)
+            let signer = MacSigner(keys: keys, enclave: MacEnclaveSigner())
+            let desk = ReplyStatusDesk(signer: signer, writer: writer, queue: queue, clock: ReplyClock.now,
+                                       noStatusCount: { doors.noStatusCount }, refused: refused, audit: { RepliesLog.record(.offerStatus($1)) })
+            flow = ReplyOfferFlow(doors: doors, database: database, names: names, signer: signer, writer: writer, desk: desk, queue: queue,
+                                  clock: ReplyClock.now, isStopped: stop.isStopped, stopIsThere: stop.isThere, refused: refused,
+                                  audit: { RepliesLog.record(.offer($0)) })
+        } else {
+            flow = nil
+            RepliesLog.record(.noOffers)
+        }
+        let host = ReplyLinkHost(socketPath: socketPath, keys: keys, lifetime: { ReplySlotTable.lifetimeCapSeconds }, idle: idleSink(flow, on: queue), tail: tailSink(flow, on: queue), status: statusSink(flow, on: queue), halted: halted)
+        doors.host = host
+        return host
+    }
+
+    /// The host's three sinks into the offer flow (each pinned whole): one
+    /// hand-over to the flow's queue, which the link queue never waits for.
+    /// With no flow each does nothing. They keep the flow to the end of the
+    /// run, so a start after an off uses the same one.
+    nonisolated static func idleSink(_ flow: ReplyOfferFlow?, on queue: DispatchQueue) -> (ReplyLinkID, Int) -> Void {
+        { link, episode in queue.async { flow?.reported(link, episode) } }
+    }
+
+    nonisolated static func tailSink(_ flow: ReplyOfferFlow?, on queue: DispatchQueue) -> (ReplyLinkID, Int, String, [UInt8]) -> Void {
+        { link, episode, label, tail in queue.async { flow?.tailed(link, episode, label: label, tail: tail) } }
+    }
+
+    nonisolated static func statusSink(_ flow: ReplyOfferFlow?, on queue: DispatchQueue) -> (ReplySlotID, ReplyStatusCode, [UInt8]) -> Void {
+        { slot, code, reply in queue.async { flow?.ended(slot, code, reply: reply) } }
     }
 
     /// The host's trip sink (pinned whole), run on the link queue in the
@@ -188,6 +259,29 @@ final class RepliesController {
         { [weak controller] halt in
             RepliesArmedFile.remove(at: armedFile)
             Task { @MainActor in controller?.hostEnded(halt) }
+        }
+    }
+
+    /// The one closure that tells the policy the pairing no longer reads
+    /// paired (pinned whole): from any queue, without waiting. It takes
+    /// nothing, and what the policy hears is a reading of `false` alone.
+    nonisolated static func unpairedSink(controller: RepliesController) -> @Sendable () -> Void {
+        { [weak controller] in Task { @MainActor in controller?.run(.slotRead(false)) } }
+    }
+
+    /// Whether a refused signature is told to the policy as a reading of the
+    /// slot is (pinned whole): one arm for each refusal, no `default`.
+    /// Nothing whose signature was refused is written.
+    nonisolated static func saysUnpaired(_ refusal: MacSignerRefusal) -> Bool {
+        switch refusal {
+        case .noPairing: true
+        case .unpairOutstanding: true
+        case .notLive: true
+        case .unreadable: false
+        case .messageRefused: false
+        case .restoreRefused: false
+        case .keyMismatch: false
+        case .signatureRefused: false
         }
     }
 
@@ -210,6 +304,13 @@ final class RepliesController {
                       searched: defaults.object(forKey: DefaultsKey.remoteApprovalsRepliesEnabled))
     }
 
+    /// The remembered reply record names as they are stored: what the app's
+    /// OWN persistent domain (`domain`: its name) holds under their key,
+    /// never the search list, as it is (`ReplyRecordNames.reading`).
+    nonisolated static func storedRecordNames(_ defaults: UserDefaults, domain: String) -> Any? {
+        defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsRememberedReplies]
+    }
+
     // MARK: - What Settings and the panel render
 
     var phase: RepliesPhase { state.phase }
@@ -219,6 +320,15 @@ final class RepliesController {
     /// Called (on the main actor) after every change they render.
     func setChangeHandler(_ handler: (() -> Void)?) {
         changeHandler = handler
+    }
+
+    /// The launch pass, whatever the switch says (pinned whole): the app
+    /// calls it once, before the stored switch is first read, and the reply
+    /// records a past run remembered are deleted by their names. Nothing in
+    /// a build that does not reach iCloud.
+    func deleteRememberedRecords() {
+        guard reachable else { return }
+        sweepRecords()
     }
 
     // MARK: - Driving the switch
@@ -342,7 +452,7 @@ final class RepliesController {
     /// switch whose pairing read paired.
     private func listen() {
         guard state.enabled else { return }
-        let host = self.host ?? makeHost(Self.haltSink(armedFile: armedFile, controller: self))
+        let host = self.host ?? makeHost(Self.unpairedSink(controller: self), Self.haltSink(armedFile: armedFile, controller: self))
         self.host = host
         let started = host.start()
         audit(started ? .listening : .listenFailed)

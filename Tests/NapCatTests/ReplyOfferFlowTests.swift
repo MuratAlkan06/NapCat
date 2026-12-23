@@ -79,6 +79,9 @@ final class ReplyOfferWorld: @unchecked Sendable {
     let link: ReplyLinkWorld
     let time: ReplyFlowTime
     let pairing = MacSignerTests.World()
+    /// The slot the host and the signer read, and the enclave it signs with:
+    /// the world's own, or those of a pairing world joined to it.
+    private let slot: (keys: PairedKeyStore, enclave: SoftwareMacEnclave)
     let database: OfferFlowDatabase
     let doors = ReplyOfferDoors()
     let names: ReplyRecordNames
@@ -95,8 +98,10 @@ final class ReplyOfferWorld: @unchecked Sendable {
     let refusals = ApprovalsInbox<(MacSignerRefusal, Bool)>()
     let minted = ApprovalsInbox<ReplySlotID>()
     let kept = ApprovalsInbox<[String]>()
+    /// What the names' store told as it let a slot go.
+    let stillKept = ApprovalsInbox<Int>()
     /// Held to the row's end: a session let go of closes its link.
-    private let sessions = ApprovalsInbox<ReplyLinkSession>()
+    let sessions = ApprovalsInbox<ReplyLinkSession>()
     /// How often what a stop record there runs was run.
     let founds = ApprovalsInbox<Void>()
     /// The stopped fact.
@@ -114,8 +119,11 @@ final class ReplyOfferWorld: @unchecked Sendable {
     let onKeep = Inside<Void>()
     let onFact = Inside<Void>()
 
-    init(paired: Bool = true, starts: Bool = true) throws {
+    /// `remembered`: the stored value the names' store is built over.
+    init(paired: Bool = true, starts: Bool = true, remembered: Any? = nil,
+         slot: (keys: PairedKeyStore, enclave: SoftwareMacEnclave)? = nil) throws {
         link = try ReplyLinkWorld(start: false)
+        self.slot = slot ?? (pairing.keys, pairing.enclave)
         let (queue, steps) = (queue, steps)
         let time = ReplyFlowTime(queue: queue)
         self.time = time
@@ -128,7 +136,7 @@ final class ReplyOfferWorld: @unchecked Sendable {
                                                               macKey: PairingV2Fixture.macKey, pairedAt: MacSignerTests.pairedAt))
             #expect(pairing.keys.commit(phone, block: PairingV2Fixture.macBlock, selfTest: PairingV2Fixture.selfTest))
         }
-        let (slept, ahead, onKeep, kept) = (slept, ahead, onKeep, kept)
+        let (slept, ahead, onKeep, kept, stillKept) = (slept, ahead, onKeep, kept, stillKept)
         let hostClock: @Sendable () -> ReplyClockReading = {
             let now = time.reading
             return ReplyClockReading(wall: now.wall, continuous: now.continuous, suspending: now.suspending.advanced(by: .zero - slept.value))
@@ -139,52 +147,62 @@ final class ReplyOfferWorld: @unchecked Sendable {
         }
         self.hostClock = hostClock
         self.clock = clock
-        names = ReplyRecordNames(stored: nil, database: database, queue: queue, clock: clock, after: { time.after($0, $1) }, keep: {
+        names = ReplyRecordNames(stored: remembered, database: database, queue: queue, clock: clock, after: { time.after($0, $1) }, keep: {
             kept.put($0)
             steps.put("kept")
             onKeep.pass(())
-        }, stillKept: { _ in })
+        }, stillKept: { stillKept.put($0) })
         if starts { precondition(makeHost(halted: { _ in }).start(), "the scratch host must listen") }
     }
 
     /// The writer, the signer, the desk, the flow and the host, in that
-    /// order, over the world's one database, names' store and queue.
-    func makeHost(halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {
-        let (queue, link, pairing, doors, steps, time, key) = (queue, link, pairing, doors, steps, time, key)
+    /// order, over the world's one database, names' store and queue, with
+    /// the app's own three sinks and its own class of refusals. `stop`: the
+    /// stopped fact and what a stop record there runs, the world's own when
+    /// nil. `unpaired`: what a refusal of that class runs.
+    func makeHost(stop: (isStopped: @Sendable () -> Bool, isThere: @Sendable () -> Void)? = nil, unpaired: @escaping @Sendable () -> Void = {},
+                  halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {
+        let (queue, link, slot, doors, steps, time, key) = (queue, link, slot, doors, steps, time, key)
         let (stopped, isDeaf, onSign, onMint, onFact) = (stopped, isDeaf, onSign, onMint, onFact)
         let (lines, deskLines, refusals, minted, founds) = (lines, deskLines, refusals, minted, founds)
         let after: ReplyFlowTimer.After = { time.after($0, $1) }
-        let refused: @Sendable (MacSignerRefusal) -> Void = { refusals.put(($0, DispatchQueue.getSpecific(key: key) == true)) }
+        let refused: @Sendable (MacSignerRefusal) -> Void = {
+            refusals.put(($0, DispatchQueue.getSpecific(key: key) == true))
+            if RepliesController.saysUnpaired($0) { unpaired() }
+        }
         let writer = ReplyRecordWriter(database: database)
-        let signer = MacSigner(keys: pairing.keys, enclave: InterruptedMacEnclave(inner: pairing.enclave) { onSign.pass(()) }, audit: { _ in })
+        let signer = MacSigner(keys: slot.keys, enclave: InterruptedMacEnclave(inner: slot.enclave) { onSign.pass(()) }, audit: { _ in })
         let desk = ReplyStatusDesk(signer: signer, writer: writer, queue: queue, clock: clock, after: after,
                                    noStatusCount: { doors.noStatusCount }, refused: refused, audit: { deskLines.put($1) })
         let flow = ReplyOfferFlow(doors: doors, database: database, names: names, signer: signer, writer: writer, desk: desk, queue: queue,
                                   clock: clock, after: after,
                                   isStopped: {
                                       onFact.pass(())
-                                      return stopped.value
+                                      return stop?.isStopped() ?? stopped.value
                                   },
                                   stopIsThere: {
                                       founds.put(())
-                                      stopped.value = true
+                                      if let stop { stop.isThere() } else { stopped.value = true }
                                   },
                                   refused: refused, audit: { lines.put($0) })
         self.flow = flow
         let (idles, tails, statuses, halts, audits) = (link.idles, link.tails, link.statuses, link.halts, link.audits)
+        let idle = RepliesController.idleSink(flow, on: queue)
+        let tail = RepliesController.tailSink(flow, on: queue)
+        let status = RepliesController.statusSink(flow, on: queue)
         // Each hand-over comes before the row is told of it.
         let host = ReplyLinkHost(
-            socketPath: link.socketPath, keys: pairing.keys, lifetime: { Self.life },
+            socketPath: link.socketPath, keys: slot.keys, lifetime: { Self.life },
             idle: { id, episode in
-                if !isDeaf.value { queue.async { flow.reported(id, episode) } }
+                if !isDeaf.value { idle(id, episode) }
                 idles.put(id, episode)
             },
             tail: { id, episode, label, text in
-                queue.async { flow.tailed(id, episode, label: label, tail: text) }
+                tail(id, episode, label, text)
                 tails.put(Link.Tail(link: id, episode: episode, label: label, text: text))
             },
             status: { slot, code, reply in
-                queue.async { flow.ended(slot, code, reply: reply) }
+                status(slot, code, reply)
                 statuses.put(Link.Status(slot: slot, code: code, reply: reply))
             },
             halted: { halt in
@@ -329,7 +347,7 @@ final class ReplyOfferWorld: @unchecked Sendable {
         database.held.submitted.map { ($0.recordIDsToDelete ?? []).map(\.recordName) }.filter { !$0.isEmpty }
     }
     var rounds: Int { database.held.fetched.count }
-    var signatures: Int { pairing.enclave.signCount }
+    var signatures: Int { slot.enclave.signCount }
     /// How often the mint door was called: each call is one line.
     var doorCalls: Int { link.audits.all.filter { $0.hasPrefix("reply.mint.") || $0.hasSuffix(" reply.slot.minted") }.count }
     /// The host's lines that a slot of the table ended.
@@ -370,7 +388,7 @@ final class ReplyOfferWorld: @unchecked Sendable {
         for text in told + recordNames + kept.all.flatMap({ $0 }) + link.folderEntries {
             #expect(!text.contains("zz"), "\(note): \(text)")
         }
-        #expect(link.folderEntries.allSatisfy { $0 == "link.sock" }, "\(note): \(link.folderEntries)")
+        #expect(link.folderEntries.allSatisfy { $0 == "link.sock" || $0 == RepliesArmedFile.name }, "\(note): \(link.folderEntries)")
     }
 }
 
@@ -597,13 +615,9 @@ final class ReplyOfferWorld: @unchecked Sendable {
 
     // MARK: Refused signatures
 
-    /// Each of the signer's refusals: the slot ends with no status, one
-    /// closed code, the same for each; nothing is remembered or submitted;
-    /// and the refusal's value goes to the one sink, once, on the flow's
-    /// queue.
-    @Test(arguments: MacSignerRefusal.allCases)
-    func eachRefusedSignatureEndsTheSlotWithNoStatus(_ refusal: MacSignerRefusal) throws {
-        let world = try World(paired: refusal != .noPairing)
+    /// Has the world's next offer refused with `refusal`: `.noPairing` in a
+    /// world whose slot holds none.
+    static func refuse(_ refusal: MacSignerRefusal, in world: World) {
         let pairing = world.pairing
         switch refusal {
         case .noPairing: break
@@ -624,6 +638,16 @@ final class ReplyOfferWorld: @unchecked Sendable {
         case .keyMismatch: pairing.enclave.setRestoresAs(.init())
         case .signatureRefused: pairing.enclave.setSignFails(true)
         }
+    }
+
+    /// Each of the signer's refusals: the slot ends with no status, one
+    /// closed code, the same for each; nothing is remembered or submitted;
+    /// and the refusal's value goes to the one sink, once, on the flow's
+    /// queue.
+    @Test(arguments: MacSignerRefusal.allCases)
+    func eachRefusedSignatureEndsTheSlotWithNoStatus(_ refusal: MacSignerRefusal) throws {
+        let world = try World(paired: refusal != .noPairing)
+        Self.refuse(refusal, in: world)
         let (session, _) = try world.joined()
         world.answerRound()
         try world.sendTail(session)
@@ -1233,6 +1257,671 @@ final class ReplyOfferWorld: @unchecked Sendable {
     }
 }
 
+/// The offer world behind a real Replies controller, joined as the app's
+/// factory joins them: its launch pass over the one names' store, its host
+/// factory over the world's parts. The stored switch is held in memory and
+/// the reading of the pairing is the row's.
+@MainActor
+final class WiredOfferWorld {
+    let offers: ReplyOfferWorld
+    let armedFile: String
+    var stored: Any?
+    var paired = true
+    /// The stopped fact of a row that joins another controller's.
+    var readStopped: (() -> Bool)?
+    var stop: (isStopped: @Sendable () -> Bool, isThere: @Sendable () -> Void)?
+    private(set) var writes: [Bool] = []
+    private(set) var lines: [RepliesAudit] = []
+    private(set) var built = 0
+    private(set) var readings = 0
+    /// How often a refused signature told the controller of no pairing, and
+    /// the closure it told it by.
+    let told = ApprovalsInbox<Void>()
+    private(set) var tell: (@Sendable () -> Void)?
+    private(set) var controller: RepliesController!
+
+    init(reachable: Bool = true, stored: Any? = nil, remembered: Any? = nil,
+         slot: (keys: PairedKeyStore, enclave: SoftwareMacEnclave)? = nil, holdsPairing: Bool = true) throws {
+        let offers = try ReplyOfferWorld(paired: holdsPairing, starts: false, remembered: remembered, slot: slot)
+        self.offers = offers
+        armedFile = offers.link.root.path + "/link/" + RepliesArmedFile.name
+        self.stored = stored
+        controller = RepliesController(
+            armedFile: armedFile, reachable: reachable,
+            readSwitch: { [unowned self] in StoredReplies(own: self.stored, searched: self.stored) },
+            writeSwitch: { [unowned self] on in
+                writes.append(on)
+                self.stored = on
+            },
+            readSlot: { [unowned self] answer in
+                readings += 1
+                answer(paired)
+            },
+            stopInForce: { [unowned self] in readStopped?() ?? offers.stopped.value }, askRearm: {}, dropRearm: {},
+            sweepRecords: { offers.queue.async { offers.names.sweep() } },
+            makeHost: { [unowned self] unpaired, halted in
+                built += 1
+                let told = self.told
+                tell = unpaired
+                return offers.makeHost(stop: stop, unpaired: {
+                    unpaired()
+                    told.put(())
+                }, halted: halted)
+            },
+            audit: { [unowned self] in lines.append($0) })
+    }
+
+    var link: ReplyLinkWorld { offers.link }
+    var armed: Bool { FileManager.default.fileExists(atPath: armedFile) }
+
+    func spin(until done: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(ApprovalsInbox<Void>.arrivalSeconds)
+        while !done(), Date() < deadline { try? await Task.sleep(nanoseconds: 5_000_000) }
+    }
+
+    /// Runs what was handed to the main actor so far.
+    func settle() async {
+        offers.settle()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+    }
+
+    /// On again or on, by the owner's switch, and listening.
+    func turnOn() async {
+        controller.setReplies(true)
+        await spin { controller.phase == .on }
+        #expect(controller.phase == .on && link.socketExists && armed, "on: \(controller.phase)")
+    }
+
+    /// Every road by which Replies end at this Mac, by its cause.
+    func end(_ cause: ReplyKillCause) async {
+        switch cause {
+        case .repliesOff: controller.setReplies(false)
+        case .remoteStop: controller.remoteStopArrived()
+        case .quit: controller.shutdown()
+        case .unpaired: controller.unpaired()
+        case .pairingReplaced: controller.pairingReplaced()
+        case .pairingNotLive:
+            tell?()
+            await spin { lines.last == .ended(.pairingNotLive) }
+        }
+        offers.settle()
+        #expect(lines.contains(.ended(cause)), "\(cause): \(lines)")
+    }
+
+    /// No socket, no armed file, no host at work.
+    func expectNothingRuns(_ note: String) {
+        #expect(!link.socketExists && !armed && link.folderEntries.isEmpty, "\(note): \(link.folderEntries)")
+        #expect(link.host?.isTicking != true, "\(note)")
+    }
+}
+
+/// F4 replies: the offers behind the Replies switch (#388), over the real
+/// controller and its real host: the launch's sweep and its second deletion
+/// with Replies off, refused signatures, a stop found by the offers' own
+/// round, every end of a slot and every cause Replies end for, one names'
+/// store and one flow a run, and that a held flow holds nobody.
+@MainActor
+struct ReplyOfferWiringTests {
+    typealias World = WiredOfferWorld
+    typealias Names = ReplyRecordNamesTests
+
+    static let first = ReplySlotID(hex: String(repeating: "0a", count: 16))!
+    static let second = ReplySlotID(hex: String(repeating: "0b", count: 16))!
+
+    /// CloudKit confirms the last operation submitted: its deletions, or the
+    /// record it saves.
+    static func confirmLast(_ offers: ReplyOfferWorld) {
+        guard let last = offers.database.held.submitted.last else { Issue.record("nothing was submitted"); return }
+        let deleted: [ModifyOperationScript.Step] = (last.recordIDsToDelete ?? []).indices.map { .deleted($0) }
+        let saved: [ModifyOperationScript.Step] = last.recordsToSave?.isEmpty == false ? [.saved(0)] : []
+        ModifyOperationScript(deleted + saved + [.batchSucceeded]).run(on: last)
+        offers.settle()
+    }
+
+    // MARK: The launch
+
+    /// At launch the three names of every slot a past run remembered are
+    /// deleted, with the switch off and no host built. In a build that does
+    /// not reach iCloud nothing is asked for; with nothing remembered
+    /// nothing is submitted and no pass is asked for.
+    @Test func theLaunchDeletesWhatIsRememberedWithRepliesOff() async throws {
+        let remembered: [String] = [Self.first.hex, Self.second.hex]
+        for stored in [nil, false] as [Any?] {
+            let world = try World(stored: stored, remembered: remembered)
+            world.controller.deleteRememberedRecords()
+            world.offers.settle()
+            #expect(world.offers.deletions == [Names.allThree(Self.first), Names.allThree(Self.second)], "\(world.offers.deletions)")
+            world.controller.reconcile()
+            await world.settle()
+            #expect(world.controller.phase == .off && world.built == 0 && world.offers.rounds == 0)
+            world.expectNothingRuns("the sweep alone")
+        }
+        let far = try World(reachable: false, stored: true, remembered: remembered)
+        far.controller.deleteRememberedRecords()
+        far.controller.reconcile()
+        await far.settle()
+        far.offers.advance(.seconds(3_600))
+        #expect(far.offers.database.held.submitted.isEmpty && far.offers.time.waiting == 0 && far.built == 0)
+        #expect(far.controller.phase == .unavailable(.noICloud))
+        let empty = try World()
+        empty.controller.deleteRememberedRecords()
+        empty.offers.settle()
+        #expect(empty.offers.database.held.submitted.isEmpty && empty.offers.time.waiting == 0)
+    }
+
+    /// The sweep's second deletion of each slot's three names is made
+    /// 1,200 s after it began and no sooner, by the same store, with Replies
+    /// off and no host built; the slot is forgotten when that one is
+    /// confirmed. A run that ends first leaves it to the next one's sweep.
+    @Test func theSweepsSecondDeletionNeedsNoHost() throws {
+        let remembered: [String] = [Self.first.hex]
+        let world = try World(remembered: remembered)
+        world.controller.deleteRememberedRecords()
+        world.offers.settle()
+        Self.confirmLast(world.offers)
+        world.offers.advance(.seconds(1_199))
+        #expect(world.offers.deletions.count == 1 && world.offers.kept.all.isEmpty, "not sooner, and nothing forgotten")
+        world.offers.advance(.seconds(1))
+        #expect(world.offers.deletions == [Names.allThree(Self.first), Names.allThree(Self.first)])
+        #expect(world.offers.kept.all.isEmpty && world.offers.stillKept.all.isEmpty)
+        Self.confirmLast(world.offers)
+        let forgotten: [[String]] = [[]]
+        #expect(world.offers.kept.all == forgotten, "\(world.offers.kept.all)")
+        #expect(world.offers.stillKept.all == [0])
+        #expect(world.built == 0 && world.offers.rounds == 0 && world.controller.phase == .off)
+
+        let ended = try World(remembered: remembered)
+        ended.controller.deleteRememberedRecords()
+        ended.offers.settle()
+        #expect(ended.offers.kept.all.isEmpty, "the stored value stands as it was")
+        let next = try World(remembered: remembered)
+        next.controller.deleteRememberedRecords()
+        next.offers.settle()
+        #expect(next.offers.deletions == [Names.allThree(Self.first)], "a relaunch")
+    }
+
+    /// One store for the sweep and for the flow: once Replies are on and an
+    /// offer is submitted, the stored value holds the swept slot and the new
+    /// one together.
+    @Test func theSweepAndTheOffersShareOneStore() async throws {
+        let world = try World(remembered: [Self.first.hex])
+        world.controller.deleteRememberedRecords()
+        world.offers.settle()
+        Self.confirmLast(world.offers)
+        await world.turnOn()
+        let (_, _, slot) = try world.offers.published()
+        let kept: [[String]] = [[Self.first.hex, slot.hex]]
+        #expect(world.offers.kept.all == kept, "\(world.offers.kept.all)")
+        #expect(world.offers.deletions.count == 1)
+        world.controller.shutdown()
+    }
+
+    // MARK: What a refused signature tells the policy
+
+    /// Each of the signer's refusals, over the app's own class of them: the
+    /// offer is not written, the policy hears of it as the class says, once,
+    /// and the stored switch stays.
+    @Test(arguments: MacSignerRefusal.allCases)
+    func eachRefusedOfferIsToldToThePolicyAsItsClassSays(_ refusal: MacSignerRefusal) async throws {
+        let handedOver: Set<MacSignerRefusal> = [.noPairing, .unpairOutstanding, .notLive]
+        let isHandedOver: Bool = handedOver.contains(refusal)
+        let world = try World(holdsPairing: refusal != .noPairing)
+        await world.turnOn()
+        ReplyOfferFlowTests.refuse(refusal, in: world.offers)
+        let (session, _) = try world.offers.joined()
+        _ = try world.offers.offer(session)
+        #expect(world.offers.refusals.all.map(\.0) == [refusal])
+        #expect(world.offers.lines.all == [.notSigned], "\(world.offers.lines.all)")
+        #expect(world.told.all.count == (isHandedOver ? 1 : 0))
+        if isHandedOver { await world.spin { world.controller.phase != .on } } else { await world.settle() }
+        #expect(world.controller.phase == (isHandedOver ? .unavailable(.notPaired) : .on))
+        #expect(world.lines.last == (isHandedOver ? .ended(.pairingNotLive) : .listening), "\(world.lines)")
+        #expect(world.writes == [true] && world.stored as? Bool == true, "the stored switch stays")
+        #expect(world.offers.kept.all.isEmpty && world.offers.database.held.submitted.isEmpty)
+        world.controller.shutdown()
+    }
+
+    /// An offer and a status that cannot be signed are not written; each
+    /// signature reads the slot anew.
+    @Test func whatCannotBeSignedIsNotWritten() async throws {
+        let world = try World()
+        await world.turnOn()
+        let items = world.offers.pairing.items
+        let (session, _) = try world.offers.joined()
+        items.setReadAnswer(.failed(status: -25308))
+        _ = try world.offers.offer(session)
+        #expect(world.offers.lines.all == [.notSigned] && world.offers.offers.isEmpty, "\(world.offers.lines.all)")
+        items.setReadAnswer(nil)
+        #expect(session.say(.busy))
+        world.offers.advance(.seconds(30))
+        try world.offers.report(session)
+        let slot = try world.offers.offer(session)
+        world.offers.answerSave(.saved)
+        #expect(world.offers.publishedSlots == [slot])
+        items.setReadAnswer(.failed(status: -25308))
+        #expect(session.say(.busy))
+        _ = try #require(world.link.statuses.next(where: { $0.slot == slot }))
+        world.offers.settle()
+        items.setReadAnswer(nil)
+        #expect(world.offers.deskLines.all == [.refused] && world.offers.statuses.isEmpty, "\(world.offers.deskLines.all)")
+        #expect(world.offers.deletions == [Names.offerAndReply(slot)])
+        await world.settle()
+        #expect(world.told.all.isEmpty && world.controller.phase == .on)
+        world.controller.shutdown()
+    }
+
+    /// A refused status is told to the policy once too; what is told while
+    /// nothing is on ends nothing.
+    @Test func whatIsToldWhileNothingIsOnEndsNothing() async throws {
+        let world = try World()
+        await world.turnOn()
+        let (session, _, slot) = try world.offers.published()
+        world.offers.pairing.markerMedium.replaceValue(nil)
+        #expect(session.say(.busy))
+        _ = try #require(world.link.statuses.next(where: { $0.slot == slot }))
+        world.offers.settle()
+        #expect(world.told.all.count == 1 && world.offers.deskLines.all == [.refused])
+        await world.spin { world.controller.phase != .on }
+        #expect(world.lines.last == .ended(.pairingNotLive) && world.stored as? Bool == true)
+        world.controller.setReplies(false)
+        let ended: [RepliesAudit] = world.lines
+        let tell = try #require(world.tell)
+        tell()
+        await world.settle()
+        #expect(world.lines == ended && world.controller.phase == .off && world.writes == [true, false], "\(world.lines)")
+        world.expectNothingRuns("told while off")
+    }
+
+    // MARK: A stop found by the offers' own round
+
+    /// Over the real approvals toggle and its real stop gate: a report's own
+    /// round finds the stop and runs the one handler, and both switches end.
+    /// Cleared as the owner's re-arm clears it, both stay as the re-arm left
+    /// them, and the handler has run once in all.
+    @Test func aStopTheRoundFindsRunsTheOneHandlerOnce() async throws {
+        let (approvals, _, gate) = try RepliesStopTests.joined(stopped: false)
+        let toggle: RemoteApprovalsController = approvals.controller
+        let world = try World()
+        world.stop = toggle.stopForOffers
+        world.readStopped = { toggle.stopInForce }
+        toggle.join(world.controller)
+        toggle.setEnabled(true)
+        let approvalsWrites: [Bool] = approvals.writes
+        await world.turnOn()
+        let (first, _) = try world.offers.joined("zz-claim-one")
+        world.controller.setReplies(false)
+        await world.turnOn()
+        let (second, _) = try world.offers.joined("zz-claim-two")
+        world.offers.advance(.seconds(3))
+        world.offers.answerRound(.stopped)
+        await world.settle()
+        #expect(world.offers.founds.all.isEmpty && !gate.isStopped && world.offers.minted.all.isEmpty)
+        #expect(world.writes == [true, false, true] && approvals.writes == approvalsWrites && world.controller.phase == .on)
+
+        #expect(world.offers.rounds == 2, "the second report's own round")
+        world.offers.answerRound(.stopped)
+        await world.spin { world.controller.phase == .off }
+        #expect(world.offers.founds.all.count == 1 && gate.isStopped)
+        #expect(toggle.phase == .off && toggle.stopped)
+        #expect(world.lines.last == .ended(.remoteStop) && world.offers.minted.all.isEmpty, "\(world.lines)")
+        #expect(first.closed() && second.closed())
+
+        // The re-arm, asked for by the approvals switch and confirmed; the
+        // Replies switch comes back by its own.
+        toggle.setEnabled(true)
+        await RepliesStopTests.confirmGone(approvals)
+        #expect(!gate.isStopped && world.controller.phase == .off && world.stored as? Bool == false)
+        await world.turnOn()
+        let (third, _) = try world.offers.joined("zz-claim-three")
+        world.offers.advance(.seconds(3))
+        #expect(world.offers.rounds == 3)
+        world.offers.answerRound()
+        #expect(third.lines.next() == ReplyLinkWorld.tailRequest)
+        await world.settle()
+        #expect(world.offers.founds.all.count == 1 && !gate.isStopped)
+        #expect(world.controller.phase == .on && toggle.phase != .off)
+        world.controller.shutdown()
+        toggle.shutdown()
+    }
+
+    /// With the stopped fact set as a report is taken in, no fetch reaches
+    /// the database.
+    @Test func aReportUnderTheStoppedFactBeginsNoRound() async throws {
+        let (approvals, _, gate) = try RepliesStopTests.joined(stopped: false)
+        let world = try World()
+        world.stop = approvals.controller.stopForOffers
+        await world.turnOn()
+        gate.setAction {}
+        gate.stopFound()
+        _ = try world.offers.joined()
+        world.offers.advance(.seconds(60))
+        #expect(world.offers.rounds == 0 && world.offers.lines.all == [.stopInForce], "\(world.offers.lines.all)")
+        #expect(world.offers.founds.all.isEmpty && world.offers.doorCalls == 0)
+        world.controller.shutdown()
+        approvals.controller.shutdown()
+    }
+
+    // MARK: Every end of a slot
+
+    /// Every code the table hands over for a slot, through the app's own
+    /// status sink: the offer's and the reply's names are deleted and one
+    /// status with that code is written.
+    @Test(arguments: ReplyStatusCode.allCases)
+    func everyCodeOfTheTableDeletesTheNamesAndWritesOneStatus(_ code: ReplyStatusCode) async throws {
+        let world = try World()
+        await world.turnOn()
+        let (_, _, slot) = try world.offers.published()
+        let takesNone: Bool = ReplyStatusDesk.wireCode(code).allowsReply(byteCount: 0)
+        let reply: [UInt8] = takesNone ? [] : [UInt8](repeating: 0x44, count: 32)
+        RepliesController.statusSink(world.offers.flow, on: world.offers.queue)(slot, code, reply)
+        world.offers.settle()
+        #expect(world.offers.deletions == [Names.offerAndReply(slot)] && world.offers.publishedSlots.isEmpty)
+        let status = try #require(world.offers.statuses.first)
+        #expect(world.offers.statuses.count == 1 && status.recordID.recordName == slot.hex + "-status")
+        let written: String? = status.encryptedValues[ReplyWire.StatusField.code.rawValue]
+        #expect(written == ReplyStatusDesk.wireCode(code).token, "\(String(describing: written))")
+        world.controller.shutdown()
+    }
+
+    /// Every cause Replies end for, with an offer published: its names are
+    /// deleted, and its status is written when the cause asks for one, and
+    /// none when it asks for none.
+    @Test(arguments: ReplyKillCause.allCases)
+    func everyCauseDeletesThePublishedOffersNames(_ cause: ReplyKillCause) async throws {
+        let world = try World()
+        await world.turnOn()
+        let (_, _, slot) = try world.offers.published()
+        await world.end(cause)
+        guard !cause.asksForStatus else {
+            #expect(world.offers.deletions == [Names.offerAndReply(slot)] && world.offers.statuses.count == 1, "\(world.offers.steps.all)")
+            return
+        }
+        #expect(world.offers.statuses.isEmpty && world.offers.deskLines.all.isEmpty)
+        let before = world.offers.steps.all.count
+        await world.turnOn()
+        let (session, _) = try world.offers.joined("zz-claim-two")
+        world.offers.advance(.milliseconds(2_500))
+        _ = try world.offers.offer(session)
+        let order: [String] = ["deletion", "round", "minted", "kept", "offer"]
+        #expect(Array(world.offers.steps.all.dropFirst(before)) == order, "\(world.offers.steps.all)")
+        #expect(world.offers.deletions == [Names.offerAndReply(slot)] && world.offers.statuses.isEmpty && world.built == 1)
+        world.controller.shutdown()
+
+        let quiet = try World()
+        await quiet.turnOn()
+        let (_, _, last) = try quiet.offers.published()
+        await quiet.end(cause)
+        if cause != .unpaired { quiet.controller.setReplies(false) }
+        quiet.offers.advance(.seconds(ReplyOfferWorld.life + 599))
+        #expect(!quiet.offers.deletions.contains(Names.allThree(last)), "not sooner")
+        quiet.offers.advance(.seconds(1))
+        #expect(quiet.offers.deletions.last == Names.allThree(last) && quiet.offers.statuses.isEmpty && quiet.offers.rounds == 1)
+        #expect(quiet.controller.phase == .off)
+    }
+
+    /// The same causes asked while the offer's save is out: once it is back
+    /// the names are deleted, whatever it answers, and the offer was never
+    /// published. The three that ask for no status leave none.
+    @Test(arguments: ReplyKillCause.allCases)
+    func everyCauseAskedDuringTheSaveDeletesTheOffer(_ cause: ReplyKillCause) async throws {
+        let world = try World()
+        await world.turnOn()
+        let (_, _, slot) = try world.offers.offered()
+        await world.end(cause)
+        let before = world.offers.deletions.count
+        world.offers.answerSave(.saved)
+        #expect(world.offers.deletions.count == before + 1 && world.offers.deletions.last == Names.offerAndReply(slot))
+        #expect(world.offers.publishedSlots.isEmpty && world.offers.lines.all == [.overtaken], "\(world.offers.lines.all)")
+        #expect(world.offers.statuses.count == (cause.asksForStatus ? 1 : 0))
+    }
+
+    /// The flow's own event: a save not known to have reached iCloud ends
+    /// the slot withdrawn, with its status and its names' deletion.
+    @Test func anUnconfirmedSaveEndsTheSlotThroughTheHost() async throws {
+        let world = try World()
+        await world.turnOn()
+        let (_, _, slot) = try world.offers.offered()
+        world.offers.answerSave(.unconfirmed)
+        #expect(world.offers.ends == [ReplyLinkWorld.ended(slot, .withdrawn, "offer.notConfirmed")], "\(world.offers.ends)")
+        #expect(world.offers.deletions == [Names.offerAndReply(slot)] && world.offers.statuses.count == 1)
+        #expect(world.controller.phase == .on)
+        world.controller.shutdown()
+    }
+
+    // MARK: Dark
+
+    /// With Replies off, with no pairing and in a build that does not reach
+    /// iCloud no offer is made and none is asked for; nor after an off with
+    /// a report still waiting.
+    @Test func nothingIsOfferedWhileRepliesDoNotRun() async throws {
+        let unpaired = try World()
+        unpaired.paired = false
+        let far = try World(reachable: false)
+        let off = try World()
+        for (note, world) in [("no pairing", unpaired), ("no iCloud", far)] {
+            world.controller.setReplies(true)
+            await world.settle()
+            #expect(world.built == 0 && world.offers.rounds == 0 && world.offers.time.waiting == 0, "\(note)")
+            #expect(world.offers.database.held.submitted.isEmpty && world.controller.phase != .on, "\(note)")
+        }
+        off.controller.reconcile()
+        await off.settle()
+        #expect(off.built == 0 && off.offers.time.waiting == 0)
+        await off.turnOn()
+        let (session, _, _) = try off.offers.published()
+        #expect(session.say(.busy))
+        _ = try #require(off.link.statuses.next())
+        try off.offers.report(session)
+        off.controller.setReplies(false)
+        let asked = off.offers.rounds
+        off.offers.advance(.seconds(3_600))
+        #expect(off.offers.rounds == asked && off.offers.doorCalls == 1 && off.offers.lines.all == [.published, .overtaken], "\(off.offers.lines.all)")
+        off.expectNothingRuns("an off with a report waiting")
+    }
+
+    /// A relaunch deletes the three names of a slot the run before left, and
+    /// makes no offer for it.
+    @Test func aRelaunchDeletesWhatTheRunBeforeLeft() async throws {
+        let before = try World()
+        await before.turnOn()
+        let (_, _, slot) = try before.offers.published()
+        let world = try World(stored: before.stored, remembered: before.offers.kept.all.last)
+        world.controller.deleteRememberedRecords()
+        world.controller.reconcile()
+        await world.spin { world.controller.phase == .on }
+        world.offers.settle()
+        #expect(world.offers.deletions == [Names.allThree(slot)] && world.offers.statuses.isEmpty && world.offers.offers.isEmpty)
+        #expect(world.controller.phase == .on && world.offers.rounds == 0)
+        world.controller.shutdown()
+        before.controller.shutdown()
+    }
+
+    /// With a label and a last message a session chose to look like a log
+    /// line, every line is a closed code or a count.
+    @Test func everyLineIsAClosedCodeOrACount() async throws {
+        let world = try World()
+        await world.turnOn()
+        let (session, _, slot) = try world.offers.offered(label: "zz-reply.flow.published", tail: "zz reply.slot.minted\nreplies.ended.zz")
+        world.offers.answerSave(.saved)
+        #expect(session.say(.busy))
+        _ = try #require(world.link.statuses.next(where: { $0.slot == slot }))
+        world.offers.settle()
+        Self.confirmLast(world.offers)
+        world.controller.setReplies(false)
+        await world.settle()
+        let told: [RepliesAudit] = world.lines + world.offers.lines.all.map(RepliesAudit.offer) + world.offers.deskLines.all.map(RepliesAudit.offerStatus)
+        let codes: [String] = told.map(\.code)
+        #expect(codes.contains("reply.flow.published") && codes.contains("reply.status.saved"), "\(codes)")
+        for code in codes { #expect(code.range(of: #"^repl(?:y|ies)\.[A-Za-z.]+$"#, options: .regularExpression) != nil, "\(code)") }
+        #expect(RepliesAudit.recordsDeleted(stillKept: 3).code == "replies.records.deleted.stillKept.3" && RepliesAudit.noOffers.code == "replies.offers.none")
+        world.offers.expectNoClaim("a label and a message like a log line")
+    }
+
+    // MARK: One flow a run
+
+    /// The flow outlives the host's stop: the status an off asked for and
+    /// the deletions are submitted after it, again when one is not
+    /// confirmed; and a start after the off uses the same flow.
+    @Test func theFlowOutlivesAnOffAndIsUsedAgain() async throws {
+        let world = try World()
+        await world.turnOn()
+        let (_, _, slot) = try world.offers.offered()
+        let flow = try #require(world.offers.flow)
+        world.controller.setReplies(false)
+        world.expectNothingRuns("off")
+        #expect(world.offers.statuses.isEmpty, "held while the save is out")
+        world.offers.answerSave(.saved)
+        #expect(world.offers.statuses.map(\.recordID.recordName) == [slot.hex + "-status"])
+        let made = world.offers.deletions.count
+        world.offers.failLastDeletion()
+        world.offers.advance(.seconds(10))
+        #expect(world.offers.deletions.count == made + 1, "again, with Replies off")
+        await world.turnOn()
+        #expect(world.built == 1 && world.offers.flow === flow)
+        let (_, _, next) = try world.offers.offered("zz-claim-two")
+        world.offers.answerSave(.saved, 1)
+        #expect(world.offers.publishedSlots == [next])
+        world.controller.shutdown()
+    }
+
+    /// The app's own builder, over a slot with no pairing and a held
+    /// database: a session's report leads to one round, and its answer to
+    /// one tail request on that session's link. With no database a report
+    /// leads to nothing.
+    @Test func theAppsOwnBuilderJoinsTheHostToTheFlow() throws {
+        for hasDatabase in [true, false] {
+            let parts = try ReplyOfferWorld(paired: false, starts: false)
+            let link = parts.link
+            let host = RepliesController.liveHost(
+                socketPath: link.socketPath, keys: parts.pairing.keys, database: hasDatabase ? parts.database : nil, names: hasDatabase ? parts.names : nil,
+                queue: parts.queue, stop: ({ false }, {}), unpaired: {}, halted: { _ in })
+            #expect(host.start())
+            defer { host.kill(.quit) }
+            let session = ReplyLinkSession(link.socketPath)
+            #expect(session.say(ReplyLinkWorld.hello(session.claim)))
+            #expect(session.say(.turnEnd(session: ReplyLinkWorld.claim(session.claim))))
+            guard hasDatabase else {
+                // A line that is no frame, read after the report.
+                #expect(session.line("zz"))
+                #expect(session.closed() && parts.rounds == 0)
+                continue
+            }
+            let deadline = Date().addingTimeInterval(ApprovalsInbox<Void>.arrivalSeconds)
+            while parts.rounds == 0, Date() < deadline { usleep(2_000) }
+            #expect(parts.rounds == 1)
+            DecisionFetchScript([.batchSucceeded], stop: .absent).run(on: try #require(parts.database.held.fetched.last))
+            #expect(session.lines.next(where: { $0 == ReplyLinkWorld.tailRequest }) != nil)
+        }
+    }
+
+    // MARK: A held flow holds nobody
+
+    /// Each of the three hand-overs returns while the flow's queue is held.
+    @Test func noSinkWaitsForTheFlowsQueue() throws {
+        let offers = try ReplyOfferWorld()
+        let (_, link) = try offers.joined()
+        let (flow, queue) = (offers.flow, offers.queue)
+        let hands: [(name: String, run: () -> Void)] = [
+            ("the idle sink", { RepliesController.idleSink(flow, on: queue)(link, 99) }),
+            ("the tail sink", { RepliesController.tailSink(flow, on: queue)(link, 98, "zz", []) }),
+            ("the status sink", { RepliesController.statusSink(flow, on: queue)(Self.first, .expired, []) }),
+        ]
+        for hand in hands {
+            let release = DispatchSemaphore(value: 0)
+            let isHeld = ReplyOfferWorld.Held(false)
+            let began = ApprovalsInbox<Void>()
+            queue.async {
+                isHeld.value = true
+                began.put(())
+                _ = release.wait(timeout: .now() + 5)
+                isHeld.value = false
+            }
+            #expect(began.next() != nil)
+            hand.run()
+            #expect(isHeld.value, "\(hand.name) returned while the queue was held")
+            release.signal()
+            offers.settle()
+        }
+        offers.stop(.quit)
+    }
+
+    enum HeldIn: String, CaseIterable { case aSignature, aSave, aRound }
+
+    /// While the flow waits for a signature that does not return, for a save
+    /// or for a round, the link queue waits for nothing: one session's idle
+    /// report and another's tail are taken in, and an off asked from another
+    /// thread returns. Once what was held returns, no offer is signed,
+    /// remembered or submitted for any of them.
+    @Test(arguments: HeldIn.allCases)
+    func aHeldFlowHoldsNobody(_ held: HeldIn) async throws {
+        let world = try World()
+        let (offers, link) = (world.offers, world.link)
+        await world.turnOn()
+        let (_, _, open) = try offers.published("zz-claim-open")
+        let late = try link.admitted("zz-claim-late", label: "zz-late")
+        let (waiting, _) = try offers.joined("zz-claim-waiting")
+        if held != .aRound { _ = try offers.joined("zz-claim-busy") }
+        offers.advance(.milliseconds(2_500))
+        if held == .aRound {
+            _ = try offers.joined("zz-claim-busy")
+            offers.advance(.milliseconds(2_500))
+        }
+        offers.answerRound()
+        #expect(waiting.lines.next() == ReplyLinkWorld.tailRequest, "asked for before the hold")
+        let busy = try #require(offers.sessions.all.last)
+
+        // Let go by the row once the off returned, and by itself if it waits.
+        let release = DispatchSemaphore(value: 0)
+        let isOut = ReplyOfferWorld.Held(false)
+        let began = ApprovalsInbox<Void>()
+        switch held {
+        case .aSignature:
+            offers.onSign.next {
+                isOut.value = true
+                began.put(())
+                _ = release.wait(timeout: .now() + 5)
+                isOut.value = false
+            }
+            #expect(busy.say(ReplyLinkWorld.tail(Array(ReplyOfferWorld.tail.utf8))))
+            #expect(link.tails.next() != nil && began.next() != nil, "the signature is out")
+        case .aSave:
+            try offers.sendTail(busy)
+            #expect(offers.offers.count == 2, "the save is out")
+        case .aRound:
+            #expect(offers.rounds == 3, "the round is out")
+        }
+        let isSigning: Bool = held == .aSignature
+        offers.sessions.put(late)
+
+        #expect(late.say(.turnEnd(session: ReplyLinkWorld.claim(late.claim))))
+        #expect(link.idles.next() != nil && isOut.value == isSigning, "a report is taken in")
+        #expect(waiting.say(ReplyLinkWorld.tail(Array(ReplyOfferWorld.tail.utf8))))
+        #expect(link.tails.next() != nil && isOut.value == isSigning, "a tail is taken in")
+        let returned = ApprovalsInbox<Bool>()
+        let host = offers.host
+        Thread.detachNewThread {
+            host.kill(.repliesOff)
+            returned.put(isOut.value)
+        }
+        #expect(returned.next(within: 10) == isSigning, "the off returned while it was out")
+        #expect(link.statuses.all.contains { $0.slot == open && $0.code == .withdrawn })
+
+        if !isSigning { offers.settle() }
+        let (kept, made, mints) = (offers.kept.all, offers.offers.count, offers.minted.all.count)
+        release.signal()
+        switch held {
+        case .aSignature: offers.settle()
+        case .aSave: offers.answerSave(.saved, 1)
+        case .aRound: offers.answerRound()
+        }
+        offers.advance(.seconds(60))
+        #expect(offers.kept.all == kept && offers.offers.count == made, "\(offers.steps.all)")
+        #expect(offers.publishedSlots.isEmpty && offers.minted.all.count == mints)
+        #expect(offers.deletions.contains(Names.offerAndReply(open)) && offers.lines.all.contains(.overtaken), "\(offers.lines.all)")
+        world.controller.shutdown()
+    }
+}
+
 /// The locks over the offer flow's file (#388), beside the ones other suites
 /// hold over it: no lock, no log and no interpolation, no comparison of a
 /// label, a claim or a context (`ReplyLinkHostStructureTests`), the
@@ -1417,6 +2106,27 @@ struct ReplyOfferFlowStructureTests {
             ("names that only contain it", Self.added(sources, "let replyOfferFlows = 0, zzReplyOfferLine = 1", in: "SettingsPanes.swift")),
         ]
         Host.expectCanaries(sources, Self.panelFailures, canaries: canaries, controls: controls)
+    }
+
+    /// No source of the alert lane names a reply type: an alert holds
+    /// nothing of an offer.
+    static func alertFailures(_ sources: Sources) -> [String] {
+        let lane: Sources = sources.filter { $0.name.hasPrefix("FinishAlert") }
+        var failures: [String] = lane.count == 2 ? [] : ["the alert lane's two files are not read: \(lane.map(\.name))"]
+        failures += Host.sites(lane, #"\bRepl(?:y|ies)[A-Z]\w*"#, [:], "no source of the alert lane names a reply type")
+        return failures
+    }
+
+    @Test func noAlertNamesAReplyType() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let canaries: [(String, Sources)] = [
+            ("an offer in the alert's policy", Self.added(sources, "let zz: ReplyOfferShown? = nil", in: "FinishAlertPolicy.swift")),
+            ("the Replies controller in the alert's", Self.added(sources, "let zz: RepliesController? = nil", in: "FinishAlertController.swift")),
+        ]
+        let controls: [(String, Sources)] = [
+            ("words that only contain it", Self.added(sources, "let replyCount = 0, zzReplyOffer = 1, replies = 2", in: "FinishAlertPolicy.swift")),
+        ]
+        Host.expectCanaries(sources, Self.alertFailures, canaries: canaries, controls: controls)
     }
 
     // MARK: - 4. A closed list of codes

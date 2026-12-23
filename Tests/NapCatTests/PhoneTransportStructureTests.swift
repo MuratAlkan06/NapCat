@@ -69,7 +69,8 @@ import Testing
 /// statement is the same probe guard; its live class is built only there,
 /// pinned whole beside the other three, and named by its head and its
 /// factory's construction alone; the factory is named by its declaration
-/// alone; and its check (`ReplyRecordGuard`) is pinned whole, as the other
+/// and the Replies factory's one line alone (AMENDED, deliberate; was: its
+/// declaration alone); and its check (`ReplyRecordGuard`) is pinned whole, as the other
 /// two are, and named by its two submits alone (was: three of each, and two
 /// checks).
 struct PhoneTransportStructureTests {
@@ -94,6 +95,9 @@ struct PhoneTransportStructureTests {
     /// and read alone), behind the same entitlement probe.
     static let approvalsRearm = ApprovalRecordPathStructureTests.rearmWriter
     static let toggleFile = "RemoteApprovalsController.swift"
+    /// #388: the reply database's one caller, asked once a run.
+    static let repliesFile = "RepliesController.swift"
+    static let replyFactoryCall = "CloudKitMessageSender.makeLiveReplyDatabase()"
     /// The alert store factory's one caller: the sender's default store.
     static let storeDefault = "makeStore: @escaping @Sendable () -> (any CloudKitAlertStore)? = { CloudKitMessageSender.makeLiveStore() }"
 
@@ -112,9 +116,10 @@ struct PhoneTransportStructureTests {
          "the record path's database factory is declared once and named by the toggle's production closure, its launch pass and "
              + "its re-arm's writer alone"),
         // AMENDED (#388, deliberate): the reply database's factory, on its
-        // declaration alone (was: three factories).
-        (#"\bmakeLiveReplyDatabase\b"#, [cloudKitFile: [replyFactoryHead: 1]],
-         "the reply database's factory is declared once and named by nothing else"),
+        // declaration and in the Replies factory, on one line each (was:
+        // three factories, then this one on its declaration alone).
+        (#"\bmakeLiveReplyDatabase\b"#, [cloudKitFile: [replyFactoryHead: 1], repliesFile: ["let database = " + replyFactoryCall: 1]],
+         "the reply database's factory is declared once and named once, by the Replies factory"),
     ]
 
     static func factoryWordFailures(_ sources: [(name: String, text: String)]) -> [String] {
@@ -367,6 +372,8 @@ struct PhoneTransportStructureTests {
                 $0 + "\nlet stray = LiveReplyRecordDatabase(container: c)" }),
             ("the reply factory called by the app", Self.mutate(sources, "NapCatApp.swift") {
                 $0 + "\nlet stray = CloudKitMessageSender.makeLiveReplyDatabase()" }),
+            ("the reply factory called where the host is built", Self.mutate(sources, Self.repliesFile) {
+                $0.replacingOccurrences(of: "ReplyLinkHost(socketPath:", with: "ReplyLinkHost(database: " + Self.replyFactoryCall + ", socketPath:") }),
             ("the reply factory called in its own file", Self.mutate(sources, Self.cloudKitFile) {
                 $0 + "\nextension CloudKitMessageSender { static func zz() { _ = makeLiveReplyDatabase() } }" }),
             ("the reply factory unapplied in the toggle", Self.mutate(sources, Self.toggleFile) {

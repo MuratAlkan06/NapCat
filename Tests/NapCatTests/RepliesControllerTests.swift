@@ -78,7 +78,8 @@ final class RepliesWorld {
                 drops += 1
                 onDrop()
             },
-            makeHost: { [unowned self] halted in
+            sweepRecords: {},
+            makeHost: { [unowned self] _, halted in
                 built += 1
                 let host = Self.host(link, told: told, halted: halted)
                 link.host = host
@@ -562,7 +563,8 @@ struct RepliesControllerTests {
     @Test func theAppsHostListensAtTheReplySocketsPathAndTellsItsSink() throws {
         let link = try ReplyLinkWorld(start: false)
         let told = ApprovalsInbox<ReplyLinkHost.Halt>()
-        let host = RepliesController.liveHost(socketPath: link.socketPath, keys: link.keys, halted: { told.put($0) })
+        let host = RepliesController.liveHost(socketPath: link.socketPath, keys: link.keys, database: nil, names: nil, queue: DispatchQueue(label: "test.replies.offers"),
+                                              stop: ({ false }, {}), unpaired: {}, halted: { told.put($0) })
         #expect(host.start() && link.socketExists)
         let session = link.session()
         #expect(session.say(ReplyLinkWorld.hello()) && session.say(.trip(.command)))

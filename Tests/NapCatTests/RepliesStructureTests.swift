@@ -20,14 +20,22 @@ import Testing
 ///    helper's one, its path at its sites, its removal is called on three,
 ///    and nothing reads it;
 /// 6. the host's file names neither the main queue nor the main actor;
-/// 7. the controller logs closed codes on one line;
+/// 7. the controller logs closed codes on one line; one of them carries a
+///    number, how many slots' reply records are still kept (#388);
 /// 8. the stop and the stored switch: the re-arm is asked for, dropped and
 ///    answered at pinned lines, and the stored switch is written by its
 ///    controller and by the stop's own write alone;
 /// 9. every call the app makes on the controller is on its line: one
-///    factory call, one owner's switch, one act each for a launch, an
-///    opening, a commit, an Unpair, a stop and a quit;
-/// 10. the switch's test files touch nothing live.
+///    factory call, one owner's switch, one act each for an opening, a
+///    commit, an Unpair, a stop and a quit, and a launch's two, in order:
+///    the deletion of the remembered reply records, then the stored switch's
+///    reading (AMENDED, #388, deliberate; was: one act for a launch);
+/// 10. the switch's test files touch nothing live;
+/// 11. the reading of the pairing is told to the policy at two lines: the
+///     slot's own reading, and the one closure a refused signature runs,
+///     which takes nothing and tells `false` alone (#388). That closure's
+///     builder and the class of refusals that runs it are pinned whole with
+///     lock 3's.
 struct RepliesStructureTests {
     typealias Sources = ApprovalChannelStructureTests.Sources
     typealias RecordPath = ApprovalRecordPathStructureTests
@@ -86,9 +94,14 @@ struct RepliesStructureTests {
 
     // MARK: - 2. The host's doors the switch uses
 
-    static let startLine = "let host = self.host ?? makeHost(Self.haltSink(armedFile: armedFile, controller: self))"
+    // AMENDED (#388, deliberate): the start hands the host factory the
+    // closure of no pairing beside the trip sink (was: the trip sink alone).
+    static let startLine = "let host = self.host ?? makeHost(Self.unpairedSink(controller: self), Self.haltSink(armedFile: armedFile, controller: self))"
+    // AMENDED (#388, deliberate): and the three lines of `liveHost`: the host
+    // it builds, handed to the offers' doors and returned (was: none).
     static let hostSites: [String: Int] = [
         "private var host: ReplyLinkHost?": 1, "host?.kill(cause)": 1, startLine: 2, "self.host = host": 2, "let started = host.start()": 1,
+        Host.construction: 1, "doors.host = host": 2, "return host": 1,
     ]
 
     /// The table's code for a refused mint: the one line outside the host's
@@ -123,6 +136,7 @@ struct RepliesStructureTests {
             ("a second start", Self.swapped(sources, funnel, funnel + "        _ = host?.start()\n")),
             ("the host's version named", Host.appended(sources, "MenuStateModel.swift", "\nlet zz = ReplyLinkHost.lowestVersion")),
             ("a host made and kept elsewhere", Self.swapped(sources, funnel, funnel + "        let zz = makeHost({ _ in })\n")),
+            ("a host made with no closure of no pairing", Self.swapped(sources, "makeHost(Self.unpairedSink(controller: self), Self", "makeHost({}, Self")),
             ("a mint from the app", Host.appended(sources, "NapCatApp.swift", "\nfunc zz(_ h: Spare) { h.mint(on: id, shown: s) }")),
         ]
         let controls: [(String, Sources)] = [
@@ -137,8 +151,32 @@ struct RepliesStructureTests {
     static let endWhole = "private func end(_ cause: ReplyKillCause) { host?.kill(cause) RepliesArmedFile.remove(at: armedFile) }"
     static let sinkWhole = "nonisolated static func haltSink(armedFile: String, controller: RepliesController) -> @Sendable (ReplyLinkHost.Halt) -> Void {"
         + " { [weak controller] halt in RepliesArmedFile.remove(at: armedFile) Task { @MainActor in controller?.hostEnded(halt) } } }"
-    static let hostWhole = "nonisolated static func liveHost(socketPath: String, keys: PairedKeyStore,"
-        + " halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost { " + Host.construction + " }"
+    // AMENDED (#388, deliberate): the host is built last, over the offer
+    // flow and what it is made of, each on one line (was: the host alone).
+    static let hostWhole = [
+        "nonisolated static func liveHost(socketPath: String, keys: PairedKeyStore, database: (any ReplyRecordDatabase)?, names: ReplyRecordNames?,",
+        "queue: DispatchQueue, stop: (isStopped: @Sendable () -> Bool, isThere: @Sendable () -> Void),",
+        "unpaired: @escaping @Sendable () -> Void, halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {",
+        "let doors = ReplyOfferDoors() let flow: ReplyOfferFlow? if let database, let names {",
+        "let refused: @Sendable (MacSignerRefusal) -> Void = { if Self.saysUnpaired($0) { unpaired() } }",
+        writerLine, signerLine, deskLine,
+        "noStatusCount: { doors.noStatusCount }, refused: refused, audit: { RepliesLog.record(.offerStatus($1)) })",
+        flowLine, flowClockLine, "audit: { RepliesLog.record(.offer($0)) })",
+        "} else { flow = nil RepliesLog.record(.noOffers) }", Host.construction, "doors.host = host return host }",
+    ].joined(separator: " ")
+    static let writerLine = "let writer = ReplyRecordWriter(database: database)"
+    static let signerLine = "let signer = MacSigner(keys: keys, enclave: MacEnclaveSigner())"
+    static let deskLine = "let desk = ReplyStatusDesk(signer: signer, writer: writer, queue: queue, clock: ReplyClock.now,"
+    static let flowLine = "flow = ReplyOfferFlow(doors: doors, database: database, names: names, signer: signer, writer: writer, desk: desk, queue: queue,"
+    static let flowClockLine = "clock: ReplyClock.now, isStopped: stop.isStopped, stopIsThere: stop.isThere, refused: refused,"
+    /// #388: the host's three sinks into the offer flow, each one hand-over
+    /// to the flow's queue, which the link queue does not wait for.
+    static let idleSinkHead = "nonisolated static func idleSink(_ flow: ReplyOfferFlow?, on queue: DispatchQueue) -> (ReplyLinkID, Int) -> Void {"
+    static let tailSinkHead = "nonisolated static func tailSink(_ flow: ReplyOfferFlow?, on queue: DispatchQueue) -> (ReplyLinkID, Int, String, [UInt8]) -> Void {"
+    static let statusSinkHead = "nonisolated static func statusSink(_ flow: ReplyOfferFlow?, on queue: DispatchQueue) -> (ReplySlotID, ReplyStatusCode, [UInt8]) -> Void {"
+    static let idleSinkWhole = idleSinkHead + " { link, episode in queue.async { flow?.reported(link, episode) } } }"
+    static let tailSinkWhole = tailSinkHead + " { link, episode, label, tail in queue.async { flow?.tailed(link, episode, label: label, tail: tail) } } }"
+    static let statusSinkWhole = statusSinkHead + " { slot, code, reply in queue.async { flow?.ended(slot, code, reply: reply) } } }"
     static let endedWhole = "private func hostEnded(_ halt: ReplyLinkHost.Halt) { run(.halted(halt)) }"
     static let listenWhole = "private func listen() { guard state.enabled else { return } " + startLine + " self.host = host"
         + " let started = host.start() audit(started ? .listening : .listenFailed) run(.started(started)) }"
@@ -164,11 +202,29 @@ struct RepliesStructureTests {
         "guard let remoteApprovals, let home = SeamPaths.home" + "Directory() else { return nil }",
         #"let domain = Bundle.main.bundleIdentifier ?? """#,
         #"let socketPath = home + "/" + SeamPaths.directoryRelativePath + "/" + ReplyLinkPaths.socketName"#,
-        buildLine, armedPathLine, "reachable: remoteApprovals.recordPath,",
+        // AMENDED (#388, deliberate): the offers' queue, the reply database's
+        // one value and the names' one store are built before the controller
+        // (was: the controller alone).
+        queueLine, databaseLine, "let names = database.map {", namesLine, namesKeepLine, namesToldLine, "}",
+        "let stop = remoteApprovals.stopForOffers", buildLine, armedPathLine, "reachable: remoteApprovals.recordPath,",
         "readSwitch: { Self.stored(defaults, domain: domain) },", keyWriteLine, "readSlot: Self.slotReader(keys),",
-        "stopInForce: { [weak remoteApprovals] in remoteApprovals?.stopInForce ?? true },", askLine, dropLine,
-        "makeHost: { Self.liveHost(socketPath: socketPath, keys: keys, halted: $0) })", joinLine, "return controller", "}",
+        "stopInForce: { [weak remoteApprovals] in remoteApprovals?.stopInForce ?? true },", askLine, dropLine, sweepLine,
+        hostLine, joinLine, "return controller", "}",
     ].joined(separator: " ")
+    static let hostLine = "makeHost: { Self.liveHost(socketPath: socketPath, keys: keys, database: database, names: names, queue: queue, stop: stop,"
+        + " unpaired: $0, halted: $1) })"
+    static let queueLine = #"let queue = DispatchQueue(label: "com.muratalkan.napcat.replies.offers")"#
+    static let databaseLine = "let database = " + PhoneTransportStructureTests.replyFactoryCall
+    /// The names' store, on one line, over the value read from the app's own
+    /// domain, with its one keyed write and the one line it is counted on.
+    static let namesLine = "ReplyRecordNames(stored: Self.storedRecordNames(defaults, domain: domain), database: $0, queue: queue, clock: ReplyClock.now,"
+    static let namesKeepLine = "keep: { @Sendable in User" + "Defaults.standard.set($0, forKey: DefaultsKey.remoteApprovalsRememberedReplies) },"
+    static let namesToldLine = "stillKept: { RepliesLog.record(.recordsDeleted(stillKept: $0)) })"
+    static let namesReadLine = "defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsRememberedReplies]"
+    static let sweepLine = "sweepRecords: { queue.async { names?.sweep() } },"
+    /// #388: the launch member, whole: nothing in a build that does not reach
+    /// iCloud, else the one hand-over.
+    static let launchWhole = "func deleteRememberedRecords() { guard reachable else { return } sweepRecords() }"
     static let buildLine = "let controller = RepliesController("
     static let armedPathLine = "armedFile: RepliesArmedFile.path(home: home),"
     static let keyWriteLine = "writeSwitch: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsRepliesEnabled) },"
@@ -194,7 +250,20 @@ struct RepliesStructureTests {
         + " case .unconfirmed: PanelLine(text: repliesUnconfirmedPanelText, severity: .warning)"
         + " case .noWord: PanelLine(text: repliesNoWordPanelText, severity: .warning)"
         + " case .command: PanelLine(text: repliesCommandPanelText, severity: .warning) } }"
+    /// #388: the one closure that tells the policy of no pairing, and the
+    /// class of refusals that runs it: eight arms, no `default`.
+    static let unpairedWhole = "nonisolated static func unpairedSink(controller: RepliesController) -> @Sendable () -> Void {"
+        + " { [weak controller] in Task { @MainActor in controller?.run(.slotRead(false)) } } }"
+    static let refusalWhole = "nonisolated static func saysUnpaired(_ refusal: MacSignerRefusal) -> Bool { switch refusal {"
+        + " case .noPairing: true case .unpairOutstanding: true case .notLive: true case .unreadable: false case .messageRefused: false"
+        + " case .restoreRefused: false case .keyMismatch: false case .signatureRefused: false } }"
+    // AMENDED (#388, deliberate): the two above, the launch member and the
+    // host's three sinks join (was: seventeen pins).
     static let pins: [WholePin] = [
+        (switchFile, #"\bfunc\s+idleSink\b"#, idleSinkWhole), (switchFile, #"\bfunc\s+tailSink\b"#, tailSinkWhole),
+        (switchFile, #"\bfunc\s+statusSink\b"#, statusSinkWhole),
+        (switchFile, #"\bfunc\s+deleteRememberedRecords\b"#, launchWhole),
+        (switchFile, #"\bfunc\s+unpairedSink\b"#, unpairedWhole), (switchFile, #"\bfunc\s+saysUnpaired\b"#, refusalWhole),
         ("MenuStateModel.swift", #"\bfunc\s+repliesNoteLine\b"#, lineWhole),
         ("MenuStateModel.swift", #"\bfunc\s+repliesNotePanelLine\b"#, panelLineWhole),
         (switchFile, #"\bfunc\s+makeIfEnabled\b"#, factoryWhole), (gateFile, #"\bfunc\s+persistStop\b"#, persistWhole),
@@ -238,6 +307,23 @@ struct RepliesStructureTests {
             ("the owner's on written with a stop in force", Self.swapped(sources, "        guard !stopInForce() else { return run(.switchedOnUnderStop) }\n",
                                                                         "        writeSwitch(true)\n        guard !stopInForce() else { return run(.switchedOnUnderStop) }\n")),
             ("the armed file made through a link", Self.swapped(sources, " | O_EXCL | O_NOFOLLOW", "")),
+            // #388: the host's sinks, each one hand-over that waits for nothing.
+            ("an idle sink that waits", Self.swapped(sources, "queue.async { flow?.reported(link, episode) }", "queue.sync { flow?.reported(link, episode) }")),
+            ("a second statement in the tail sink", Self.swapped(sources, "in queue.async { flow?.tailed(", "in zz(tail); queue.async { flow?.tailed(")),
+            ("a status sink on another queue", Self.swapped(sources, "{ slot, code, reply in queue.async {", "{ slot, code, reply in DispatchQueue.global().async {")),
+            ("the host left out of the offers' doors", Self.swapped(sources, "        doors.host = host\n", "")),
+            ("the start with no closure of no pairing", Self.swapped(sources, "makeHost(Self.unpairedSink(controller: self), Self", "makeHost({}, Self")),
+            ("a class of refusals of the host's own", Self.swapped(sources, "if Self.saysUnpaired($0) { unpaired() }", "unpaired()")),
+            // #388: the launch member and the factory's parts.
+            ("a sweep where the build does not reach iCloud", Self.swapped(sources, "        guard reachable else { return }\n        sweepRecords()\n", "        sweepRecords()\n")),
+            ("a signer built in the factory", Self.swapped(sources, "        let controller = RepliesController(\n",
+                                                          "        let signer = MacSigner(keys: keys, enclave: zzEnclave)\n        let controller = RepliesController(\n")),
+            ("the names handed over as something else", Self.swapped(sources, "stored: Self.storedRecordNames(defaults, domain: domain)", "stored: zzStored")),
+            // #388: a refused signature's class and what it runs.
+            ("a default arm in the class of refusals", Self.swapped(sources, "        case .signatureRefused: false\n", "        default: false\n")),
+            ("an arm moved into the class", Self.swapped(sources, "        case .unreadable: false\n", "        case .unreadable: true\n")),
+            ("the hand-over taking a reading", Self.swapped(sources, "        { [weak controller] in Task { @MainActor in controller?.run(.slotRead(false)) } }\n",
+                                                            "        { [weak controller] in Task { @MainActor in controller?.run(.slotRead(zzPaired)) } }\n")),
         ]
         let controls: [(String, Sources)] = [
             ("whitespace and comments", Self.swapped(sources, "        host?.kill(cause)\n", "        // the host's own stop\n        host?.kill(  cause  )\n"
@@ -360,13 +446,16 @@ struct RepliesStructureTests {
     // MARK: - 7. Closed codes
 
     static let endedCode = #"case .ended(let cause): "replies.ended.\(cause.rawValue)""#
+    static let keptCode = #"case .recordsDeleted(let stillKept): "replies.records.deleted.stillKept.\(stillKept)""#
 
     /// `sources`: `uncutPathSources()`.
     static func logFailures(_ sources: Sources) -> [String] {
         let files: Sources = sources.filter { $0.name == switchFile || $0.name == policyFile }
         return Host.sites(files, #"\bLogger\b"#, [switchFile: [Host.loggerLine: 1]], "the Replies files have one logger")
             + Host.sites(files, Host.printerPattern, [switchFile: [Host.logLine: 1]], "the controller logs on one line and prints nothing")
-            + Host.sites(files, #"\\\("#, [switchFile: [Host.logLine: 1, endedCode: 1]], "a closed code and a cause's code are all the Replies files interpolate")
+            + Host.sites(files, #"\\\("#, [switchFile: [Host.logLine: 1, endedCode: 1, keptCode: 1]],
+                         // AMENDED (#388, deliberate): and that number (was: the first two).
+                         "a closed code, a cause's code and how many slots are still kept are all the Replies files interpolate")
     }
 
     @Test func theControllerLogsClosedCodes() throws {
@@ -375,6 +464,7 @@ struct RepliesStructureTests {
             ("what the host told logged again", Self.swapped(sources, "        run(.halted(halt))\n",
                                                              "        RepliesLog.zz.notice(\"\\(String(describing: halt), privacy: .public)\")\n        run(.halted(halt))\n")),
             ("a print", Self.swapped(sources, "        host?.kill(cause)\n", "        host?.kill(cause)\n        print(cause)\n")),
+            ("a slot in the deletion's line", Self.swapped(sources, "stillKept.\\(stillKept)\"", "stillKept.\\(stillKept).\\(zzSlot)\"")),
             ("a second logger", Host.appended(sources, Self.policyFile, "\nlet zz = Logger(subsystem: \"zz\", category: \"zz\")")),
         ]
         let controls: [(String, Sources)] = [
@@ -447,7 +537,8 @@ struct RepliesStructureTests {
     /// own values named `replies` stand with them. A code or a queue's label
     /// spelled `replies.` is a text.
     static let callSites: [String: [String: Int]] = [
-        "NapCatApp.swift": ["replies?.reconcile()": 1, "replies?.shutdown()": 1],
+        // AMENDED (#388, deliberate): and the launch's deletion (was: two calls).
+        "NapCatApp.swift": [launchCall: 1, "replies?.reconcile()": 1, "replies?.shutdown()": 1],
         "PairingController.swift": [PairingStructureTests.killSwitchLine: 1, PairingStructureTests.commitHooksLine: 2],
         toggleFile: [clearedCall: 1, "replies?.remoteStopArrived()": 1],
         "MenuContentView.swift": ["replies?.setChangeHandler { [weak self] in": 1, "replies?.reconcile()": 2],
@@ -457,11 +548,23 @@ struct RepliesStructureTests {
             "let status: [PanelLine] = replies.isOn || replies.status.severity != .nominal ? [replies.status] : []": 3,
             ".replies(isOn: replies.isOn, lines: status + [replies.note].compactMap { $0 }, hint: repliesHint),": 2],
     ]
+    static let launchCall = "replies?.deleteRememberedRecords()"
     static let factoryCall = "let replies = RepliesController.make"
         + "IfEnabled(remoteApprovals: approvals, keys: keys, defaults: defaults)"
+    /// The launch's deletion comes right after the approvals' own, and before
+    /// the first call that can start a host.
+    static func launchOrderFailures(_ sources: Sources) -> [String] {
+        let app: String = RecordPath.text("NapCatApp.swift", in: sources)
+        let passes: String = "        approvals?.withdrawRememberedPrompts()\n        " + launchCall + "\n"
+        guard let deletion = app.range(of: passes), let start = app.range(of: "replies?.reconcile()") else {
+            return ["the launch's deletion does not stand right after the approvals' pass"]
+        }
+        return deletion.upperBound <= start.lowerBound ? [] : ["the launch's deletion comes after the stored switch's reading"]
+    }
+
     /// `sources`: `uncutPathSources()`.
     static func callFailures(_ sources: Sources) -> [String] {
-        Host.sites(sources, #"(?<!["\.])\breplies\s*[?!]?\s*\.\s*\w+"#, callSites, "each call on the Replies controller stands on its line")
+        launchOrderFailures(sources) + Host.sites(sources, #"(?<!["\.])\breplies\s*[?!]?\s*\.\s*\w+"#, callSites, "each call on the Replies controller stands on its line")
             + Host.sites(sources, #"\bRepliesController\s*\.\s*make\w+"#, ["NapCatApp.swift": [factoryCall: 1]],
                          "the app's wiring alone calls the Replies factory")
             + Host.sites(sources, #"\bsetReplies(?:Enabled)?\b"#, [
@@ -477,6 +580,10 @@ struct RepliesStructureTests {
             ("a quit without the kill", Host.mutate(sources, app) { $0.replacingOccurrences(of: "        replies?.shutdown()\n", with: "") }),
             ("Replies turned on at launch", Host.mutate(sources, app) {
                 $0.replacingOccurrences(of: "        replies?.reconcile()\n", with: "        replies?.reconcile()\n        replies?.setReplies(true)\n") }),
+            ("the launch's deletion after the switch's reading", Host.mutate(sources, app) {
+                $0.replacingOccurrences(of: "        replies?.deleteRememberedRecords()\n", with: "")
+                    .replacingOccurrences(of: "        replies?.reconcile()\n", with: "        replies?.reconcile()\n        replies?.deleteRememberedRecords()\n") }),
+            ("a second deletion", Host.appended(sources, app, "\nfunc zz(_ replies: RepliesController?) { replies?.deleteRememberedRecords() }")),
             ("Replies turned on by the menu", Host.appended(sources, "MenuContentView.swift", "\nfunc zz(_ m: MenuStateModel) { m.setRepliesEnabled(true) }")),
             ("a second factory call", Host.appended(sources, "MenuStateModel.swift", "\nlet zz = RepliesController.make" + "IfEnabled(remoteApprovals: a, keys: k, defaults: d)")),
             ("a stop told by the menu", Host.appended(sources, "MenuContentView.swift", "\nextension MenuContentView { func zz() { replies?.remoteStopArrived() } }")),
@@ -487,6 +594,38 @@ struct RepliesStructureTests {
                 + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never replies?.setReplies(true)"))),
         ]
         Host.expectCanaries(sources, Self.callFailures, canaries: canaries, controls: controls)
+    }
+
+    // MARK: - 11. The reading of the pairing
+
+    static let slotReadLine = "run(.slotRead(paired))"
+    static let unpairedLine = "{ [weak controller] in Task { @MainActor in controller?.run(.slotRead(false)) } }"
+    /// Every line that names the event: the two that raise it, and the
+    /// policy's own.
+    static let readingSites: [String: [String: Int]] = [
+        switchFile: [slotReadLine: 1, unpairedLine: 1],
+        policyFile: ["case slotRead(Bool)": 1, "case .stored where stopped, .switchedOn where stopped, .slotRead where stopped, .started where stopped:": 1,
+                     "case .slotRead(let paired):": 1, "return slotRead(paired, reachable: reachable)": 1,
+                     "private mutating func slotRead(_ paired: Bool, reachable: Bool) -> [RepliesEffect] {": 1],
+    ]
+
+    /// `sources`: `uncutPathSources()`.
+    static func readingFailures(_ sources: Sources) -> [String] {
+        Host.sites(sources, #"\bslotRead\b"#, readingSites, "the policy is told of the pairing by the slot's reading and by the one closure that says it is gone")
+    }
+
+    @Test func theReadingOfThePairingIsToldAtTwoLines() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let canaries: [(String, Sources)] = [
+            ("a third line", Self.swapped(sources, "        host?.kill(cause)\n", "        host?.kill(cause)\n        run(.slotRead(true))\n")),
+            ("the closure telling a pairing", Self.swapped(sources, "run(.slotRead(false))", "run(.slotRead(true))")),
+            ("told by the app", Host.appended(sources, "NapCatApp.swift", "\nlet zz = RepliesEvent.slotRead(false)")),
+        ]
+        let controls: [(String, Sources)] = [
+            ("names that only contain the word", Host.appended(sources, Self.switchFile, "\nenum ZZ { static let slotReads = 0, zzslotRead = 1 }"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never run(.slotRead(true))"))),
+        ]
+        Host.expectCanaries(sources, Self.readingFailures, canaries: canaries, controls: controls)
     }
 
     // MARK: - 10. The test files that touch nothing live

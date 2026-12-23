@@ -1723,12 +1723,17 @@ struct RemoteApprovalsStructureTests {
 
     // MARK: - The remembered reply record names (#388)
 
-    /// #388: the remembered reply names' key is named on its declaration
-    /// alone: no source reads it or writes it.
+    /// #388: the remembered reply names' key is named on its declaration, on
+    /// the one line that reads it, from the app's own persistent domain, and
+    /// on the one line that writes it, both in the Replies wiring.
+    // AMENDED (#388, deliberate): the read and the write join (was: its
+    // declaration alone).
     static let rememberedRepliesDeclaration = "static let remoteApprovalsRememberedReplies = \"remoteApprovalsRememberedReplies\""
     static let rememberedRepliesSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
-        (#"\bremoteApprovalsRememberedReplies\b"#, ["DefaultsKeys.swift": [rememberedRepliesDeclaration: 2]],
-         "the remembered reply names' key is named on its declaration alone"),
+        (#"\bremoteApprovalsRememberedReplies\b"#, [
+            "DefaultsKeys.swift": [rememberedRepliesDeclaration: 2],
+            RepliesStructureTests.switchFile: [RepliesStructureTests.namesReadLine: 1, RepliesStructureTests.namesKeepLine: 1]],
+         "the remembered reply names' key is named on its declaration, its one read and its one write alone"),
     ]
 
     static func rememberedRepliesFailures(_ sources: Sources) -> [String] {
@@ -1740,7 +1745,7 @@ struct RemoteApprovalsStructureTests {
         return ApprovalRecordPathStructureTests.unique(failures)
     }
 
-    @Test func theRememberedReplyNamesKeyIsNamedOnItsDeclarationAlone() throws {
+    @Test func theRememberedReplyNamesKeyIsReadOnOneLineAndWrittenOnOne() throws {
         let sources = try ApprovalRecordPathStructureTests.uncutPathSources()
         #expect(Self.rememberedRepliesFailures(sources).isEmpty, "\(Self.rememberedRepliesFailures(sources))")
         let mutants: [(String, Sources)] = [
@@ -1751,6 +1756,8 @@ struct RemoteApprovalsStructureTests {
             ("the key by its text", Self.mutate(sources, "MenuStateModel.swift") { $0 + "\nlet zz = \"remoteApprovalsRememberedReplies\"" }),
             ("the key named by the names' store", Self.mutate(sources, "ReplyRecordNames.swift") {
                 $0 + "\nlet zz = DefaultsKey.remoteApprovalsRememberedReplies" }),
+            ("the read taken from the search list", Self.mutate(sources, RepliesStructureTests.switchFile) {
+                $0.replacingOccurrences(of: RepliesStructureTests.namesReadLine, with: "defaults.object(forKey: DefaultsKey.remoteApprovalsRememberedReplies)") }),
             ("the declaration gone", Self.mutate(sources, "DefaultsKeys.swift") {
                 $0.replacingOccurrences(of: Self.rememberedRepliesDeclaration, with: "") }),
         ]

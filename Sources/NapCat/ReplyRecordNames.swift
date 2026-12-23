@@ -1,8 +1,8 @@
 import Foundation
 
 // F4 replies: the names of the reply records this Mac may have saved, kept
-// until iCloud has confirmed them deleted (#388). Unwired: no app source
-// builds the store or calls it. Design: design/remote-approvals.md,
+// until iCloud has confirmed them deleted (#388). Built on one line, in the
+// Replies wiring (lint-locked). Design: design/remote-approvals.md,
 // "Replies: the Mac's records".
 //
 // - A slot's three names (its offer's, its reply's, its status's) are the

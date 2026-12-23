@@ -1079,7 +1079,11 @@ struct ReplyVerifierTests {
         ],
         // AMENDED (the Replies switch, deliberate): the line that builds the
         // host reads the table's own cap as the lifetime.
-        ReplyLinkHostStructureTests.switchFile: [ReplyLinkHostStructureTests.construction: 1],
+        // AMENDED (#388, deliberate): and the three lines that hand the
+        // names' store, the status desk and the offer flow the clock (was:
+        // the host's line alone).
+        ReplyLinkHostStructureTests.switchFile: [ReplyLinkHostStructureTests.construction: 1, RepliesStructureTests.namesLine: 1,
+                                                 RepliesStructureTests.deskLine: 1, RepliesStructureTests.flowClockLine: 1],
         // AMENDED (#388, deliberate): and the offer flow's two lines that
         // read the table's own mint spacing (was: none).
         ReplyOfferFlowStructureTests.file: [

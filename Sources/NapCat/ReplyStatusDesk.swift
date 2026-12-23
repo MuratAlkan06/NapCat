@@ -2,7 +2,7 @@ import Foundation
 import NapCatWire
 
 // F4 replies: the desk that writes one signed status for each reply slot
-// (#388). Unwired: no app source builds the desk or calls it. Design:
+// (#388). Built on one line, in the Replies wiring (lint-locked). Design:
 // design/remote-approvals.md, "Replies: the Mac's records".
 //
 // - A slot's status is the table's word for what became of its offer: the

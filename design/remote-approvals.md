@@ -3180,8 +3180,6 @@ this Mac turns Replies on.
   (`remoteApprovalsRepliesEnabled`) reads on only when NapCat's own
   preferences and the defaults search list both hold true. Off, no reply
   link's host is started: no socket, no link, no timer, no armed file.
-  Under the switch, Settings says that this version does not offer
-  replies yet.
 - **On.** Replies come on only in a build that can reach iCloud, with a
   paired iPhone read at that moment and no stop in force, and only once
   the host answers that it listens. Otherwise they read as not listening,

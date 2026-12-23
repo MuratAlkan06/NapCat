@@ -2,13 +2,14 @@ import CloudKit
 import Foundation
 import NapCatWire
 
-// F4 replies: the Mac's reply records (#365). Unwired for replies: no reply
-// record is written or read in this build. Only the stop is read: the
-// approvals record path names `StopPresence` and the stop's members of
-// `CloudKitReplyRecords` (its ID, the selection of its own result, the
-// stop-only fetch), each at a pinned site, and no other type of this file
-// (lint-locked). Design: design/remote-approvals.md, "Replies: the Mac's
-// records" and "Stop remote control".
+// F4 replies: the Mac's reply records (#365). Offers and statuses are
+// written through this file's seam, behind the Replies switch, and one
+// slot's records deleted; no reply record is read in this build. The stop is
+// read by the approvals record path, which names `StopPresence` and the
+// stop's members of `CloudKitReplyRecords` (its ID, the selection of its own
+// result, the stop-only fetch), and by the offer flow's round, each at a
+// pinned site (lint-locked). Design: design/remote-approvals.md, "Replies:
+// the Mac's records" and "Stop remote control".
 //
 // THIRD FILE THAT MAY NAME CLOUDKIT (lint-locked by path, with its own exact
 // list of CloudKit names): records, record IDs and zones, the modify and
@@ -507,8 +508,8 @@ enum CloudKitReplyRecords {
 }
 
 /// The Mac's writer of offer and status records: each built here and saved
-/// create-only through the reply seam. Built by no app source in this build
-/// (lint-locked).
+/// create-only through the reply seam. Built on one line, in the Replies
+/// wiring (lint-locked).
 struct ReplyRecordWriter: Sendable {
     let database: any ReplyRecordDatabase
 

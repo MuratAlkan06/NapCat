@@ -22,8 +22,8 @@ import os
 //
 // TYPED MESSAGES ONLY: the signer signs a `MacSignable`, whose bytes come
 // from a wire builder (`PairingV2`, `ReplySigning`), never bytes handed in.
-// The self-test is the one kind signed in this build, and nothing outside the
-// Mac ever reads it.
+// The self-test's signature never leaves the Mac; an offer's and a status's
+// are written with their records.
 //
 // REPLIES (#371): an offer and a status are signed by the signer's own two
 // entries alone (`signOffer`, `signStatus`), each called on one line of the
@@ -270,7 +270,7 @@ enum MacSignerLog {
     }
 }
 
-// MARK: - Replies: the values the Mac signs (#371, unwired)
+// MARK: - Replies: the values the Mac signs (#371)
 
 /// The pairing digest a reply message names: SHA-256 of pairing v2's digest
 /// input over the two public keys ONE read of the slot holds, the phone's

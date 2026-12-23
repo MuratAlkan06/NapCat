@@ -187,8 +187,9 @@ enum DefaultsKey {
 
     /// The slots whose reply records are still to be deleted from iCloud
     /// (a list of slot IDs, oldest first): no time, no text, no code. A value
-    /// of any other shape names nothing (`ReplyRecordNames.reading`). Nothing
-    /// reads or writes it in this build.
+    /// of any other shape names nothing (`ReplyRecordNames.reading`). Read on
+    /// one line from the app's own persistent domain alone, and written on
+    /// one, both in the Replies wiring.
     static let remoteApprovalsRememberedReplies = "remoteApprovalsRememberedReplies"
 }
 

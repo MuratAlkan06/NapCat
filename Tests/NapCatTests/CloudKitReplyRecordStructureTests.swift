@@ -41,10 +41,12 @@ import Testing
 ///    (#388, deliberate): and the slot deletion's holder's line (was: the
 ///    stop's two holders alone).
 ///
-/// 5. Built by no app source (#388): the remembered names' store, the
-///    status desk and the offer flow are each named on their declaration,
-///    and the first two where the flow holds what it is handed, alone,
-///    however a construction of one is spelled.
+/// 5. Built where the wiring builds them (#388): the remembered names'
+///    store on one line of the Replies factory; the status desk and the
+///    offer flow each on one line where the host is built. Each is named
+///    there, on its declaration, where it is handed on and, the first two,
+///    where the flow holds what it is handed, alone, however a construction
+///    of one is spelled. AMENDED (deliberate; was: none of the three built).
 ///
 /// Each lock is a pure function over `uncutPathSources()` and fails on each
 /// of its canaries, so none can pass vacuously.
@@ -147,7 +149,13 @@ struct CloudKitReplyRecordStructureTests {
             ReplyOfferFlowStructureTests.roundLine: 1, ReplyOfferFlowStructureTests.presenceLine: 1,
             "private func returned(_ slot: ReplySlotID, _ save: ReplyRecordSave) {": 1,
         ],
+        // AMENDED (#388, deliberate): and the Replies wiring's two lines: the
+        // seam taken where the host is built, and the one writer built over
+        // it (was: no app source builds the writer).
+        wiringFile: [hostHeadLine: 1, RepliesStructureTests.writerLine: 1],
     ]
+    /// #388: the Replies wiring's file.
+    static let wiringFile = ReplyLinkHostStructureTests.switchFile
     /// #388: the offer flow holds the seam and the writer it is handed.
     static let flowFile = ReplyOfferFlowStructureTests.file
     /// #388: the status desk holds the writer it is handed.
@@ -199,6 +207,7 @@ struct CloudKitReplyRecordStructureTests {
         #expect(sources.contains { $0.name == ApprovalChannelStructureTests.serverPath }, "vacuity: the channel's files are read, by path")
         let mutants: [(String, Sources)] = [
             ("the app builds the writer", Self.mutate(sources, "NapCatApp.swift") { $0 + "\nlet zz = ReplyRecordWriter(database: d)" }),
+            ("the Replies wiring builds a second writer", Self.mutate(sources, Self.wiringFile) { $0 + "\nfunc zz(_ d: D) -> Any { ReplyRecordWriter(database: d) }" }),
             ("the toggle reads a reply record", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
                 $0 + "\nfunc zz(_ r: R) -> Any { CloudKitReplyRecords.reading(of: r) }" }),
             ("the verifier takes a reading", Self.mutate(sources, "ReplyVerifier.swift") { $0 + "\nfunc zz(_ r: ReplyRecordReading) {}" }),
@@ -631,10 +640,10 @@ struct CloudKitReplyRecordStructureTests {
         }).isEmpty)
     }
 
-    // MARK: - 5. Built by no app source
+    // MARK: - 5. Built where the wiring builds them
 
-    /// #388: the types no app source builds, each named on its declaration,
-    /// by its file.
+    /// #388: the types pinned by construction, each named on its
+    /// declaration, by its file.
     // AMENDED (#388, deliberate): three, the offer flow among them (was: the
     // names' store and the status desk).
     static let unbuiltTypes: [(name: String, file: String, declaration: String)] = [
@@ -644,15 +653,27 @@ struct CloudKitReplyRecordStructureTests {
     ]
     // AMENDED (#388, deliberate): the flow's member and the line of its
     // initializer that takes it, for the two it is handed (was: each type on
-    // its declaration alone).
+    // its declaration alone); the Replies factory's one line that builds the
+    // names' store and the line that hands it on; the one line that builds
+    // the desk and the one that builds the flow, where the host is built, the
+    // flow's value there, and the three sinks that hand over to it (was:
+    // built by no app source).
     static let holderLines: [String: [String: [String: Int]]] = [
         "ReplyRecordNames": [flowFile: [
             "private let names: ReplyRecordNames": 1,
-            "init(doors: ReplyOfferDoors, database: any ReplyRecordDatabase, names: ReplyRecordNames, signer: MacSigner, writer: ReplyRecordWriter,": 1]],
+            "init(doors: ReplyOfferDoors, database: any ReplyRecordDatabase, names: ReplyRecordNames, signer: MacSigner, writer: ReplyRecordWriter,": 1],
+                             wiringFile: [RepliesStructureTests.namesLine: 1, hostHeadLine: 1]],
+        "ReplyOfferFlow": [wiringFile: [
+            "let flow: ReplyOfferFlow?": 1, RepliesStructureTests.flowLine: 1, RepliesStructureTests.idleSinkHead: 1,
+            RepliesStructureTests.tailSinkHead: 1, RepliesStructureTests.statusSinkHead: 1]],
         "ReplyStatusDesk": [flowFile: [
             "private let desk: ReplyStatusDesk": 1,
-            "desk: ReplyStatusDesk, queue: DispatchQueue, clock: @escaping @Sendable () -> ReplyClockReading, after: ReplyFlowTimer.After? = nil,": 1]],
+            "desk: ReplyStatusDesk, queue: DispatchQueue, clock: @escaping @Sendable () -> ReplyClockReading, after: ReplyFlowTimer.After? = nil,": 1],
+                            wiringFile: [RepliesStructureTests.deskLine: 1]],
     ]
+    /// The first line of `liveHost`, which takes the database and the store.
+    static let hostHeadLine =
+        "nonisolated static func liveHost(socketPath: String, keys: PairedKeyStore, database: (any ReplyRecordDatabase)?, names: ReplyRecordNames?,"
 
     /// `sources`: `uncutPathSources()`. Each type is named on its
     /// declaration and its holder's lines alone, so no other line of the
@@ -669,10 +690,10 @@ struct CloudKitReplyRecordStructureTests {
                 for copy in LidGuardStructureTests.constructorScanCopies(text) {
                     failures += RecordPath.siteFailures(#"\b"# + name + #"\b"#, in: copy, file: source,
                                                         allowed: source == file ? [declaration: 1] : holderLines[name]?[source] ?? [:],
-                                                        rule: "\(name) is named on its declaration and where the offer flow holds it alone: no app source builds one")
+                                                        rule: "\(name) is named on its declaration, where the offer flow holds it and where the wiring builds it alone")
                     if source == file || holderLines[name]?[source] != nil {
                         failures += RecordPath.siteFailures(#"\bSelf\s*\(|\.\s*init\b"#, in: copy, file: source, allowed: [:],
-                                                            rule: "\(name)'s own file builds none")
+                                                            rule: "\(name) is built by its own name, on its one line")
                     }
                 }
             }
@@ -680,7 +701,7 @@ struct CloudKitReplyRecordStructureTests {
         return RecordPath.unique(failures)
     }
 
-    @Test func theNamesStoreTheStatusDeskAndTheOfferFlowAreBuiltByNoAppSource() throws {
+    @Test func theNamesStoreTheStatusDeskAndTheOfferFlowAreBuiltOnTheirLinesAlone() throws {
         let sources = try RecordPath.uncutPathSources()
         #expect(Self.unbuiltFailures(sources).isEmpty, "\(Self.unbuiltFailures(sources))")
         let app = "NapCatApp.swift"
@@ -691,6 +712,8 @@ struct CloudKitReplyRecordStructureTests {
                 $0 + "\nlet zz = ReplyRecordNames.init(stored: nil, database: d, queue: q, clock: c, keep: k)" }),
             ("the names' store built by an implicit init", Self.mutate(sources, "MenuStateModel.swift") {
                 $0 + "\nlet zz: ReplyRecordNames = .init(stored: nil, database: d, queue: q, clock: c, keep: k)" }),
+            ("a second names' store where the host is built", Self.mutate(sources, Self.wiringFile) {
+                $0.replacingOccurrences(of: "ReplyLinkHost(socketPath:", with: "\n" + RepliesStructureTests.namesLine + "\nReplyLinkHost(socketPath:") }),
             ("the names' store built, backticked", Self.mutate(sources, app) { $0 + "\nlet zz = `ReplyRecordNames`(stored: nil)" }),
             ("the names' store's metatype", Self.mutate(sources, app) { $0 + "\nlet zz = ReplyRecordNames.self" }),
             ("the names' store built in its own file", Self.mutate(sources, Self.namesFile) {
@@ -711,6 +734,10 @@ struct CloudKitReplyRecordStructureTests {
                 $0 + "\nlet zz = ReplyStatusDesk(signer: s, writer: w, queue: q, clock: c, noStatusCount: n, refused: r, audit: a)" }),
             ("the names' store built by the flow, implicitly", Self.mutate(sources, Self.flowFile) {
                 $0.replacingOccurrences(of: "        self.names = names\n", with: "        self.names = .init(stored: nil, database: database, queue: queue)\n") }),
+            ("a second desk where the host is built", Self.mutate(sources, Self.wiringFile) {
+                $0.replacingOccurrences(of: RepliesStructureTests.deskLine, with: RepliesStructureTests.deskLine + "\n" + RepliesStructureTests.deskLine) }),
+            ("a second flow where the host is built", Self.mutate(sources, Self.wiringFile) {
+                $0.replacingOccurrences(of: "        doors.host = host\n", with: "        doors.host = host\n        let zz = ReplyOfferFlow(doors: doors)\n") }),
             ("the names' store built in the channel's target", Self.mutate(sources, ApprovalChannelStructureTests.serverPath) {
                 $0 + "\nlet zz = ReplyRecordNames(stored: nil)" }),
         ]

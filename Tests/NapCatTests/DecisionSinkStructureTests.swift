@@ -4791,9 +4791,21 @@ struct DecisionSinkStructureTests {
     // name: the slot deletion's result holder, the request ceiling's type,
     // the two wires' record types and the offer's and the status's field
     // tables. With the offer's end, one hundred and forty-one (was: one
-    // hundred and thirty-four).
+    // hundred and thirty-four). And the refused signature's type, which the
+    // Replies switch's pins name: one hundred and forty-two. And the nine
+    // types the Replies switch's builder and sinks name: the live reply
+    // database's maker, its seam and its writer, the signer and its enclave,
+    // the offer flow and its doors, the names' store and the status desk: one
+    // hundred and fifty-one.
     static let homeDeclarations: [String: [String: Int]] = [
-        CloudKitReplyRecordStructureTests.file: ["class SlotRemoval": 1],
+        // #388: and the reply database's seam and the records' writer.
+        CloudKitReplyRecordStructureTests.file: ["class SlotRemoval": 1, "protocol ReplyRecordDatabase": 1, "struct ReplyRecordWriter": 1],
+        // #388: the other types the Replies switch's builder and sinks name.
+        "CloudKitMessageSender.swift": ["class CloudKitMessageSender": 1],
+        "MacEnclaveSigner.swift": ["struct MacEnclaveSigner": 1],
+        "ReplyOfferFlow.swift": ["class ReplyOfferDoors": 1, "class ReplyOfferFlow": 1],
+        "ReplyRecordNames.swift": ["class ReplyRecordNames": 1],
+        "ReplyStatusDesk.swift": ["class ReplyStatusDesk": 1],
         "ReplyVerifier.swift": [
             "enum ReplyVerification": 1, "enum ReplyVerifier": 1, "struct ReplyEvidence": 1, "struct ReplyVerifierAudit": 1,
             "struct VerifiedReply": 1],
@@ -4857,7 +4869,10 @@ struct DecisionSinkStructureTests {
         PairingStructureTests.ceremonyFile: ["enum PairingEvent": 1, "struct PairingCandidate": 1, "struct PairingCeremonyState": 1],
         PairingStructureTests.controllerFile: ["enum PairingPaneState": 1],
         // #355: the signer's three types, which the extension pins name.
-        "MacSigner.swift": ["enum MacKeyRead": 1, "struct MacKeyBlock": 1, "struct RestoredMacKey": 1],
+        // #388: and a refused signature's, which the class of refusals
+        // names, and the signer's own.
+        "MacSigner.swift": ["enum MacKeyRead": 1, "struct MacKeyBlock": 1, "struct RestoredMacKey": 1, "enum MacSignerRefusal": 1,
+                            "struct MacSigner": 1],
         PairingStructureTests.sheetFile: ["struct PairingSheetContent": 1, "struct QRCodeView": 1],
         "SettingsContent.swift": ["enum SettingsPane": 1, "enum SettingsRow": 1, "struct SettingsPaneContent": 1],
         "UpdateVersion.swift": ["struct ReleaseVersion": 1],
@@ -4943,9 +4958,10 @@ struct DecisionSinkStructureTests {
         // the Replies switch's ten, which its whole pins name. AMENDED
         // (#388): one hundred and thirty-five, with the offer's end; then
         // one hundred and forty-one, with the six the reply records' whole
-        // pins name.
+        // pins name; then one hundred and forty-two, with the refused
+        // signature's.
         let homes: [String] = Self.homeDeclarations.values.flatMap { $0.keys }
-        #expect(homes.count == 141 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
+        #expect(homes.count == 151 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
         let imported: Set<String> = modules.union(["DispatchSource", "DispatchQueue", "P256", "SHA256", "Int32", "Sendable", "Equatable"])
         #expect(homes.allSatisfy { !imported.contains(Self.asciiWords($0).last ?? "") }, "a home borrows an imported name: \(homes.sorted())")
         let intake: String = ApprovalChannelStructureTests.intakeFile
@@ -5029,14 +5045,16 @@ struct DecisionSinkStructureTests {
         // AMENDED (#388, deliberate): the host's tail door and its step join,
         // and its offer door and that step (was: 26); the table's pin of an
         // offer's end joins (was: 11). And the reply records' two join (was:
-        // the counts of the lists before them). One count a line.
+        // the counts of the lists before them). And the Replies switch's
+        // class of refused signatures, the closure it runs, its launch
+        // member and the host's three sinks (was: 17). One count a line.
         let hostPins: Int = ReplyLinkHostStructureTests.pins.count
         let switchPins: Int = RepliesStructureTests.pins.count
         let recordPins: Int = CloudKitReplyRecordStructureTests.pins.count
         let road: Int = 12 + hostPins + switchPins + recordPins
         #expect(Self.replyPins.count == road, "the reply road's pins: \(Self.replyPins.count)")
         #expect(hostPins == 30, "the reply road's pins, the link host's: \(hostPins)")
-        #expect(switchPins == 17, "the reply road's pins, the Replies switch's: \(switchPins)")
+        #expect(switchPins == 23, "the reply road's pins, the Replies switch's: \(switchPins)")
         #expect(recordPins == 2, "the reply road's pins, the reply records': \(recordPins)")
         for pin in Self.replyPins {
             #expect(Self.allWholePins.contains { $0.file == pin.file && $0.declared == pin.declared && $0.whole == pin.whole },

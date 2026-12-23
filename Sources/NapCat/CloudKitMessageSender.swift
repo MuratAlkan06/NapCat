@@ -83,7 +83,8 @@ import Security
 /// status record, saved create-only; a deletion of one to three names of one
 /// reply slot; and a fetch by ID of the stop record, alone or with one to
 /// eight reply records — once its own check (`ReplyRecordGuard`) has passed
-/// them, and refuses anything else. Nothing asks for it in this build.
+/// them, and refuses anything else. The Replies wiring asks for it on one
+/// line (lint-locked).
 ///
 /// UNPRIVILEGED — no sudo, no PLAN §4 command, no subprocess.
 final class CloudKitMessageSender: MessageSender, @unchecked Sendable {
@@ -164,8 +165,8 @@ final class CloudKitMessageSender: MessageSender, @unchecked Sendable {
 
     /// #388: the FOURTH place a CKContainer is constructed — for the reply
     /// records' live database, behind the same probe guard (an unentitled
-    /// build gets nil: no reply operation is run). Named by no app source in
-    /// this build (`PhoneTransportStructureTests` locks the four factories
+    /// build gets nil: no reply operation is run). The Replies wiring asks for
+    /// it on one line (`PhoneTransportStructureTests` locks the four factories
     /// alike).
     static func makeLiveReplyDatabase() -> (any ReplyRecordDatabase)? {
         guard CloudKitEntitlementProbe.isEntitled else { return nil }
@@ -730,8 +731,8 @@ enum ApprovalRecordGuard {
 /// new offer or status record saved, one slot's names deleted, or the stop
 /// record fetched, alone or with reply records — as handed (each already
 /// configured there), once its own check has passed them
-/// (`ReplyRecordGuard`). It builds no record and no operation of its own,
-/// and nothing holds it in this build (lint-locked).
+/// (`ReplyRecordGuard`). It builds no record and no operation of its own. The
+/// Replies wiring asks for it on one line (lint-locked).
 private final class LiveReplyRecordDatabase: ReplyRecordDatabase, @unchecked Sendable {
     private let container: CKContainer
     private let database: CKDatabase

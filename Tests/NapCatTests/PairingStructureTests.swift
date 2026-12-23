@@ -158,7 +158,8 @@ import Testing
 ///
 /// 13. The Mac key block and the enclave: one file names the enclave, its
 ///     access control is pinned whole, and its live conformer is built by
-///     the wiring alone; the block's type is a stored member of the
+///     the pairing wiring and the Replies wiring alone (AMENDED, #388,
+///     deliberate; was: the pairing wiring); the block's type is a stored member of the
 ///     controller once and of nothing else outside the slot and the signer,
 ///     and none of the ceremony's values gains one; the controller holds it
 ///     at its pinned sites and hands it to the slot's one write at one site;
@@ -1141,16 +1142,17 @@ struct PairingStructureTests {
         // remembered prompts' one reader — and (#268) by the outstanding-Unpair
         // record's second copy's one read — and (stop remote control) by the
         // stop flag's one reader and the stop handler's read-back — and (the
-        // Replies switch) by its one reader.
+        // Replies switch) by its one reader. AMENDED (#388, deliberate): and
+        // by the remembered reply record names' one reader.
         (#"\bpersistentDomain\b"#, [controllerFile: [readRememberedLine: 1],
                                     ApprovalChannelStructureTests.toggleFile: [toggleReadLine: 1, lifetimeReadLine: 1,
                                                                                rememberedPromptsReadLine: 1],
                                     topicMoveFile: topicMoveReadLines, recordFile: [copyReadLine: 1],
                                     stopGateFile: [stopFlagReadLine: 1, stopFlagReadBackLine: 1],
-                                    ReplyLinkHostStructureTests.switchFile: [repliesReadLine: 1]],
+                                    ReplyLinkHostStructureTests.switchFile: [repliesReadLine: 1, RepliesStructureTests.namesReadLine: 1]],
          "the app's own persistent domain is read by the remembered name's reader, the toggle's, the prompt lifetime's, "
             + "the remembered prompts', the old topic key's move and retire step, the Unpair record's copy, the stop flag's "
-            + "reader and read-back and the Replies switch's reader, nothing else"),
+            + "reader and read-back, the Replies switch's reader and the remembered reply names', nothing else"),
         (#"\brememberedName\b"#, [controllerFile: [readRememberedLine: 1,
                                                    "nonisolated static func rememberedName(in domain: [String: Any]?) -> String? {": 1]],
          "the remembered name has one reader, called by makeIfEnabled alone"),
@@ -1276,6 +1278,8 @@ struct PairingStructureTests {
             ("a third reader of the persistent domain, in the model", Self.mutate(sources, "MenuStateModel.swift") {
                 $0 + "\nlet zz = UserDefaults.standard.persistentDomain(forName: \"com.muratalkan.napcat\")" }),
             // #285: another reader beside the topic move's four lines.
+            ("a third read of the domain by the Replies wiring", Self.mutate(sources, ReplyLinkHostStructureTests.switchFile) {
+                $0 + "\nextension RepliesController { static func zz(_ d: UserDefaults) -> Any? { d.persistentDomain(forName: \"x\") } }" }),
             ("another reader of the persistent domain, beside the topic move", Self.mutate(sources, Self.topicMoveFile) {
                 $0 + "\nextension TopicKeychainMigration { static func zz(_ d: UserDefaults) -> Any? { d.persistentDomain(forName: \"x\") } }" }),
             // #303: the prompt lifetime read through the search list, from
@@ -2074,7 +2078,10 @@ struct PairingStructureTests {
     /// AMENDED (#355, deliberate): the signer's read produces it too, as a
     /// reading that signs nothing, and the signer names it as its closed
     /// code — no block is handed out for it.
+    /// AMENDED (#388, deliberate): the Replies switch's class of refused
+    /// signatures names it, at one arm (was: no line there).
     static let notLiveSites: [String: [String: Int]] = [
+        ReplyLinkHostStructureTests.switchFile: [notLiveRefusalLine: 1],
         slotFile: ["case notLive": 1, "return PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive": 1,
                    signerReadLine: 1],
         signerFile: ["case notLive": 1, "case .notLive: return .notLive": 2],
@@ -2087,6 +2094,8 @@ struct PairingStructureTests {
                                   "case .notLive: return PanelLine(text: pairingNotLivePanelLine, severity: line.severity)": 1,
                                   "case .unreadable, .notLive:": 1],
     ]
+    /// #388: the class of refused signatures' arm.
+    static let notLiveRefusalLine = "case .notLive: true"
     /// #339: the pane's arm for a stored key no live marker names.
     static let notLivePaneLine = "case .notLive: return running ? .pairing : .notLive"
     /// #355: the signer's read's arm: the block on `.paired` alone.
@@ -2223,6 +2232,9 @@ struct PairingStructureTests {
                                         with: "        guard liveMarker.mark(naming: stored) else {\n") }),
             ("the pane shows a not-live key as never paired", Self.mutate(sources, controller) {
                 $0.replacingOccurrences(of: Self.notLivePaneLine, with: "case .notLive: return running ? .pairing : .notPaired") }),
+            // #388: the class of refused signatures.
+            ("the arm of the class of refused signatures changed", Self.mutate(sources, ReplyLinkHostStructureTests.switchFile) {
+                $0.replacingOccurrences(of: Self.notLiveRefusalLine, with: "case .notLive: false") }),
             ("a not-live reading named in the toggle", Self.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
                 $0 + "\nfunc zz(_ r: PairedPhoneRead) -> Bool { r == .notLive }" }),
         ]
@@ -3259,9 +3271,12 @@ struct PairingStructureTests {
         "guard let key = try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: Data(block.enclaveBlock)) else { return nil }": 1]]
 
     /// The live enclave seam: declared, and built by the pairing wiring.
+    // AMENDED (#388, deliberate): and by the Replies wiring, on its one
+    // signer's line (was: the pairing wiring alone).
     static let liveEnclaveSites: [String: [String: Int]] = [
         enclavePath: ["struct MacEnclaveSigner: MacEnclave {": 1],
-        controllerPath: ["enclave: MacEnclaveSigner(),": 1]]
+        controllerPath: ["enclave: MacEnclaveSigner(),": 1],
+        "Sources/NapCat/" + ReplyLinkHostStructureTests.switchFile: [RepliesStructureTests.signerLine: 1]]
 
     /// Every line naming the block's type in the four targets: the signer's
     /// declarations, the enclave's make and restore, the slot's one write and
@@ -3399,7 +3414,7 @@ struct PairingStructureTests {
             failures.append("the key's access control is signing alone, after the first unlock, this Mac only — exactly as pinned: \(line)")
         }
         failures += appSiteFailures(#"\bMacEnclaveSigner\b"#, in: sources, allowed: liveEnclaveSites,
-                                    rule: "the live enclave is declared once and built by the pairing wiring alone")
+                                    rule: "the live enclave is declared once and built by two wirings alone, the pairing's and the Replies'")
         failures += appSiteFailures(#"\bMacKeyBlock\b"#, in: sources, allowed: blockTypeSites,
                                     rule: "the block's type is held by the controller once, and by nothing outside the slot and the signer")
         failures += appSiteFailures(#"\benclaveBlock\b"#, in: sources, allowed: enclaveBlockSites,
@@ -3480,6 +3495,7 @@ struct PairingStructureTests {
             ("the enclave named in the model", appended(model, "let zz = SecureEnclave.isAvailable")),
             ("an access control made in the slot", appended(Self.slotPath, "let zz = SecAccessControlCreateWithFlags(nil, a, [], nil)")),
             ("a second live enclave", appended(model, "let zz = MacEnclaveSigner()")),
+            ("a second live enclave in the Replies wiring", appended("Sources/NapCat/" + ReplyLinkHostStructureTests.switchFile, "let zz = MacEnclaveSigner()")),
             ("the block in the ceremony's state", edited(Self.ceremonyPath, "    private var nonce: [UInt8]?\n",
                                                           "    private var nonce: [UInt8]?\n    private var zz: MacKeyBlock?\n")),
             ("the block in the begin event", edited(Self.ceremonyPath,
