@@ -80,7 +80,7 @@ import Testing
     /// URL in a string literal no longer cuts its line and hides what
     /// follows it. Block comments and string literals stay in.
     static func codeOnly(_ text: String) -> String {
-        guard text.contains("//") else { return text }      // a comment opens only at a `//`
+        guard holds("//", in: text) else { return text }    // a comment opens only at a `//`
         let scalars = Array(text.unicodeScalars)
         let kinds = lexemes(scalars)
         var code = String.UnicodeScalarView()
@@ -95,7 +95,7 @@ import Testing
     /// starts with `//` is not a comment and stays in (an interpolation on
     /// it is code), and a CR or CRLF line end ends a line.
     static func wholeLineCommentsRemoved(_ text: String) -> String {
-        guard text.contains("//") else { return text }      // a comment opens only at a `//`
+        guard holds("//", in: text) else { return text }    // a comment opens only at a `//`
         let scalars = Array(text.unicodeScalars)
         let kinds = lexemes(scalars)
         var kept = String.UnicodeScalarView()
@@ -157,7 +157,23 @@ import Testing
 
     /// Whether cleaning can change `text` at all: with no backtick and no
     /// `/*` (a block comment opens only there), every copy is the text.
-    static func mayClean(_ text: String) -> Bool { text.contains("`") || text.contains("/*") }
+    static func mayClean(_ text: String) -> Bool { holds("`", in: text) || holds("/*", in: text) }
+
+    /// Whether the ASCII characters of `mark` stand in a row in `text`,
+    /// wherever they stand and whatever follows them: read byte for byte
+    /// over the UTF-8, where each is one byte that is part of no other
+    /// character. One C library call, because the locks ask this of whole
+    /// files thousands of times and the tests are built without optimisation.
+    static func holds(_ mark: String, in text: String) -> Bool {
+        var mark = mark
+        var text = text
+        return text.withUTF8 { (bytes: UnsafeBufferPointer<UInt8>) -> Bool in
+            mark.withUTF8 { (wanted: UnsafeBufferPointer<UInt8>) -> Bool in
+                guard let start = bytes.baseAddress, let first = wanted.baseAddress else { return false }   // an empty text
+                return memmem(start, bytes.count, first, wanted.count) != nil
+            }
+        }
+    }
 
     /// Every match of `pattern` in `text`, as written. Every #153 check and
     /// its probes run through this one engine (NSRegularExpression).
@@ -1244,6 +1260,38 @@ import Testing
         for (name, text, uncut) in wholeLineCases {
             #expect(Self.wholeLineCommentsRemoved(text) == uncut,
                     "wholeLineCommentsRemoved, \(name): \(Self.wholeLineCommentsRemoved(text).debugDescription)")
+        }
+    }
+
+    /// As the Mac's `thePreChecksFindEachMarkWhereverItStands`: a backtick, a
+    /// `/*` and a `//` are found at the very start and the very end of a text
+    /// and with a combining mark right behind them; an empty text and a slash
+    /// or a star on its own hold none.
+    @Test func thePreChecksFindEachMarkWhereverItStands() {
+        let followers: [(name: String, text: String)] = [("nothing", ""), ("U+0301", "\u{301}"), ("U+FE0F", "\u{FE0F}")]
+        for (name, follower) in followers {
+            for mark in ["`", "/*"] {
+                let marked: String = mark + follower
+                let texts: [String] = [marked, marked + " b", "a " + marked, "a " + marked + " b"]
+                for text in texts {
+                    #expect(Self.mayClean(text), "mayClean, \(name) behind the mark: \(text.debugDescription)")
+                }
+            }
+            let comment: String = "//" + follower
+            let stripped: [(text: String, left: String)] = [
+                (comment, ""), (comment + " b\nlet x = 1", "\nlet x = 1"), ("let x = 1\n" + comment, "let x = 1\n"),
+            ]
+            for (text, left) in stripped {
+                #expect(Self.codeOnly(text) == left, "codeOnly, \(name) behind the mark: \(text.debugDescription)")
+                #expect(Self.wholeLineCommentsRemoved(text) == left,
+                        "wholeLineCommentsRemoved, \(name) behind the mark: \(text.debugDescription)")
+            }
+        }
+        for text in ["", "/ *", "a /", "* a"] {
+            #expect(!Self.mayClean(text), "mayClean, no mark: \(text.debugDescription)")
+            #expect(!Self.holds("//", in: text), "no comment opens: \(text.debugDescription)")
+            #expect(Self.codeOnly(text) == text, "codeOnly, no mark: \(text.debugDescription)")
+            #expect(Self.wholeLineCommentsRemoved(text) == text, "wholeLineCommentsRemoved, no mark: \(text.debugDescription)")
         }
     }
 
