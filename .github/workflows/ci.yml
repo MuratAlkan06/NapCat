@@ -1,6 +1,12 @@
 name: CI
 
-on: [push, pull_request]
+# One run per push: a branch is checked through its pull request, main when
+# it moves. pull_request takes no branch or path filter: the required check
+# "Build and test" must report on every pull request.
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 permissions:
   contents: read
@@ -15,9 +21,9 @@ jobs:
     # branch ruleset requires that literal status-check context.
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    # At least 30% headroom: the slowest leg seen so far needed about 21
-    # minutes (#287).
-    timeout-minutes: 35
+    # At least 30% headroom: over 15 successful runs the legs' median was
+    # 24.5 minutes and the slowest took 27 min 27 s (#287).
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -41,9 +47,9 @@ jobs:
     # unsigned and runs its unit tests on a simulator picked at run time.
     name: iOS tests
     runs-on: macos-26
-    # At least 30% headroom: the slowest run seen so far took about 18
-    # minutes (#287).
-    timeout-minutes: 30
+    # At least 30% headroom: the slowest of 15 successful runs took 24 min
+    # 39 s (#287).
+    timeout-minutes: 40
     steps:
       - name: Print runner inventory
         run: |
