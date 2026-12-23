@@ -1105,15 +1105,18 @@ struct ApprovalGateOracleTests {
     /// AMENDED (the reply plugin's marketplace, deliberate): three more
     /// inputs, from the floor tests' three rows for its name (a command, a
     /// path and a file's text): each is the oracle's answer, kept.
+    /// AMENDED (the reply plugin's scripts, deliberate): two more inputs, from
+    /// the floor tests' two rows for the scripts that install and uninstall
+    /// it: each is the oracle's answer, kept.
     static let widerTallies: [String: [Int]] = [
-        "developer, mask 0": [2_781, 96, 25, 26, 97, 0, 18, 0, 4, 271],
-        "developer, mask 1": [2_718, 97, 27, 26, 98, 0, 9, 68, 4, 271],
-        "developer, mask 2": [2_720, 101, 31, 29, 99, 0, 13, 50, 4, 271],
-        "developer, mask 3": [2_653, 102, 33, 31, 100, 0, 4, 120, 4, 271],
-        "developer, mask 4": [2_713, 100, 25, 29, 110, 0, 14, 51, 4, 272],
-        "developer, mask 5": [2_650, 101, 27, 29, 111, 0, 5, 119, 4, 272],
-        "developer, mask 6": [2_652, 105, 31, 32, 112, 0, 9, 101, 4, 272],
-        "developer, mask 7": [2_585, 106, 33, 34, 0, 113, 0, 171, 4, 272],
+        "developer, mask 0": [2_783, 96, 25, 26, 97, 0, 18, 0, 4, 271],
+        "developer, mask 1": [2_720, 97, 27, 26, 98, 0, 9, 68, 4, 271],
+        "developer, mask 2": [2_722, 101, 31, 29, 99, 0, 13, 50, 4, 271],
+        "developer, mask 3": [2_655, 102, 33, 31, 100, 0, 4, 120, 4, 271],
+        "developer, mask 4": [2_715, 100, 25, 29, 110, 0, 14, 51, 4, 272],
+        "developer, mask 5": [2_652, 101, 27, 29, 111, 0, 5, 119, 4, 272],
+        "developer, mask 6": [2_654, 105, 31, 32, 112, 0, 9, 101, 4, 272],
+        "developer, mask 7": [2_587, 106, 33, 34, 0, 113, 0, 171, 4, 272],
     ]
 
     /// THE SHELL KIND'S DIFFERENTIAL. Under the listed commands alone the

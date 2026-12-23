@@ -798,6 +798,26 @@ struct ApprovalClassificationTests {
         #expect(Self.gate("Bash", Self.bashPreview("ls -l /tmp/elsewhere/" + name)) == Self.floor(.ownNames), "a path of it")
     }
 
+    /// A listed command whose description names the script that installs the
+    /// reply plugin, or the one that uninstalls it, stays on the Mac, as does
+    /// a command that runs one; the same command with a description that only
+    /// comes near the name forwards.
+    @Test func aPromptThatNamesTheReplyPluginsScriptsIsKept() {
+        let name: String = "install-claude-plugin"
+        let near: String = name.replacingOccurrences(of: "-", with: "_")
+        #expect(!ApprovalGate.bashCommands.isEmpty && near != name, "vacuity: the listed commands are read")
+        for command in ApprovalGate.bashCommands {
+            for script in [name, "un" + name] {
+                let described = Self.object([("command", Self.quote(command)), ("description", Self.quote("Check " + script))])
+                #expect(Self.gate("Bash", described) == Self.floor(.privilegedFootprint), "\(script): \(command)")
+            }
+            let control = Self.object([("command", Self.quote(command)), ("description", Self.quote("Check " + near))])
+            #expect(Self.gate("Bash", control) == Self.forwardBash, "control: \(command)")
+        }
+        let run: String = Self.bashPreview("./scripts/" + name + ".sh")
+        #expect(Self.gate("Bash", run) == Self.floor(.privilegedFootprint), "a run of it")
+    }
+
     /// The Reads that forwarded until #231: each passes every check, and each
     /// now stays on the Mac as `localOnly.read`.
     static let ordinaryReads: [Row] = [
