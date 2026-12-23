@@ -162,9 +162,13 @@ struct RepliesPresentationTests {
             #expect(last == SettingsSection(title: "Replies", rows: [.replies(isOn: isOn, lines: lines, hint: MenuStateModel.repliesHint)]))
         }
         #expect(MenuStateModel.repliesToggleTitle == "Preview: replies from your iPhone")
-        // AMENDED (#388, deliberate): the hint says what on does (was: first,
-        // that this version does not offer replies yet).
-        #expect(MenuStateModel.repliesHint == "On, NapCat listens on this Mac for Claude Code sessions that take replies from your paired iPhone. "
+        // AMENDED (#388, deliberate): the hint says first that this version
+        // does not deliver replies yet, and that on sends the end of Claude's
+        // last message through iCloud (was: that this version does not offer
+        // replies yet, then what on does on this Mac alone), since on now
+        // makes offers and no reply is delivered.
+        #expect(MenuStateModel.repliesHint == "This version does not deliver replies yet. While on, NapCat listens on this Mac for Claude Code "
+            + "sessions that take replies from your paired iPhone, and sends the end of Claude's last message to it through your iCloud. "
             + "Off ends every open reply at once. Only this switch, on this Mac, turns Replies on.")
     }
 

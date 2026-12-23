@@ -160,18 +160,18 @@ menu and Settings › Claude say so. A pairing, a stop or a stored switch that
 cannot be read as it should be keeps Replies off or not listening. An offer
 or a status that NapCat cannot sign is not written.
 
-While Replies are on, NapCat offers at most one reply each time a session
-reports that it is idle after finishing a turn. An offer is one record in
-your own private iCloud database, in Remote approvals' zone, named by a
-random ID and signed by the Mac's pairing key. It holds the project label
-the session states, the end of Claude's last message, whether that end was
-cut, a digest of the pairing and the signature, each encrypted; and, not
-encrypted, its kind, when it was made, when it ends (within ten minutes) and
-the record format's version number. The label and the end of the message are
-the session's own statements, shown as received. NapCat reads the stop
-record before every offer: while it is there, or while it is not read as
-gone, no offer is made. A stop found ends every open reply. No reply from a
-phone is read or delivered by this build.
+While Replies are on, NapCat gives you at most one chance to reply from the
+iPhone each time a session reports that it is idle after finishing a turn.
+This offer is one record in your own private iCloud database, in Remote
+approvals' zone, named by a random ID and signed by the Mac's pairing key.
+It holds the project label the session states, the end of Claude's last
+message, whether that end was cut, a digest of the pairing and the
+signature, each encrypted; and, not encrypted, its kind, when it was made,
+when it ends (within ten minutes) and the record format's version number.
+The label and the end of the message are the session's own statements, shown
+as received. NapCat reads the stop record before every offer: while it is
+there, or while it is not read as gone, no offer is made. A stop found ends
+every open reply. No reply from a phone is read or delivered by this build.
 
 Each offer gets at most one status, its outcome, as one more signed record.
 It holds the outcome, a digest of the pairing, a digest of the reply where

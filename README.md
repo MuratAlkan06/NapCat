@@ -1006,26 +1006,30 @@ force until you switch Remote approvals or Replies back on at the Mac; the
 Mac then removes the stop and confirms it is gone, and both stay off if it
 cannot. Each of the two switches comes back only when you switch that one on.
 
-**Replies.** The Replies switch in **Settings › Claude** is off by default,
-and only that switch, on this Mac, turns Replies on. While the switch is on,
-an iPhone is paired and this build can reach iCloud, NapCat listens on this
-Mac for Claude Code sessions
-that take replies from the paired iPhone, at a socket only your user can
-reach. Switching it off, **Unpair…**, a new pairing, a stop found from the
-iPhone and quitting NapCat each end every open reply. When a session reports
-a reply it could not confirm, reports one as a command, or sends no word
-after one, NapCat turns Replies off until you turn them on here, and the
-menu and **Settings › Claude** say so.
+**Replies.** No reply from a phone is read or delivered by this build. The
+Replies switch in **Settings › Claude** is off by default, and only that
+switch, on this Mac, turns Replies on. While the switch is on, an iPhone is
+paired and this build can reach iCloud, NapCat listens on this Mac for
+Claude Code sessions that take replies from the paired iPhone. It listens at
+a socket only your user can reach. Switching it off, **Unpair…**, a new
+pairing, a stop found from the iPhone and quitting NapCat each end every
+open reply. When a session reports a reply it could not confirm, reports one
+as a command, or sends no word after one, NapCat turns Replies off until you
+turn them on here. The menu and **Settings › Claude** then say so.
 
-While Replies are on, NapCat offers at most one reply each time a session
-reports that it is idle after finishing a turn. An offer is one record in
-your private iCloud database, signed by this Mac, and it ends within ten
-minutes. It carries the project label the session states and the end of
-Claude's last message, both as received. NapCat looks for the stop record
-before every offer: while it is there, or while a look does not find it
-gone, no offer is made. When an offer ends, NapCat writes its outcome as one
-signed record; it starts no such write after **Unpair…** or a new pairing.
-No reply from a phone is read or delivered by this build.
+While Replies are on, NapCat gives you at most one chance to reply from the
+iPhone each time a session reports that it is idle after finishing a turn.
+This offer is one record in your private iCloud database, signed by this
+Mac, and it ends within ten minutes. It carries the project label the
+session states and the end of Claude's last message, both as received.
+NapCat looks for the stop record before every offer: while it is there, or
+if NapCat cannot check iCloud for it, NapCat makes no offer. When an offer
+ends, NapCat writes its outcome as at most one signed record. It starts no
+such write after **Unpair…** or a new pairing.
+
+The iPhone app has a Replies switch of its own in its Settings, off by
+default: it decides whether that iPhone looks for offers, shows them and is
+notified of them, and it never turns Replies on at the Mac.
 
 While a reply offer is open, the end of Claude's last message, as it was
 written, and your reply are stored in your private iCloud database until
