@@ -82,6 +82,130 @@ import UIKit
         #expect(ReceiverScreen.capLine(rowCount: feed.alerts.count) != nil)
     }
 
+    // MARK: The title and the pill (#392)
+
+    /// The pill stands under the title at the accessibility text sizes, and
+    /// beside it at every other.
+    @Test func thePillStandsUnderTheTitleAtTheAccessibilitySizes() {
+        let stacked: [DynamicTypeSize] = DynamicTypeSize.allCases.filter { ReceiverScreen.stacksTitle(at: $0) }
+        let expected: [DynamicTypeSize] = [.accessibility1, .accessibility2, .accessibility3, .accessibility4, .accessibility5]
+        #expect(stacked == expected)
+    }
+
+    /// The least of the pill's sizes under the title fits every state's
+    /// words between the margins of the narrowest screen, 320 points; at
+    /// the largest text size they would not.
+    @Test @MainActor func everyStatesPillFitsUnderTheTitle() {
+        let room: CGFloat = 320 - 2 * ThemeID.fallback.theme.margin
+        func width(_ state: ConnectionState, at size: DynamicTypeSize) -> CGFloat {
+            UIHostingController(rootView: ConnectionPill(state: state).environment(\.dynamicTypeSize, size))
+                .sizeThatFits(in: CGSize(width: 4000, height: 4000)).width
+        }
+        for state in ConnectionState.allCases {
+            let least: CGFloat = width(state, at: .xxxLarge)
+            #expect(least > 0 && least <= room, "\(state): \(least)")
+        }
+        #expect(width(.iCloudUnavailable, at: .accessibility5) > room, "vacuity: the text size counts")
+    }
+
+    /// The title's row as its source says it: one layout or the other, by
+    /// the text size read from the environment, the title before the pill in
+    /// both, a heading; side by side, the space between them; one under the
+    /// other, the pill at the largest text size at which its words fit.
+    static let titleLayout: String = "let stacked = Self.stacksTitle(at: typeSize) "
+        + "let titleRow = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: theme.innerGap)) "
+        + ": AnyLayout(HStackLayout(alignment: .center, spacing: theme.innerGap)) "
+    static let titleParts: String = "titleRow { Text(Self.title) .font(theme.titleFont) .foregroundStyle(theme.ink) "
+        + ".accessibilityAddTraits(.isHeader) if stacked { fittedPill } else { Spacer(minLength: theme.innerGap) ConnectionPill(state: connection) } }"
+    static let pillHead: String = "private var fittedPill: some View { ViewThatFits(in: .horizontal) { ConnectionPill(state: connection) "
+    static let pillSizes: [String] = ["accessibility4", "accessibility3", "accessibility2", "accessibility1", "xxxLarge"]
+    static let pillTail: String = pillSizes.map { size in "ConnectionPill(state: connection).dynamicTypeSize(...DynamicTypeSize.\(size)) " }.joined()
+    static let titleRow: [String] = ["@Environment(\\.dynamicTypeSize) private var typeSize", titleLayout + titleParts, pillHead + pillTail + "} }"]
+
+    static func titleRowFailures(_ screen: String) -> [String] {
+        let code = SettingsReachabilityTests.flat(screen)
+        return titleRow.filter { !code.contains($0) }.map { "the screen lost '\($0)'" }
+    }
+
+    @Test func theTitleRowFollowsTheTextSize() throws {
+        let app = try CloudKitStructureTests.swiftFiles(under: CloudKitStructureTests.appDir)
+        let screen = try #require(app.first { $0.path == ListStateTests.screenFile }).text
+        #expect(Self.titleRowFailures(screen).isEmpty, "\(Self.titleRowFailures(screen))")
+        let mutants: [(String, String)] = [
+            ("the row kept at every size", screen.replacingOccurrences(of: "let stacked = Self.stacksTitle(at: typeSize)", with: "let stacked = false")),
+            ("the row stacked at every size", screen.replacingOccurrences(of: "let stacked = Self.stacksTitle(at: typeSize)", with: "let stacked = true")),
+            ("the pill not parted from the title", screen.replacingOccurrences(
+                of: "                    } else {\n                        Spacer(minLength: theme.innerGap)\n", with: "                    } else {\n")),
+            ("a pill wider than the screen", screen.replacingOccurrences(of: "                        fittedPill\n",
+                                                                        with: "                        ConnectionPill(state: connection)\n")),
+        ]
+        for (name, mutant) in mutants {
+            #expect(mutant != screen, "'\(name)' did not apply")
+            #expect(!Self.titleRowFailures(mutant).isEmpty, "'\(name)' did not bite")
+        }
+    }
+
+    // MARK: The permission row and the empty state at every text size (#392)
+
+    /// The scroll view `content` stands in, laid out in a window of `size`
+    /// at the text size `text`: how tall its content is, and its visible
+    /// part.
+    @MainActor static func page(_ content: some View, at text: DynamicTypeSize, in size: CGSize) throws -> (content: CGFloat, visible: CGFloat) {
+        let host = UIHostingController(rootView: content.environment(\.dynamicTypeSize, text))
+        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        func scrollView(in view: UIView) -> UIScrollView? {
+            (view as? UIScrollView) ?? view.subviews.lazy.compactMap(scrollView).first
+        }
+        let found = try #require(scrollView(in: host.view))
+        return (found.contentSize.height, found.bounds.inset(by: found.adjustedContentInset).height)
+    }
+
+    /// The permission row's words are whole at every text size, on every
+    /// width of screen: each of its texts, as laid out in its card, draws
+    /// every character it holds.
+    @Test(arguments: DynamicTypeSize.allCases) @MainActor func thePermissionRowsWordsAreWhole(_ text: DynamicTypeSize) {
+        let words: [String] = [PermissionRow.title, PermissionRow.detail, PermissionRow.action]
+        let margins: CGFloat = 2 * ThemeID.fallback.theme.margin
+        for screen: CGFloat in [320, 375, 402, 440] {
+            let texts: [[[Int]]] = VisibleWhitespaceTests.readBack(PermissionRow().themedCard(), width: screen - margins, size: text)
+            #expect(texts.count == words.count)
+            for (word, lines) in zip(words, texts) {
+                let held: Set<Int> = Set(word.utf16.enumerated().filter { $0.element != 0x20 }.map(\.offset))
+                let missing: Set<Int> = held.subtracting(lines.flatMap { $0 })
+                #expect(missing.isEmpty, "\(screen): '\(word)' is cut, \(missing.count) characters not drawn")
+            }
+        }
+    }
+
+    /// The empty state's box is 0.7 of the screen's visible part, or as tall
+    /// as its hero where that is taller, so the hero's text stays in its box
+    /// and off the pill above it. The box is the page's height less what
+    /// stands around it, and a very tall screen gives that.
+    @Test(arguments: [DynamicTypeSize.large, .accessibility5]) @MainActor func theEmptyStatesBoxGrowsWithItsText(_ text: DynamicTypeSize) throws {
+        let theme = ThemeID.fallback.theme
+        let screen = ReceiverScreen(alerts: [], connection: .iCloudUnavailable, fetch: .failed)
+        #expect(screen.list == .empty(.iCloudUnavailable))
+        let hero = UIHostingController(rootView: EmptyStateView(hero: .iCloudUnavailable).environment(\.dynamicTypeSize, text))
+        var outgrown: [CGFloat] = []
+        for size in [CGSize(width: 375, height: 667), CGSize(width: 402, height: 874), CGSize(width: 420, height: 912)] {
+            let tall = try Self.page(screen, at: text, in: CGSize(width: size.width, height: 3000))
+            let around: CGFloat = tall.content - 0.7 * tall.visible
+            let real = try Self.page(screen, at: text, in: size)
+            let box: CGFloat = real.content - around
+            let share: CGFloat = 0.7 * real.visible
+            let needed: CGFloat = hero.sizeThatFits(in: CGSize(width: size.width - 2 * theme.margin, height: 10_000)).height
+            let expected: CGFloat = max(share, needed)
+            #expect(abs(box - expected) <= 1, "\(size): \(box), not \(expected)")
+            if needed > share { outgrown.append(size.height) }
+        }
+        let small: [CGFloat] = text == .large ? [] : [667]
+        #expect(outgrown == small, "the text needs more than the share at the largest size on the small screen alone")
+    }
+
     // MARK: Pull to refresh
 
     /// AMENDED (#194): the screen is handed the prompts waiting here and the

@@ -50,6 +50,10 @@ struct ReceiverScreen: View {
         AlertRow.relative(min(request.createdAt, now), to: now, style: style)
     }
 
+    /// At the accessibility text sizes the title and the pill do not fit side
+    /// by side: the pill stands under the title (#392).
+    nonisolated static func stacksTitle(at size: DynamicTypeSize) -> Bool { size.isAccessibilitySize }
+
     let alerts: [PhoneAlert]
     let connection: ConnectionState
     let fetch: FetchStatus
@@ -64,6 +68,7 @@ struct ReceiverScreen: View {
 
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// The pull's action, read here: the scroll view clears it for its own
     /// content, so the hero and the note get it from the screen.
     @Environment(\.refresh) private var refresh
@@ -84,18 +89,39 @@ struct ReceiverScreen: View {
         return PhoneLine(text: "Capped — the list keeps the latest \(AlertFeed.listLimit) alerts", severity: .nominal)
     }
 
+    /// The pill under the title: at the owner's text size, or, for words
+    /// that would run past the screen's edge there, at the largest of these
+    /// at which they fit, so no state is cut short (#392).
+    private var fittedPill: some View {
+        ViewThatFits(in: .horizontal) {
+            ConnectionPill(state: connection)
+            ConnectionPill(state: connection).dynamicTypeSize(...DynamicTypeSize.accessibility4)
+            ConnectionPill(state: connection).dynamicTypeSize(...DynamicTypeSize.accessibility3)
+            ConnectionPill(state: connection).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            ConnectionPill(state: connection).dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            ConnectionPill(state: connection).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        }
+    }
+
     /// Themed cards on the theme's own ground, in a plain vertical scroll
     /// (system scroll physics), with an in-content title.
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: theme.rowGap) {
-                HStack(alignment: .center, spacing: theme.innerGap) {
+                let stacked = Self.stacksTitle(at: typeSize)
+                let titleRow = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: theme.innerGap))
+                    : AnyLayout(HStackLayout(alignment: .center, spacing: theme.innerGap))
+                titleRow {
                     Text(Self.title)
                         .font(theme.titleFont)
                         .foregroundStyle(theme.ink)
                         .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: theme.innerGap)
-                    ConnectionPill(state: connection)
+                    if stacked {
+                        fittedPill
+                    } else {
+                        Spacer(minLength: theme.innerGap)
+                        ConnectionPill(state: connection)
+                    }
                 }
                 if connection.showsPermissionRow {
                     PermissionRow().themedCard()
@@ -150,7 +176,7 @@ struct ReceiverScreen: View {
                     EmptyStateView(hero: hero)
                         .checkAgainAction(offered: list.offersCheckAgain, refresh: refresh)
                         .frame(maxWidth: .infinity)
-                        .containerRelativeFrame(.vertical) { length, _ in length * 0.7 }
+                        .modifier(HeroBox())
                 case .rows, .staleRows:
                     Text(Self.recentHeader)
                         .font(theme.sectionFont)
@@ -185,6 +211,18 @@ struct ReceiverScreen: View {
         .tint(theme.accent)
         .onAppear { revealed = true }
         .onDisappear { revealed = false }
+    }
+}
+
+/// The empty state's box: 0.7 of the screen's height, the hero in its
+/// middle, and taller where the hero's text needs more, so the text grows
+/// downwards and never over what stands above it (#392).
+private struct HeroBox: ViewModifier {
+    func body(content: Content) -> some View {
+        ZStack {
+            Color.clear.containerRelativeFrame(.vertical) { length, _ in length * 0.7 }
+            content
+        }
     }
 }
 
