@@ -138,13 +138,15 @@ struct ReplyPluginInstallScriptTests {
     """#
 
     /// A stub `stat`: a `<format>|<path>|<answer>` line of the sandbox's
-    /// stat-answers file is the answer for that format and path; anything
-    /// else is the real one's.
+    /// stat-answers file is the answer for that format and path, and the
+    /// answer "fails" is a `stat` that fails; anything else is the real
+    /// one's.
     static let statStub = #"""
     #!/bin/bash
     if [ "$#" -eq 3 ] && [ "$1" = "-f" ]; then
         while IFS='|' read -r format path answer; do
             if [ "$2" = "$format" ] && [ "$3" = "$path" ]; then
+                [ "$answer" != "fails" ] || exit 1
                 printf '%s\n' "$answer"
                 exit 0
             fi
@@ -529,12 +531,15 @@ struct ReplyPluginInstallScriptTests {
         }
     }
 
+    /// What every refusal ends with, after a sentence that has ended.
+    static let promise = ". Nothing was registered."
+
     /// A refusal before Claude Code is called: one error line that says
     /// nothing was registered, no call, no approvals folder.
     static func expectRefusedBeforeAnything(_ run: Sandbox.Run, _ sandbox: Sandbox, _ fragment: String, _ name: String,
                                             sourceLocation: SourceLocation = #_sourceLocation) {
         expectOneError(run, fragment, name, sourceLocation)
-        #expect(run.errors.count == 1 && run.errors.first?.hasSuffix(" Nothing was registered.") == true,
+        #expect(run.errors.count == 1 && run.errors.first?.hasSuffix(promise) == true,
                 "\(name): \(run.errors)", sourceLocation: sourceLocation)
         #expect(sandbox.claudeCalls.isEmpty, "\(name): Claude Code was called: \(sandbox.claudeArguments)", sourceLocation: sourceLocation)
         #expect(!sandbox.exists(sandbox.home + "/Library"), "\(name): the approvals folder was created", sourceLocation: sourceLocation)
@@ -545,7 +550,7 @@ struct ReplyPluginInstallScriptTests {
     static func expectRefusedUnregistered(_ run: Sandbox.Run, _ sandbox: Sandbox, _ fragment: String, _ name: String,
                                           asked: [String] = lists, sourceLocation: SourceLocation = #_sourceLocation) {
         expectOneError(run, fragment, name, sourceLocation)
-        #expect(run.errors.last?.contains("Nothing was registered.") == true, "\(name): \(run.errors)", sourceLocation: sourceLocation)
+        #expect(run.errors.last?.hasSuffix(promise) == true, "\(name): \(run.errors)", sourceLocation: sourceLocation)
         #expect(sandbox.claudeArguments == asked, "\(name): \(sandbox.claudeArguments)", sourceLocation: sourceLocation)
         #expect(!sandbox.isDeclared && !sandbox.isInstalled, "\(name): something was registered", sourceLocation: sourceLocation)
         #expect(sandbox.read(sandbox.receipt) == nil, "\(name): a receipt was written", sourceLocation: sourceLocation)
@@ -569,8 +574,9 @@ struct ReplyPluginInstallScriptTests {
         "ok:         napcat@napcat-app is already registered from \(sandbox.marketplaceRoot) (user scope); registration unchanged."
     }
 
-    /// The receipt's three lines, or what is wrong with it. `version` nil:
-    /// the committed manifest's.
+    /// The receipt's three lines, or what is wrong with it: its date is the
+    /// time in UTC, whatever zone the run was in. `version` nil: the
+    /// committed manifest's.
     static func expectReceipt(_ sandbox: Sandbox, _ name: String, version: String? = nil,
                               sourceLocation: SourceLocation = #_sourceLocation) throws {
         let text = try #require(sandbox.read(sandbox.receipt), "\(name): no receipt", sourceLocation: sourceLocation)
@@ -581,6 +587,9 @@ struct ReplyPluginInstallScriptTests {
         #expect(lines[1] == "path=\(sandbox.marketplaceRoot)", "\(name): \(lines)", sourceLocation: sourceLocation)
         #expect(ChannelInstallStructureTests.matches(lines[2], #"^date=20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"#),
                 "\(name): \(lines)", sourceLocation: sourceLocation)
+        let written = try #require(ISO8601DateFormatter().date(from: String(lines[2].dropFirst("date=".count))), "\(name): \(lines)",
+                                   sourceLocation: sourceLocation)
+        #expect(abs(written.timeIntervalSinceNow) < 3600, "\(name): the date must be in UTC: \(lines[2])", sourceLocation: sourceLocation)
         let attributes = FileManager.default
         let receiptMode = try attributes.attributesOfItem(atPath: sandbox.receipt)[.posixPermissions] as? Int
         let folderMode = try attributes.attributesOfItem(atPath: sandbox.approvals)[.posixPermissions] as? Int
@@ -593,13 +602,19 @@ struct ReplyPluginInstallScriptTests {
 
     /// Run 1 reads the two lists, adds, installs and reads the plugins back;
     /// run 2 reads the two lists and changes nothing. Both write the receipt
-    /// and run Claude Code from `/`.
+    /// and run Claude Code from `/`. Run 1 is in a time zone nine hours from
+    /// UTC, and ends with what to know about new sessions and the undo.
     @Test func aSignedCopyRegistersOnceAndTheSecondRunChangesNothing() throws {
         let sandbox = try Sandbox()
-        let first = try sandbox.install()
+        let first = try sandbox.install(environment: ["TZ": "Asia/Tokyo"])
         #expect(first.status == 0 && first.errors.isEmpty, "run 1: \(first.errors)")
         #expect(first.lines.contains(Self.registeredLine(sandbox)), "run 1: \(first.lines)")
-        #expect(first.lines.suffix(2) == ["Undo with ./scripts/uninstall-claude-plugin.sh and the one command it names.", ""], "run 1: \(first.lines)")
+        let sessions: String = first.lines.suffix(5).prefix(2).joined(separator: " ")
+        #expect(sessions.hasPrefix("New Claude Code sessions load the plugin by themselves; there is nothing to add ")
+                && sessions.hasSuffix(" If you move or rename NapCat.app, the plugin stops"), "run 1: \(first.lines)")
+        let closing: [String] = ["until the app is back at \(sandbox.app) and you run this script again.",
+                                 "Undo with ./scripts/uninstall-claude-plugin.sh and the one command it names.", ""]
+        #expect(Array(first.lines.suffix(3)) == closing, "run 1: \(first.lines)")
         let registering = Self.lists + [Self.add(sandbox), Self.install, Self.pluginList]
         #expect(sandbox.claudeArguments == registering, "run 1: \(sandbox.claudeArguments)")
         #expect(sandbox.isDeclared && sandbox.isInstalled)
@@ -733,10 +748,12 @@ struct ReplyPluginInstallScriptTests {
     }
 
     /// The startup volume is the device of its data volume or that of `/`:
-    /// either is accepted, and no other.
+    /// either is accepted, and no other. A data volume whose device cannot
+    /// be read is no match.
     @Test func anAppOffTheStartupVolumeIsRefused() throws {
         let data = "/System/Volumes/Data"
-        for (app, dataDevice, root, passes) in [("7", "8", "9", false), ("7", "7", "9", true), ("7", "8", "7", true)] {
+        for (app, dataDevice, root, passes) in [("7", "8", "9", false), ("7", "7", "9", true), ("7", "8", "7", true),
+                                               ("7", "fails", "9", false), ("7", "fails", "7", true)] {
             let sandbox = try Sandbox()
             try sandbox.statAnswers([(Self.deviceFormat, sandbox.app, app), (Self.deviceFormat, data, dataDevice), (Self.deviceFormat, "/", root)])
             let run = try sandbox.install()
@@ -765,8 +782,8 @@ struct ReplyPluginInstallScriptTests {
     }
 
     /// A folder that is a symlink, is no folder or is missing, belongs to
-    /// another user, or is writable by a group other than 0 or 80. The error
-    /// names the first such folder.
+    /// another user, is writable by a group other than 0 or 80, or whose
+    /// `stat` answer has another form. The error names the first such folder.
     @Test func aFolderOfTheWrongKindOwnerOrGroupIsRefused() throws {
         typealias Shape = (Sandbox) throws -> Void
         let cases: [(String, Shape, (Sandbox) -> String)] = [
@@ -780,6 +797,8 @@ struct ReplyPluginInstallScriptTests {
              { "the folder \($0.app)/Contents is owned by neither root nor you." }),
             ("group-writable for another group", { try $0.statAnswers([(Self.ownershipFormat, $0.pluginRoot, "4 775 0 20")]) },
              { "the folder \($0.pluginRoot) is writable by a group other than wheel or admin." }),
+            ("an answer of another form", { try $0.statAnswers([(Self.ownershipFormat, $0.app + "/Contents", "drwxr-xr-x root wheel")]) },
+             { "the folder \($0.app)/Contents cannot be checked." }),
             ("two folders at fault", { try $0.mode(0o757, $0.pluginRoot); try $0.mode(0o757, $0.app + "/Contents/MacOS") },
              { "the folder \($0.app)/Contents/MacOS is writable by others." }),
         ]
@@ -1287,7 +1306,7 @@ struct ReplyPluginInstallScriptTests {
             let sandbox = try Sandbox()
             try sandbox.answer("marketplaces", Self.marketplaces(own(sandbox)))
             Self.expectRefusedUnregistered(try sandbox.install(), sandbox, "another marketplace is registered as napcat-app; it was left alone. "
-                + "See it with: claude plugin marketplace list", name)
+                + "See it with: 'claude plugin marketplace list'" + Self.promise, name)
         }
     }
 
@@ -1309,7 +1328,7 @@ struct ReplyPluginInstallScriptTests {
             let entries = own(sandbox)
             try sandbox.answer("plugins", entries.count == 1 ? Self.plugins(entries[0]) : Self.plugins(entries[0], entries[1]))
             Self.expectRefusedUnregistered(try sandbox.install(), sandbox, "a plugin named napcat is already installed from another marketplace "
-                + "or at another scope; it was left alone. See it with: claude plugin list", name)
+                + "or at another scope; it was left alone. See it with: 'claude plugin list'" + Self.promise, name)
         }
     }
 
@@ -1317,7 +1336,7 @@ struct ReplyPluginInstallScriptTests {
         let sandbox = try Sandbox()
         try sandbox.answer("plugins", Self.plugins(Self.entry(enabled: "false", folder: sandbox.pluginRoot)))
         Self.expectRefusedUnregistered(try sandbox.install(), sandbox, "napcat@napcat-app is installed but disabled; it was left as you set it. "
-            + "Enable it with: claude plugin enable napcat@napcat-app --scope user", "disabled")
+            + "Enable it with: 'claude plugin enable napcat@napcat-app --scope user'" + Self.promise, "disabled")
     }
 
     // MARK: - The registration
@@ -1370,7 +1389,8 @@ struct ReplyPluginInstallScriptTests {
     }
 
     /// The read-back must show the one entry, at user scope, enabled, loaded
-    /// from the bundle's own folder, without an error.
+    /// from the bundle's own folder, without an error. The error says what
+    /// may be registered, not that it is.
     @Test func aReadBackThatIsNotTheRegistrationStopsWithoutAReceipt() throws {
         let cases: [(String, (Sandbox) -> String, Int32)] = [
             ("not listed", { _ in Self.plugins() }, 0),
@@ -1390,7 +1410,7 @@ struct ReplyPluginInstallScriptTests {
             let asked = Self.lists + [Self.add(sandbox), Self.install, Self.pluginList]
             Self.expectStoppedWithoutReceipt(try sandbox.install(), sandbox,
                                              ["does not list napcat@napcat-app once, at user scope, enabled, loaded from \(sandbox.pluginRoot), without an error. "
-                                                + "The marketplace napcat-app and the plugin are registered and no receipt was written.",
+                                                + "The marketplace napcat-app and the plugin may be registered, and no receipt was written.",
                                               "./scripts/uninstall-claude-plugin.sh"], name, asked: asked)
         }
     }
@@ -1586,13 +1606,14 @@ struct ReplyPluginInstallScriptTests {
     }
 
     /// Without all three (the plugin at user scope, the marketplace at the
-    /// folder, a receipt that records that folder) nothing is removed.
+    /// folder, a receipt that records that folder) nothing is removed. A
+    /// receipt that is there is kept, and the run says so.
     @Test func theUninstallerLeavesAloneWhatItCannotShowIsTheInstallers() throws {
         typealias Shape = (Sandbox) throws -> Void
-        let noReceipt = ", so this script cannot show the installer registered it. To uninstall it yourself: "
-            + "claude plugin uninstall napcat@napcat-app --scope user; then run this script again."
-        let marketplaceAlone = "without the plugin napcat@napcat-app (user scope). " + Self.advice
-        let cases: [(String, Shape, String)] = [
+        let noReceipt: [String] = [", so this script cannot show the installer registered it. To uninstall it yourself: "
+            + "claude plugin uninstall napcat@napcat-app --scope user; then run this script again."]
+        let marketplaceAlone: [String] = ["without the plugin napcat@napcat-app (user scope). " + Self.advice]
+        let cases: [(String, Shape, [String])] = [
             ("no receipt", { try $0.setAside($0.receipt) }, noReceipt),
             ("a receipt of another path", { try $0.writeReceipt("version=1\npath=/Users/someone/market\n") }, noReceipt),
             ("a receipt of a longer path", { try $0.writeReceipt("version=1\npath=\($0.marketplaceRoot)/\n") }, noReceipt),
@@ -1602,20 +1623,23 @@ struct ReplyPluginInstallScriptTests {
                 try sandbox.writeReceipt("version=" + String(repeating: "1", count: 1100) + "\n" + sandbox.matchingReceipt)
             }, noReceipt),
             ("another marketplace", { try $0.answer("marketplaces-declared", Self.marketplaces(Self.ownMarketplace("/Users/someone/market"))) },
-             "the marketplace registered as napcat-app is not NapCat's folder "),
+             ["the marketplace registered as napcat-app is not NapCat's folder ", "/Contents/Resources/claude; nothing was removed. "]),
             ("no marketplace", { try $0.setAside($0.root + "/claude/declared") },
-             "the plugin napcat@napcat-app (user scope) is registered without the marketplace napcat-app"),
+             ["the plugin napcat@napcat-app (user scope) is registered without the marketplace napcat-app"]),
             ("no plugin", { try $0.setAside($0.root + "/claude/installed") }, marketplaceAlone),
             ("the plugin at another scope only", { try $0.answer("plugins-installed", Self.plugins(Self.entry(scope: "project", folder: $0.pluginRoot))) },
              marketplaceAlone),
         ]
-        for (name, shape, fragment) in cases {
+        for (name, shape, fragments) in cases {
             let sandbox = try Sandbox()
             try sandbox.register()
             try sandbox.writeReceipt(sandbox.matchingReceipt)
             try shape(sandbox)
             let before = sandbox.read(sandbox.receipt)
-            Self.expectLeft(try sandbox.uninstall(), sandbox, fragment, name)
+            let run = try sandbox.uninstall()
+            for fragment in fragments { Self.expectLeft(run, sandbox, fragment, name) }
+            let kept: String = "kept: \(sandbox.receipt), for the registration reported below"
+            #expect(run.lines.contains(kept) == (before != nil), "\(name): \(run.lines)")
             #expect(sandbox.read(sandbox.receipt) == before, "\(name): the receipt is kept as it was")
         }
     }
@@ -1638,6 +1662,10 @@ struct ReplyPluginInstallScriptTests {
         }
     }
 
+    /// What the uninstaller says of a list it cannot read.
+    static let unreadLists = "cannot read Claude Code's marketplaces and plugins: it answered in a way this script does not recognise; "
+        + "nothing was removed. "
+
     /// An unreadable answer to either list is an error, never "nothing to
     /// remove", and the receipt is kept.
     @Test func anUnreadableListIsAnUninstallError() throws {
@@ -1647,14 +1675,14 @@ struct ReplyPluginInstallScriptTests {
                 try sandbox.register()
                 try sandbox.writeReceipt(sandbox.matchingReceipt)
                 try sandbox.answer(answer, bytes: bytes, status: status)
-                Self.expectLeft(try sandbox.uninstall(), sandbox, "cannot read Claude Code's marketplaces and plugins", "\(answer): \(name)", asked: asked)
+                Self.expectLeft(try sandbox.uninstall(), sandbox, Self.unreadLists, "\(answer): \(name)", asked: asked)
                 #expect(sandbox.exists(sandbox.receipt), "\(answer): \(name)")
             }
         }
         let sandbox = try Sandbox()
         try sandbox.writeReceipt(sandbox.matchingReceipt)
         let run = try sandbox.run(Self.uninstaller, path: "/usr/bin:/bin")
-        Self.expectLeft(run, sandbox, "cannot find the claude command on your PATH", "no claude", asked: [])
+        Self.expectLeft(run, sandbox, "cannot find the claude command on your PATH; nothing was removed. ", "no claude", asked: [])
         #expect(sandbox.exists(sandbox.receipt))
     }
 
@@ -1667,7 +1695,7 @@ struct ReplyPluginInstallScriptTests {
                 try sandbox.register()
                 try sandbox.writeReceipt(sandbox.matchingReceipt)
                 try sandbox.readerWord(kind, word)
-                Self.expectLeft(try sandbox.uninstall(), sandbox, "cannot read Claude Code's marketplaces and plugins", "\(kind): '\(word)'", asked: asked)
+                Self.expectLeft(try sandbox.uninstall(), sandbox, Self.unreadLists, "\(kind): '\(word)'", asked: asked)
                 #expect(sandbox.isInstalled && sandbox.read(sandbox.receipt) == sandbox.matchingReceipt, "\(kind): '\(word)'")
             }
         }
@@ -1696,7 +1724,9 @@ struct ReplyPluginInstallScriptTests {
     }
 
     /// A symlinked approvals folder: no receipt is read or removed through
-    /// it. A receipt that is a symlink or a folder is reported and left.
+    /// it. A receipt that is a symlink or a folder is reported and left. With
+    /// the plugin registered, a receipt that is a symlink is not read
+    /// either, whatever it records: nothing is uninstalled.
     @Test func theUninstallerFollowsNoLink() throws {
         for registered in [true, false] {
             let sandbox = try Sandbox()
@@ -1718,5 +1748,12 @@ struct ReplyPluginInstallScriptTests {
             Self.expectLeft(try sandbox.uninstall(), sandbox, "\(sandbox.receipt) is ", "receipt, \(asFolder)")
             #expect(sandbox.exists(sandbox.receipt))
         }
+        let linked = try Sandbox()
+        try linked.register()
+        try linked.writeReceipt(linked.matchingReceipt)
+        try linked.replaceByLink(linked.receipt)
+        Self.expectLeft(try linked.uninstall(), linked, "no readable receipt records \(linked.marketplaceRoot), so this script cannot show",
+                        "a linked receipt, the plugin registered")
+        #expect(linked.isInstalled && linked.read(linked.receipt) == linked.matchingReceipt)
     }
 }

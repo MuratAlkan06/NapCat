@@ -446,12 +446,12 @@ MARKETPLACE="$(registered_marketplace)" \
 PLUGIN="$(registered_plugin)" \
     || refuse "cannot read Claude Code's plugins: claude plugin list --json answered in a way this script does not recognise."
 [ "$MARKETPLACE" != "other" ] \
-    || refuse "another marketplace is registered as $MARKETPLACE_NAME; it was left alone. See it with: claude plugin marketplace list"
+    || refuse "another marketplace is registered as $MARKETPLACE_NAME; it was left alone. See it with: 'claude plugin marketplace list'."
 case "$PLUGIN" in
     *" elsewhere"* | *" foreign"*)
-        refuse "a plugin named $PLUGIN_NAME is already installed from another marketplace or at another scope; it was left alone. See it with: claude plugin list" ;;
+        refuse "a plugin named $PLUGIN_NAME is already installed from another marketplace or at another scope; it was left alone. See it with: 'claude plugin list'." ;;
     disabled)
-        refuse "$PLUGIN_ID is installed but disabled; it was left as you set it. Enable it with: claude plugin enable $PLUGIN_ID --scope user" ;;
+        refuse "$PLUGIN_ID is installed but disabled; it was left as you set it. Enable it with: 'claude plugin enable $PLUGIN_ID --scope user'." ;;
 esac
 
 # --- 6. The registration ---
@@ -466,7 +466,7 @@ else
         || die "claude plugin install did not answer that $PLUGIN_ID was installed. The marketplace $MARKETPLACE_NAME is declared, the plugin may be installed, and no receipt was written. See what is left with ./scripts/uninstall-claude-plugin.sh."
     PLUGIN="$(registered_plugin)" || PLUGIN=""
     [ "$PLUGIN" = "exact" ] \
-        || die "Claude Code does not list $PLUGIN_ID once, at user scope, enabled, loaded from $PLUGIN_ROOT, without an error. The marketplace $MARKETPLACE_NAME and the plugin are registered and no receipt was written. See what is left with ./scripts/uninstall-claude-plugin.sh."
+        || die "Claude Code does not list $PLUGIN_ID once, at user scope, enabled, loaded from $PLUGIN_ROOT, without an error. The marketplace $MARKETPLACE_NAME and the plugin may be registered, and no receipt was written. See what is left with ./scripts/uninstall-claude-plugin.sh."
     echo "registered: $PLUGIN_ID at user scope, from the marketplace $MARKETPLACE_NAME at $MARKETPLACE_ROOT"
 fi
 
