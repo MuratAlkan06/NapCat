@@ -19,7 +19,8 @@ import Testing
 /// 5. one table: one construction, one stored property, named at pinned
 ///    lines, and the table's slots read at one line outside its file;
 /// 6. its road is pinned whole, and every whole pin reads it;
-/// 7. the switch is written at two lines and read at pinned lines;
+/// 7. the switch's latch is written at two lines and read at pinned lines,
+///    and so is the switch;
 /// 8. no field of the peer is read; the peer reader's answer is handed on;
 /// 9. a link's handle is built on one line;
 /// 10. one logger in the reply path, at one line, logging closed codes;
@@ -33,7 +34,9 @@ import Testing
 ///     on two;
 /// 14. the lowest version stands on its one line, as its pin builds it;
 /// 15. the host's test files and the slot table's join the lists of test
-///     files that touch nothing live.
+///     files that touch nothing live;
+/// 16. the stops are counted at two lines and read at pinned lines, and
+///     their lock is held for one read or one raise.
 struct ReplyLinkHostStructureTests {
     typealias Sources = ApprovalChannelStructureTests.Sources
     typealias RecordPath = ApprovalRecordPathStructureTests
@@ -329,8 +332,10 @@ struct ReplyLinkHostStructureTests {
 
     // MARK: - 5. One table
 
+    // AMENDED (#388, deliberate): the table reads the switch (was: the
+    // latch).
     static let tableLine: String =
-        "private lazy var table: ReplySlotTable = ReplySlotTable(repliesOn: { [weak self] in self?.running == true }, lifetime: lifetime)"
+        "private lazy var table: ReplySlotTable = ReplySlotTable(repliesOn: { [weak self] in self?.isOn == true }, lifetime: lifetime)"
     static let slotsLine = "let holding: Bool = !table.slots.isEmpty"
     /// The audit's line for an event with no live slot: its code alone.
     static let noSlotLine = "case .table(.ignored(_, .noSlot)): ReplySlotAudit.ignored(nil, .noSlot).code"
@@ -384,20 +389,26 @@ struct ReplyLinkHostStructureTests {
         "mismatch static func heard(_ code: ReplyFrames.TripCode) -> Halt { switch code { case .command: .command",
         "case .kept: .kept case .late: .late case .mismatch: .mismatch } }",
     ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the stops are read as the latch goes on
+    // (was: the latch alone).
     static let startWhole: String = [
         "} func start() -> Bool { dispatchPrecondition(condition: .notOnQueue(queue)) return queue.sync { guard",
         "listener?.start(onConnection: { [weak self] in self?.accept($0) }, onRefused: { [weak self] in",
-        "self?.peerRefused() }) == true else { return false } running = true return true } }",
+        "self?.peerRefused() }) == true else { return false } startedAt = stops.all running = true return true } }",
     ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the stop is counted on the caller's thread
+    // before the wait (was: the wait alone).
     static let killWhole: String = [
-        "} func kill(_ cause: ReplyKillCause) { dispatchPrecondition(condition: .notOnQueue(queue)) queue.sync {",
+        "} func kill(_ cause: ReplyKillCause) { dispatchPrecondition(condition: .notOnQueue(queue)) let silent: Int =",
+        "cause.asksForStatus ? 0 : 1 stopCounts.withLock { $0.all += 1; $0.withNoStatus += silent } queue.sync {",
         "stopAll(cause) } }",
     ].joined(separator: " ")
     // AMENDED (#388, deliberate): the door reads the standing and the episode
-    // it is called for (was: the standing alone).
+    // it is called for (was: the standing alone); and its first guard reads
+    // the switch (was: the latch).
     static let mintWhole: String = [
         "} func mint(on id: ReplyLinkID, episode: Int, shown: [UInt8]) -> ReplyMint? {",
-        "dispatchPrecondition(condition: .notOnQueue(queue)) return queue.sync { guard running else { return",
+        "dispatchPrecondition(condition: .notOnQueue(queue)) return queue.sync { guard isOn else { return",
         "refuseDoor(.notRunning) } guard let link = links[id] else { return refuseDoor(.noLink) } guard",
         "link.admitted, let claim = link.claim else { return refuseDoor(.noHello) } guard link.idle, link.episode",
         "== episode else { return refuseDoor(.notIdle) } let reading = now()",
@@ -511,8 +522,10 @@ struct ReplyLinkHostStructureTests {
         "} private func repliesOff(_ halt: Halt) { guard running else { return } stopAll(.repliesOff)",
         "audit(.halted(halt)) halted(halt) }",
     ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the write door reads the switch (was: the
+    // latch).
     static let writableWhole: String = [
-        "} private func writable(_ id: ReplyLinkID) -> SeamConnection? { guard running else { return nil } return",
+        "} private func writable(_ id: ReplyLinkID) -> SeamConnection? { guard isOn else { return nil } return",
         "links[id]?.connection }",
     ].joined(separator: " ")
     static let badFrameWhole: String = [
@@ -527,8 +540,10 @@ struct ReplyLinkHostStructureTests {
     static let endedWhole: String = [
         "} private func ended(_ id: ReplyLinkID) { close(id, at: now()) }",
     ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the stop is counted right after the latch
+    // goes off, before the table's kill (was: not counted).
     static let stopAllWhole: String = [
-        "} private func stopAll(_ cause: ReplyKillCause) { running = false let reading = now()",
+        "} private func stopAll(_ cause: ReplyKillCause) { running = false stopCounts.withLock { $0.all += 1 } let reading = now()",
         "apply(.kill(cause), at: reading) for id in links.keys.sorted(by: { $0.value < $1.value }) { close(id,",
         "at: reading) } tickTimer?.cancel() tickTimer = nil listener?.stop() }",
     ].joined(separator: " ")
@@ -539,8 +554,10 @@ struct ReplyLinkHostStructureTests {
         "tickTimer = timer timer.resume() } else if !holding, let timer = tickTimer { timer.cancel() tickTimer =",
         "nil } }",
     ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the evidence door's first step reads the
+    // switch (was: the latch).
     static let handWhole: String = [
-        "} private func hand(_ evidence: ReplyEvidence) { guard running else { return audit(.evidenceIdle) }",
+        "} private func hand(_ evidence: ReplyEvidence) { guard isOn else { return audit(.evidenceIdle) }",
         "guard verifying < limits.maxEvidences else { return audit(.evidenceFull) } verifying += 1 let slot =",
         "ReplySlotID(hex: evidence.slot).flatMap { table.openSlot($0) } let keys = self.keys verifyQueue.async {",
         "[weak self] in var lines: [ReplyVerifierAudit] = [] let result = ReplyVerifier.verify(evidence, slot:",
@@ -605,9 +622,11 @@ struct ReplyLinkHostStructureTests {
         ("apply", "the trip's code dropped", "        execute(step, at: reading, heard: code)\n", "        execute(step, at: reading)\n"),
         ("repliesOffRule", "a stop's own end counted", "            if case .kill = cause { return false }\n", ""),
         ("execute", "the table's lines not logged", "        for line in step.audit { audit(.table(line)) }\n", ""),
-        ("repliesOff", "the path with no read of the switch", "        guard running else { return }\n        stopAll(.repliesOff)\n",
+        ("repliesOff", "the path with no read of the latch", "        guard running else { return }\n        stopAll(.repliesOff)\n",
          "        stopAll(.repliesOff)\n"),
-        ("writable", "a write once the stop has begun", "        guard running else { return nil }\n", ""),
+        // AMENDED (#388, deliberate): the plant takes out the guard as it now
+        // stands (was: the guard of the latch).
+        ("writable", "a write once a stop is asked", "        guard isOn else { return nil }\n", ""),
         ("badFrame", "a bad frame told twice", "        links[id]?.told = true\n", ""),
         ("close", "a closed link not told", "        if !link.told { apply(.linkEnded(id, .closed), at: reading) }\n", ""),
         ("ended", "a link's own end dropped", "        close(id, at: now())\n", "        links[id] = nil\n"),
@@ -656,18 +675,29 @@ struct ReplyLinkHostStructureTests {
 
     // MARK: - 7. The switch
 
+    // AMENDED (#388, deliberate): the latch is named at five lines: its
+    // declaration, its two writes, the switch's one line and the Replies-off
+    // path's own read (was: eight, the table's, the mint door's, the write
+    // door's and the evidence door's among them, which now read the switch).
     static let runningSites: [String: Int] = [
-        "private var running = false": 1, tableLine: 1, "running = true": 1, "running = false": 1,
-        "guard running else { return refuseDoor(.notRunning) }": 1, "guard running else { return }": 1, "guard running else { return nil }": 1,
-        "guard running else { return audit(.evidenceIdle) }": 1,
+        "private var running = false": 1, "running = true": 1, "running = false": 1, switchLine: 1, "guard running else { return }": 1,
+    ]
+    /// THE switch's one line.
+    static let switchLine = "private var isOn: Bool { running && stops.all == startedAt }"
+    /// The lines that read the switch, beside its own: the table's, the mint
+    /// door's, the write door's and the evidence door's first step.
+    static let switchSites: [String: Int] = [
+        switchLine: 1, tableLine: 1, "guard isOn else { return refuseDoor(.notRunning) }": 1, "guard isOn else { return nil }": 1,
+        "guard isOn else { return audit(.evidenceIdle) }": 1,
     ]
     /// Its two writes (beside its declaration): on in `start()`, off in part 1.
     static let runningWrites: [String: Int] = ["private var running = false": 1, "running = true": 1, "running = false": 1]
 
     /// `sources`: `uncutPathSources()`.
     static func switchFailures(_ sources: Sources) -> [String] {
-        hostSites(sources, #"\brunning\b"#, runningSites, "the switch is read at its pinned lines alone")
-            + hostSites(sources, #"\brunning\s*=(?!=)"#, runningWrites, "the switch is written at two lines: on in start(), off in part 1")
+        hostSites(sources, #"\brunning\b"#, runningSites, "the latch is read at its pinned lines alone")
+            + hostSites(sources, #"\brunning\s*=(?!=)"#, runningWrites, "the latch is written at two lines: on in start(), off in part 1")
+            + hostSites(sources, #"\bisOn\b"#, switchSites, "the switch is read at its pinned lines alone")
     }
 
     @Test func theSwitchIsWrittenAtTwoLines() throws {
@@ -677,6 +707,7 @@ struct ReplyLinkHostStructureTests {
             ("a read in the frame switch", Self.host(sources, "        case .trip(let code):\n", "        case .trip(let code) where running:\n")),
             ("on before the listener", Self.host(sources, "        return queue.sync {\n            guard listener?.start(",
                                                  "        return queue.sync {\n            running = true\n            guard listener?.start(")),
+            ("the switch read in the frame switch", Self.host(sources, "        case .trip(let code):\n", "        case .trip(let code) where isOn:\n")),
         ]
         let controls: [(String, Sources)] = [
             ("names that only contain the word", Self.appended(sources, Self.hostFile, "\nenum ZZ { static let runningCount = 0, isRunning = false }")),
@@ -992,5 +1023,54 @@ struct ReplyLinkHostStructureTests {
         for file in ["ReplySlotTableTests.swift", "ReplyVerifierTests.swift", "DecisionVerifierDifferentialTests.swift"] {
             #expect(ApprovalRecordPathStructureTests.s3TestFiles.contains(file), "\(file) is read by the record path's list")
         }
+    }
+
+    // MARK: - 16. The stops, counted
+
+    static let countLine = "private let stopCounts = OSAllocatedUnfairLock(initialState: Stops())"
+    static let stopsLine = "var stops: Stops { stopCounts.withLock { $0 } }"
+    static let doorRaise = "stopCounts.withLock { $0.all += 1; $0.withNoStatus += silent }"
+    static let stopRaise = "stopCounts.withLock { $0.all += 1 }"
+    static let startRead = "startedAt = stops.all"
+    /// The lock's lines: its declaration, the one read and the two raises,
+    /// each hold on its one line with no call inside.
+    static let countSites: [String: Int] = [countLine: 1, stopsLine: 1, doorRaise: 1, stopRaise: 1]
+    static let holdSites: [String: Int] = [stopsLine: 1, doorRaise: 1, stopRaise: 1]
+
+    /// `sources`: `uncutPathSources()`. With the pins of `start`, `kill` and
+    /// `stopAll` (6.), which hold the order of each line.
+    static func countFailures(_ sources: Sources) -> [String] {
+        hostSites(sources, #"\bstopCounts\b"#, countSites, "the stops are counted under one lock, taken at three lines")
+            + hostSites(sources, #"\bOSAllocatedUnfairLock\b|\bNS\w*Lock\b|\bos_unfair_lock\w*|\bpthread_\w+|\bDispatchSemaphore\b|\bDispatchGroup\b|\.\s*wait\b"#,
+                        [countLine: 1], "the host has one lock, the stops', and waits on nothing else")
+            + hostSites(sources, #"\.\s*(?:withLock\w*|lock\w*|unlock\w*|tryLock)\b"#, holdSites, "each hold is one read or one raise, with no call inside")
+            + hostSites(sources, #"\bstops\b"#, [stopsLine: 1, switchLine: 1, startRead: 1], "the host reads the stops at the switch and in start() alone")
+            + hostSites(sources, #"\bstartedAt\b"#, ["private var startedAt = 0": 1, startRead: 1, switchLine: 1],
+                        "what start() read of the stops is written there and read at the switch alone")
+    }
+
+    @Test func theStopsAreCountedAtTwoLinesUnderAShortHold() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let raise: String = "        " + Self.doorRaise + "\n"
+        let again: String = "        " + Self.stopRaise + "\n"
+        for anchor in [raise, again] {
+            #expect(ApprovalChannelStructureTests.count(anchor, in: RecordPath.text(Self.hostFile, in: sources)) == 1, "vacuity: '\(anchor)' is in the host once")
+        }
+        let canaries: [(String, Sources)] = [
+            ("the hold kept over the door's wait", Self.host(sources, raise + "        queue.sync { stopAll(cause) }\n",
+                "        stopCounts.withLock {\n            $0.all += 1\n            $0.withNoStatus += silent\n            queue.sync { stopAll(cause) }\n        }\n")),
+            ("a call inside the hold", Self.host(sources, again, "        stopCounts.withLock { $0.all += 1; audit(.evidenceIdle) }\n")),
+            ("a third raise", Self.host(sources, "        lastLink += 1\n", again + "        lastLink += 1\n")),
+            ("the cause read inside the hold", Self.host(sources, raise, "        stopCounts.withLock { $0.all += 1; $0.withNoStatus += cause.asksForStatus ? 0 : 1 }\n")),
+            ("the count set back", Self.host(sources, "            " + Self.startRead + "\n", "            stopCounts.withLock { $0 = Stops() }\n            " + Self.startRead + "\n")),
+            ("a second lock", Self.host(sources, "    " + Self.countLine + "\n", "    " + Self.countLine + "\n    private let zzLock = OSAllocatedUnfairLock(initialState: 0)\n")),
+            ("the stops read in the frame switch", Self.host(sources, "        case .trip(let code):\n", "        case .trip(let code) where stops.all == 0:\n")),
+            ("the mark moved at an accept", Self.host(sources, "        lastLink += 1\n", "        startedAt = 0\n        lastLink += 1\n")),
+        ]
+        let controls: [(String, Sources)] = [
+            ("names that only contain the words", Self.appended(sources, Self.hostFile, "\nenum ZZ { static let stopCountsSeen = 0, restarted = 1, nonstops = 2, locked = 3 }"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never stopCounts.withLock { audit($0) }, never DispatchSemaphore"))),
+        ]
+        Self.expectCanaries(sources, Self.countFailures, canaries: canaries, controls: controls)
     }
 }

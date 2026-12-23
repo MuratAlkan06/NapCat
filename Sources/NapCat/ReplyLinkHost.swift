@@ -24,8 +24,10 @@ import os
 // every step the table returns is executed in its order (`execute`). The
 // host writes to a link at four lines: `prepare`, the reply's text, `cancel`,
 // and `bye`, the first and only write to a link whose `hello` it refuses.
-// The stop (`kill`) writes nothing: the switch goes off, every slot ends,
-// every link closes, the timers stop and the socket goes.
+// The stop (`kill`) writes nothing. It is counted as it is asked, on its
+// caller's thread, and from then on the switch reads off: the host starts no
+// further write to a link. Then, on the host's queue, every slot ends, every
+// link closes, the timers stop and the socket goes.
 //
 // Replies stop from inside a turn, as for a `trip`, when a reply handed to
 // a link is not confirmed started in time or its link ends first: the stop
@@ -90,6 +92,13 @@ final class ReplyLinkHost: @unchecked Sendable {
             case .mismatch: "mismatch"
             }
         }
+    }
+
+    /// The stops so far: every one, and those whose cause asks for no
+    /// status.
+    struct Stops: Equatable, Sendable {
+        var all = 0
+        var withNoStatus = 0
     }
 
     /// Why the mint door refused, before the table was asked.
@@ -184,11 +193,20 @@ final class ReplyLinkHost: @unchecked Sendable {
     private let halted: (Halt) -> Void
     private let audit: (Audit) -> Void
     private var listener: SeamListener?
-    /// THE switch: on in `start()` once the listener listens, off in the
-    /// stop. The table reads it right before the reply's text leaves.
+    /// The switch's latch: on in `start()` once the listener listens, off in
+    /// the stop.
     private var running = false
+    /// The stops, counted under one lock held for one read or one raise: by
+    /// the stop's door as it is asked, and by the stop itself.
+    private let stopCounts = OSAllocatedUnfairLock(initialState: Stops())
+    /// The count of every stop as `start()` read it when the latch went on.
+    private var startedAt = 0
+    /// THE switch: on while the latch is on and no stop was counted since.
+    /// The mint door, the evidence door and every write to a link read it,
+    /// and the table right before the reply's text leaves.
+    private var isOn: Bool { running && stops.all == startedAt }
     /// The one slot table, built at its first use, on the host's queue.
-    private lazy var table: ReplySlotTable = ReplySlotTable(repliesOn: { [weak self] in self?.running == true }, lifetime: lifetime)
+    private lazy var table: ReplySlotTable = ReplySlotTable(repliesOn: { [weak self] in self?.isOn == true }, lifetime: lifetime)
     private var links: [ReplyLinkID: Link] = [:]
     private var lastLink: UInt64 = 0
     /// When each accept of the last second was taken, on the host's clock.
@@ -237,6 +255,9 @@ final class ReplyLinkHost: @unchecked Sendable {
 
     // MARK: - Doors
 
+    /// The stops so far, from any queue; never waits on the host's.
+    var stops: Stops { stopCounts.withLock { $0 } }
+
     /// Starts listening, from any queue but the host's own (it waits on
     /// it). False, with nothing listening and the switch off, when the path
     /// is refused.
@@ -245,20 +266,25 @@ final class ReplyLinkHost: @unchecked Sendable {
         return queue.sync {
             guard listener?.start(onConnection: { [weak self] in self?.accept($0) },
                                   onRefused: { [weak self] in self?.peerRefused() }) == true else { return false }
+            startedAt = stops.all
             running = true
             return true
         }
     }
 
     /// Part 1 of the kill path, from any queue but the host's own (it waits
-    /// on it).
+    /// on it). The stop is counted first, on the caller's thread, whether or
+    /// not the host is running: from then on the switch reads off, and the
+    /// host starts no further write to a link.
     func kill(_ cause: ReplyKillCause) {
         dispatchPrecondition(condition: .notOnQueue(queue))
+        let silent: Int = cause.asksForStatus ? 0 : 1
+        stopCounts.withLock { $0.all += 1; $0.withNoStatus += silent }
         queue.sync { stopAll(cause) }
     }
 
     /// The mint door, from any queue but the host's own (it waits on it):
-    /// for a running host, on a link whose `hello` was admitted and whose
+    /// while the switch is on, on a link whose `hello` was admitted and whose
     /// last idle report stands and is the report of `episode`, the number
     /// the idle sink gave with it. The slot is bound to the host's handle,
     /// the link's two counters and the session ID it claimed at that report.
@@ -267,7 +293,7 @@ final class ReplyLinkHost: @unchecked Sendable {
     func mint(on id: ReplyLinkID, episode: Int, shown: [UInt8]) -> ReplyMint? {
         dispatchPrecondition(condition: .notOnQueue(queue))
         return queue.sync {
-            guard running else { return refuseDoor(.notRunning) }
+            guard isOn else { return refuseDoor(.notRunning) }
             guard let link = links[id] else { return refuseDoor(.noLink) }
             guard link.admitted, let claim = link.claim else { return refuseDoor(.noHello) }
             guard link.idle, link.episode == episode else { return refuseDoor(.notIdle) }
@@ -527,7 +553,7 @@ final class ReplyLinkHost: @unchecked Sendable {
         tickWhileHolding()
     }
 
-    /// The Replies-off path, inside the turn: once while the switch is on.
+    /// The Replies-off path, inside the turn: once while the latch is on.
     /// The stop with the cause `repliesOff`, its code, then the trip sink,
     /// last.
     private func repliesOff(_ halt: Halt) {
@@ -537,10 +563,10 @@ final class ReplyLinkHost: @unchecked Sendable {
         halted(halt)
     }
 
-    /// A link's connection to write to, while the switch is on; none once
-    /// the stop has begun.
+    /// A link's connection to write to, while the switch is on; none once a
+    /// stop is asked.
     private func writable(_ id: ReplyLinkID) -> SeamConnection? {
-        guard running else { return nil }
+        guard isOn else { return nil }
         return links[id]?.connection
     }
 
@@ -572,10 +598,12 @@ final class ReplyLinkHost: @unchecked Sendable {
         close(id, at: now())
     }
 
-    /// Part 1, on the host's queue, in order: the switch off; the table's
-    /// kill; every link closed; the timers cancelled; the listener stopped.
+    /// Part 1, on the host's queue, in order: the latch off; the stop
+    /// counted, before its statuses and the trip sink; the table's kill;
+    /// every link closed; the timers cancelled; the listener stopped.
     private func stopAll(_ cause: ReplyKillCause) {
         running = false
+        stopCounts.withLock { $0.all += 1 }
         let reading = now()
         apply(.kill(cause), at: reading)
         for id in links.keys.sorted(by: { $0.value < $1.value }) { close(id, at: reading) }
@@ -615,10 +643,10 @@ final class ReplyLinkHost: @unchecked Sendable {
 
     /// The hop's first step, on the host's queue: the table's snapshot of
     /// the slot the evidence names, handed with the key store to the second
-    /// queue. Dropped, with no key read, while the host is not running or
-    /// while as many as its limit wait or run.
+    /// queue. Dropped, with no key read, while the switch is off or while as
+    /// many as its limit wait or run.
     private func hand(_ evidence: ReplyEvidence) {
-        guard running else { return audit(.evidenceIdle) }
+        guard isOn else { return audit(.evidenceIdle) }
         guard verifying < limits.maxEvidences else { return audit(.evidenceFull) }
         verifying += 1
         let slot = ReplySlotID(hex: evidence.slot).flatMap { table.openSlot($0) }

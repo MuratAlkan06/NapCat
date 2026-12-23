@@ -1038,7 +1038,8 @@ struct ReplyVerifierTests {
         // one table, its clock's default, the evidence's two doors, the
         // events it applies, and its one call of the verifier.
         hostFile: [
-            "private lazy var table: ReplySlotTable = ReplySlotTable(repliesOn: { [weak self] in self?.running == true }, lifetime: lifetime)": 2,
+            // AMENDED (#388, deliberate): the table reads the switch (was: the latch).
+            "private lazy var table: ReplySlotTable = ReplySlotTable(repliesOn: { [weak self] in self?.isOn == true }, lifetime: lifetime)": 2,
             "now: @escaping () -> ReplyClockReading = ReplyClock.now,": 1, "func receive(_ evidence: ReplyEvidence) {": 1,
             "private func hand(_ evidence: ReplyEvidence) {": 1,
             "private func answered(_ event: ReplySlotEvent, on id: ReplyLinkID, at reading: ReplyClockReading) {": 1,

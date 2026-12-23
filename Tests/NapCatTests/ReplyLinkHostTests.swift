@@ -88,6 +88,43 @@ final class ReplyLinkWorld: @unchecked Sendable {
         var all: [ReplyLinkID] { arrived.all }
     }
 
+    /// Holds the host's queue inside one call of a sink or of the clock,
+    /// until the row lets it go, or by itself after `limitSeconds`: a row
+    /// that would wait for ever fails instead.
+    final class Hold: @unchecked Sendable {
+        static let limitSeconds: Double = 20
+
+        private let lock = NSLock()
+        private var match: ((String) -> Bool)?
+        private let released = DispatchSemaphore(value: 0)
+        let reached = ApprovalsInbox<Void>()
+
+        /// Holds the next call whose name `match` reads.
+        func next(_ match: @escaping (String) -> Bool) { lock.withLock { self.match = match } }
+
+        func pass(_ name: String) {
+            let holds: Bool = lock.withLock {
+                guard let match, match(name) else { return false }
+                self.match = nil
+                return true
+            }
+            guard holds else { return }
+            reached.put(())
+            _ = released.wait(timeout: .now() + Self.limitSeconds)
+        }
+
+        func release() { released.signal() }
+    }
+
+    /// Reaches the host from inside its own sinks, holding nothing.
+    final class Reach: @unchecked Sendable { weak var host: ReplyLinkHost? }
+
+    /// The stops as the status sink read them, for each slot.
+    struct Heard: Equatable {
+        let slot: ReplySlotID
+        let stops: ReplyLinkHost.Stops
+    }
+
     /// A status as the sink got it.
     struct Status: Equatable {
         let slot: ReplySlotID
@@ -103,6 +140,13 @@ final class ReplyLinkWorld: @unchecked Sendable {
     let audits = ApprovalsInbox<String>()
     let statuses = ApprovalsInbox<Status>()
     let halts = ApprovalsInbox<ReplyLinkHost.Halt>()
+    /// The stops, read from inside each call of the status sink and of the
+    /// trip sink.
+    let statusStops = ApprovalsInbox<Heard>()
+    let haltStops = ApprovalsInbox<ReplyLinkHost.Stops>()
+    /// Holds the audit sink at a code, or the clock (named `clockName`).
+    let hold = Hold()
+    static let clockName = "the clock"
     let idles = IdleReports()
     let readerCalls = Counter()
     let keyReads = KeyReads()
@@ -128,11 +172,27 @@ final class ReplyLinkWorld: @unchecked Sendable {
             if call == "read" { reads.record(onHostQueue: DispatchQueue.getSpecific(key: ReplyLinkWorld.hostKey) == true) }
         }
         let (audits, statuses, halts, idles, clock, calls) = (audits, statuses, halts, idles, clock, readerCalls)
+        let (statusStops, haltStops, hold, reach) = (statusStops, haltStops, hold, Reach())
         let reader: (Int32) -> SeamPeer? = peer ?? SeamSocket.peer(of:)
         let host = ReplyLinkHost(socketPath: socketPath, keys: keys, lifetime: { 600 }, idle: { idles.put($0, $1) },
-                                 status: { statuses.put(Status(slot: $0, code: $1, reply: $2)) }, halted: { halts.put($0) },
-                                 audit: { audits.put($0.code) }, now: { clock.reading() },
+                                 status: { slot, code, reply in
+                                     if let stops = reach.host?.stops { statusStops.put(Heard(slot: slot, stops: stops)) }
+                                     statuses.put(Status(slot: slot, code: code, reply: reply))
+                                 },
+                                 halted: { halt in
+                                     if let stops = reach.host?.stops { haltStops.put(stops) }
+                                     halts.put(halt)
+                                 },
+                                 audit: { line in
+                                     audits.put(line.code)
+                                     hold.pass(line.code)
+                                 },
+                                 now: {
+                                     hold.pass(Self.clockName)
+                                     return clock.reading()
+                                 },
                                  peerReader: { calls.bump(); return reader($0) }, limits: limits)
+        reach.host = host
         host.queue.setSpecific(key: Self.hostKey, value: true)
         self.host = host
         if start { precondition(host.start(), "the scratch host must listen") }
@@ -205,6 +265,54 @@ final class ReplyLinkWorld: @unchecked Sendable {
 
     /// Waits until the host's queue has run everything handed to it so far.
     func settle() { started.queue.sync {} }
+
+    /// A bare peer whose `hello` the host admitted and that reported idle:
+    /// it and the host's handle for it.
+    func bare(_ claim: String) throws -> (ReplyLinkRawPeer, ReplyLinkID) {
+        let peer = try #require(ReplyLinkRawPeer(socketPath))
+        #expect(peer.write(ReplyFrames.line(Self.hello(claim), form: .link)))
+        #expect(audits.next(where: { $0 == "reply.link.admitted" }) != nil, "the hello is admitted")
+        #expect(peer.write(ReplyFrames.line(.turnEnd(session: Self.claim(claim)), form: .link)))
+        return (peer, try #require(idles.next()))
+    }
+
+    /// A stop asked from a thread of its own while the host's queue is held:
+    /// `counted` once a third thread has read the stops moved, `returned`
+    /// once the stop has returned.
+    struct AskedStop {
+        let counted = ApprovalsInbox<ReplyLinkHost.Stops>()
+        let returned = ApprovalsInbox<Void>()
+    }
+
+    /// How long a row waits for a thread of its own before it gives up.
+    static let threadSeconds: Double = 10
+
+    func askStop(_ cause: ReplyKillCause) -> AskedStop {
+        let asked = AskedStop()
+        let host = started
+        let before: ReplyLinkHost.Stops = host.stops
+        Thread {
+            host.kill(cause)
+            asked.returned.put(())
+        }.start()
+        let giveUp = Date().addingTimeInterval(Self.threadSeconds)
+        Thread {
+            while Date() < giveUp {
+                let read: ReplyLinkHost.Stops = host.stops
+                if read != before { return asked.counted.put(read) }
+                Thread.sleep(forTimeInterval: 0.001)
+            }
+        }.start()
+        return asked
+    }
+
+    /// Whether `asked` returned. When it did not, this world is kept for
+    /// good, so its own stop is never asked of a host that does not answer.
+    func returns(_ asked: AskedStop) -> Bool {
+        if asked.returned.next(within: Self.threadSeconds) != nil { return true }
+        _ = Unmanaged.passRetained(self)
+        return false
+    }
 
     // MARK: Frames
 
@@ -287,6 +395,12 @@ final class ReplyLinkRawPeer {
     }
 
     deinit { Darwin.close(descriptor) }
+
+    /// The bytes the host wrote that this peer has not read.
+    var unread: Int {
+        var (count, length) = (Int32(0), socklen_t(MemoryLayout<Int32>.size))
+        return getsockopt(descriptor, SOL_SOCKET, SO_NREAD, &count, &length) == 0 ? Int(count) : 0
+    }
 
     func write(_ text: String) -> Bool {
         let bytes = Array((text + "\n").utf8)
@@ -1019,6 +1133,205 @@ struct ReplyLinkHostTests {
         let took = start.duration(to: .now)
         #expect(took < .seconds(5), "\(took)")
         for peer in peers { #expect(peer.readToEnd(within: 5) == [], "each sees its end, nothing written") }
+    }
+
+    // MARK: - The stop, counted as it is asked
+
+    /// The socket sizes these rows give the host's end of each link.
+    static func room(_ bytes: Int32) -> (Int32) -> SeamPeer? {
+        { descriptor in
+            var (size, low) = (bytes, Int32(1))
+            let length = socklen_t(MemoryLayout<Int32>.size)
+            guard setsockopt(descriptor, SOL_SOCKET, SO_SNDBUF, &size, length) == 0,
+                  setsockopt(descriptor, SOL_SOCKET, SO_SNDLOWAT, &low, length) == 0 else { return nil }
+            return SeamSocket.peer(of: descriptor)
+        }
+    }
+
+    /// The host's lines `frames` on a link, each with its newline.
+    static func written(_ frames: [ReplyFrame]) -> [UInt8] {
+        frames.flatMap { Array((ReplyFrames.line($0, form: .link) + "\n").utf8) }
+    }
+
+    /// A stop asked from another thread while a write is under way: a third
+    /// thread reads it counted meanwhile, no other write of that turn or of
+    /// a turn queued behind it starts, and the stop runs and returns. After
+    /// a start the switch is on again, and the count has moved.
+    @Test func aStopAskedWhileAWriteIsUnderWayStartsNoOther() throws {
+        let digest = try #require(ReplyFrames.Digest(Array(SHA256.hash(data: Fixtures.text))))
+        let prepare: (ReplySlotID) -> ReplyFrame = { .prepare(slot: World.slot($0), digest: digest) }
+        let first: Int = Self.written([prepare(Fixtures.slotID)]).count
+        let world = try World(peer: Self.room(Int32(first + 10)))
+        let host = world.started
+        // Seven links with a slot prepared on each, one with a slot open,
+        // and one with none.
+        var preparing: [(peer: ReplyLinkRawPeer, slot: ReplySlotID)] = []
+        for index in 0..<7 {
+            let (peer, id) = try world.bare("zz-claim-\(index)")
+            let slot = try world.mint(id)
+            host.receive(try Fixtures.signed(slot: slot, shown: Fixtures.shown))
+            #expect(world.audits.next(where: { $0 == "slot=" + slot.hex + " reply.slot.prepared" }) != nil)
+            preparing.append((peer, slot))
+        }
+        let (open, openID) = try world.idle("zz-claim-open")
+        let openSlot = try world.mint(openID)
+        let (other, _) = try world.idle("zz-claim-other")
+        let evidence = try Fixtures.signed(slot: openSlot, shown: Fixtures.shown)
+        let reads: Int = world.keyReads.count
+        // One turn ends the seven, each with its `cancel`; the first of them
+        // is under way when the stop is asked, with one more turn queued.
+        world.clock.set(2.5)
+        #expect(other.say(.busy))
+        for _ in 0..<10_000 where preparing[0].peer.unread <= first { Thread.sleep(forTimeInterval: 0.001) }
+        #expect(preparing[0].peer.unread > first, "vacuity: the first write is under way")
+        host.receive(evidence)
+        let stop = world.askStop(.remoteStop)
+        let counted = stop.counted.next(within: World.threadSeconds)
+        #expect(counted != nil, "read counted from a third thread")
+        // The writes begun by now, and none after them.
+        let begun: Int = preparing.prefix { $0.peer.unread > first }.count
+        #expect(begun > 0 && begun < preparing.count, "vacuity: \(begun) begun")
+        let heard: [[UInt8]?] = preparing.map { $0.peer.readToEnd(within: World.threadSeconds) }
+        guard world.returns(stop) else {
+            Issue.record("the stop returns")
+            return
+        }
+        for (index, link) in preparing.enumerated() {
+            let ready: [UInt8] = Self.written([prepare(link.slot)])
+            let whole: [UInt8] = ready + Self.written([.cancel(slot: World.slot(link.slot))])
+            if index < begun {
+                #expect(heard[index].map { $0.count > first && whole.starts(with: $0) } == true, "link \(index): begun before the stop was counted")
+            } else {
+                #expect(heard[index] == ready, "link \(index): no later write of that turn")
+            }
+        }
+        #expect(open.closed() && open.lines.all.isEmpty, "no write of the turn behind it")
+        #expect(world.audits.all.contains("reply.evidence.idle") && world.keyReads.count == reads)
+        #expect(world.statuses.all.map(\.slot) == preparing.map(\.slot) + [openSlot] && world.halts.all.isEmpty)
+        // Off and on: the switch is on again, and the count stays moved.
+        #expect(host.start())
+        #expect(host.stops.all >= (counted?.all ?? .max), "the count only rises")
+        let (again, againID) = try world.idle("zz-claim-again")
+        _ = try world.committed(again, againID, claim: "zz-claim-again")
+    }
+
+    /// A stop asked before a `ready` is read: the table reads the switch off
+    /// at it, the reply's text never leaves, and that turn writes nothing.
+    @Test func aReadyReadAfterAStopIsAskedCommitsNothing() throws {
+        let world = try World()
+        let (early, earlyID) = try world.idle("zz-claim-early")
+        let (earlySlot, earlyLine) = try world.prepared(early, earlyID)
+        world.clock.set(1.5)
+        let (session, id) = try world.idle("zz-claim-a")
+        let (slot, line) = try world.prepared(session, id)
+        // The first slot's window is over, the second's is not.
+        world.clock.set(2.5)
+        world.hold.next { $0 == World.clockName }
+        #expect(session.say(.ready(slot: World.slot(slot), session: World.claim("zz-claim-a"))))
+        #expect(world.hold.reached.next() != nil, "the ready's turn is under way")
+        let stop = world.askStop(.repliesOff)
+        #expect(stop.counted.next(within: World.threadSeconds) != nil, "read counted from a third thread")
+        world.hold.release()
+        guard world.returns(stop) else {
+            Issue.record("the stop returns")
+            return
+        }
+        #expect(session.closed() && early.closed(), "every link ends")
+        #expect(world.audits.all.contains(World.ended(slot, .notDelivered, "latchOff")), "the switch read off at ready")
+        #expect(world.audits.all.contains(World.ended(earlySlot, .notDelivered, "readyLate")), "vacuity: a later write was asked for")
+        #expect(session.lines.all == [line] && early.lines.all == [earlyLine], "nothing written: \(session.lines.all) \(early.lines.all)")
+        #expect(world.halts.all.isEmpty)
+    }
+
+    /// A stop asked once a step is decided and before its write: each of the
+    /// host's writes stays unwritten.
+    @Test(arguments: ["prepare", "commit", "cancel", "bye"])
+    func aStopAskedBeforeAWriteLeavesItUnwritten(_ frame: String) throws {
+        let world = try World()
+        let host = world.started
+        var writer: ReplyLinkSession
+        let id: ReplyLinkID
+        (writer, id) = try world.idle()
+        var slot: ReplySlotID?
+        switch frame {
+        case "prepare":
+            let minted = try world.mint(id)
+            slot = minted
+            world.hold.next { $0.hasSuffix(" reply.slot.prepared") }
+            host.receive(try Fixtures.signed(slot: minted, shown: Fixtures.shown))
+        case "commit":
+            let prepared = try world.prepared(writer, id).0
+            slot = prepared
+            world.hold.next { $0.hasSuffix(" reply.slot.committed") }
+            #expect(writer.say(.ready(slot: World.slot(prepared), session: World.claim(writer.claim))))
+        case "cancel":
+            let prepared = try world.prepared(writer, id).0
+            slot = prepared
+            world.hold.next { $0 == World.ended(prepared, .notDelivered, "notReady") }
+            #expect(writer.say(.notReady(slot: World.slot(prepared))))
+        default:
+            writer = world.session()
+            world.hold.next { $0 == "reply.link.helloRefused" }
+            #expect(writer.line(Self.anotherVersion))
+        }
+        #expect(world.hold.reached.next() != nil, "\(frame): the step is decided")
+        let heard: [String] = writer.lines.all
+        let stop = world.askStop(.repliesOff)
+        #expect(stop.counted.next(within: World.threadSeconds) != nil, "\(frame): read counted from a third thread")
+        world.hold.release()
+        guard world.returns(stop) else {
+            Issue.record("\(frame): the stop returns")
+            return
+        }
+        #expect(writer.closed(), "\(frame): the link ends")
+        #expect(writer.lines.all == heard, "\(frame): nothing written: \(writer.lines.all)")
+        if let slot {
+            let code: ReplyStatusCode = switch frame {
+            case "prepare": .withdrawn
+            case "commit": .unconfirmed
+            default: .notDelivered
+            }
+            #expect(world.statuses.all.map(\.slot) == [slot] && world.statuses.all.first?.code == code, "\(frame): its one status")
+        }
+        #expect(world.halts.all.isEmpty, "\(frame)")
+    }
+
+    /// Every stop is counted, whether or not the host is running, and one
+    /// whose cause asks for no status is counted as such.
+    @Test(arguments: ReplyKillCause.allCases)
+    func everyStopIsCountedByItsCause(_ cause: ReplyKillCause) throws {
+        for running in [true, false] {
+            let world = try World(start: running)
+            let before: ReplyLinkHost.Stops = world.started.stops
+            world.started.kill(cause)
+            let after: ReplyLinkHost.Stops = world.started.stops
+            #expect(after.all > before.all, "\(cause), running: \(running)")
+            #expect(after.withNoStatus == before.withNoStatus + (cause.asksForStatus ? 0 : 1), "\(cause), running: \(running)")
+        }
+    }
+
+    /// A stop run from inside a turn is counted before its statuses and the
+    /// trip sink.
+    @Test(arguments: ["a trip", "the link lost", "the start window over"])
+    func aStopRunInsideATurnIsCountedBeforeItsStatusesAndTheTripSink(_ row: String) throws {
+        let world = try World()
+        let (session, id) = try world.idle("zz-claim-a")
+        let (other, otherID) = try world.idle("zz-claim-b")
+        let slot: ReplySlotID = row == "a trip" ? try world.mint(id) : try world.committed(session, id).0
+        let open = try world.mint(otherID)
+        let before: ReplyLinkHost.Stops = world.started.stops
+        switch row {
+        case "a trip": #expect(session.say(.trip(.kept)))
+        case "the link lost": session.close()
+        default:
+            world.clock.set(6.6)
+            #expect(session.say(.result(slot: World.slot(slot), dropped: nil)))
+        }
+        #expect(world.halts.next() != nil, "\(row): the trip sink is told")
+        let counted = ReplyLinkHost.Stops(all: before.all + 1, withNoStatus: before.withNoStatus)
+        #expect(world.statusStops.all.filter { $0.slot == open }.map(\.stops) == [counted], "\(row): read from the open slot's status")
+        #expect(world.haltStops.all == [counted], "\(row): read from the trip sink")
+        #expect(other.closed(), "\(row): the stop ran")
     }
 
     @Test func afterAStopNothingCommitsAndAStartKeepsTheHourlyCount() throws {
