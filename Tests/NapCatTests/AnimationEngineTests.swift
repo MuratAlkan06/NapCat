@@ -253,6 +253,35 @@ struct AnimationEngineBehaviorTests {
     }
 }
 
+/// The timer itself never runs in a test, so its three settings are read from
+/// the source: `.common` keeps the cat moving while the menu is open (menu
+/// tracking runs the run loop in another mode), the interval is the set's
+/// rate, and a tenth of it is the tolerance.
+struct AnimationTimerStructureTests {
+    @Test func theTimerRunsInTheCommonModesAtTheSetsRate() throws {
+        let source = LidGuardStructureTests.codeOnly(try String(
+            contentsOf: LidGuardStructureTests.sourcesDir().appendingPathComponent("AnimationEngine.swift"),
+            encoding: .utf8
+        ))
+        func count(_ text: String) -> Int { source.components(separatedBy: text).count - 1 }
+        #expect(count("RunLoop.main.add(newTimer, forMode: .common)") == 1)
+        #expect(count("RunLoop") == 1, "one timer, added once")
+        #expect(count("let interval = 1.0 / target.fps") == 1)
+        #expect(count("newTimer.tolerance = interval / 10") == 1)
+    }
+
+    /// The two log lines that prove the pause carry the tick count.
+    @Test func bothLogLinesCarryTheTickCount() throws {
+        let source = LidGuardStructureTests.codeOnly(try String(
+            contentsOf: LidGuardStructureTests.sourcesDir().appendingPathComponent("AnimationEngine.swift"),
+            encoding: .utf8
+        ))
+        let lines: [Substring] = source.split(separator: "\n").filter { $0.contains("Self.logger.notice(") }
+        #expect(lines.count == 2)
+        #expect(lines.allSatisfy { $0.contains("tickCount=\\(self.tickCount)") })
+    }
+}
+
 /// Frame asset checks against the COMMITTED files in Resources/frames/
 /// (located from this file's path — the SPM test bundle does not embed them).
 @MainActor

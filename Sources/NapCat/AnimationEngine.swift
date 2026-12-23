@@ -104,8 +104,8 @@ final class AnimationEngine: NSObject {
     private(set) var tickCount = 0
 
     /// Receives every frame to display (set + ASSET index into
-    /// `frameNames`). StatusItemController maps this to
-    /// statusItem.button?.image.
+    /// `frameNames`). StatusItemController hands this to its
+    /// FrameStripView.
     var onFrame: ((FrameSet, Int) -> Void)?
 
     var isAnimating: Bool { currentSet != nil }

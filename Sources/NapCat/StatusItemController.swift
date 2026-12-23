@@ -39,12 +39,10 @@ final class StatusItemController {
             return
         }
 
+        let strip = FrameStripView(button: statusItem.button, frames: frames)
         let engine = AnimationEngine()
         animationEngine = engine
-        engine.onFrame = { [weak self] set, index in
-            guard let images = frames[set], images.indices.contains(index) else { return }
-            self?.statusItem.button?.image = images[index]
-        }
+        engine.onFrame = { set, index in strip.show(set, index) }
         engine.start()
 
         // The icon renders from the SAME observed state the menu shows
@@ -71,7 +69,7 @@ final class StatusItemController {
     /// UI audit M1b (2026-11-19): the button shows only the cat image, so
     /// VoiceOver had no name to read. Applied once at creation — before the
     /// frames load, so the placeholder fallback is named too — and kept
-    /// across every animation frame's image swap. The button shows no hover
+    /// across every animation frame. The button shows no hover
     /// tooltip (issue #375): the name is its VoiceOver label only.
     /// Internal so tests can apply it to a plain NSButton (a test must never
     /// add an item to the real menu bar).
@@ -151,6 +149,115 @@ final class StatusItemController {
             head.fill()
             leftEar.fill()
             rightEar.fill()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+}
+
+/// The animated cat inside the status item's button.
+///
+/// The frames of a set lie side by side in ONE template image, the strip,
+/// which the system tints like any menu bar image. This view is a window the
+/// size of the button onto that strip, and a new frame only moves the strip's
+/// layer under it. No view is displayed again for a frame: AppKit answers
+/// every redisplay inside a status item by drawing its copies of the item
+/// again, the ones it keeps for menu bars other than the active one, and that
+/// was most of what a frame cost (issue #117).
+///
+/// A further display has a menu bar of its own, which may show one of those
+/// copies. So while more than one display is attached, the button gets each
+/// frame as its own image and AppKit draws the copies again: the cat moves in
+/// every menu bar.
+@MainActor
+final class FrameStripView: NSView {
+    /// One frame's size in the menu bar; every frame is square.
+    static let frameSize = NSSize(width: StatusItemController.iconPointHeight,
+                                  height: StatusItemController.iconPointHeight)
+
+    private let frames: [FrameSet: [NSImage]]
+    /// Drawn when a set is first shown, for the button's size at that time.
+    private var strips: [FrameSet: NSImage] = [:]
+    private let displayCount: @MainActor () -> Int
+    private let stripView = NSImageView()
+    private weak var button: NSButton?
+    /// The button's own image while the strip shows the cat: nothing, in a
+    /// frame's size, so the system gives the item the width it gives a frame,
+    /// and that width never changes.
+    private let emptyFrame = NSImage(size: FrameStripView.frameSize, flipped: false) { _ in true }
+
+    /// `displayCount` is a parameter so tests can play a second display.
+    init(button: NSButton?, frames: [FrameSet: [NSImage]],
+         displayCount: @escaping @MainActor () -> Int = { NSScreen.screens.count }) {
+        self.button = button
+        self.frames = frames
+        self.displayCount = displayCount
+        super.init(frame: .zero)
+        emptyFrame.isTemplate = true
+        autoresizingMask = [.width, .height]
+        wantsLayer = true
+        clipsToBounds = true
+        stripView.imageScaling = .scaleNone
+        // The button carries the name; the picture is no element of its own.
+        stripView.cell?.setAccessibilityElement(false)
+        addSubview(stripView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Shows one asset of a set (the index is into `FrameSet.frameNames`).
+    func show(_ set: FrameSet, _ index: Int) {
+        guard let button, let images = frames[set], images.indices.contains(index) else { return }
+        if displayCount() > 1 {
+            removeFromSuperview()
+            button.image = images[index]
+            return
+        }
+        if superview == nil {
+            button.image = emptyFrame
+            frame = button.bounds
+            button.addSubview(self)
+        }
+        let strip = strips[set] ?? Self.strip(of: images, in: button)
+        strips[set] = strip
+        if stripView.image !== strip {
+            stripView.image = strip
+            stripView.frame = NSRect(origin: .zero, size: strip.size)
+        }
+        // The layer's transform, not a view's frame or bounds: AppKit takes
+        // those for a redisplay and draws the copies again. It moves at once:
+        // a view's own layer does not animate a change by itself.
+        layer?.sublayerTransform = CATransform3DMakeTranslation(-CGFloat(index) * bounds.width, 0, 0)
+    }
+
+    /// The button has another size: the next frame draws its strip for it.
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { strips = [:] }
+        super.setFrameSize(newSize)
+    }
+
+    /// Clicks belong to the button.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// A set's frames side by side, frame 0 on the left, as one template
+    /// image. Each has the whole button's size, with the cat where the button
+    /// draws its own image: in the cell's image rectangle, moved to whole
+    /// pixels of the screen it is drawn for.
+    private static func strip(of frames: [NSImage], in button: NSButton) -> NSImage {
+        let cell = button.bounds.size
+        let place = button.cell?.imageRect(forBounds: button.bounds) ?? button.bounds
+        let size = NSSize(width: cell.width * CGFloat(frames.count), height: cell.height)
+        let image = NSImage(size: size, flipped: button.isFlipped) { _ in
+            let onePoint = CGSize(width: 1, height: 1)
+            let scale = NSGraphicsContext.current?.cgContext.convertToDeviceSpace(onePoint).width ?? 1
+            let x = (place.minX * scale).rounded() / scale, y = (place.minY * scale).rounded() / scale
+            for (index, frame) in frames.enumerated() {
+                let origin = NSPoint(x: CGFloat(index) * cell.width + x, y: y)
+                frame.draw(in: NSRect(origin: origin, size: place.size), from: .zero,
+                           operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            }
             return true
         }
         image.isTemplate = true
