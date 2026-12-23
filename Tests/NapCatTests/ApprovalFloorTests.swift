@@ -141,12 +141,16 @@ struct ApprovalFloorTests {
         row(.bashCommand, "plutil -replace lidGuardNtfyTopic -string x prefs.plist", [.ownNames]),
         row(.bashCommand, "defaults delete com.example.other remoteApprovalsEnabled", [.ownNames]),
         row(.fileText, "<key>pairingRecordToDelete</key>", [.ownNames]),
-        // The two helpers, the bundle, the support folder, the two sockets,
-        // the Replies switch's armed file, the receipt.
+        // The two helpers, the marketplace of NapCat's plugin, the bundle, the
+        // support folder, the two sockets, the Replies switch's armed file,
+        // the receipt.
         row(.bashCommand, "/Applications/Example/Contents/MacOS/napcat-channel --version", [.ownNames]),
         row(.bashCommand, "ls -l /tmp/elsewhere/napcat-link", [.ownNames]),
         row(.filePath, "/Users/someone/elsewhere/napcat-link", [.ownNames]),
         row(.fileText, "helper: napcat-link\n", [.ownNames]),
+        row(.bashCommand, "ls -l /tmp/elsewhere/napcat-app", [.ownNames]),
+        row(.filePath, "/Users/someone/elsewhere/napcat-app/plugin.json", [.ownNames]),
+        row(.fileText, "marketplace: napcat-app\n", [.ownNames]),
         row(.bashCommand, "ditto /Volumes/X/NapCat.app /Applications/NapCat.app", [.ownNames]),
         row(.bashCommand, "rm ~/Library/Application\\ Support/NapCat/approvals/seam.sock", [.ownNames]),
         row(.filePath, "/Users/someone/Library/Application Support/NapCat/approvals/channel-registration", [.ownNames]),
@@ -953,6 +957,12 @@ struct ApprovalFloorTests {
         return (NSDictionary(contentsOf: url)?[key] as? String) ?? ""
     }
 
+    /// The `name` of a JSON manifest ("" if absent).
+    static func manifestName(_ path: String) throws -> String {
+        let read: Any = try JSONSerialization.jsonObject(with: Data(try repoFile(path).utf8))
+        return (read as? [String: Any])?["name"] as? String ?? ""
+    }
+
     /// A shell script's `NAME="value"` line, read as written ("" if absent).
     static func shellValue(_ name: String, _ script: String) -> String {
         for line in script.split(separator: "\n") where line.hasPrefix(name + "=\"") {
@@ -1044,6 +1054,9 @@ struct ApprovalFloorTests {
             Parity(name: "napcat-link", group: .ownNames, relation: .equal,
                    definitions: [makeValue("LINK", makefile), linkExecutable, fileName(LinkPaths.helper)],
                    source: "the reply link helper's bundled name, its product and the one place it runs from"),
+            Parity(name: "napcat-app", group: .ownNames, relation: .equal,
+                   definitions: [try manifestName("Resources/claude/.claude-plugin/marketplace.json")],
+                   source: "the marketplace NapCat's Claude Code plugin comes in, as its manifest names it"),
             Parity(name: "napcat.app", group: .ownNames, relation: .equal, definitions: [makeValue("APP_NAME", makefile) + ".app"],
                    source: "the app bundle's name"),
             Parity(name: "support/napcat", group: .ownNames, relation: .contains,

@@ -53,8 +53,9 @@ public enum ApprovalFloorGroup: String, CaseIterable, Sendable {
     case alertTopic
     /// NapCat's bundle and keychain names, its preference keys, its two
     /// helpers, watchdog and receipt, the seam's socket and the reply link's,
-    /// its record zone, subscriptions, policy header and signing domains, its
-    /// connector's tools, and the word `napcat`.
+    /// the marketplace its Claude Code plugin comes in, its record zone,
+    /// subscriptions, policy header and signing domains, its connector's
+    /// tools, and the word `napcat`.
     case ownNames
     /// The root helper's folder, the sleep setting, the sudoers file, the
     /// failsafe login item, the busy hook and the install scripts.
@@ -188,17 +189,18 @@ public enum ApprovalFloor {
     /// the preference keys of the alert server and of remote approvals, the
     /// channel helper and the reply link's, the app bundle, the support
     /// folder, the seam socket, the reply link's socket and the channel
-    /// receipt, the watchdog, the record zone, the prompt and alert
-    /// subscriptions, the forwarding policy's header and the signing domains
-    /// (version suffix left off, so a later version matches too), and
-    /// NapCat's connector tools, also as a plugin's.
+    /// receipt, the watchdog, the marketplace of NapCat's Claude Code plugin,
+    /// the record zone, the prompt and alert subscriptions, the forwarding
+    /// policy's header and the signing domains (version suffix left off, so a
+    /// later version matches too), and NapCat's connector tools, also as a
+    /// plugin's.
     static let ownNames = Table(
         group: .ownNames,
         words: ["napcat"],
         substrings: ["com.muratalkan.napcat", "ntfy-topic", "lidguardntfy", "paired-iphone", "napcat ntfy topic",
                      "napcat paired iphone key", "forwarding-policy", "napcat-channel", "napcat-link", "napcat.app", "support/napcat",
                      "seam.sock", "replies.sock", "channel-registration", "remoteapprovals", "pairingrecordtodelete", "napcat-watchdog",
-                     "napcat-approvals", "napcat-prompt-created", "napcat-alert-created", "napcat-forwarding",
+                     "napcat-app", "napcat-approvals", "napcat-prompt-created", "napcat-alert-created", "napcat-forwarding",
                      "napcat-decision", "napcat-shown", "napcat-pair", "napcat-offer", "napcat-reply", "napcat-status",
                      "mcp__napcat", "mcp__plugin_napcat"])
 
