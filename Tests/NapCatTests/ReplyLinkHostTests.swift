@@ -1456,10 +1456,11 @@ struct ReplyLinkHostTests {
         let host = world.started
         #expect(!host.queue.sync { ReplySlotTableTests.holds(host, text) }, "neither the host nor its table holds the text")
         #expect(other.lines.next(within: Self.short) == nil && third.lines.all.isEmpty, "two other links see nothing")
-        // Once: a second ready writes nothing more.
+        // Once: a second ready closes the link and writes nothing more. The
+        // session reads every line before the close, so none is still to come.
         #expect(session.say(.ready(slot: World.slot(slot), session: World.claim("zz-claim-a"))))
-        _ = session.say(.result(slot: World.slot(slot), dropped: nil))
-        #expect(world.audits.next(where: { $0 == World.ended(slot, .unconfirmed, "link.badFrame") || $0 == World.ended(slot, .delivered, "started") }) != nil)
+        #expect(session.closed(), "a second ready closes the link")
+        #expect(world.audits.next(where: { $0 == World.ended(slot, .unconfirmed, "link.badFrame") }) != nil)
         #expect(session.lines.all.filter { $0.contains(#""frame":"commit""#) }.count == 1)
     }
 
@@ -2178,10 +2179,13 @@ struct ReplyLinkHostTests {
         let (other, otherID) = try world.idle("zz-claim-b")
         let (slot, _) = try world.committed(session, id)
         let otherSlot = try world.mint(otherID)
-        world.started.queue.async { Thread.sleep(forTimeInterval: 0.3) }
+        // The first trip's turn is held until the other link's bytes are out.
+        world.hold.next { $0 == World.clockName }
         #expect(session.say(.trip(.kept)))
+        #expect(world.hold.reached.next() != nil, "the trip's turn is under way")
         #expect(other.say(.trip(.command)))
         #expect(other.say(.ready(slot: World.slot(otherSlot), session: World.claim("zz-claim-b"))))
+        world.hold.release()
         #expect(world.halts.next() != nil)
         world.settle()
         #expect(world.halts.next(within: Self.short) == nil && world.halts.all.count == 1, "one firing: \(world.halts.all)")
