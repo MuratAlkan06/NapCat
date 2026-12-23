@@ -584,7 +584,10 @@ struct ClaudeBusyHookScriptTests {
 
     /// How long the polls below wait for a marker (or for its removal)
     /// before they give up. Each returns as soon as it sees what it waits
-    /// for, so only a failing test waits this long.
+    /// for. A marker that comes late but within this limit counts: these
+    /// polls check what the hook writes, not how fast. The three FIFO tests
+    /// hold the hook's return to 3 s, and the episode-read one also the
+    /// marker written in the background.
     private static let pollLimit: Double = 30
 
     private func waitForFile(_ url: URL, present: Bool, timeout: Double = Self.pollLimit) -> Bool {
@@ -1094,6 +1097,7 @@ struct ClaudeBusyHookScriptTests {
                 #expect(log.hasSuffix(" ignore reason=\(reason) event=invalid\n"),
                         "\(event) must be logged as event=invalid, got \(String(reflecting: log))")
                 #expect(!log.contains(raw), "the raw event name of \(event) must never reach hook.log")
+                Thread.sleep(forTimeInterval: 0.15)
                 #expect(sessionShapedFiles(in: markerDir(home)).isEmpty, "an ignored event writes no marker")
             }
         }
@@ -1489,6 +1493,7 @@ struct ClaudeBusyHookScriptTests {
                 let log = hookLog(home)
                 #expect(log.hasSuffix(" ignore reason=stdin-not-json\n") && log.split(separator: "\n").count == 1,
                         "\(String(reflecting: bad)) must be rejected at the gate, got \(String(reflecting: log))")
+                Thread.sleep(forTimeInterval: 0.15)
                 #expect(sessionShapedFiles(in: markerDir(home)).isEmpty)
                 #expect(payloadTempFiles(in: markerDir(home)).isEmpty, "the payload is removed on the reject path")
             }
@@ -2992,10 +2997,16 @@ struct ClaudeBusyHookScriptTests {
             #expect(mkfifo(marker.path, 0o600) == 0, "setup: FIFO created")
             // Belt and braces: if a regression ever blocks on the FIFO, open
             // it for writing (non-blocking) so the reader gets EOF and the
-            // test fails instead of hanging.
-            let unblocker = DispatchWorkItem {
-                let fd = open(marker.path, O_WRONLY | O_NONBLOCK)
-                if fd >= 0 { close(fd) }
+            // test fails instead of hanging; again and again until the test's
+            // HOME is gone, for a hook that reads it more than once.
+            // `@Sendable`: the block runs on a background queue, so it must
+            // not belong to the main actor.
+            let unblocker = DispatchWorkItem { @Sendable in
+                while FileManager.default.fileExists(atPath: marker.path) {
+                    let fd = open(marker.path, O_WRONLY | O_NONBLOCK)
+                    if fd >= 0 { close(fd) }
+                    Thread.sleep(forTimeInterval: 0.03)
+                }
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: unblocker)
             let started = Date()
@@ -3123,16 +3134,21 @@ struct ClaudeBusyHookScriptTests {
             let marker = markerDir(home).appendingPathComponent(session)
             try? FileManager.default.createDirectory(at: markerDir(home), withIntermediateDirectories: true)
             #expect(mkfifo(marker.path, 0o600) == 0, "setup: FIFO created")
-            let unblocker = DispatchWorkItem {
-                let fd = open(marker.path, O_WRONLY | O_NONBLOCK)
-                if fd >= 0 { close(fd) }
+            let unblocker = DispatchWorkItem { @Sendable in
+                while FileManager.default.fileExists(atPath: marker.path) {
+                    let fd = open(marker.path, O_WRONLY | O_NONBLOCK)
+                    if fd >= 0 { close(fd) }
+                    Thread.sleep(forTimeInterval: 0.03)
+                }
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: unblocker)
             let started = Date()
             let result = runHook(json: promptJSON(session), home: home)
             #expect(result.exitCode == 0)
             #expect(Date().timeIntervalSince(started) < 3, "the hook must return at once")
-            let contents = waitForRewrite(marker, event: "UserPromptSubmit")
+            // Its own 3 s: a write stuck on the FIFO ends the poll here,
+            // before the unblocker, and fails the last check below.
+            let contents = waitForRewrite(marker, event: "UserPromptSubmit", timeout: 3)
             let elapsed = Date().timeIntervalSince(started)
             unblocker.cancel()
             let parsed = ClaudeActivityPolicy.parseMarker(contents)
@@ -4484,9 +4500,12 @@ struct ClaudeBusyHookScriptTests {
             let marker = markerDir(home).appendingPathComponent(session)
             try? FileManager.default.createDirectory(at: markerDir(home), withIntermediateDirectories: true)
             #expect(mkfifo(marker.path, 0o600) == 0, "setup: FIFO created")
-            let unblocker = DispatchWorkItem {
-                let fd = open(marker.path, O_WRONLY | O_NONBLOCK)
-                if fd >= 0 { close(fd) }
+            let unblocker = DispatchWorkItem { @Sendable in
+                while FileManager.default.fileExists(atPath: marker.path) {
+                    let fd = open(marker.path, O_WRONLY | O_NONBLOCK)
+                    if fd >= 0 { close(fd) }
+                    Thread.sleep(forTimeInterval: 0.03)
+                }
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: unblocker)
             let started = Date()
