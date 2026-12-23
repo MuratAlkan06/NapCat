@@ -3425,8 +3425,10 @@ plugin looks for.
   NapCat's folder and the receipt records that same folder. The receipt is
   removed with the plugin, or when nothing is registered; in every other
   case it is kept, so that a later run can match it. No receipt is read or
-  removed through a symlink. Anything else named `napcat` or `napcat-app`
-  is left alone and reported as an error, without saying what it is.
+  removed through a symlinked approvals folder, and a receipt that is
+  itself a symlink is left alone, unread. Anything else named `napcat` or
+  `napcat-app` is left alone and reported as an error, without saying what
+  it is.
 - **The marketplace's declaration** is removed by no script. The
   uninstaller reports it, ends with status 1 and names the command that
   removes it, `claude plugin marketplace remove napcat-app --scope user`.

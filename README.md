@@ -1137,9 +1137,10 @@ plugin opens no link, and no reply reaches a session.
 The script:
 
 - **accepts NapCat at one place**, `/Applications/NapCat.app`, on the startup
-  volume, and checks that place first: every folder and file it uses belongs
-  to root or to you and is not writable by others, and the plugin's folder
-  holds its four files and nothing else;
+  volume, and checks that place first: every folder on the way to the reply
+  helper and to the plugin, the helper itself and the plugin's four files
+  belong to root or to you and are not writable by others, and the plugin's
+  folder holds its four files and nothing else;
 - **verifies the signatures of the app and of its reply helper, and then the
   plugin's own manifests.** Both must be signed with NapCat's Developer ID, so
   a plain `make` build (signed ad hoc), an Apple Development build, or another
