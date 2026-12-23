@@ -1201,9 +1201,9 @@ final class ReplyOfferWorld: @unchecked Sendable {
         #expect(world.time.waiting == 0 && world.rounds == 1 && world.database.held.submitted.count == submitted)
     }
 
-    /// Every text and every run of bytes `value` holds, however deep: but
-    /// for the host's and the database's own, which the flow only reaches.
-    /// With the names of the classes it went through.
+    /// Every text and every run of bytes in what `value` holds, however
+    /// deep, with the names of the classes it went through. The host and the
+    /// database are the flow's to reach, not to hold.
     static func held(by value: Any) -> (texts: [String], classes: Set<String>) {
         var seen: Set<ObjectIdentifier> = []
         var classes: Set<String> = []

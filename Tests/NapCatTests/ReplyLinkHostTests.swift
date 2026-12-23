@@ -1079,10 +1079,9 @@ struct ReplyLinkHostTests {
         #expect(world.tails.all.count == 1 && world.audits.all.contains("reply.link.badFrame"))
     }
 
-    /// Labels are claims: two links with one label and one claimed session
-    /// are two links, and each `tail` comes back with its own handle and its
-    /// own link's label, in whatever order they answer.
-    @Test func twoLinksWithOneLabelGetEachItsOwnTail() throws {
+    /// Each link's `tail` comes back with its own handle and its own label, in
+    /// whatever order the answers come.
+    @Test func eachLinkGetsItsOwnTail() throws {
         let world = try World()
         let (first, firstID) = try world.idle("zz-claim-one", label: "zz-label")
         let (second, secondID) = try world.idle("zz-claim-one", label: "zz-label")
