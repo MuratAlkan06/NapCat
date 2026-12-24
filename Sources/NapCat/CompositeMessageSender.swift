@@ -2,7 +2,8 @@ import Foundation
 import os
 
 /// What the panel may know about the phone transport: the toggle, whether
-/// this build can use it, and the last CloudKit attempt's outcome + time.
+/// this build can use it, and the last CloudKit attempt's outcome + time,
+/// with ntfy's answer when that attempt fell back.
 /// Fixed vocabulary only — never a record, a body or an address.
 struct PhoneTransportSnapshot: Equatable, Sendable {
     /// The `phoneTransportEnabled` toggle.
@@ -14,6 +15,9 @@ struct PhoneTransportSnapshot: Equatable, Sendable {
     /// guard's last outcome); nil = none yet.
     let lastOutcome: MessageSendOutcome?
     let lastOutcomeAt: Double?
+    /// #142: ntfy's answer for that SAME alert; nil = it did not fall back,
+    /// or ntfy has not answered yet.
+    var lastFallback: MessageSendOutcome? = nil
 }
 
 /// F3 stage 1: the COMPOSITE behind the unchanged, byte-locked
@@ -66,6 +70,10 @@ final class CompositeMessageSender: MessageSender, @unchecked Sendable {
     private var generation: [NtfySendLane: UInt64] = [:]
     private var lastPhoneOutcome: MessageSendOutcome?
     private var lastPhoneOutcomeAt: Double?
+    private var lastFallback: MessageSendOutcome?
+    /// Numbers the CloudKit attempts, so a fallback's answer is kept only
+    /// with its own attempt.
+    private var phoneAttempt: UInt64 = 0
     private var changeHandler: (@Sendable () -> Void)?
 
     /// `isEntitled` and `now` are TEST SEAMS (production: the cached probe
@@ -104,8 +112,9 @@ final class CompositeMessageSender: MessageSender, @unchecked Sendable {
         defaults.set(enabled, forKey: DefaultsKey.phoneTransportEnabled)
     }
 
-    /// Told after every CloudKit attempt records its outcome, so the menu
-    /// can republish (MenuContentView hops to the main actor itself).
+    /// Told after every CloudKit attempt records its outcome, and again when
+    /// ntfy answers for one that fell back, so the menu can republish
+    /// (MenuContentView hops to the main actor itself).
     func setChangeHandler(_ handler: (@Sendable () -> Void)?) {
         lock.lock()
         changeHandler = handler
@@ -118,7 +127,8 @@ final class CompositeMessageSender: MessageSender, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return PhoneTransportSnapshot(enabled: enabled, available: available,
-                                      lastOutcome: lastPhoneOutcome, lastOutcomeAt: lastPhoneOutcomeAt)
+                                      lastOutcome: lastPhoneOutcome, lastOutcomeAt: lastPhoneOutcomeAt,
+                                      lastFallback: lastFallback)
     }
 
     // MARK: - Send
@@ -151,7 +161,7 @@ final class CompositeMessageSender: MessageSender, @unchecked Sendable {
 
         let ntfy = self.ntfy
         phone.send(kind, to: destination, at: firedAt) { [weak self] outcome in
-            self?.recordPhoneOutcome(outcome)
+            let attempt = self?.recordPhoneOutcome(outcome)
             let fields = LidGuardPolicy.outcomeLogFields(outcome)
             guard Self.fallsBack(after: outcome) else {
                 Self.logger.notice("phone: iCloud outcome \(fields.publicCategory, privacy: .public) — no ntfy fallback")
@@ -161,6 +171,7 @@ final class CompositeMessageSender: MessageSender, @unchecked Sendable {
             }
             Self.logger.notice("phone: iCloud outcome \(fields.publicCategory, privacy: .public) — \(fields.privateDetail ?? "", privacy: .private); falling back to ntfy")
             ntfy.send(kind, to: destination, at: firedAt) { [weak self] fallback in
+                if let attempt { self?.recordFallback(fallback, for: attempt) }
                 self?.clear(claim, on: lane)
                 completion(fallback)
             }
@@ -175,12 +186,29 @@ final class CompositeMessageSender: MessageSender, @unchecked Sendable {
         return false
     }
 
-    private func recordPhoneOutcome(_ outcome: MessageSendOutcome) {
+    /// Returns the attempt's number, for `recordFallback`.
+    private func recordPhoneOutcome(_ outcome: MessageSendOutcome) -> UInt64 {
         let at = now()
         lock.lock()
         lastPhoneOutcome = outcome
         lastPhoneOutcomeAt = at
+        lastFallback = nil
+        phoneAttempt &+= 1
+        let attempt = phoneAttempt
         let handler = changeHandler
+        lock.unlock()
+        handler?()
+        return attempt
+    }
+
+    /// ntfy's answer for the alert of `attempt` — kept only while that is
+    /// still the last attempt: the other lane may have made one since, and
+    /// its line must not carry this alert's answer.
+    private func recordFallback(_ outcome: MessageSendOutcome, for attempt: UInt64) {
+        lock.lock()
+        let isLast = attempt == phoneAttempt
+        if isLast { lastFallback = outcome }
+        let handler = isLast ? changeHandler : nil
         lock.unlock()
         handler?()
     }

@@ -910,6 +910,14 @@ struct MenuPanelPresentationTests {
                 }
             }
         }
+        // #142: that line for a full iCloud, with every answer of ntfy's.
+        for fallback in everyOutcome {
+            if let line = MenuStateModel.phoneAlertLine(enabled: true, available: true,
+                                                        outcome: .sendFailed(CloudKitMessageSender.quotaExceededText),
+                                                        at: 999_880, now: 1_000_000, fallback: fallback) {
+                lines.append(line)
+            }
+        }
         // F4 slice S2: the channel-policy line, every reading (no reading
         // is no line).
         for finding: ChannelPolicyFinding? in [nil] + ChannelPolicyFinding.allCases {
@@ -930,7 +938,8 @@ struct MenuPanelPresentationTests {
         // readings (F4 slice S2).
         // #309: + 3 lid-close lock lines (4 inputs, one of which — no
         // failure, the lid watched — is no line).
-        #expect(lines.count == 126, "vacuity guard — update when the input set changes")
+        // #142: + 5 phone lines for a full iCloud (ntfy's 5 answers).
+        #expect(lines.count == 131, "vacuity guard — update when the input set changes")
         var surfaced = 0
         var quietHook = 0
         for line in lines {

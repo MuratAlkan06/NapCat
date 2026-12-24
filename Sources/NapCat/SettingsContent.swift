@@ -59,9 +59,10 @@ enum SettingsRow: Equatable, Sendable {
     case chargeLimit(header: String, isOn: Bool, switchEnabled: Bool, limit: Int, sliderEnabled: Bool,
                      caption: PanelLine?)
     /// A plain, non-interactive fact in place of a control (issue #84: the
-    /// firmware-gated charge limit): an info glyph and the text, both
-    /// secondary. A plain string, NOT a `PanelLine`: it carries no severity,
-    /// so it never raises the gear badge and needs no panel home.
+    /// firmware-gated charge limit) or under a line (#142: the way out of a
+    /// full iCloud): an info glyph and the text, both secondary. A plain
+    /// string, NOT a `PanelLine`: it carries no severity, so it never raises
+    /// the gear badge and needs no panel home.
     case note(String)
     /// A status line in full, at whatever severity its mapping gave it
     /// (severity icon + text when not nominal).
@@ -244,20 +245,23 @@ extension MenuStateModel {
             lidLastSend: lidLastSend(now: now),
             sessionAlerts: finishAlertVisible
                 ? (minimumRunSeconds: finishAlertMinimumRunSeconds, lastSend: finishAlertLastSend(now: now)) : nil,
+            phoneHint: phoneAlertHint,
             phone: phoneTransportVisible ? (isOn: phoneTransportEnabled, line: phoneAlertStatus(now: now)) : nil)
     }
 
     /// Destination (the server and topic lines — the topic NEVER echoed —
     /// then the existing ntfy editor and the test send), the session alerts'
-    /// run floor, History (the last message per lane), the Phone alerts
-    /// (beta) checkbox, and the topic-secrecy note as the pane's one
-    /// footnote. The session and phone parts exist only while their
-    /// controllers do (nil in debugBattery mode, like their panel rows).
+    /// run floor, History (the last message per lane, then the phone line's
+    /// hint when it has one, #142), the Phone alerts (beta) checkbox, and the
+    /// topic-secrecy note as the pane's one footnote. The session and phone
+    /// parts exist only while their controllers do (nil in debugBattery mode,
+    /// like their panel rows).
     nonisolated static func alertsPane(
         server: PanelLine,
         topic: PanelLine,
         lidLastSend: PanelLine,
         sessionAlerts: (minimumRunSeconds: Int, lastSend: PanelLine)?,
+        phoneHint: String? = nil,
         phone: (isOn: Bool, line: PanelLine?)?
     ) -> SettingsPaneContent {
         var sections = [SettingsSection(title: "Destination", rows: [.line(server), .line(topic), .ntfyButtons])]
@@ -271,7 +275,10 @@ extension MenuStateModel {
         }
         var history: [SettingsRow] = [.line(lidLastSend)]
         if let sessionAlerts { history.append(.line(sessionAlerts.lastSend)) }
-        if let line = phone?.line { history.append(.line(line)) }
+        if let line = phone?.line {
+            history.append(.line(line))
+            if let phoneHint { history.append(.note(phoneHint)) }
+        }
         sections.append(SettingsSection(title: "History", rows: history))
         if let phone {
             sections.append(SettingsSection(title: nil, rows: [
