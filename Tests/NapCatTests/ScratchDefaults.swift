@@ -70,14 +70,22 @@ class ScratchDefaults: UserDefaults {
         }
     }
 
+    /// Text is on as "1", "yes" or "true", in any case, and off as any other.
     override func bool(forKey defaultName: String) -> Bool {
         let value: Any? = object(forKey: defaultName)
-        return (value as? NSNumber)?.boolValue ?? (value as? NSString)?.boolValue ?? false
+        guard let text = value as? String else { return (value as? NSNumber)?.boolValue ?? false }
+        return ["1", "yes", "true"].contains { text.caseInsensitiveCompare($0) == .orderedSame }
     }
 
+    /// Text is a whole number, held to 32 bits, when it ends with that
+    /// number's last digit, and 0 as any other. It is matched as an
+    /// `NSString`, where an accented 9 is a 9 and an accent.
     override func integer(forKey defaultName: String) -> Int {
         let value: Any? = object(forKey: defaultName)
-        return (value as? NSNumber)?.intValue ?? (value as? NSString)?.integerValue ?? 0
+        guard let text = value as? String else { return (value as? NSNumber)?.intValue ?? 0 }
+        let found: NSRange = (text as NSString).range(of: "^[^0-9]*[0-9]+\\z", options: .regularExpression)
+        let endsWithIt: Bool = found.location != NSNotFound
+        return endsWithIt ? Int(CFStringGetIntValue(text as CFString)) : 0
     }
 
     override func double(forKey defaultName: String) -> Double {
@@ -98,10 +106,15 @@ class ScratchDefaults: UserDefaults {
     override func dictionary(forKey defaultName: String) -> [String: Any]? { object(forKey: defaultName) as? [String: Any] }
 
     /// A file URL is kept as its path, any other as its archive, as the
-    /// preferences keep one.
+    /// preferences keep one. So text is a path, whatever it spells, and
+    /// empty text is none. Text with a NUL is no URL here, wherever the NUL
+    /// is; where it is the last character, a real domain may read a path.
     override func url(forKey defaultName: String) -> URL? {
         let value: Any? = object(forKey: defaultName)
-        if let path = value as? String { return URL(fileURLWithPath: (path as NSString).expandingTildeInPath) }
+        if let path = value as? String {
+            guard !path.isEmpty, !path.unicodeScalars.contains("\0") else { return nil }
+            return NSURL(fileURLWithPath: (path as NSString).expandingTildeInPath) as URL
+        }
         guard let archive = value as? Data else { return nil }
         return (try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSURL.self, from: archive)) as URL?
     }
