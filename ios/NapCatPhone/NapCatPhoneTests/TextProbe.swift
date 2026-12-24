@@ -12,14 +12,19 @@ import UIKit
         /// Where the text stands in the view.
         let frame: CGRect
 
-        /// The words of `text` that stand on more than one line.
+        /// The words of `text` that stand on more than one line. A name may
+        /// break after its hyphen: its parts are words.
         func broken(in text: String) -> [String] {
+            let hyphen = try! Regex(#"-(?=\p{L})"#)
             var offset = 0
             var cut: [String] = []
             for word in text.components(separatedBy: " ") {
-                let held = offset..<(offset + word.utf16.count)
-                if lines.filter({ line in line.contains(where: held.contains) }).count != 1 { cut.append(word) }
-                offset = held.upperBound + 1
+                for part in word.replacing(hyphen, with: "-\n").components(separatedBy: "\n") {
+                    let held = offset..<(offset + part.utf16.count)
+                    if lines.filter({ line in line.contains(where: held.contains) }).count != 1 { cut.append(part) }
+                    offset = held.upperBound
+                }
+                offset += 1
             }
             return cut
         }
@@ -89,8 +94,9 @@ struct Picture {
 
     /// Whether the rows (all, unless told otherwise) show the same picture:
     /// at most one pixel in two thousand is off by more than four steps in a
-    /// channel. Two drawings of one view may round apart; anything that
-    /// moved, came or went is far more.
+    /// channel, since two drawings of one view may round apart. It tells a
+    /// block, a line of text or the cat that moved, came or went; a test that
+    /// looks for something smaller names its rows, or counts its pixels.
     func looksLike(_ other: Picture, in range: Range<Int>? = nil) -> Bool {
         guard width == other.width, height == other.height else { return false }
         let rows = range ?? 0..<height
@@ -127,7 +133,23 @@ struct Picture {
         (range ?? 0..<height).filter { count(rgb, x: 0..<width, y: $0, slack: slack) >= least }
     }
 
-    /// The rows that hold anything at all.
+    /// The rows on which something can be seen once the picture lies on
+    /// `ground`, however faint it is: a pixel at least eight steps off the
+    /// ground in a channel (a cat at a twentieth of his strength is).
+    func rows(seenOn ground: UInt32) -> [Int] {
+        let under: [Int] = [Int(ground >> 16) & 0xFF, Int(ground >> 8) & 0xFF, Int(ground) & 0xFF]
+        return (0..<height).filter { y in
+            (0..<width).contains { x in
+                let at: Int = (y * width + x) * 4
+                let alpha = Int(bytes[at + 3])
+                // The bytes are premultiplied: what is on top, plus what
+                // shows through it, against the ground.
+                return (0..<3).contains { abs(Int(bytes[at + $0]) - under[$0] * alpha / 255) >= 8 }
+            }
+        }
+    }
+
+    /// The rows that hold a shape: a pixel more than half covered.
     var inkedRows: [Int] { (0..<height).filter { y in (0..<width).contains { alpha($0, y) > 127 } } }
 }
 

@@ -38,12 +38,6 @@ enum EmptyHero: CaseIterable, Sendable {
     var opening: String { sentences.opening }
     var rest: String? { sentences.rest }
 
-    /// The opening's longest word: the one a narrow screen would break first.
-    var longestWord: String {
-        let words: [Substring] = opening.split(separator: " " as Character)
-        return words.max { $0.count < $1.count }.map { String($0) } ?? ""
-    }
-
     private var sentences: (opening: String, rest: String?) {
         guard let stop = message.firstRange(of: ". ") else { return (message, nil) }
         return (String(message[..<stop.lowerBound]) + ".", String(message[stop.upperBound...]))

@@ -60,8 +60,9 @@ xcrun simctl launch booted com.muratalkan.napcat.phone
 ## Style and fixture states
 
 The style is **Pixel Nap**: cream grounds (warm charcoal in dark mode), ink
-borders with a hard shadow, square corners, monospaced labels and an 8 pt
-spacing rhythm. It comes in three palettes, which change colors only:
+borders, square corners, monospaced labels and an 8 pt spacing rhythm. On
+the main screen the hard shadow is only under what can be tapped. It comes
+in three palettes, which change colors only:
 **Night Groom** (the default), **Deep Cream** (deeper cream grounds and a
 warmer night) and **Neutral** (a gray cat in light mode).
 
@@ -74,15 +75,41 @@ what fits, not by the text size, and the name is never broken. The list
 stands below the header, never under it, and a line parts them as soon as
 the list has moved.
 
+The **alerts** stand in one block a day, newest first, under **Today**,
+**Yesterday** or the date (with its year, where that is another one). Days
+follow the iPhone's calendar and time zone and turn at midnight while the
+app is open; an alert stamped a little ahead of the iPhone's clock counts as
+just now. A row has a glyph, the Mac's sentence, the kind of alert and when
+it came: an age today, the time of day under an earlier day. At the
+accessibility text sizes these stand under each other over the row's whole
+width. No word of the Mac's sentences or of a day's name is broken: where
+one would not fit, that text is drawn one or more text sizes smaller. A word
+too long for a line at the smallest size wraps there. A number stays on one
+line with the word it counts ("12 min in" in one piece), and no line begins
+with a dash. A date's month and day stay on one line too, with the year
+where it fits. VoiceOver reads the sentence as it came.
+
+A session alert's glyph is read from how the Mac's sentence begins, because
+the record has no field for it: a flag (finished), a bubble with dots
+(Claude is waiting), a bubble with a question mark (Claude is asking), a
+Wi-Fi sign (the connection was down), and an envelope for any other
+sentence. A test holds these openings to the Mac's own source text. A lid
+alert has a bell, and so has the Mac's test message, which it sends as one.
+The glyph's color is the lane's.
+
+A **prompt that waits** stands above the alerts on a card in the accent
+color, with the tool, the project and its age. A name too long for a line at
+the smallest text size wraps, and the page stays as wide as the iPhone.
+
 The **cat** is the one in the Mac's menu bar, solid, in one tint. On an
 empty list he sits large on a floor line, with the message under him. On a
-list he sits, 58 pt tall, on the top edge of the first card, whichever it
-is. While the app is still checking an empty list, the sentence stands
-alone, where the good outcome's will: he comes with the answer, and nothing
-jumps. While all is well he grooms once (one turn of the menu bar's own
-loop, about 8 s) and sits down again; then nothing runs. While a prompt
-waits, or in any state that is not well, he only sits, as he does under
-Reduce Motion. VoiceOver never meets him.
+list he sits, 58 pt tall, on the top edge of the first card or block,
+whichever it is. While the app is still checking an empty list, the
+sentence stands alone, where the good outcome's will: he comes with the
+answer, and nothing jumps. While all is well he grooms once (one turn of the
+menu bar's own loop, about 8 s) and sits down again; then nothing runs.
+While a prompt waits, or in any state that is not well, he only sits, as he
+does under Reduce Motion. VoiceOver never meets him.
 
 Launch arguments choose what the screen shows. They are read from the
 `UserDefaults` argument domain, and unknown values fall back to the default.

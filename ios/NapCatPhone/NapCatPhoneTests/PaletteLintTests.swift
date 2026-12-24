@@ -9,11 +9,13 @@ import Testing
 /// 1. Opaque: every token has alpha 1, so the ratios below are the ones on
 ///    screen.
 /// 2. Text: ink, secondary ink, accent, warning and error reach 4.5:1
-///    (WCAG 1.4.3, AA) on the ground, a card and the pill.
+///    (WCAG 1.4.3, AA) on the ground, a card and the pill, and so does what
+///    is written on the accent (the waiting prompt's card).
 /// 3. Borders: the hairline (card borders, the hard shadow, the header's
 ///    line) reaches 3:1 (WCAG 1.4.11) on the ground and on a card. The
 ///    pill's border is its severity's text color, so rule 2 holds it to
-///    more than that.
+///    more than that. The line between two rows of a block only parts what
+///    space and text part already: it is seen, and no more is asked of it.
 /// 4. The cat: he and his floor line reach 3:1 on the ground, and so do his
 ///    eyes and lines, which are the ground seen through him. Nothing is
 ///    written over him (`CatViewTests`).
@@ -24,10 +26,11 @@ enum PaletteLint {
     static let textMinimum = 4.5
     static let borderMinimum = 3.0
     static let catMinimum = 3.0
+    static let dividerMinimum = 1.2
     static let schemes: [ColorScheme] = [.light, .dark]
 
     enum Role: String, CaseIterable {
-        case ground, surface, ink, inkSecondary, accent, hairline, pillFill, cat, warning, error
+        case ground, surface, ink, inkSecondary, accent, hairline, pillFill, divider, cat, warning, error
 
         func token(in palette: Palette) -> ColorToken {
             switch self {
@@ -38,6 +41,7 @@ enum PaletteLint {
             case .accent: return palette.accent
             case .hairline: return palette.hairline
             case .pillFill: return palette.pillFill
+            case .divider: return palette.divider
             case .cat: return palette.cat
             case .warning: return palette.warning
             case .error: return palette.error
@@ -54,6 +58,7 @@ enum PaletteLint {
             case .accent: return theme.accent
             case .hairline: return theme.hairline
             case .pillFill: return theme.pillFill
+            case .divider: return theme.divider
             case .cat: return theme.cat
             case .warning: return theme.warning
             case .error: return theme.error
@@ -137,6 +142,8 @@ enum PaletteLint {
                 failures.append("\(mode) hairline on \(background) \(ratio(value)) < \(ratio(borderMinimum))")
             }
         }
+        let line = contrast(color(.divider), color(.surface))
+        if line < dividerMinimum { failures.append("\(mode) divider on surface \(ratio(line)) < \(ratio(dividerMinimum))") }
         return failures + catFailures(palette, scheme)
     }
 }
@@ -156,6 +163,16 @@ enum PaletteLint {
             let alpha = Float(scheme == .dark ? token.darkAlpha : token.lightAlpha)
             #expect(Float(painted.opacity) == alpha, "\(id) \(scheme) \(role)")
         }
+    }
+
+    /// What is written on the accent is the ground's color, so rule 2's
+    /// accent on the ground is its contrast too.
+    @Test(arguments: PaletteID.allCases, PaletteLint.schemes)
+    func theAccentCarriesTheGroundsColor(_ id: PaletteID, _ scheme: ColorScheme) {
+        let theme = ThemeID.fallback.theme(palette: id)
+        let (on, accent) = (PaletteLint.SRGB(theme.onAccent, scheme), PaletteLint.SRGB(theme.accent, scheme))
+        #expect(on == PaletteLint.SRGB(id.colors.ground.color, scheme))
+        #expect(PaletteLint.contrast(on, accent) >= PaletteLint.textMinimum)
     }
 
     @Test(arguments: PaletteID.allCases, PaletteLint.schemes)
@@ -191,6 +208,8 @@ enum PaletteLint {
         // Rule 3: a hairline that vanishes into the dark ground.
         let lost = PaletteLint.failures(mutant { $0.hairline.dark = 0x3A3732 }, .dark)
         #expect(lost.count == 2 && lost.allSatisfy { $0.hasPrefix("dark hairline on ") }, "\(lost)")
+        let gone = PaletteLint.failures(mutant { $0.divider.light = 0xE8E6E0 }, .light)
+        #expect(gone.count == 1 && gone[0].hasPrefix("light divider on surface 1.0"), "\(gone)")
         // Rule 4: a cat too pale to see (the sand he was drawn in, solid).
         let pallid = PaletteLint.failures(mutant { $0.cat.light = 0xD8C3A0 }, .light)
         #expect(pallid.count == 1 && pallid[0].hasPrefix("light cat on ground 1."), "\(pallid)")

@@ -117,12 +117,12 @@ import UIKit
     /// The empty screen draws the message as its first sentence, larger, and
     /// what follows; the two are the whole message, word for word.
     @Test func eachHerosMessageIsDrawnWhole() {
-        let parts: [[String?]] = EmptyHero.allCases.map { [$0.opening, $0.rest, $0.longestWord] }
+        let parts: [[String?]] = EmptyHero.allCases.map { [$0.opening, $0.rest] }
         #expect(parts == [
-            ["Checking for alerts…", nil, "Checking"],
-            ["iCloud unavailable.", "Alerts can't arrive without it.", "unavailable."],
-            ["Couldn't check for alerts just now.", "Pull down to check again.", "Couldn't"],
-            ["No alerts.", "Your Mac hasn't needed you.", "alerts."],
+            ["Checking for alerts…", nil],
+            ["iCloud unavailable.", "Alerts can't arrive without it."],
+            ["Couldn't check for alerts just now.", "Pull down to check again."],
+            ["No alerts.", "Your Mac hasn't needed you."],
         ])
         for hero in EmptyHero.allCases {
             #expect([hero.opening, hero.rest].compactMap { $0 }.joined(separator: " ") == hero.message)

@@ -44,7 +44,7 @@ import Testing
     @Test func pixelNapSpacingIsOnTheEightPointRhythm() {
         let theme = Theme.pixelNap
         let insets = theme.pillInsets
-        let spacings: [CGFloat] = [theme.margin, theme.rowPadding, theme.rowGap, theme.innerGap,
+        let spacings: [CGFloat] = [theme.margin, theme.rowPadding, theme.rowGap, theme.innerGap, theme.sectionGap,
                                    insets.top, insets.leading, insets.bottom, insets.trailing]
         for spacing in spacings {
             #expect(spacing.truncatingRemainder(dividingBy: 8) == 0, "\(spacing) is off the 8 pt rhythm")
