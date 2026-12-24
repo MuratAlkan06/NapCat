@@ -29,6 +29,8 @@ struct ThemedSurface: View {
 /// a card that is only read, not acted on.
 struct ThemedCard: ViewModifier {
     var castsShadow = true
+    /// The theme's surface, unless it is given one.
+    var fill: Color?
 
     @Environment(\.theme) private var theme
 
@@ -36,10 +38,12 @@ struct ThemedCard: ViewModifier {
         content
             .padding(theme.rowPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background { ThemedSurface(fill: theme.surface, cornerRadius: theme.cornerRadius, castsShadow: castsShadow) }
+            .background { ThemedSurface(fill: fill ?? theme.surface, cornerRadius: theme.cornerRadius, castsShadow: castsShadow) }
     }
 }
 
 extension View {
-    func themedCard(castsShadow: Bool = true) -> some View { modifier(ThemedCard(castsShadow: castsShadow)) }
+    func themedCard(castsShadow: Bool = true, fill: Color? = nil) -> some View {
+        modifier(ThemedCard(castsShadow: castsShadow, fill: fill))
+    }
 }

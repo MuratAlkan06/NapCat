@@ -30,24 +30,7 @@ struct EmptyStateView: View {
     /// The message at the owner's text size, or, where a word of its opening
     /// would be broken there, at the largest of these that keeps it whole.
     private func message(_ hero: EmptyHero) -> some View {
-        ViewThatFits(in: .horizontal) {
-            words(hero)
-            words(hero).dynamicTypeSize(...DynamicTypeSize.accessibility4)
-            words(hero).dynamicTypeSize(...DynamicTypeSize.accessibility3)
-            words(hero).dynamicTypeSize(...DynamicTypeSize.accessibility2)
-            words(hero).dynamicTypeSize(...DynamicTypeSize.accessibility1)
-            words(hero).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        }
-    }
-
-    /// The sentences, as wide as the longest word of the opening at least:
-    /// they wrap, so their own width would never tell a broken word.
-    private func words(_ hero: EmptyHero) -> some View {
-        ZStack(alignment: .top) {
-            Text(verbatim: hero.longestWord)
-                .font(theme.headlineFont)
-                .fixedSize()
-                .hidden()
+        WholeWords(text: hero.opening, font: theme.headlineFont, alignment: .top) {
             VStack(spacing: theme.innerGap) {
                 Text(verbatim: hero.opening)
                     .font(theme.headlineFont)
@@ -60,7 +43,6 @@ struct EmptyStateView: View {
             }
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(idealWidth: 0, maxWidth: .infinity)
         }
     }
 }

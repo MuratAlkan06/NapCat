@@ -40,12 +40,17 @@ struct Theme: Sendable {
     let ink: Color
     /// Secondary text and timestamps.
     let inkSecondary: Color
-    /// The one accent: tint, nominal glyphs.
+    /// The one accent: tint, nominal glyphs, the waiting prompt's card.
     let accent: Color
+    /// Text and glyphs on the accent.
+    let onAccent: Color
     /// Card borders and hard shadows.
     let hairline: Color
     /// The connection pill's fill.
     let pillFill: Color
+    /// The thin line between two rows of one block. It only parts what space
+    /// and text already part, so it may be faint.
+    let divider: Color
     /// The cat, solid, and the floor line he sits on, on the ground. Not
     /// fixed, so a test can draw him in a color nothing else has.
     var cat: Color
@@ -57,12 +62,21 @@ struct Theme: Sendable {
 
     let titleFont: Font
     let sectionFont: Font
+    /// The name over one of the main screen's blocks: a day, Waiting, Replies.
+    let shelfFont: Font
     let bodyFont: Font
-    /// The lane label on a row ("Session alert").
+    /// A short label or a button in a card.
     let metaFont: Font
+    /// What kind of alert a row is ("Session alert"), and when it came.
+    let noteFont: Font
     /// Secondary explanatory text (the permission row's detail).
     let detailFont: Font
-    let timestampFont: Font
+    /// The tool's name on a waiting prompt's card.
+    let toolFont: Font
+    /// The project's name on it.
+    let projectFont: Font
+    /// The words of a card that opens something.
+    let cardFont: Font
     let pillFont: Font
     /// The empty screen's opening sentence.
     let headlineFont: Font
@@ -84,6 +98,11 @@ struct Theme: Sendable {
     let rowGap: CGFloat
     /// Gap between elements inside a row.
     let innerGap: CGFloat
+    /// The space between two blocks of the main screen, over the next one's
+    /// name.
+    let sectionGap: CGFloat
+    /// The height of the line between two rows.
+    let dividerWidth: CGFloat
     let pillInsets: EdgeInsets
     let cornerRadius: CGFloat
     let pillCornerRadius: CGFloat
@@ -92,6 +111,8 @@ struct Theme: Sendable {
     let hardShadow: CGFloat
     /// The least height of a tappable control (the HIG's 44 pt).
     let minTouchTarget: CGFloat
+    /// The side of the tile a waiting prompt's glyph stands in.
+    let tileSide: CGFloat
 
     // MARK: Icon family
 

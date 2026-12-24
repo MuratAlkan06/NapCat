@@ -174,6 +174,7 @@ import UIKit
     /// While the app is still checking there is no cat that the answer would
     /// take away or move: the sentence stands alone, its first line where the
     /// good outcome's will be, in as much room, at every width and text size.
+    /// What is seen is measured on the screen's ground.
     @Test(arguments: DynamicTypeSize.allCases)
     func whileCheckingTheSentenceStandsAloneInTheAnswersPlace(_ size: DynamicTypeSize) throws {
         func place(_ hero: EmptyHero, _ width: CGFloat) throws -> CGRect {
@@ -188,9 +189,10 @@ import UIKit
             let (now, then): (CGRect, CGRect) = (try place(.checking, width), try place(.noAlerts, width))
             #expect(abs(now.minY - then.minY) <= 1, "\(width): the sentence starts at \(now.minY), the answer's at \(then.minY)")
             // Nothing is drawn but the sentence; the answer has him on top.
-            let (first, last): (Int, Int) = (try #require(checking.inkedRows.first), try #require(checking.inkedRows.last))
+            let seen: [Int] = checking.rows(seenOn: Palette.nightGroom.ground.light)
+            let (first, last): (Int, Int) = (try #require(seen.first), try #require(seen.last))
             #expect(CGFloat(first) >= now.minY - 1 && CGFloat(last) <= now.maxY + 1, "\(width): something else is drawn")
-            #expect(try #require(answered.inkedRows.first) < 10)
+            #expect(try #require(answered.rows(seenOn: Palette.nightGroom.ground.light).first) < 10)
         }
     }
 
@@ -252,8 +254,10 @@ import UIKit
     @Test(arguments: [DynamicTypeSize.large, .accessibility5])
     func heSitsOnTheFirstCardsEdge(_ text: DynamicTypeSize) async throws {
         let size = CGSize(width: 390, height: text == .large ? 800 : 1600)
+        let twoDays: [PhoneAlert] = [60, 3 * 86_400].map { AlertDayTests.alert(Date.now.addingTimeInterval(-$0)) }
         let screens: [(String, ReceiverScreen)] = [
             ("alerts", ReceiverScreenTests.screen(.iCloudUnavailable, .failed)),
+            ("two days", ReceiverScreen(alerts: twoDays, connection: .iCloudUnavailable, fetch: .failed)),
             ("waiting", ReceiverScreenTests.screen(.connected, waiting: true, replies: 2)),
             ("replies", ReceiverScreenTests.screen(.connected, .failed, replies: 2)),
             ("permission", ReceiverScreenTests.screen(.notificationsOff, waiting: true)),

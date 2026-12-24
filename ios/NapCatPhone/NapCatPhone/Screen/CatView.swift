@@ -77,8 +77,8 @@ struct CatOnTheFloor: View {
 }
 
 /// The band over a block or card: its name, if it has one, and on the
-/// screen's first one the cat, who reaches down over the space between rows to
-/// sit on its top edge. It knows nothing else about what stands there.
+/// screen's first one the cat, who reaches down over the space between the
+/// two to sit on its top edge. It knows nothing else about what stands there.
 struct Shelf: View {
     var name: String?
     /// Whether the cat sits here.
@@ -92,17 +92,23 @@ struct Shelf: View {
         if name != nil || holdsCat {
             HStack(alignment: .bottom, spacing: theme.innerGap) {
                 if let name {
-                    Text(name)
-                        .font(theme.sectionFont)
-                        .textCase(.uppercase)
-                        .foregroundStyle(theme.inkSecondary)
-                        .accessibilityAddTraits(.isHeader)
+                    WholeWords(text: name, font: theme.shelfFont) {
+                        Text(verbatim: name)
+                            .font(theme.shelfFont)
+                            .foregroundStyle(theme.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            // VoiceOver reads it with plain spaces.
+                            .accessibilityLabel(name.replacingOccurrences(of: "\u{A0}", with: " "))
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
                 if holdsCat {
                     CatView(height: theme.smallCatHeight, grooms: grooms, groomed: groomed)
                         .padding(.trailing, theme.rowPadding)
-                        .padding(.bottom, -theme.rowGap)
+                        .padding(.bottom, -theme.innerGap)
                 }
             }
         }

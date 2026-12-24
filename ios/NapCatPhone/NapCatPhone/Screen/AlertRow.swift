@@ -1,54 +1,87 @@
 import SwiftUI
 
-/// One received alert: lane glyph + lane label + relative time, then the
-/// Mac's message. The lane's severity tints the glyph only; the glyph's shape
-/// and the label carry the meaning (never color alone), and VoiceOver hears
-/// the severity first: "Warning: Lid alert, 41 minutes ago. This Mac …".
+/// One received alert: its glyph, the Mac's sentence, and under it, quieter,
+/// what kind of alert it is and when it came. At the accessibility text sizes
+/// everything stands under everything else, across the whole row. The lane's
+/// severity tints the glyph only; the glyph's shape and the label carry the
+/// meaning (never color alone), and VoiceOver hears the severity first:
+/// "Warning: Lid alert, 41 minutes ago. This Mac …".
 struct AlertRow: View {
     let alert: PhoneAlert
+    let time: AlertTime
 
     @Environment(\.theme) private var theme
-    @ScaledMetric(relativeTo: .subheadline) private var glyphColumn: CGFloat = 24
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var glyphColumn: CGFloat = 24
 
     var body: some View {
-        // Periodic from now (not `.everyMinute`, whose dates sit on minute
-        // boundaries and so read up to a minute early).
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            HStack(alignment: .firstTextBaseline, spacing: theme.innerGap * 2) {
-                Image(systemName: alert.lane.symbol)
-                    .symbolVariant(theme.symbolVariant)
-                    .fontWeight(theme.symbolWeight)
-                    .font(theme.metaFont)
-                    .foregroundStyle(glyphTint)
-                    .frame(width: glyphColumn)
-                VStack(alignment: .leading, spacing: theme.innerGap) {
-                    HStack(alignment: .firstTextBaseline, spacing: theme.innerGap) {
-                        Text(alert.lane.title)
-                            .font(theme.metaFont)
-                            .foregroundStyle(theme.ink)
-                        Spacer(minLength: theme.innerGap)
-                        Text(Self.relative(alert.firedAt, to: context.date, style: .short))
-                            .font(theme.timestampFont)
-                            .foregroundStyle(theme.inkSecondary)
+        Group {
+            if typeSize.isAccessibilitySize {
+                WholeWords(text: AlertSentence.drawn(alert.body), font: theme.bodyFont) {
+                    VStack(alignment: .leading, spacing: theme.innerGap) {
+                        HStack(alignment: .firstTextBaseline, spacing: theme.innerGap) {
+                            glyph
+                            kind
+                        }
+                        sentence
+                        when
                     }
-                    Text(alert.body)
-                        .font(theme.bodyFont)
-                        .foregroundStyle(theme.ink)
-                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: theme.innerGap) {
+                    glyph.frame(width: glyphColumn)
+                    VStack(alignment: .leading, spacing: theme.innerGap) {
+                        sentence
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                                kind
+                                Spacer(minLength: theme.innerGap * 2)
+                                when
+                            }
+                            VStack(alignment: .leading, spacing: 0) {
+                                kind
+                                when
+                            }
+                        }
+                    }
                 }
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(spoken(now: context.date))
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(theme.rowPadding)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
     }
 
-    private var glyphTint: Color {
-        alert.lane.severity == .nominal ? theme.accent : theme.tint(for: alert.lane.severity)
+    private var glyph: some View {
+        Image(systemName: alert.symbol)
+            .symbolVariant(theme.symbolVariant)
+            .fontWeight(theme.symbolWeight)
+            .font(theme.bodyFont)
+            .foregroundStyle(alert.lane.severity == .nominal ? theme.accent : theme.tint(for: alert.lane.severity))
     }
 
-    private func spoken(now: Date) -> String {
-        let when = Self.relative(alert.firedAt, to: now, style: .full)
-        return PhoneLine(text: "\(alert.lane.title), \(when). \(alert.body)", severity: alert.lane.severity).spoken
+    private var sentence: some View {
+        Text(verbatim: AlertSentence.drawn(alert.body))
+            .font(theme.bodyFont)
+            .foregroundStyle(theme.ink)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var kind: some View { note(alert.lane.title) }
+
+    private var when: some View { note(time.drawn) }
+
+    private func note(_ words: String) -> some View {
+        Text(verbatim: words)
+            .font(theme.noteFont)
+            .foregroundStyle(theme.inkSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The Mac's words exactly as they came, after the kind and the time.
+    var spoken: String {
+        PhoneLine(text: "\(alert.lane.title), \(time.spoken). \(alert.body)", severity: alert.lane.severity).spoken
     }
 
     /// "2 min. ago", "yesterday" (named where natural). Pure, so a waiting

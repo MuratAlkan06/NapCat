@@ -67,6 +67,7 @@ struct Palette: Equatable, Sendable {
     var accent: ColorToken
     var hairline: ColorToken
     var pillFill: ColorToken
+    var divider: ColorToken
     var cat: ColorToken
     var warning: ColorToken
     var error: ColorToken
@@ -83,20 +84,23 @@ extension Palette {
         accent: ColorToken(light: 0x2C4896, dark: 0x7EA6EC),
         hairline: ColorToken(light: 0x23211D, dark: 0x8C867B),
         pillFill: ColorToken(light: 0xF1EFE9, dark: 0x272521),
+        divider: ColorToken(light: 0xD0CEC8, dark: 0x43403C),
         cat: ColorToken(light: 0x23211D, dark: 0xECE9E3),
         warning: ColorToken(light: 0x8F5300, dark: 0xF2B35D),
         error: ColorToken(light: 0xB3261E, dark: 0xF2877C)
     )
 
     /// Deep Cream: Night Groom on a deeper cream (light) and a warmer night
-    /// (dark). The ground-to-card step is kept in both modes, and the
-    /// secondary ink is a shade darker in light mode so it keeps its contrast
-    /// on the deeper card (4.91:1). Every other token is Night Groom's.
+    /// (dark). The ground-to-card step is kept in both modes, and so is the
+    /// line between two rows on the card; the secondary ink is a shade darker
+    /// in light mode so it keeps its contrast on the deeper card (4.91:1).
+    /// Every other token is Night Groom's.
     static let deepCream: Palette = {
         var palette = Palette.nightGroom
         palette.ground = ColorToken(light: 0xF7F2E8, dark: 0x1D1A15)
         palette.surface = ColorToken(light: 0xEDE7DA, dark: 0x2A2620)
         palette.pillFill = ColorToken(light: 0xEDE7DA, dark: 0x2A2620)
+        palette.divider = ColorToken(light: 0xCDC7BC, dark: 0x45413B)
         palette.inkSecondary = ColorToken(light: 0x67625A, dark: 0xADA79C)
         return palette
     }()

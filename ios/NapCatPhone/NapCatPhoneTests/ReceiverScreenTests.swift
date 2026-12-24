@@ -68,7 +68,7 @@ import UIKit
     /// while the list is empty, whose own cat sits on the floor.
     @Test @MainActor func theCatSitsOnTheFirstBlock() {
         for connection in ConnectionState.allCases {
-            let last: ReceiverScreen.Block = connection == .pushNotSetUp ? .noPush : .recent
+            let last: ReceiverScreen.Block = connection == .pushNotSetUp ? .noPush : .days
             for waiting in [false, true] {
                 for replies in [0, 2] {
                     let want: ReceiverScreen.Block = connection == .notificationsOff ? .permission : waiting ? .waiting : replies > 0 ? .replies : last
@@ -99,7 +99,8 @@ import UIKit
     static let once: [String] = [
         "@State private var hasGroomed = false",
         "private var grooms: Bool { allIsWell && !hasGroomed }",
-        "Shelf(name: name, holdsCat: block == seat, grooms: grooms, groomed: { hasGroomed = true })",
+        "Shelf(name: name, holdsCat: holdsCat, grooms: grooms, groomed: { hasGroomed = true })",
+        "shelf(name, holdsCat: block == seat)",
         ListStateTests.heroSite,
     ]
 
@@ -110,10 +111,12 @@ import UIKit
         #expect(CloudKitStructureTests.occurrences(of: "hasGroomed = false", in: screen) == 1, "nothing lowers it again")
         #expect(CloudKitStructureTests.occurrences(of: "CatView(", in: screen) == 0, "he comes with a shelf or the hero")
         // One shelf over each block, an unnamed one over either card, each
-        // block under its own condition alone, in this order.
-        let shelves: [String] = ["if connection.showsPermissionRow { shelf(.permission) PermissionRow()",
-                                 "if !requests.isEmpty { shelf(.waiting, Self.waitingHeader)", "if replies > 0 { shelf(.replies, Self.repliesHeader)",
-                                 "if connection.showsNoPushRow { shelf(.noPush) NoPushRow()", "shelf(.recent, Self.recentHeader)"]
+        // block under its own condition alone, in this order; the days last,
+        // the cat on the first of them alone.
+        let shelves: [String] = ["if connection.showsPermissionRow { section(.permission) { PermissionRow()",
+                                 "if !requests.isEmpty { section(.waiting, Self.waitingHeader)", "if replies > 0 { section(.replies, Self.repliesHeader)",
+                                 "if connection.showsNoPushRow { section(.noPush) { NoPushRow()",
+                                 "case .rows, .staleRows: AlertDays(alerts: alerts) { day, isFirst in shelf(day, holdsCat: isFirst && seat == .days) }"]
         for shelf in shelves { #expect(CloudKitStructureTests.occurrences(of: shelf, in: screen) == 1, "\(shelf)") }
         let places: [String.Index] = shelves.compactMap { screen.range(of: $0)?.lowerBound }
         #expect(places == places.sorted(), "the blocks' order")
@@ -162,6 +165,26 @@ import UIKit
         }
     }
 
+    /// Straight under the prompts it reads as another thing: it stands
+    /// further from the last one than two prompts stand apart (#411).
+    @Test @MainActor func theNoPushCardStandsApartFromThePrompts() async throws {
+        let prompts = [Self.waiting("Bash", project: "napcat", minutesAgo: 2), Self.waiting("Write", project: "napcat", minutesAgo: 3)]
+        let screen = ReceiverScreen(alerts: [ListStateTests.row], connection: .pushNotSetUp, fetch: .fetched, requests: prompts)
+        let live = try LiveView(screen, size: CGSize(width: 440, height: 1200))
+        defer { live.close() }
+        let picture = try await live.picture()
+        let ink: UInt32 = PaletteLint.SRGB(ThemeID.fallback.theme.ink, .light).hex
+        let top = Int(try #require(live.listTop) * live.scale)
+        let across = Int((440 - 2 * ThemeID.fallback.theme.margin - 4) * live.scale)
+        let rows: [Int] = picture.rows(holding: ink, atLeast: across, in: top..<picture.height)
+        // Each edge's first row and last: a card's upper one, then its lower
+        // one with the shadow.
+        let starts: [Int] = rows.filter { !rows.contains($0 - 1) }, ends: [Int] = rows.filter { !rows.contains($0 + 1) }
+        try #require(starts.count >= 6 && starts.count == ends.count, "\(starts) \(ends)")
+        let (between, over): (Int, Int) = (starts[2] - ends[1], starts[4] - ends[3])
+        #expect(between > 0 && CGFloat(over - between) >= 8 * live.scale, "\(between) between two prompts, \(over) over the card")
+    }
+
     // MARK: The cards about notifications and the empty state at every text size (#392)
 
     /// The scroll view `content` stands in, laid out in a window of `size`
@@ -183,8 +206,8 @@ import UIKit
         for screen: CGFloat in [320, 375, 402, 440] {
             let cards: [(words: [String], texts: [[[Int]]])] = [
                 ([PermissionRow.title, PermissionRow.detail, PermissionRow.action],
-                 VisibleWhitespaceTests.readBack(PermissionRow().themedCard(), width: screen - margins, size: text)),
-                ([NoPushRow.line.text], VisibleWhitespaceTests.readBack(NoPushRow().themedCard(), width: screen - margins, size: text)),
+                 VisibleWhitespaceTests.readBack(PermissionRow().themedCard(castsShadow: false), width: screen - margins, size: text)),
+                ([NoPushRow.line.text], VisibleWhitespaceTests.readBack(NoPushRow().themedCard(castsShadow: false), width: screen - margins, size: text)),
             ]
             for (words, texts) in cards {
                 #expect(texts.count == words.count)
@@ -339,20 +362,22 @@ import UIKit
     /// The waiting row's composition (#194 design review), as its source
     /// says it: the card is its button's whole label (so all of it is the
     /// tap target and all of it dims as pressed), its own touch target tall;
-    /// the age sits on the tool name's line in the alert rows' timestamp
-    /// type; the chevron is centred on the card; VoiceOver hears the row
-    /// with its age, under the minute's redraw the alert rows use.
+    /// the age sits on the tool name's line; the chevron is centred on the
+    /// card; VoiceOver hears the row with its age, under the minute's redraw
+    /// the alerts use. AMENDED (#411): the card is the accent's, and its words
+    /// are measured as drawn (`AlertRowTests`).
     static let waitingShapes: [String] = [
         "TimelineView(.periodic(from: .now, by: 60)) { context in Button { open(request) } label: { "
             + "WaitingCard(request: request, now: context.date) } .buttonStyle(.plain) .accessibilityElement(children: .ignore) "
             + ".accessibilityLabel(Self.spoken(request, at: context.date)) .accessibilityHint(Self.openHint) "
             + ".accessibilityAddTraits(.isButton) }",
-        "var body: some View { HStack(alignment: .center, spacing: theme.innerGap * 2) { "
-            + "HStack(alignment: .firstTextBaseline, spacing: theme.innerGap * 2) {",
-        "Text(verbatim: request.toolName) .font(theme.metaFont) .foregroundStyle(theme.ink) Spacer(minLength: theme.innerGap) "
-            + "Text(ReceiverScreen.age(of: request, at: now, style: .short)) .font(theme.timestampFont) .foregroundStyle(theme.inkSecondary) }",
-        "} } } Image(systemName: ReceiverScreen.openSymbol) .font(theme.detailFont) .foregroundStyle(theme.inkSecondary) } "
-            + ".themedCard() .frame(minHeight: theme.minTouchTarget) .contentShape(Rectangle()) }",
+        "var body: some View { HStack(alignment: .center, spacing: theme.innerGap) { Group { if typeSize.isAccessibilitySize { "
+            + "VStack(alignment: .leading, spacing: theme.innerGap) { tile whole(tool, theme.toolFont) project whole(age, theme.bodyFont) } } else {",
+        "HStack(alignment: .firstTextBaseline, spacing: 0) { Text(verbatim: tool).font(theme.toolFont) Spacer(minLength: theme.innerGap) "
+            + "Text(verbatim: age).font(theme.bodyFont) }",
+        "private var age: String { ReceiverScreen.age(of: request, at: now, style: .short) }",
+        ".frame(maxWidth: .infinity, alignment: .leading) Image(systemName: ReceiverScreen.openSymbol) .font(theme.cardFont) } "
+            + ".foregroundStyle(theme.onAccent) .themedCard(fill: theme.accent) .frame(minHeight: theme.minTouchTarget) .contentShape(Rectangle()) }",
     ]
 
     static func waitingFailures(_ screen: String) -> [String] {
@@ -360,8 +385,11 @@ import UIKit
         var failures: [String] = waitingShapes.filter { !code.contains($0) }.map { "the waiting row lost '\($0)'" }
         // AMENDED (#368): and the replies card, inside its button too.
         // AMENDED (#409): and the no-push row's.
-        if CloudKitStructureTests.occurrences(of: ".themedCard()", in: code) != 5 {
-            failures.append("five cards: the permission row, the no-push row, an alert, a waiting prompt and the replies (each inside its button)")
+        // AMENDED (#411): an alert has none, and the two rows that are only
+        // read lie flat.
+        for (card, count) in [(".themedCard(", 4), (".themedCard(castsShadow: false)", 2), (".themedCard(fill: theme.accent)", 1), (".themedCard()", 1)]
+            where CloudKitStructureTests.occurrences(of: card, in: code) != count {
+            failures.append("four cards: the permission and the no-push row, flat, a waiting prompt and the replies (each inside its button)")
         }
         return failures
     }
@@ -373,19 +401,18 @@ import UIKit
         #expect(UIImage(systemName: ReceiverScreen.openSymbol) != nil)
         let mutants: [(String, String)] = [
             ("the card outside the label", screen
-                .replacingOccurrences(of: "                                .buttonStyle(.plain)\n",
-                                      with: "                                .buttonStyle(.plain)\n                                .themedCard()\n")
-                .replacingOccurrences(of: "        .themedCard()\n        .frame(minHeight: theme.minTouchTarget)\n",
+                .replacingOccurrences(of: "                                        .buttonStyle(.plain)\n",
+                                      with: "                                        .buttonStyle(.plain)\n                                        .themedCard(fill: theme.accent)\n")
+                .replacingOccurrences(of: "        .themedCard(fill: theme.accent)\n        .frame(minHeight: theme.minTouchTarget)\n",
                                       with: "        .frame(minHeight: theme.minTouchTarget)\n")),
             ("a second card around the button", screen.replacingOccurrences(
-                of: "                                .accessibilityAddTraits(.isButton)\n",
-                with: "                                .accessibilityAddTraits(.isButton)\n                                .themedCard()\n")),
+                of: "                                        .accessibilityAddTraits(.isButton)\n",
+                with: "                                        .accessibilityAddTraits(.isButton)\n                                        .themedCard()\n")),
             ("no touch-target floor", screen.replacingOccurrences(of: "        .frame(minHeight: theme.minTouchTarget)\n", with: "")),
             ("the chevron on the first line", screen.replacingOccurrences(
-                of: "HStack(alignment: .center, spacing: theme.innerGap * 2) {\n            HStack(alignment: .firstTextBaseline",
-                with: "HStack(alignment: .firstTextBaseline, spacing: theme.innerGap * 2) {\n            HStack(alignment: .firstTextBaseline")),
-            ("no age", screen.replacingOccurrences(
-                of: "                        Text(ReceiverScreen.age(of: request, at: now, style: .short))\n", with: "")),
+                of: "HStack(alignment: .center, spacing: theme.innerGap) {\n            Group {",
+                with: "HStack(alignment: .firstTextBaseline, spacing: theme.innerGap) {\n            Group {")),
+            ("no age", screen.replacingOccurrences(of: "                                    Text(verbatim: age).font(theme.bodyFont)\n", with: "")),
             ("VoiceOver without the age", screen.replacingOccurrences(
                 of: ".accessibilityLabel(Self.spoken(request, at: context.date))", with: ".accessibilityLabel(request.toolName)")),
             ("the age frozen at launch", screen.replacingOccurrences(
@@ -402,8 +429,8 @@ import UIKit
     /// chevron is not read on its own. The card's button, whole, closes the
     /// replies' block.
     static let repliesShape: String = "Button { openReplies() } label: { HStack(alignment: .center, spacing: theme.innerGap * 2) { "
-        + "Text(Self.repliesLine(replies)) .font(theme.metaFont) .foregroundStyle(theme.ink) Spacer(minLength: theme.innerGap) "
-        + "Image(systemName: Self.openSymbol) .font(theme.detailFont) .foregroundStyle(theme.inkSecondary) } .themedCard() "
+        + "Text(Self.repliesLine(replies)) .font(theme.cardFont) .foregroundStyle(theme.ink) Spacer(minLength: theme.innerGap) "
+        + "Image(systemName: Self.openSymbol) .font(theme.cardFont) .foregroundStyle(theme.accent) } .themedCard() "
         + ".frame(minHeight: theme.minTouchTarget) .contentShape(Rectangle()) } .buttonStyle(.plain) "
         + ".accessibilityElement(children: .ignore) .accessibilityLabel(Self.repliesLine(replies)) "
         + ".accessibilityHint(Self.repliesHint) .accessibilityAddTraits(.isButton) }"
@@ -416,14 +443,14 @@ import UIKit
         let app: [CloudKitStructureTests.Source] = try CloudKitStructureTests.swiftFiles(under: CloudKitStructureTests.appDir)
         let screen: String = try #require(app.first { $0.path == ListStateTests.screenFile }).text
         #expect(Self.repliesCardFailures(screen).isEmpty, "\(Self.repliesCardFailures(screen))")
-        let element: String = "                    .buttonStyle(.plain)\n                    .accessibilityElement(children: .ignore)\n"
+        let element: String = "                            .buttonStyle(.plain)\n                            .accessibilityElement(children: .ignore)\n"
         let mutants: [(String, String)] = [
-            ("the card read in parts", screen.replacingOccurrences(of: element, with: "                    .buttonStyle(.plain)\n")),
-            ("the card without its words", screen.replacingOccurrences(of: "                    .accessibilityLabel(Self.repliesLine(replies))\n",
+            ("the card read in parts", screen.replacingOccurrences(of: element, with: "                            .buttonStyle(.plain)\n")),
+            ("the card without its words", screen.replacingOccurrences(of: "                            .accessibilityLabel(Self.repliesLine(replies))\n",
                                                                          with: "")),
             ("the card not read as a button", screen.replacingOccurrences(
-                of: "                    .accessibilityHint(Self.repliesHint)\n                    .accessibilityAddTraits(.isButton)\n",
-                with: "                    .accessibilityHint(Self.repliesHint)\n")),
+                of: "                            .accessibilityHint(Self.repliesHint)\n                            .accessibilityAddTraits(.isButton)\n",
+                with: "                            .accessibilityHint(Self.repliesHint)\n")),
         ]
         for (name, mutant) in mutants {
             #expect(mutant != screen, "canary '\(name)' did not apply")
@@ -453,7 +480,7 @@ import UIKit
         "EmptyStateView(hero: hero, grooms: grooms, groomed: { hasGroomed = true }) "
             + ".checkAgainAction(offered: list.offersCheckAgain, refresh: refresh)",
         // AMENDED (#409): and on the no-push card, which tells to pull.
-        "NoPushRow().themedCard() .checkAgainAction(offered: true, refresh: refresh)",
+        "NoPushRow().themedCard(castsShadow: false) .checkAgainAction(offered: true, refresh: refresh)",
         "CaptionLine(line: note) .checkAgainAction(offered: list.offersCheckAgain, refresh: refresh)",
     ]
 
@@ -481,14 +508,14 @@ import UIKit
         let mutants = [
             (root.replacingOccurrences(of: "await feed.pullToRefresh()", with: "await feed.refresh()"), screen, action),
             (root, screen.replacingOccurrences(
-                of: "hasGroomed = true })\n                        .checkAgainAction(offered: list.offersCheckAgain, refresh: refresh)",
+                of: "hasGroomed = true })\n                            .checkAgainAction(offered: list.offersCheckAgain, refresh: refresh)",
                 with: "hasGroomed = true })"), action),
             (root, screen.replacingOccurrences(
                 of: "CaptionLine(line: note)\n                        .checkAgainAction(offered: list.offersCheckAgain, refresh: refresh)",
                 with: "CaptionLine(line: note)"), action),
             (root, screen.replacingOccurrences(
-                of: "NoPushRow().themedCard()\n                        .checkAgainAction(offered: true, refresh: refresh)",
-                with: "NoPushRow().themedCard()"), action),
+                of: "NoPushRow().themedCard(castsShadow: false)\n                                .checkAgainAction(offered: true, refresh: refresh)",
+                with: "NoPushRow().themedCard(castsShadow: false)"), action),
             (root, screen.replacingOccurrences(of: "refresh: refresh)", with: "refresh: nil)"), action),
             (root, screen.replacingOccurrences(
                 of: "@Environment(\\.refresh) private var refresh", with: "private let refresh: RefreshAction? = nil"), action),

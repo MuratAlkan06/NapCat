@@ -361,7 +361,7 @@ struct SettingsScreen: View {
 
     // MARK: Type
 
-    /// A section header, as the main screen's "Recent".
+    /// A section header, as the sheets'.
     private func header(_ text: String) -> some View {
         Text(text)
             .font(theme.sectionFont)
