@@ -61,11 +61,28 @@ xcrun simctl launch booted com.muratalkan.napcat.phone
 
 The style is **Pixel Nap**: cream grounds (warm charcoal in dark mode), ink
 borders with a hard shadow, square corners, monospaced labels and an 8 pt
-spacing rhythm. Its empty state shows the smooth grooming cat as a large,
-faint watermark behind the message. It comes in three palettes, which
-change colors only: **Night Groom** (the default), **Deep Cream** (deeper
-cream grounds and a warmer night) and **Neutral** (a gray watermark in
-light mode).
+spacing rhythm. It comes in three palettes, which change colors only:
+**Night Groom** (the default), **Deep Cream** (deeper cream grounds and a
+warmer night) and **Neutral** (a gray cat in light mode).
+
+The main screen's **header** is one row that stays while the list scrolls:
+the app's name, the connection state and the Settings gear. **Connected**
+and **Checking…** are a quiet line; every other state stands in a box framed
+in its severity's color. Each has its glyph and words. Where the three do
+not fit side by side, the state goes under the name. That is decided by
+what fits, not by the text size, and the name is never broken. The list
+stands below the header, never under it, and a line parts them as soon as
+the list has moved.
+
+The **cat** is the one in the Mac's menu bar, solid, in one tint. On an
+empty list he sits large on a floor line, with the message under him. On a
+list he sits, 58 pt tall, on the top edge of the first card, whichever it
+is. While the app is still checking an empty list, the sentence stands
+alone, where the good outcome's will: he comes with the answer, and nothing
+jumps. While all is well he grooms once (one turn of the menu bar's own
+loop, about 8 s) and sits down again; then nothing runs. While a prompt
+waits, or in any state that is not well, he only sits, as he does under
+Reduce Motion. VoiceOver never meets him.
 
 Launch arguments choose what the screen shows. They are read from the
 `UserDefaults` argument domain, and unknown values fall back to the default.
@@ -137,12 +154,12 @@ xcrun simctl ui booted appearance dark      # or light; relaunch to compare
 xcrun simctl io booted screenshot shot.png  # wait ~3 s after launch first
 ```
 
-The 3 s wait covers the launch and lets the row entrance (under 0.6 s)
-settle.
+The 3 s wait covers the launch. The cat grooms for about 8 s; wait 10 s for
+a picture of him sitting.
 
 Every style decision lives in `NapCatPhone/Theme/`. `Theme.swift` defines
 the token set: colors, type, surfaces and spacing, the icon variant, the
-empty-state art treatment and the entrance curve. `PixelNapTheme.swift`
+cat's sizes and an arriving row's curve. `PixelNapTheme.swift`
 holds the one style, Pixel Nap, and takes its colors from a palette.
 `Palette.swift` holds the palettes: each is a set of color tokens (an sRGB
 value and alpha for light and for dark mode) and nothing else. The views
@@ -155,7 +172,7 @@ the Mac generates it. No topic, server, host or user name appears anywhere.
 
 ## Settings
 
-The gear in the main screen's toolbar opens Settings
+The gear in the main screen's header opens Settings
 (`NapCatPhone/Settings/`) as a sheet; **Done** or a swipe down closes it.
 It is one standard grouped form in the current palette:
 
@@ -220,7 +237,9 @@ A live launch:
    server has none. A refusal is logged and retried on the next foreground
    or pull to refresh. Until the subscription is confirmed, the pill reads
    **Connected — no push**: alerts still load whenever the app opens, but
-   none is pushed.
+   none is pushed. A card says so, below the prompts and the replies that
+   wait: "Your iPhone may not buzz. NapCat tries again whenever you open the
+   app or pull down."
    (**Notifications off** takes precedence, because the owner can fix that in
    Settings.)
 4. Fetches the newest `Alert` records (newest first, up to 50). It does this
@@ -376,9 +395,13 @@ the iPhone, live".
 - `NapCatPhone.entitlements` is written by `xcodegen generate` from
   `project.yml` too. Commit it with the project, and never edit it by hand.
   The app's Info.plist is generated from build settings (the
-  `INFOPLIST_KEY_…` entries in `project.yml`). There is no Info.plist in the
-  source tree. It declares `ITSAppUsesNonExemptEncryption` as NO, because
-  the app's only encryption is the system's HTTPS and CloudKit transport.
+  `INFOPLIST_KEY_…` entries in `project.yml`), merged with the source tree's
+  `Info.plist`, which holds the launch screen's ground alone (no build
+  setting can name it). That color, `LaunchGround` in the asset catalog, is
+  the default palette's ground in light and dark mode; a test holds the two
+  alike. The built Info.plist declares `ITSAppUsesNonExemptEncryption` as
+  NO, because the app's only encryption is the system's HTTPS and CloudKit
+  transport.
   The pairing and the signed answers use cryptography to authenticate
   only: a P-256 signature from the Secure Enclave, a SHA-256 digest and an
   HMAC-SHA256 tag. None of them encrypts anything, so the answer stays NO.
@@ -399,7 +422,10 @@ the iPhone, live".
   only its `NapCatWire` product, the shared wire contract (record type, field
   keys, lanes). Nothing else from the Mac package is built for iOS. There is
   no second `Package.swift`.
-- The art comes from the repository's own committed file, referenced in
-  place rather than copied: `art/groom-source.png` (the grooming cat).
+- The cat comes from the repository's own committed drawings, referenced in
+  place rather than copied: `art/idle/`, the folder `make frames` renders
+  the Mac's menu bar frames from. It is bundled whole, as it is, so a
+  drawing changed there is the phone's with the next build. A test compares
+  the app's drawings with the folder's, byte for byte.
 - The app icon, `NapCatPhone/Assets.xcassets/AppIcon.appiconset/AppIcon.png`,
   is committed and regenerated byte for byte by `make iosicon`.

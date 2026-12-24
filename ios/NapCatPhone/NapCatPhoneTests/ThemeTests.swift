@@ -20,25 +20,24 @@ import Testing
         #expect(theme.entranceOffset > 0)
     }
 
-    /// The owner's hybrid pick: the empty state is Night Groom's large
-    /// grooming-cat watermark behind the message, not the pixel sprite.
-    @Test func theEmptyStateWatermarksTheGroomingCat() {
-        switch Theme.pixelNap.emptyArt {
-        case .groomWatermark(let height):
-            #expect(height >= 256, "the watermark is large, behind the message")
-        }
+    /// The owner's pick (#409): the menu bar's cat, large on the empty
+    /// screen's floor, small on the first block of a list, and solid: his
+    /// tint is opaque in both schemes, in every palette.
+    @Test func theCatIsLargeOnTheFloorAndSmallOnTheShelf() {
+        let theme = Theme.pixelNap
+        #expect(theme.largeCatHeight == 212 && theme.smallCatHeight == 58)
+        #expect(theme.floorWidth > theme.largeCatHeight, "the floor is wider than he is")
     }
 
-    /// A watermark stays faint in both schemes, in every palette, so the
-    /// message over it reads (`PaletteLint` rule 4, on the painted color).
+    /// Not a watermark any more: solid, and seen (`PaletteLint` rule 4, on
+    /// the painted color).
     @Test(arguments: PaletteID.allCases, [ColorScheme.light, .dark])
-    func theWatermarkIsFaintInEachScheme(_ palette: PaletteID, _ scheme: ColorScheme) {
+    func theCatIsSolidAndSeenInEachScheme(_ palette: PaletteID, _ scheme: ColorScheme) {
         let theme = ThemeID.fallback.theme(palette: palette)
         var environment = EnvironmentValues()
         environment.colorScheme = scheme
-        let opacity = theme.artTint.resolve(in: environment).opacity
-        #expect(opacity > 0 && opacity <= 0.2, "\(palette) \(scheme) watermark opacity \(opacity)")
-        #expect(PaletteLint.faintnessFailures(palette.colors, scheme).isEmpty)
+        #expect(theme.cat.resolve(in: environment).opacity == 1, "\(palette) \(scheme)")
+        #expect(PaletteLint.catFailures(palette.colors, scheme).isEmpty)
     }
 
     /// Pixel Nap keeps an 8 pt rhythm: every spacing token is a multiple of 8.

@@ -32,6 +32,22 @@ enum EmptyHero: CaseIterable, Sendable {
         case .noAlerts: return "No alerts. Your Mac hasn't needed you."
         }
     }
+
+    /// The message's first sentence, drawn larger, and what follows it, if
+    /// anything does.
+    var opening: String { sentences.opening }
+    var rest: String? { sentences.rest }
+
+    /// The opening's longest word: the one a narrow screen would break first.
+    var longestWord: String {
+        let words: [Substring] = opening.split(separator: " " as Character)
+        return words.max { $0.count < $1.count }.map { String($0) } ?? ""
+    }
+
+    private var sentences: (opening: String, rest: String?) {
+        guard let stop = message.firstRange(of: ". ") else { return (message, nil) }
+        return (String(message[..<stop.lowerBound]) + ".", String(message[stop.upperBound...]))
+    }
 }
 
 /// Why the rows already listed could not be checked: what their note says.

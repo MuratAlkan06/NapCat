@@ -31,7 +31,7 @@ struct NapCatPhoneApp: App {
 /// owner pulls the list down. Everything below it, Settings included, is
 /// drawn in the owner's palette.
 ///
-/// Settings opens from the gear in the main screen's toolbar as a sheet: a
+/// Settings opens from the gear in the main screen's header as a sheet: a
 /// self-contained task beside the alert list (which has no hierarchy for a
 /// push to extend), closed with Done or a swipe, the list kept as it was
 /// underneath.
@@ -96,17 +96,14 @@ struct ReceiverRoot: View {
         NavigationStack {
             ReceiverScreen(alerts: feed.alerts, connection: feed.connection, fetch: feed.fetch,
                            requests: inbox.pendingRequests, open: { shownRequest = $0 },
-                           replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { showsReplies = true })
+                           replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { showsReplies = true },
+                           openSettings: { showsSettings = true })
                 .refreshable {
                     await feed.pullToRefresh()
                     await inbox.syncPrompts(switchedOn: approvals)
                     await inbox.replies?.sync(switchedOn: repliesOn)
                 }
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        SettingsGearButton { showsSettings = true }
-                    }
-                }
+                .toolbar(.hidden, for: .navigationBar)
         }
         .sheet(isPresented: $showsSettings, onDismiss: { Task { await inbox.syncPrompts(switchedOn: approvals) } }) {
             SettingsScreen(palette: $palette, notifications: feed.notificationPermission, pairing: inbox.pairing,

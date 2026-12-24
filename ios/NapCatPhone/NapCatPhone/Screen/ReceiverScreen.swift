@@ -1,12 +1,15 @@
 import NapCatWire
 import SwiftUI
 
-/// The receiver's one screen: the connection pill, the notification-
-/// permission row (only while notifications are off), the permission prompts
-/// waiting here (F4, #194: only while one is pending; each row, its whole
-/// card, opens its prompt), the replies (F4.1, #368: only while the reply
-/// board has something to show; one card, which opens them), and the recent
-/// alerts.
+/// The receiver's one screen. Its header stays (`MainHeader`: the name, the
+/// connection, the way to Settings) while what is under it scrolls: the
+/// notification-permission row (only while notifications are off), the
+/// permission prompts waiting here (F4, #194: only while one is pending;
+/// each row, its whole card, opens its prompt), the replies (F4.1, #368:
+/// only while the reply board has something to show; one card, which opens
+/// them), the no-push card (only while push is not confirmed; the header
+/// says so above), and the recent alerts. The cat sits on the first of these
+/// (#409).
 /// When there are no alerts, the empty state is the hero, with the sentence
 /// the list state allows; where it says it couldn't get alerts, VoiceOver
 /// can "Check again" (`CheckAgainAction`). A full list ends on its cap,
@@ -15,7 +18,6 @@ import SwiftUI
 /// nothing moves at all under Reduce Motion). Everything visual comes from
 /// the environment's `Theme`.
 struct ReceiverScreen: View {
-    nonisolated static let title = "NapCat"
     nonisolated static let recentHeader = "Recent"
     /// Over the prompts waiting here (#194).
     nonisolated static let waitingHeader = "Waiting"
@@ -50,9 +52,28 @@ struct ReceiverScreen: View {
         AlertRow.relative(min(request.createdAt, now), to: now, style: style)
     }
 
-    /// At the accessibility text sizes the title and the pill do not fit side
-    /// by side: the pill stands under the title (#392).
-    nonisolated static func stacksTitle(at size: DynamicTypeSize) -> Bool { size.isAccessibilitySize }
+    /// What can stand on the screen, top to bottom.
+    enum Block: Sendable {
+        case permission, waiting, replies, noPush, recent
+    }
+
+    /// Where the cat sits: on the first block there is. An empty list has
+    /// him on its floor instead, whatever stands above it.
+    var seat: Block? {
+        if case .empty = list { return nil }
+        if connection.showsPermissionRow { return .permission }
+        if !requests.isEmpty { return .waiting }
+        if replies > 0 { return .replies }
+        return connection.showsNoPushRow ? .noPush : .recent
+    }
+
+    /// Whether all is well: he may groom. In any other state, before the
+    /// first check is done, and while a prompt waits, he sits and looks at
+    /// you.
+    var allIsWell: Bool {
+        let checked = list == .rows || list == .empty(.noAlerts)
+        return checked && connection == .connected && requests.isEmpty
+    }
 
     let alerts: [PhoneAlert]
     let connection: ConnectionState
@@ -65,14 +86,18 @@ struct ReceiverScreen: View {
     var replies: Int = 0
     /// Opens the replies.
     var openReplies: () -> Void = {}
+    /// Opens Settings.
+    var openSettings: () -> Void = {}
 
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var typeSize
     /// The pull's action, read here: the scroll view clears it for its own
     /// content, so the hero and the note get it from the screen.
     @Environment(\.refresh) private var refresh
-    @State private var revealed = false
+    /// Whether anything has moved under the header.
+    @State private var scrolled = false
+    /// Whether the cat has groomed: once, wherever he sat.
+    @State private var hasGroomed = false
 
     /// What the screen says about its list (`ListState`).
     var list: ListState {
@@ -89,49 +114,42 @@ struct ReceiverScreen: View {
         return PhoneLine(text: "Capped — the list keeps the latest \(AlertFeed.listLimit) alerts", severity: .nominal)
     }
 
-    /// The pill under the title: at the owner's text size, or, for words
-    /// that would run past the screen's edge there, at the largest of these
-    /// at which they fit, so no state is cut short (#392).
-    private var fittedPill: some View {
-        ViewThatFits(in: .horizontal) {
-            ConnectionPill(state: connection)
-            ConnectionPill(state: connection).dynamicTypeSize(...DynamicTypeSize.accessibility4)
-            ConnectionPill(state: connection).dynamicTypeSize(...DynamicTypeSize.accessibility3)
-            ConnectionPill(state: connection).dynamicTypeSize(...DynamicTypeSize.accessibility2)
-            ConnectionPill(state: connection).dynamicTypeSize(...DynamicTypeSize.accessibility1)
-            ConnectionPill(state: connection).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        }
+    /// The band over a block, with the cat on the first one's.
+    private func shelf(_ block: Block, _ name: String? = nil) -> some View {
+        Shelf(name: name, holdsCat: block == seat, grooms: grooms, groomed: { hasGroomed = true })
     }
 
-    /// Themed cards on the theme's own ground, in a plain vertical scroll
-    /// (system scroll physics), with an in-content title.
+    private var grooms: Bool { allIsWell && !hasGroomed }
+
+    /// The header, and under it what scrolls, on the theme's own ground. The
+    /// two stand one below the other, never one over the other, so a row
+    /// that has scrolled away takes no touch and no VoiceOver focus from the
+    /// header.
     var body: some View {
+        VStack(spacing: 0) {
+            MainHeader(connection: connection, scrolled: scrolled, openSettings: openSettings)
+            blocks
+        }
+        .background(theme.ground.ignoresSafeArea())
+        .tint(theme.accent)
+    }
+
+    /// Themed cards in a plain vertical scroll (system scroll physics). Its
+    /// upper edge is the header's lower one: past zero, something is cut
+    /// there, and the header draws its line; a pull goes the other way.
+    private var blocks: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: theme.rowGap) {
-                let stacked = Self.stacksTitle(at: typeSize)
-                let titleRow = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: theme.innerGap))
-                    : AnyLayout(HStackLayout(alignment: .center, spacing: theme.innerGap))
-                titleRow {
-                    Text(Self.title)
-                        .font(theme.titleFont)
-                        .foregroundStyle(theme.ink)
-                        .accessibilityAddTraits(.isHeader)
-                    if stacked {
-                        fittedPill
-                    } else {
-                        Spacer(minLength: theme.innerGap)
-                        ConnectionPill(state: connection)
-                    }
+                if let note = list.note {
+                    CaptionLine(line: note)
+                        .checkAgainAction(offered: list.offersCheckAgain, refresh: refresh)
                 }
                 if connection.showsPermissionRow {
+                    shelf(.permission)
                     PermissionRow().themedCard()
                 }
                 if !requests.isEmpty {
-                    Text(Self.waitingHeader)
-                        .font(theme.sectionFont)
-                        .textCase(.uppercase)
-                        .foregroundStyle(theme.inkSecondary)
-                        .accessibilityAddTraits(.isHeader)
+                    shelf(.waiting, Self.waitingHeader)
                     ForEach(requests) { request in
                         // Periodic from now, as the alert rows' (their ages
                         // read the same).
@@ -146,11 +164,7 @@ struct ReceiverScreen: View {
                     }
                 }
                 if replies > 0 {
-                    Text(Self.repliesHeader)
-                        .font(theme.sectionFont)
-                        .textCase(.uppercase)
-                        .foregroundStyle(theme.inkSecondary)
-                        .accessibilityAddTraits(.isHeader)
+                    shelf(.replies, Self.repliesHeader)
                     Button { openReplies() } label: {
                         HStack(alignment: .center, spacing: theme.innerGap * 2) {
                             Text(Self.repliesLine(replies))
@@ -171,22 +185,19 @@ struct ReceiverScreen: View {
                     .accessibilityHint(Self.repliesHint)
                     .accessibilityAddTraits(.isButton)
                 }
+                if connection.showsNoPushRow {
+                    shelf(.noPush)
+                    NoPushRow().themedCard()
+                        .checkAgainAction(offered: true, refresh: refresh)
+                }
                 switch list {
                 case .empty(let hero):
-                    EmptyStateView(hero: hero)
+                    EmptyStateView(hero: hero, grooms: grooms, groomed: { hasGroomed = true })
                         .checkAgainAction(offered: list.offersCheckAgain, refresh: refresh)
                         .frame(maxWidth: .infinity)
                         .modifier(HeroBox())
                 case .rows, .staleRows:
-                    Text(Self.recentHeader)
-                        .font(theme.sectionFont)
-                        .textCase(.uppercase)
-                        .foregroundStyle(theme.inkSecondary)
-                        .accessibilityAddTraits(.isHeader)
-                    if let note = list.note {
-                        CaptionLine(line: note)
-                            .checkAgainAction(offered: list.offersCheckAgain, refresh: refresh)
-                    }
+                    shelf(.recent, Self.recentHeader)
                     LazyVStack(spacing: theme.rowGap) {
                         ForEach(Array(alerts.enumerated()), id: \.element.id) { index, alert in
                             // One flattened card, so a fade never shows the
@@ -194,7 +205,6 @@ struct ReceiverScreen: View {
                             AlertRow(alert: alert)
                                 .themedCard()
                                 .compositingGroup()
-                                .staggeredEntrance(index: index, revealed: revealed)
                                 .zIndex(ListMotion.stacking(index: index))
                                 .transition(ListMotion.transition(theme, reduceMotion: reduceMotion))
                         }
@@ -205,23 +215,11 @@ struct ReceiverScreen: View {
                 }
             }
             .padding(.horizontal, theme.margin)
+            .padding(.top, theme.innerGap)
             .padding(.bottom, theme.rowGap * 2)
         }
-        .background(theme.ground.ignoresSafeArea())
-        .tint(theme.accent)
-        .onAppear { revealed = true }
-        .onDisappear { revealed = false }
-    }
-}
-
-/// The empty state's box: 0.7 of the screen's height, the hero in its
-/// middle, and taller where the hero's text needs more, so the text grows
-/// downwards and never over what stands above it (#392).
-private struct HeroBox: ViewModifier {
-    func body(content: Content) -> some View {
-        ZStack {
-            Color.clear.containerRelativeFrame(.vertical) { length, _ in length * 0.7 }
-            content
+        .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.minY > 1 } action: { _, moved in
+            scrolled = moved
         }
     }
 }

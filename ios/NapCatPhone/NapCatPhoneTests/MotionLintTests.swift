@@ -15,7 +15,7 @@ import Testing
     static let dir = CloudKitStructureTests.appDir
     static let screenFile = "\(dir)/Screen/ReceiverScreen.swift"
     static let captionFile = "\(dir)/Screen/CaptionLine.swift"
-    static let motionFile = "\(dir)/Screen/StaggeredEntrance.swift"
+    static let motionFile = "\(dir)/Screen/ListMotion.swift"
 
     // MARK: The gate, as values
 
@@ -98,9 +98,9 @@ import Testing
         let app = try CloudKitStructureTests.swiftFiles(under: Self.dir)
         let failures = Self.motionFailures(app)
         #expect(failures.isEmpty, "\(failures)")
-        // Not vacuous: the scan sees the one animated site, the entrance
-        // and the arriving row's transition. The screen animates nothing
-        // itself.
+        // Not vacuous: the scan sees the one animated site, the arriving
+        // row's transition. The screen, its header and the cat animate
+        // nothing themselves (the cat changes drawings: `CatViewTests`).
         let sites = app.filter { CloudKitStructureTests.codeOnly($0.text).contains(".animation(") }.map(\.path)
         #expect(sites == [Self.motionFile])
     }
@@ -154,7 +154,7 @@ import Testing
     /// transition.
     static let wiring = [
         "@Environment(\\.accessibilityReduceMotion) private var reduceMotion",
-        "AlertRow(alert: alert) .themedCard() .compositingGroup() .staggeredEntrance(index: index, revealed: revealed) "
+        "AlertRow(alert: alert) .themedCard() .compositingGroup() "
             + ".zIndex(ListMotion.stacking(index: index)) .transition(ListMotion.transition(theme, reduceMotion: reduceMotion))",
         "if let cap = Self.capLine(rowCount: alerts.count) { CaptionLine(line: cap) }",
     ]
