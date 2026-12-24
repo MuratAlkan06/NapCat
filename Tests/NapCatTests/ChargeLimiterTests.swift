@@ -10,7 +10,7 @@ import Testing
 /// always the simulator or an in-memory stub (ADR §8).
 @MainActor
 struct ChargeLimiterTests {
-    /// Fresh isolated defaults per test; the suite file is removed again.
+    /// Fresh isolated defaults per test, removed again with their file.
     private func withLimiter(
         sim: DebugPowerSimulator,
         appleSilicon: Bool = true,
@@ -19,9 +19,8 @@ struct ChargeLimiterTests {
         start: Bool = true,
         _ body: (ChargeLimiter) -> Void
     ) {
-        let suite = "com.muratalkan.napcat.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         defaults.set(enabled, forKey: DefaultsKey.limitEnabled)
         defaults.set(limit, forKey: DefaultsKey.limit)
         let limiter = ChargeLimiter(power: sim, isAppleSilicon: appleSilicon, defaults: defaults)
@@ -351,9 +350,8 @@ struct ChargeLimiterTests {
     }
 
     @Test func chargingThatNeverStopsBecomesVisibleErrorAndRecovers() {
-        let suite = "com.muratalkan.napcat.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         defaults.set(true, forKey: DefaultsKey.limitEnabled)
         defaults.set(90, forKey: DefaultsKey.limit)
 
@@ -492,9 +490,8 @@ struct ChargeLimiterTests {
             #expect(limiter.limit == 100)
         }
         // Untouched defaults → 90.
-        let suite = "com.muratalkan.napcat.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         let limiter = ChargeLimiter(power: sim, isAppleSilicon: true, defaults: defaults)
         #expect(limiter.limit == ChargeLimiter.defaultLimit)
         #expect(!limiter.enabled)

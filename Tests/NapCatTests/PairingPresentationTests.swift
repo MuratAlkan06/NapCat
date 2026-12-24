@@ -703,9 +703,8 @@ struct PairingPresentationTests {
     }
 
     @Test @MainActor func theWindowManagesOneSheetAndItsCloseCancels() throws {
-        let suite = "com.muratalkan.napcat.tests.pairing.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         let power = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true)
         let model = MenuStateModel(power: power, sleep: SleepStateController(),
                                    limiter: ChargeLimiter(power: power, isAppleSilicon: true, defaults: defaults))

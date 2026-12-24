@@ -3099,10 +3099,11 @@ alone, which is off by default (see "The Replies switch").
 The reply link's last hop is a small helper, `napcat-link`, bundled in
 the app at `Contents/MacOS/napcat-link` and signed with it. It relays the
 link's lines between the session's side, on its own standard input and
-output, and the reply socket. No app source starts it and nothing
-registers it. The file that arms replies is made by the Replies switch
-alone, while Replies are on; the switch is off by default (see "The
-Replies switch").
+output, and the reply socket. No app source starts it. A Claude Code
+session with the reply plugin does, and only the user registers that
+plugin, with `scripts/install-claude-plugin.sh`. The file that arms
+replies is made by the Replies switch alone, while Replies are on; the
+switch is off by default (see "The Replies switch").
 
 - **Two targets.** `NapCatLink` holds the helper's logic, tested at
   injected paths, descriptors and clocks. `NapCatLinkTool` is its `main`
@@ -3268,10 +3269,11 @@ this Mac turns Replies on.
 ## Replies: the plugin in Claude Code (#387)
 
 #387 gives Claude Code its end of the reply link: a plugin in NapCat's
-bundle that starts the link's helper and submits a reply. Nothing puts it
-into Claude Code: neither `make`, the app nor a script registers it. The
-file it looks for before it opens a link is made by the Replies switch
-alone, which is off by default (see "The Replies switch").
+bundle that starts the link's helper and submits a reply. Neither `make`
+nor the app puts it into Claude Code: only the user does, with
+`scripts/install-claude-plugin.sh` (see "Replies: installing the
+plugin"). The file it looks for before it opens a link is made by the
+Replies switch alone, which is off by default (see "The Replies switch").
 
 - **Four files.** `Resources/claude` is a local marketplace with one
   plugin, `napcat`: `.claude-plugin/marketplace.json`, and under
@@ -3347,6 +3349,107 @@ alone, which is off by default (see "The Replies switch").
   submission, its cancels, its answers and every text it shows to closed
   lists. Each name of Claude Code's that the module uses is called where
   it stands. Each value it shares with the wire, the host or the link's
-  helper equals the one defined there. No file registers the plugin.
+  helper equals the one defined there. Only
+  `scripts/install-claude-plugin.sh` holds a command that registers the
+  plugin.
   `ChannelInstallStructureTests` pins the build's copies and comparisons
   and the release check's, whole.
+
+## Replies: installing the plugin (#390)
+
+#390 adds two user-run scripts: one puts the reply plugin into Claude Code,
+the other takes it out. Nothing arms: the scripts turn nothing on in
+NapCat, and the Replies switch, off by default, alone makes the file the
+plugin looks for.
+
+- **The installer** (`scripts/install-claude-plugin.sh`) is run as the
+  owner's own user: never as root, no sudo, no argument, and with a home
+  folder that exists. The place, the names and the team are its own text.
+  It checks the bundle, then the receipt's folder, then what Claude Code
+  has registered, and registers nothing until all three have passed. It
+  calls Claude Code only after the first two.
+- **The place.** The app is a real folder at exactly
+  `/Applications/NapCat.app`, spelled so, on the startup volume. Every
+  folder from `/` down to the helper's and the plugin's own is a real
+  folder, and the helper and the plugin's four files are regular files.
+  Each is owned by root or by the user, is not writable by others, is
+  group-writable only for wheel or admin, and has no access-control entry
+  that allows a change. The helper is executable and has one name on disk.
+  The marketplace folder holds the four files and their folders, and
+  nothing else.
+- **The signatures.** The helper's and the app's verify, and the app's
+  seal covers the helper and the plugin's files. The helper is signed
+  under its own identifier. Both name NapCat's team, and each satisfies,
+  for its own identifier, the requirement the channel's installer sets, so
+  an ad-hoc build, an Apple Development build, or another team's, is
+  refused. The helper has the hardened runtime's flag, and codesign prints
+  no entitlements for it.
+- **The manifests**, read once the seal has verified. The Info.plist names
+  NapCat. The plugin's three manifests name the marketplace `napcat-app`
+  with the one plugin `napcat` at `./plugins/napcat`, a version of three
+  numbers and the one module `./register.js`. A value that is missing, is
+  another one or is no text is refused.
+- **The receipt's folder** is a real directory of the owner's, created if
+  missing and forced to 0700, and the receipt is a regular file if it
+  exists. It is checked before Claude Code is found or read, so a run that
+  stops later can leave the folder in place.
+- **Reading Claude Code.** Both scripts run Claude Code from `/` and read
+  `claude plugin marketplace list --json` and `claude plugin list --json`
+  through one reader, the same fixed text in both, which `osascript` runs.
+  It takes one JSON value of the documented shape and prints a few fixed
+  words, never the name of another plugin. Any other answer is unknown: it
+  stops the installer, and is an error in the uninstaller, never "nothing
+  to remove".
+- **What the installer leaves alone.** A marketplace named `napcat-app`
+  that is not the bundle's folder, a plugin named `napcat` from another
+  marketplace or at another scope, and this plugin when the user disabled
+  it each stay as they are, and the installer stops.
+- **The registration** is made through Claude Code's own commands, at user
+  scope: `claude plugin marketplace add` for the folder in the bundle, then
+  `claude plugin install`. Each must answer that it was done. The list is
+  then read back: the plugin once, at user scope, enabled, loaded from the
+  bundle's own folder, without an error. When it is registered that way
+  already, nothing is changed. A step that fails stops the run with an
+  error that says what may be registered, and no receipt is written.
+- **The receipt**, `napcat-link-registration` in the approvals folder
+  (0600), is written last and replaced by rename. It holds the plugin's
+  version as its manifest in the bundle names it, the marketplace folder
+  and the date. NapCat does not read it.
+- **After it.** New Claude Code sessions load the plugin by themselves,
+  from the folder in the app. If the app is moved or renamed, the plugin
+  stops until the app is back and the script is run again. Replies need
+  Claude Code 2.1.355 or later: on an older version the plugin opens no
+  link, and no reply reaches a session.
+- **The uninstaller** (`scripts/uninstall-claude-plugin.sh`) uninstalls
+  the plugin only when it is installed at user scope, the marketplace is
+  NapCat's folder and the receipt records that same folder. The receipt is
+  removed with the plugin, or when nothing is registered; in every other
+  case it is kept, so that a later run can match it. No receipt is read or
+  removed through a symlinked approvals folder, and a receipt that is
+  itself a symlink is left alone, unread. Anything else named `napcat` or
+  `napcat-app` is left alone and reported as an error, without saying what
+  it is.
+- **The marketplace's declaration** is removed by no script. The
+  uninstaller reports it, ends with status 1 and names the command that
+  removes it, `claude plugin marketplace remove napcat-app --scope user`.
+  That command is the user's to run: Claude Code then also uninstalls every
+  plugin installed from that marketplace, this plugin at another scope or
+  for one project included, and deletes what those plugins saved. A second
+  run checks that nothing is left.
+- **Never-sent floor.** NapCat's privileged footprint gains
+  `install-claude-plugin`, which stands in both scripts' names. A prompt
+  that holds it is never sent (`floor.privilegedFootprint`, under every
+  setting). No name is removed or changed, and the floor can only keep a
+  prompt.
+- **Fail closed.** A check that cannot be read counts as failed. When one
+  of Claude Code's lists cannot be read, the installer registers nothing,
+  and the uninstaller removes nothing and keeps the receipt.
+- **Tests and locks.** `ReplyPluginInstallStructureTests` pins the house
+  guards of both scripts, each function, the one place, the lines that name
+  the helper, the reader's text, the order of the installer's steps and the
+  conditions of the uninstaller's removal. It holds the team, the
+  requirement, the identifier, the place, the names and the files to the
+  ones defined elsewhere. `ReplyPluginInstallScriptTests` runs copies of
+  both scripts in a scratch folder, with a scratch home and with `codesign`
+  and `claude` stubbed: never this machine's Claude Code configuration,
+  receipt or installed app.

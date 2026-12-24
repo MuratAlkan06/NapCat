@@ -85,7 +85,7 @@ cat > "$STAGE/READ ME.txt" <<EOF
 NapCat $VERSION
 ================
 
-NapCat is a small macOS menu bar app: a pixel-art cat that shows your Mac's
+NapCat is a small macOS menu bar app: a cat that shows your Mac's
 power state at a glance. It can keep the Mac awake with the lid closed, and
 on Apple Silicon it can pause charging at a battery limit you choose.
 Requires macOS 14 (Sonoma) or later.

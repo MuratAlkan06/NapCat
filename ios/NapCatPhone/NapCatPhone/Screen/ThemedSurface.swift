@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// The theme's one surface: fill, optional border, optional hard shadow.
-/// Cards and the connection pill both use it, so the screen has a single
-/// surface style.
+/// The theme's one surface: fill, optional border (in the hairline's color
+/// unless it is given one), optional hard shadow. Cards and the connection
+/// pill both use it, so the screen has a single surface style.
 struct ThemedSurface: View {
     let fill: Color
     let cornerRadius: CGFloat
     var castsShadow = true
+    var border: Color?
 
     @Environment(\.theme) private var theme
 
@@ -18,7 +19,7 @@ struct ThemedSurface: View {
             }
             shape.fill(fill)
             if theme.borderWidth > 0 {
-                shape.strokeBorder(theme.hairline, lineWidth: theme.borderWidth)
+                shape.strokeBorder(border ?? theme.hairline, lineWidth: theme.borderWidth)
             }
         }
     }
@@ -28,6 +29,8 @@ struct ThemedSurface: View {
 /// a card that is only read, not acted on.
 struct ThemedCard: ViewModifier {
     var castsShadow = true
+    /// The theme's surface, unless it is given one.
+    var fill: Color?
 
     @Environment(\.theme) private var theme
 
@@ -35,10 +38,12 @@ struct ThemedCard: ViewModifier {
         content
             .padding(theme.rowPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background { ThemedSurface(fill: theme.surface, cornerRadius: theme.cornerRadius, castsShadow: castsShadow) }
+            .background { ThemedSurface(fill: fill ?? theme.surface, cornerRadius: theme.cornerRadius, castsShadow: castsShadow) }
     }
 }
 
 extension View {
-    func themedCard(castsShadow: Bool = true) -> some View { modifier(ThemedCard(castsShadow: castsShadow)) }
+    func themedCard(castsShadow: Bool = true, fill: Color? = nil) -> some View {
+        modifier(ThemedCard(castsShadow: castsShadow, fill: fill))
+    }
 }

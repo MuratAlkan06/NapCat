@@ -3,7 +3,7 @@ import Foundation
 import Testing
 import UIKit
 
-/// How Settings is reached (#92): a gear in the main screen's toolbar opens
+/// How Settings is reached (#92): a gear in the main screen's header opens
 /// it as a sheet, drawn in the chosen palette. SwiftUI composition cannot be
 /// driven headlessly, so the composition is locked over the source, and the
 /// lock is run against mutated copies so it can fail.
@@ -24,10 +24,21 @@ import UIKit
     /// the way to open one.
     /// AMENDED (#368): and how many replies the live board shows, with the
     /// way to open them.
+    /// AMENDED (#409): and the way to open Settings, which its header's gear
+    /// takes; the navigation bar, which held the gear, is not shown.
     static let stack = "NavigationStack { ReceiverScreen(alerts: feed.alerts, connection: feed.connection, fetch: feed.fetch, "
         + "requests: inbox.pendingRequests, open: { shownRequest = $0 }, "
-        + "replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { showsReplies = true })"
-    static let gear = ".toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsGearButton { showsSettings = true } } }"
+        + "replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { showsReplies = true }, "
+        + "openSettings: { showsSettings = true })"
+    static let noBar = ".toolbar(.hidden, for: .navigationBar) }"
+    /// The gear's way through the screen: its header is there whatever the
+    /// list says, above what scrolls, and hands the tap on.
+    static let screenFile = "\(CloudKitStructureTests.appDir)/Screen/ReceiverScreen.swift"
+    static let headerFile = "\(CloudKitStructureTests.appDir)/Screen/MainHeader.swift"
+    static let header = "var body: some View { VStack(spacing: 0) { "
+        + "MainHeader(connection: connection, scrolled: scrolled, openSettings: openSettings) blocks } "
+        + ".background(theme.ground.ignoresSafeArea()) .tint(theme.accent) } private var blocks: some View { ScrollView {"
+    static let gear = "private var settings: some View { SettingsGearButton(action: openSettings) }"
     /// AMENDED (S-PAIR-C1.6, #172): Settings is handed the live inbox's
     /// pairing, for its Pair with Mac row. AMENDED (#194): and the root's
     /// remote-approvals switch, bound, for its row. AMENDED (#194 polish):
@@ -39,20 +50,20 @@ import UIKit
         + "replies: $repliesOn, stop: inbox.stop, approvals: $approvals) }"
     static let palette = ".environment(\\.theme, ThemeID.fallback.theme(palette: palette))"
 
-    /// The main screen sits in a navigation stack whose toolbar's trailing
-    /// item is the gear; the gear raises the sheet flag; the sheet holds
+    /// The main screen sits in a navigation stack and is handed the way to
+    /// raise the sheet flag, for its header's gear; the sheet holds
     /// Settings with the stored palette and the feed's permission; and the
     /// palette is applied outside the sheet, so Settings is drawn in it.
     static func compositionFailures(_ text: String) -> [String] {
         let code = flat(text)
         var failures: [String] = []
-        for (name, shape) in [("stack", stack), ("gear", gear), ("sheet", sheet), ("palette", palette)]
+        for (name, shape) in [("stack", stack), ("no bar", noBar), ("sheet", sheet), ("palette", palette)]
         where !code.contains(shape) {
             failures.append("missing \(name): \(shape)")
         }
-        if let toolbar = code.range(of: gear), let stackRange = code.range(of: stack),
-           toolbar.lowerBound < stackRange.upperBound {
-            failures.append("the gear must be on the main screen inside the stack")
+        if let bar = code.range(of: noBar), let stackRange = code.range(of: stack),
+           bar.lowerBound < stackRange.upperBound {
+            failures.append("the bar must be hidden on the main screen inside the stack")
         }
         if let sheetRange = code.range(of: sheet), let paletteRange = code.range(of: palette),
            paletteRange.lowerBound < sheetRange.upperBound {
@@ -69,8 +80,9 @@ import UIKit
     @Test func theCompositionLockCatchesEachBreach() throws {
         let code = try Self.rootCode()
         let mutants = [
-            code.replacingOccurrences(of: "ToolbarItem(placement: .topBarTrailing)", with: "ToolbarItem(placement: .bottomBar)"),
-            code.replacingOccurrences(of: "SettingsGearButton { showsSettings = true }", with: "SettingsGearButton { }"),
+            code.replacingOccurrences(of: "                .toolbar(.hidden, for: .navigationBar)\n", with: ""),
+            code.replacingOccurrences(of: "openSettings: { showsSettings = true }", with: "openSettings: { }"),
+            code.replacingOccurrences(of: ",\n                           openSettings: { showsSettings = true })", with: ")"),
             code.replacingOccurrences(of: ".sheet(isPresented:", with: ".fullScreenCover(isPresented:"),
             code.replacingOccurrences(of: "notifications: feed.notificationPermission", with: "notifications: .on"),
             code.replacingOccurrences(of: "pairing: inbox.pairing", with: "pairing: nil"),
@@ -99,6 +111,40 @@ import UIKit
                                   with: "        .environment(\\.theme, ThemeID.fallback.theme(palette: palette))\n        .sheet(isPresented:")
         #expect(early != code)
         #expect(Self.compositionFailures(early) == ["the palette must be applied outside the sheet"])
+    }
+
+    static func headerFailures(screen: String, header: String) -> [String] {
+        let code = flat(screen)
+        var failures: [String] = []
+        if !code.contains(Self.header) { failures.append("missing header: \(Self.header)") }
+        if CloudKitStructureTests.occurrences(of: "MainHeader(", in: code) != 1 { failures.append("one header") }
+        let headerCode = flat(header)
+        if !headerCode.contains(gear) { failures.append("missing gear: \(gear)") }
+        // Both of its layouts end their first row on the gear.
+        if CloudKitStructureTests.occurrences(of: " settings }", in: headerCode) != 2 { failures.append("a layout without the gear") }
+        return failures
+    }
+
+    /// The header holds the gear in both of its layouts and hands the tap
+    /// on; it is on the screen always, with the scroll view below it, never
+    /// under it.
+    @Test func theHeadersGearTakesTheTapToTheRoot() throws {
+        let app = try CloudKitStructureTests.swiftFiles(under: CloudKitStructureTests.appDir)
+        let screen = try #require(app.first { $0.path == Self.screenFile }).text
+        let header = try #require(app.first { $0.path == Self.headerFile }).text
+        #expect(Self.headerFailures(screen: screen, header: header).isEmpty, "\(Self.headerFailures(screen: screen, header: header))")
+        let mutants = [
+            (screen.replacingOccurrences(of: "openSettings: openSettings)", with: "openSettings: {})"), header),
+            (screen.replacingOccurrences(of: "        VStack(spacing: 0) {\n", with: "        ZStack(alignment: .top) {\n"), header),
+            (screen.replacingOccurrences(of: "openSettings: openSettings)\n            blocks\n        }\n",
+                                         with: "openSettings: openSettings).hidden()\n            blocks\n        }\n"), header),
+            (screen, header.replacingOccurrences(of: "SettingsGearButton(action: openSettings)", with: "SettingsGearButton(action: {})")),
+            (screen, header.replacingOccurrences(of: "accessibilitySortPriority(1)\n                settings\n", with: "accessibilitySortPriority(1)\n")),
+        ]
+        for (mutantScreen, mutantHeader) in mutants {
+            #expect(mutantScreen != screen || mutantHeader != header, "a mutation did not apply")
+            #expect(!Self.headerFailures(screen: mutantScreen, header: mutantHeader).isEmpty)
+        }
     }
 
     /// Settings has one way in: only the root builds it (besides its own

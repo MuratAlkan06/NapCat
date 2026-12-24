@@ -910,6 +910,14 @@ struct MenuPanelPresentationTests {
                 }
             }
         }
+        // #142: that line for a full iCloud, with every answer of ntfy's.
+        for fallback in everyOutcome {
+            if let line = MenuStateModel.phoneAlertLine(enabled: true, available: true,
+                                                        outcome: .sendFailed(CloudKitMessageSender.quotaExceededText),
+                                                        at: 999_880, now: 1_000_000, fallback: fallback) {
+                lines.append(line)
+            }
+        }
         // F4 slice S2: the channel-policy line, every reading (no reading
         // is no line).
         for finding: ChannelPolicyFinding? in [nil] + ChannelPolicyFinding.allCases {
@@ -930,7 +938,8 @@ struct MenuPanelPresentationTests {
         // readings (F4 slice S2).
         // #309: + 3 lid-close lock lines (4 inputs, one of which — no
         // failure, the lid watched — is no line).
-        #expect(lines.count == 126, "vacuity guard — update when the input set changes")
+        // #142: + 5 phone lines for a full iCloud (ntfy's 5 answers).
+        #expect(lines.count == 131, "vacuity guard — update when the input set changes")
         var surfaced = 0
         var quietHook = 0
         for line in lines {
@@ -1181,16 +1190,15 @@ struct MenuPanelPresentationTests {
         pairing: PairingController? = nil,
         _ body: (MenuStateModel, UserDefaults, String) throws -> Void
     ) rethrows {
-        let suite = "com.muratalkan.napcat.tests.menupanel.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         let power = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true)
         let limiter = ChargeLimiter(power: power, isAppleSilicon: true, defaults: defaults)
         let model = MenuStateModel(power: power, sleep: SleepStateController(), limiter: limiter,
                                    screenLock: lockAvailable ? ScreenLockController() : nil,
                                    detection: detection, lidGuard: lidGuard, finishAlert: finishAlert,
                                    remoteApprovals: remoteApprovals, pairing: pairing)
-        try body(model, defaults, suite)
+        try body(model, defaults, defaults.suite)
     }
 
     /// A hermetic detection controller over a temp marker dir (the DISABLED
@@ -1217,9 +1225,8 @@ struct MenuPanelPresentationTests {
     /// real marker dir, no watcher.
     @MainActor
     private func withPausedSessionAlerts(_ body: (LidGuardHarness, FinishAlertController) throws -> Void) throws {
-        let suite = "com.muratalkan.napcat.tests.menupanel.sessionpaused.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("napcat-sessionpaused-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1251,9 +1258,8 @@ struct MenuPanelPresentationTests {
     ) throws {
         try withDetection(hookInstalled: false) { detection in
             detection.sample()
-            let suite = "com.muratalkan.napcat.tests.menupanel.freshinstall.\(UUID().uuidString)"
-            let defaults = UserDefaults(suiteName: suite)!
-            defer { defaults.removePersistentDomain(forName: suite) }
+            let defaults = ScratchDefaults()
+            defer { defaults.discard() }
             let sender = RecordingMessageSender()
             let lid = LidGuardHarness(defaults: defaults, sender: sender,
                                       topicStore: FakeTopicStore(lidAlert || sessionAlerts ? "napcat-fresh-7q2m9x" : nil))
@@ -1659,9 +1665,8 @@ struct MenuPanelPresentationTests {
     /// Removing the flag restores plain "armed".
     @Test @MainActor func pausedDetectionDowngradesTheArmedLineThroughTheModel() throws {
         try withDetection { detection in
-            let lidSuite = "com.muratalkan.napcat.tests.menupanel.lid.\(UUID().uuidString)"
-            let lidDefaults = UserDefaults(suiteName: lidSuite)!
-            defer { lidDefaults.removePersistentDomain(forName: lidSuite) }
+            let lidDefaults = ScratchDefaults()
+            defer { lidDefaults.discard() }
             let harness = LidGuardHarness(defaults: lidDefaults, sender: RecordingMessageSender())
             harness.arm()
             try withModel(detection: detection, lidGuard: harness.controller) { model, _, _ in
@@ -1704,9 +1709,8 @@ struct MenuPanelPresentationTests {
             #expect(h.controller.lastSendOutcome == .rejected(403))
             #expect(h.pendingRetries.isEmpty)
 
-            let lidSuite = "com.muratalkan.napcat.tests.menupanel.session.\(UUID().uuidString)"
-            let lidDefaults = UserDefaults(suiteName: lidSuite)!
-            defer { lidDefaults.removePersistentDomain(forName: lidSuite) }
+            let lidDefaults = ScratchDefaults()
+            defer { lidDefaults.discard() }
             let lid = LidGuardHarness(defaults: lidDefaults, sender: RecordingMessageSender())
             lid.arm()
             lidDefaults.set(true, forKey: DefaultsKey.claudeFinishAlertEnabled)
@@ -1765,9 +1769,8 @@ struct MenuPanelPresentationTests {
             #expect(h.scheduler.pending(delay: FinishAlertTuning.rateLimitHoldSeconds).count == 1,
                     "the session lane is held")
 
-            let lidSuite = "com.muratalkan.napcat.tests.menupanel.ratelimit.\(UUID().uuidString)"
-            let lidDefaults = UserDefaults(suiteName: lidSuite)!
-            defer { lidDefaults.removePersistentDomain(forName: lidSuite) }
+            let lidDefaults = ScratchDefaults()
+            defer { lidDefaults.discard() }
             let lid = LidGuardHarness(defaults: lidDefaults, sender: RecordingMessageSender())
             lid.arm()
             lidDefaults.set(true, forKey: DefaultsKey.claudeFinishAlertEnabled)
@@ -1811,9 +1814,8 @@ struct MenuPanelPresentationTests {
             await h.settle()
             #expect(h.controller.lastSendOutcome == .rejected(429))
 
-            let lidSuite = "com.muratalkan.napcat.tests.menupanel.offline.\(UUID().uuidString)"
-            let lidDefaults = UserDefaults(suiteName: lidSuite)!
-            defer { lidDefaults.removePersistentDomain(forName: lidSuite) }
+            let lidDefaults = ScratchDefaults()
+            defer { lidDefaults.discard() }
             let lid = LidGuardHarness(defaults: lidDefaults, sender: RecordingMessageSender())
             lid.arm()
             lidDefaults.set(true, forKey: DefaultsKey.claudeFinishAlertEnabled)
@@ -1848,9 +1850,8 @@ struct MenuPanelPresentationTests {
             await h.goOfflineByPath()
             #expect(h.controller.connectivityOffline)
 
-            let lidSuite = "com.muratalkan.napcat.tests.menupanel.offlinebadge.\(UUID().uuidString)"
-            let lidDefaults = UserDefaults(suiteName: lidSuite)!
-            defer { lidDefaults.removePersistentDomain(forName: lidSuite) }
+            let lidDefaults = ScratchDefaults()
+            defer { lidDefaults.discard() }
             let lid = LidGuardHarness(defaults: lidDefaults, sender: RecordingMessageSender())
             lid.arm()
             lidDefaults.set(true, forKey: DefaultsKey.claudeFinishAlertEnabled)

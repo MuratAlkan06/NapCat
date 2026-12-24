@@ -428,18 +428,19 @@ import Testing
         #expect(try value("REFUSED_VERSIONS") == "[]" && ReplyLinkHost.refusedVersions.isEmpty)
     }
 
-    // MARK: - Nothing registers it
+    // MARK: - Only the install script registers it
 
     /// What a file would hold to put a plugin into Claude Code.
     static let registering = ["marketplace add", "plugin install", "extraKnownMarketplaces", "enabledPlugins", "--plugin-dir", "CLAUDE_CODE_PLUGIN"]
-    /// The files that may: none.
-    static let mayRegister: [String] = []
+    /// The files that may hold one: the install script.
+    static let mayRegister: [String] = ["scripts/install-claude-plugin.sh"]
 
     static func registers(_ text: String) -> Bool { registering.contains { text.contains($0) } }
 
-    /// Neither the build, nor the app, nor a script puts the plugin into
-    /// Claude Code: the folder is there, and nothing more.
-    @Test func noFileRegistersThePlugin() throws {
+    /// One file puts the plugin into Claude Code, the install script:
+    /// neither the build, nor the app, nor another script, nor a workflow
+    /// holds such a word.
+    @Test func onlyTheInstallScriptRegistersThePlugin() throws {
         var found: [String] = []
         var read = 0
         if try Self.registers(Self.read("Makefile")) { found.append("Makefile") }

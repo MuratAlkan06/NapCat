@@ -27,8 +27,9 @@ LINK_IDENTIFIER := com.muratalkan.napcat.link
 # F4 replies: Claude Code's plugin for replies, a local marketplace of four
 # files, ships inside the bundle as Contents/Resources/claude. `make` copies
 # the committed files and compares each copy with its source before anything
-# is signed; a copy that differs stops the build. Nothing here, in the app or
-# in a script puts the plugin into Claude Code.
+# is signed; a copy that differs stops the build. Nothing here or in the app
+# puts the plugin into Claude Code: scripts/install-claude-plugin.sh does,
+# when the user runs it.
 PLUGIN_SOURCE := Resources/claude
 PLUGIN_COPY   := $(APP)/Contents/Resources/claude
 
@@ -242,8 +243,8 @@ test: build-tests
 clean:
 	rm -rf .build $(DIST)
 
-# Regenerates Resources/frames/*.png: run/sit from the in-code pixel grids,
-# idle from art/idle/idle00…idle16.png (the hand-drawn groom→sit cycle).
+# Regenerates Resources/frames/*.png: idle from art/idle/idle00…idle16.png (the
+# hand-drawn groom→sit cycle), run, rare, rise and down from art/run/.
 # Output is byte-deterministic (self-contained PNG encoder + pure processing,
 # no timestamps), so rerunning leaves `git status` clean. Frames are committed AND
 # regenerable; `make all` copies the committed PNGs into the app bundle without

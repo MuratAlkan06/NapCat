@@ -24,6 +24,7 @@ struct PermissionRow: View {
                     Text(Self.title)
                         .font(theme.metaFont)
                         .foregroundStyle(theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(Self.detail)
                         .font(theme.detailFont)
                         .foregroundStyle(theme.inkSecondary)

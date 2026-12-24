@@ -55,4 +55,7 @@ enum ConnectionState: String, CaseIterable, Sendable {
     /// The notification-permission row (with its Settings affordance) shows
     /// only while notifications are off.
     var showsPermissionRow: Bool { self == .notificationsOff }
+
+    /// The card that says what an unconfirmed push means shows only then.
+    var showsNoPushRow: Bool { self == .pushNotSetUp }
 }

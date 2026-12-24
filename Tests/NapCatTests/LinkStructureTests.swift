@@ -611,23 +611,39 @@ struct LinkStructureTests {
 
     /// The tests that name the helper and hold a process word as text alone,
     /// each with its exact words, in order: two token lists and a
-    /// canary's line in the channel's locks, and a make variable or a script's first
-    /// line in the gate's prompts.
+    /// canary's line in the channel's locks, a make variable or a script's first
+    /// line in the gate's prompts, and the pinned lines and canaries of the
+    /// locks on the reply plugin's scripts.
     static let processWordsAsText: [String: [String]] = [
         "Tests/NapCatTests/ApprovalChannelStructureTests.swift": ["Process(", "posix_spawn", "Process(", "posix_spawn", "NSTask", "Process("],
         "Tests/NapCatTests/ApprovalClassificationTests.swift": ["/bin/sh", "/bin/sh"],
         "Tests/NapCatTests/ApprovalFloorTests.swift": ["/bin/sh", "/bin/sh"],
+        "Tests/NapCatTests/ReplyPluginInstallStructureTests.swift": [
+            "NSTask", "/bin/bash", "/bin/bash", "/bin/sh", "Process(", "/bin/bash", "Process(", "/bin/bash"],
+    ]
+    /// The test that runs the plugin's install scripts, each time in a
+    /// sandbox of its own: its exact process words, in order, its one process
+    /// site, the programs it starts, and the file it calls the helper, which
+    /// is the test's own text and which no run may start. A new entry in
+    /// either list is a deliberate change.
+    static let processWordsThatRun: [String: [String]] = [
+        "Tests/NapCatTests/ReplyPluginInstallScriptTests.swift": [
+            "/bin/bash", "/bin/bash", "/bin/bash", "/bin/bash", "/bin/sh", "/bin/bash", "/bin/bash", "Process(", "/bin/bash", "/bin/bash"],
     ]
 
     /// Nothing in the tests, the scripts or the Makefile starts the helper.
-    static func runFailures(tests: Sources, scripts: Sources, makefile: String) -> [String] {
+    static func runFailures(tests: Sources, scripts: Sources, makefile: String, asText: [String: [String]] = processWordsAsText,
+                            thatRun: [String: [String]] = processWordsThatRun) -> [String] {
         var failures: [String] = []
         let names = ["napcat-link", "linkpaths.helper", "link_binary", "napcatlinktool"]
         let starts = #"\bProcess\s*\(|\bposix_spawn|\bNSTask\b|/bin/(ba)?sh\b|(?<![\w.])system\s*\(|\bexecv|\bfork\s*\("#
         for (path, text) in tests where path != thisFile {
             let lowered = text.lowercased()
             let found: [String] = hits(starts, in: text)
-            if names.contains(where: lowered.contains) && found != processWordsAsText[path] ?? [] {
+            if let words = thatRun[path] {
+                if found != words { failures.append("\(path) starts a process by other words: \(found)") }
+                failures += ReplyPluginInstallStructureTests.runnerFailures(text).map { "\(path): \($0)" }
+            } else if names.contains(where: lowered.contains) && found != asText[path] ?? [] {
                 failures.append("\(path) names the helper and starts a process: \(found)")
             }
         }
@@ -665,5 +681,22 @@ struct LinkStructureTests {
         for (name, mutantTests, mutantScripts, mutantMakefile) in mutants {
             #expect(!Self.runFailures(tests: mutantTests, scripts: mutantScripts, makefile: mutantMakefile).isEmpty, "canary '\(name)' must be caught")
         }
+        // The two lists: each file is held to its own entry, word for word,
+        // and the test that runs the scripts to its runner's lock too.
+        let structure = ReplyPluginInstallStructureTests.structurePath, runner = ReplyPluginInstallStructureTests.scriptTestPath
+        let words: [String] = Self.processWordsThatRun[runner] ?? []
+        let lists: [(String, [String: [String]], [String: [String]])] = [
+            ("the script test off its list", Self.processWordsAsText, [:]),
+            ("one word more", Self.processWordsAsText, [runner: words + ["Process("]]),
+            ("one word fewer", Self.processWordsAsText, [runner: Array(words.dropLast())]),
+            ("the structure suite off the first list", Self.processWordsAsText.filter { $0.key != structure }, Self.processWordsThatRun),
+        ]
+        #expect(words.count > 1 && Self.processWordsAsText[structure] != nil, "vacuity: both entries are there")
+        for (name, asText, thatRun) in lists {
+            let failures = Self.runFailures(tests: tests, scripts: scripts, makefile: makefile, asText: asText, thatRun: thatRun)
+            #expect(!failures.isEmpty, "canary '\(name)' must be caught")
+        }
+        let copied = Self.mutate(tests, runner) { $0 + "\nlet zz = \"dist/NapCat.app\"\n" }
+        #expect(!Self.runFailures(tests: copied, scripts: scripts, makefile: makefile).isEmpty, "canary 'the packaged app in the script test' must be caught")
     }
 }

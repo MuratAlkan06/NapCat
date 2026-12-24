@@ -208,13 +208,13 @@ public enum ApprovalFloor {
     /// folder (written without its leading `/`, so a relative spelling
     /// matches too), the sleep setting its passwordless entries change, the
     /// sudoers file, the failsafe login item, the busy hook, and the
-    /// scripts that install the channel and the hook (each also inside the
-    /// matching uninstall script's name).
+    /// scripts that install the channel, the hook and the reply plugin (each
+    /// also inside the matching uninstall script's name).
     static let privilegedFootprint = Table(
         group: .privilegedFootprint,
         words: [],
         substrings: ["usr/local/napcat", "disablesleep", "sudoers", "com.napcat.failsafe", "napcat-busy-hook", "install-channel",
-                     "uninstall-channel", "install-claude-busy-hook"])
+                     "uninstall-channel", "install-claude-busy-hook", "install-claude-plugin"])
 
     /// NapCat's source tree, all substrings: the targets' folders, under
     /// `Sources` and by the three names that are NapCat's alone, the tests'

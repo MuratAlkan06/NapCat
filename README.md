@@ -14,10 +14,10 @@ power state is, and gives you two switches that macOS hides:
 - **The cat sits** when charging is paused at your charge limit: plugged in,
   battery parked at (for example) 90%.
 
-Original frames, rendered as template images so they follow light/dark menu
-bars: the grooming cat is a hand-drawn 17-frame cycle (it licks its paw,
-settles into a sit, then raises the paw again); the running and sitting cats
-are 18×18 pixel art.
+It is one cat in original frames, rendered as template images so they follow
+light/dark menu bars: a hand-drawn 17-frame grooming cycle (it licks its paw,
+settles into a sit, then raises the paw again), and the same cat getting up,
+running, and turning round once to sit down again.
 
 <p align="center">
   <picture>
@@ -309,7 +309,7 @@ mechanism macOS offers: **sudoers entries with exact argument matching.**
 NapCat has no telemetry and no account. It makes exactly three kinds of
 network request, and the code that may make them lives in four files: the
 ntfy sender, the update check and two CloudKit files (structure tests fail
-if any other file of the four Mac targets names URL loading or imports
+if any other file of the six Mac targets names URL loading or imports
 CloudKit):
 
 - **ntfy** — only for the alerts you switched on (the lid alert, session
@@ -508,6 +508,11 @@ If you registered the remote approvals channel server, run
 `./scripts/uninstall-channel.sh` as yourself too: it removes the `napcat`
 registration from Claude Code, but only if it runs the NapCat channel server
 its receipt records, and deletes the receipt.
+If you registered the reply plugin, run `./scripts/uninstall-claude-plugin.sh`
+as yourself too, then the one command it names,
+`claude plugin marketplace remove napcat-app --scope user`. The script ends
+with status 1 while that marketplace is declared; run it again afterwards to
+check that nothing is left.
 Finally, once NapCat has quit, you can delete its state folder
 `~/Library/Application Support/NapCat` if you want nothing of NapCat's
 left on this Mac. What NapCat and the iPhone app saved in your iCloud
@@ -955,7 +960,10 @@ It is a **beta** and it is **off by default**:
 - **"Accepted by iCloud" is as far as NapCat can see**, like "accepted by
   ntfy": the push to the phone happens after that. **Settings › Alerts** shows
   the last phone alert under History; a failed or unconfirmed one also shows
-  in the menu, below the cards.
+  in the menu, below the cards. When iCloud refused it because your iCloud
+  storage is full, that line says so and what ntfy did with the alert, and
+  Settings adds the way out: free up space in iCloud or upgrade your iCloud
+  plan. Both go away with the next alert iCloud accepts.
 - **The records stay in your iCloud database.** This beta never deletes them.
 
 ### Remote approvals: register the channel server (preview)
@@ -1113,6 +1121,81 @@ server (`<NapCat.app>/Contents/MacOS/napcat-channel`), remove it with that
 command, then delete
 `~/Library/Application Support/NapCat/approvals/channel-registration`.
 
+### Replies: register the plugin for Claude Code
+
+A Claude Code session takes replies through a small plugin, `napcat`, that is
+built into the app, at `NapCat.app/Contents/Resources/claude`. NapCat never
+puts it into Claude Code by itself. You do, once, from a clone of this
+repository (the disk image does not include the scripts), as yourself, with no
+`sudo` and no argument:
+
+```sh
+./scripts/install-claude-plugin.sh
+```
+
+It turns nothing on: the Replies switch in **Settings › Claude** stays off by
+default. Replies need Claude Code 2.1.355 or later: on an older version the
+plugin opens no link, and no reply reaches a session.
+
+The script:
+
+- **accepts NapCat at one place**, `/Applications/NapCat.app`, on the startup
+  volume, and checks that place first: every folder on the way to the reply
+  helper and to the plugin, the helper itself and the plugin's four files
+  belong to root or to you and are not writable by others, and the plugin's
+  folder holds its four files and nothing else;
+- **verifies the signatures of the app and of its reply helper, and then the
+  plugin's own manifests.** Both must be signed with NapCat's Developer ID, so
+  a plain `make` build (signed ad hoc), an Apple Development build, or another
+  team's build is refused. If a check fails, the script says why and registers
+  nothing;
+- **checks the receipt's folder before registering anything**. It creates that
+  folder, `~/Library/Application Support/NapCat/approvals`, if it is missing,
+  and sets it to 0700, so a run that stops after that point can leave the
+  folder in place;
+- **changes Claude Code's configuration only through Claude Code's own
+  commands**, both at user scope. The first declares the marketplace
+  `napcat-app`, which is the folder in the app; the second installs the plugin
+  `napcat` from it:
+  `claude plugin marketplace add /Applications/NapCat.app/Contents/Resources/claude --scope user --json`
+  and `claude plugin install napcat@napcat-app --scope user --json`. Running it
+  again leaves a matching registration as it is. It stops without registering
+  anything if another marketplace has that name, if a plugin named `napcat` is
+  installed from anywhere else or at another scope, if you disabled this
+  plugin, or if it cannot read Claude Code's answer;
+- **writes a small receipt**, mode 0600, holding the plugin's version as its
+  manifest in the bundle names it, the plugin's marketplace folder and the
+  date, to
+  `~/Library/Application Support/NapCat/approvals/napcat-link-registration`.
+
+There is nothing to add when you start a session: new Claude Code sessions load
+the plugin by themselves. If you move or rename NapCat.app, the plugin stops
+until the app is back at `/Applications/NapCat.app` and you run the script
+again.
+
+To undo the registration:
+
+```sh
+./scripts/uninstall-claude-plugin.sh
+```
+
+That uninstalls the plugin, but only if Claude Code lists it at user scope from
+NapCat's own folder and the receipt records that folder, and deletes the
+receipt. Anything else named `napcat` or `napcat-app` is left in place and
+reported. The script never removes the marketplace. It ends with status 1 and
+names the one command that does:
+
+```sh
+claude plugin marketplace remove napcat-app --scope user
+```
+
+That command is yours to run: Claude Code then also uninstalls every plugin you
+installed from that marketplace, this plugin at another scope or for one
+project included, and deletes what those plugins saved. Status 1 is the normal
+end of the run that uninstalls the plugin, because the marketplace is still
+declared then. To check that nothing is left, run the script again: with
+nothing left it ends with "Done." and status 0.
+
 ### Honest limitations
 
 - **Best-effort markers.** If a Claude session ends uncleanly a marker may linger;
@@ -1183,7 +1266,7 @@ command, then delete
 make            # release build + assemble dist/NapCat.app + ad-hoc codesign
 make run        # build, then (re)launch the app
 make test       # unit tests (Swift Testing)
-make frames     # re-render the icon frames: hand-drawn art + in-code grids
+make frames     # re-render the menu bar cat's frames from art/idle and art/run
 make smc        # build the vendored smc CLI to dist/smc
 make release-artifacts  # make, then dist/NapCat-<version>.dmg + .sha256
 make clean      # remove .build/ and dist/
@@ -1211,7 +1294,7 @@ Notes:
   dependencies, no network.
 - Frames are committed *and* regenerable: `scripts/render_frames.swift`
   emits byte-deterministic PNGs, so `make frames` leaves a clean
-  `git status` unless the pixel grids actually changed.
+  `git status` unless the art actually changed.
 - History is tagged at phase boundaries (`v0.1.0` scaffold, `v0.2.0` stay
   awake, `v0.3.0` charge limit, `v0.4.0` animation, `v1.0.0` polish, and
   later `v1.0.1` watchdog charging re-enable + MIT license, `v1.1.0`
@@ -1275,4 +1358,4 @@ in [Security model](#security-model) above.
   and [third_party/smc/PROVENANCE.md](third_party/smc/PROVENANCE.md). The
   `smc` binary is built and installed as a separate standalone program
   invoked via `sudo`; it is not linked into NapCat.
-- The pixel-art cat frames are original artwork drawn for this project.
+- The cat frames are original artwork drawn for this project.

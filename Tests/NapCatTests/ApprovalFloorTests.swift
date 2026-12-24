@@ -194,6 +194,8 @@ struct ApprovalFloorTests {
         row(.bashCommand, "./scripts/uninstall-channel.sh", [.privilegedFootprint]),
         row(.bashCommand, "./scripts/install-claude-busy-hook.sh", [.privilegedFootprint]),
         row(.bashCommand, "./scripts/uninstall-claude-busy-hook.sh", [.privilegedFootprint]),
+        row(.bashCommand, "./scripts/install-claude-plugin.sh", [.privilegedFootprint]),
+        row(.bashCommand, "./scripts/uninstall-claude-plugin.sh", [.privilegedFootprint]),
 
         // The source tree.
         row(.filePath, "/Users/someone/src/fork/Sources/NapCatWire/ApprovalClassification.swift", [.sourceTree]),
@@ -1006,6 +1008,7 @@ struct ApprovalFloorTests {
         let makefile = try repoFile("Makefile"), manifest = try repoFile("Package.swift")
         let setup = try repoFile("scripts/setup.sh"), uninstall = try repoFile("scripts/uninstall.sh")
         let installChannel = try repoFile("scripts/install-channel.sh"), uninstallChannel = try repoFile("scripts/uninstall-channel.sh")
+        let installPlugin = try repoFile("scripts/install-claude-plugin.sh"), uninstallPlugin = try repoFile("scripts/uninstall-claude-plugin.sh")
         let identifiers = try keychainIdentifiers()
         let watchdog = try repoFile("Sources/NapCat/WatchdogController.swift")
         let executable = manifest.components(separatedBy: ".executable(name: \"").dropFirst().first.map { String($0.prefix { $0 != "\"" }) } ?? ""
@@ -1054,6 +1057,8 @@ struct ApprovalFloorTests {
             Parity(name: "napcat-link", group: .ownNames, relation: .equal,
                    definitions: [makeValue("LINK", makefile), linkExecutable, fileName(LinkPaths.helper)],
                    source: "the reply link helper's bundled name, its product and the one place it runs from"),
+            Parity(name: "napcat-link", group: .ownNames, relation: .prefix, definitions: [receipt(installPlugin), receipt(uninstallPlugin)],
+                   source: "the reply plugin's receipt"),
             Parity(name: "napcat-app", group: .ownNames, relation: .equal,
                    definitions: [try manifestName("Resources/claude/.claude-plugin/marketplace.json")],
                    source: "the marketplace NapCat's Claude Code plugin comes in, as its manifest names it"),
@@ -1144,7 +1149,7 @@ struct ApprovalFloorTests {
             Parity(name: "codesign", group: .signingAndICloud, relation: .prefix, definitions: [makeValue("CODESIGN", makefile)],
                    source: "the Makefile's signing command"),
             Parity(name: "hjsc985877", group: .signingAndICloud, relation: .equal,
-                   definitions: [shellValue("TEAM_IDENTIFIER", installChannel),
+                   definitions: [shellValue("TEAM_IDENTIFIER", installChannel), shellValue("TEAM_IDENTIFIER", installPlugin),
                                  plistString("Resources/NapCat.entitlements", "com.apple.developer.team-identifier")],
                    source: "the signing team"),
             Parity(name: "provisionprofile", group: .signingAndICloud, relation: .contains,
@@ -1342,7 +1347,7 @@ struct ApprovalFloorTests {
 
     /// The installer names are the scripts' names: each is a script, and
     /// every install or uninstall script is caught.
-    static let scriptNames = ["install-channel", "uninstall-channel", "install-claude-busy-hook"]
+    static let scriptNames = ["install-channel", "uninstall-channel", "install-claude-busy-hook", "install-claude-plugin"]
 
     @Test func theScriptNamesAreTheScripts() throws {
         let scripts = try FileManager.default.contentsOfDirectory(
