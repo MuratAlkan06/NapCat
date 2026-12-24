@@ -955,7 +955,10 @@ It is a **beta** and it is **off by default**:
 - **"Accepted by iCloud" is as far as NapCat can see**, like "accepted by
   ntfy": the push to the phone happens after that. **Settings › Alerts** shows
   the last phone alert under History; a failed or unconfirmed one also shows
-  in the menu, below the cards.
+  in the menu, below the cards. When iCloud refused it because your iCloud
+  storage is full, that line says so and what ntfy did with the alert, and
+  Settings adds the way out: free up space in iCloud or upgrade your iCloud
+  plan. Both go away with the next alert iCloud accepts.
 - **The records stay in your iCloud database.** This beta never deletes them.
 
 ### Remote approvals: register the channel server (preview)
