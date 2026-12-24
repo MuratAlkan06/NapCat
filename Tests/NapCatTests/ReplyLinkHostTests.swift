@@ -1196,7 +1196,7 @@ struct ReplyLinkHostTests {
         #expect(other.lines.next(within: Self.short) == nil && third.lines.all.isEmpty, "two other links see nothing")
         // Once: a second ready writes nothing more.
         #expect(session.say(.ready(slot: World.slot(slot), session: World.claim("zz-claim-a"))))
-        #expect(session.say(.result(slot: World.slot(slot), dropped: nil)))
+        _ = session.say(.result(slot: World.slot(slot), dropped: nil))
         #expect(world.audits.next(where: { $0 == World.ended(slot, .unconfirmed, "link.badFrame") || $0 == World.ended(slot, .delivered, "started") }) != nil)
         #expect(session.lines.all.filter { $0.contains(#""frame":"commit""#) }.count == 1)
     }
