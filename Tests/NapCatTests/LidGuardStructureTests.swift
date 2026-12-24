@@ -2024,9 +2024,8 @@ struct LidGuardStructureTests {
         #expect(!LidGuardPolicy.lidGuardMayBeConstructed(debugBattery: true))
         #expect(LidGuardPolicy.lidGuardMayBeConstructed(debugBattery: false))
 
-        let suite = "com.muratalkan.napcat.tests.lidguard.structure"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         // No sender — hence no URLSession, no network — in debugBattery mode.
         #expect(LidGuardController.makeSharedSender(debugBattery: true) == nil,
                 "debugBattery mode must not construct the ntfy sender")

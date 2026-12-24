@@ -53,10 +53,10 @@ final class ScriptedSender: MessageSender, @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Completes the oldest held send with `outcome`.
-    func release(_ outcome: MessageSendOutcome) {
+    /// Completes the oldest held send with `outcome`, or the newest one.
+    func release(_ outcome: MessageSendOutcome, newest: Bool = false) {
         lock.lock()
-        let completion = pending.isEmpty ? nil : pending.removeFirst()
+        let completion = pending.isEmpty ? nil : newest ? pending.removeLast() : pending.removeFirst()
         lock.unlock()
         completion?(outcome)
     }
@@ -102,15 +102,14 @@ struct CompositeMessageSenderTests {
         .accepted, .rejected(429), .timedOutUnconfirmed, .sendFailed("the ntfy server refused the connection"),
     ]
 
-    /// Two scripted transports behind a composite on an isolated defaults
-    /// suite (removed again when the rig goes away).
+    /// Two scripted transports behind a composite on isolated defaults
+    /// (removed again when the rig goes away).
     final class Rig {
         let log: TransportLog
         let ntfy: ScriptedSender
         let phone: ScriptedSender
         let probe: CallCounter
-        let suite: String
-        let defaults: UserDefaults
+        let defaults = ScratchDefaults()
         let composite: CompositeMessageSender
 
         init(enabled: Bool?, entitled: Bool = true,
@@ -121,8 +120,6 @@ struct CompositeMessageSenderTests {
             self.probe = probe
             ntfy = ScriptedSender("ntfy", log: log, outcome: ntfyOutcome)
             phone = ScriptedSender("phone", log: log, outcome: phoneOutcome)
-            suite = "com.muratalkan.napcat.tests.composite.\(UUID().uuidString)"
-            defaults = UserDefaults(suiteName: suite)!
             if let enabled { defaults.set(enabled, forKey: DefaultsKey.phoneTransportEnabled) }
             composite = CompositeMessageSender(ntfy: ntfy, phone: phone, defaults: defaults,
                                                isEntitled: {
@@ -133,7 +130,7 @@ struct CompositeMessageSenderTests {
         }
 
         deinit {
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discard()
         }
 
         func send(_ kind: LidGuardMessageKind = .test, at firedAt: Date = CompositeMessageSenderTests.firedAt)
@@ -256,14 +253,87 @@ struct CompositeMessageSenderTests {
     }
 
     /// The snapshot remembers the last CloudKit attempt (outcome + time),
-    /// whatever the fallback did.
+    /// whatever the fallback did, and beside it (#142) what the fallback did.
     @Test func theSnapshotRecordsTheLastPhoneAttempt() {
-        let rig = Rig(enabled: true, phoneOutcome: .sendFailed(CloudKitMessageSender.notSignedInText),
-                      ntfyOutcome: .accepted)
+        for ntfyOutcome in Self.everyOutcome {
+            let rig = Rig(enabled: true, phoneOutcome: .sendFailed(CloudKitMessageSender.notSignedInText),
+                          ntfyOutcome: ntfyOutcome)
+            _ = rig.send()
+            #expect(rig.composite.phoneSnapshot == PhoneTransportSnapshot(
+                enabled: true, available: true,
+                lastOutcome: .sendFailed(CloudKitMessageSender.notSignedInText), lastOutcomeAt: 1_800_000_060,
+                lastFallback: ntfyOutcome))
+        }
+    }
+
+    /// #142: ntfy's answer is there by the time the caller hears it, not
+    /// before ntfy gave it, and goes with the next attempt. The owner is told
+    /// of both steps.
+    @Test func theFallbacksAnswerJoinsItsAttemptAndLeavesWithIt() {
+        let rig = Rig(enabled: true)
+        let calls = CallCounter()
+        rig.composite.setChangeHandler { calls.bump() }
+        rig.phone.hold()
+        rig.ntfy.hold()
+        let atCompletion = OutcomeLog()
+        rig.composite.send(.test, to: Self.destination, at: Self.firedAt) { [composite = rig.composite] _ in
+            if let fallback = composite.phoneSnapshot.lastFallback { atCompletion.append(fallback) }
+        }
+        rig.phone.release(.sendFailed(CloudKitMessageSender.quotaExceededText))
+        #expect(rig.composite.phoneSnapshot.lastFallback == nil, "ntfy has not answered yet")
+        #expect(calls.count == 1)
+        rig.ntfy.release(.rejected(503))
+        #expect(atCompletion.values == [.rejected(503)], "the caller's own refresh reads it")
+        #expect(rig.composite.phoneSnapshot.lastFallback == .rejected(503))
+        #expect(calls.count == 2, "told of the attempt, then of ntfy's answer")
+
         _ = rig.send()
+        rig.phone.release(.accepted)
         #expect(rig.composite.phoneSnapshot == PhoneTransportSnapshot(
-            enabled: true, available: true,
-            lastOutcome: .sendFailed(CloudKitMessageSender.notSignedInText), lastOutcomeAt: 1_800_000_060))
+            enabled: true, available: true, lastOutcome: .accepted, lastOutcomeAt: 1_800_000_060))
+        #expect(calls.count == 3, "no fallback, no second call")
+    }
+
+    /// #142: two lanes in flight. The snapshot is the LAST attempt's, so the
+    /// other lane's ntfy answer is not shown as this one's.
+    @Test func aFallbacksAnswerNeverJoinsTheOtherLanesAttempt() {
+        let rig = Rig(enabled: true)
+        let calls = CallCounter()
+        rig.composite.setChangeHandler { calls.bump() }
+        rig.phone.hold()
+        rig.ntfy.hold()
+        let lid = rig.send(.lidAlert(busySessionCount: 1))
+        let session = rig.send(.sessionFinished(minutes: 3, folded: 1, stillWorking: 0))
+        rig.phone.release(.sendFailed(CloudKitMessageSender.quotaExceededText))   // the lid alert
+        rig.phone.release(.sendFailed(CloudKitMessageSender.quotaExceededText))   // the session alert, the last attempt
+        #expect(calls.count == 2)
+        rig.ntfy.release(.accepted)
+        #expect(lid.values == [.accepted] && session.values.isEmpty)
+        #expect(rig.composite.phoneSnapshot.lastFallback == nil, "the lid alert's answer is not the session alert's")
+        #expect(calls.count == 2, "nothing changed for the panel")
+        rig.ntfy.release(.rejected(500))
+        #expect(session.values == [.rejected(500)])
+        #expect(rig.composite.phoneSnapshot.lastFallback == .rejected(500))
+        #expect(calls.count == 3)
+    }
+
+    /// #142: the same two lanes, answered by iCloud in reverse order. The last
+    /// attempt is the one iCloud answered last, not the one sent last.
+    @Test func theLastAttemptIsTheOneICloudAnsweredLast() {
+        let rig = Rig(enabled: true)
+        rig.phone.hold()
+        rig.ntfy.hold()
+        let lid = rig.send(.lidAlert(busySessionCount: 1))
+        let session = rig.send(.sessionFinished(minutes: 3, folded: 1, stillWorking: 0))
+        rig.phone.release(.sendFailed(CloudKitMessageSender.unreachableText), newest: true)   // the session alert
+        rig.phone.release(.sendFailed(CloudKitMessageSender.quotaExceededText))   // the lid alert, answered last
+        #expect(rig.composite.phoneSnapshot.lastOutcome == .sendFailed(CloudKitMessageSender.quotaExceededText))
+        rig.ntfy.release(.accepted)
+        #expect(session.values == [.accepted] && lid.values.isEmpty)
+        #expect(rig.composite.phoneSnapshot.lastFallback == nil, "the session alert's answer is not the lid alert's")
+        rig.ntfy.release(.rejected(500))
+        #expect(lid.values == [.rejected(500)])
+        #expect(rig.composite.phoneSnapshot.lastFallback == .rejected(500))
     }
 
     // MARK: - Single flight per lane, across the whole chain

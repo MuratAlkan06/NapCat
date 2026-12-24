@@ -7,8 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		1F9155456E79460B1AA938C3 /* groom-source.png in Resources */ = {isa = PBXBuildFile; fileRef = 852DF26E7E05D45887E0C2F6 /* groom-source.png */; };
 		C5FD7695A2AB0CA683CBDFE6 /* NapCatWire in Frameworks */ = {isa = PBXBuildFile; productRef = B7AA02646492D041AE0C117E /* NapCatWire */; };
+		DCA2C1889D7FB2E7BD9CAED3 /* idle in Resources */ = {isa = PBXBuildFile; fileRef = D740C26E3BAD4F08C7CE58C6 /* idle */; };
 		DF6BFBAB9AE121DCD7551850 /* NapCatWire in Frameworks */ = {isa = PBXBuildFile; productRef = 20BAD925B0425BDAE07EE7D7 /* NapCatWire */; };
 /* End PBXBuildFile section */
 
@@ -26,7 +26,7 @@
 		02567A1C82DFED1BFAAE9F3B /* NapCat */ = {isa = PBXFileReference; lastKnownFileType = folder; name = NapCat; path = ../..; sourceTree = SOURCE_ROOT; };
 		24B1A18D6412400119E30DEF /* NapCatPhone.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = NapCatPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5D3691C8BEAD07A3910A8CFD /* NapCatPhoneTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = NapCatPhoneTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		852DF26E7E05D45887E0C2F6 /* groom-source.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "groom-source.png"; path = "../../art/groom-source.png"; sourceTree = "<group>"; };
+		D740C26E3BAD4F08C7CE58C6 /* idle */ = {isa = PBXFileReference; lastKnownFileType = folder; name = idle; path = ../../art/idle; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -73,7 +73,7 @@
 		648782D5D832AC18E439C72E /* RepoArt */ = {
 			isa = PBXGroup;
 			children = (
-				852DF26E7E05D45887E0C2F6 /* groom-source.png */,
+				D740C26E3BAD4F08C7CE58C6 /* idle */,
 			);
 			name = RepoArt;
 			sourceTree = "<group>";
@@ -203,7 +203,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				1F9155456E79460B1AA938C3 /* groom-source.png in Resources */,
+				DCA2C1889D7FB2E7BD9CAED3 /* idle in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -310,12 +310,12 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = NapCat;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSCameraUsageDescription = "NapCat uses the camera only to scan the pairing code your Mac shows.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "NapCat asks for Face ID before it sends anything to your Mac.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -356,12 +356,12 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = NapCat;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSCameraUsageDescription = "NapCat uses the camera only to scan the pairing code your Mac shows.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "NapCat asks for Face ID before it sends anything to your Mac.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = (

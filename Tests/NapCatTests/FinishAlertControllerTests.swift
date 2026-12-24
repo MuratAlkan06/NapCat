@@ -1728,9 +1728,8 @@ struct FinishAlertHealingTests {
     /// held), its pre-connect failure is only COUNTED, it is never re-sent at
     /// the flush, and the restore push reports the miss.
     @Test func theLidLaneAttemptsAtOnceWhileOfflineAndItsMissIsOnlyCounted() async throws {
-        let suite = "com.muratalkan.napcat.tests.healing.lid.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("napcat-healing-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -14,8 +14,9 @@ import Testing
 
     static let dir = CloudKitStructureTests.appDir
     static let screenFile = "\(dir)/Screen/ReceiverScreen.swift"
+    static let daysFile = "\(dir)/Screen/AlertDays.swift"
     static let captionFile = "\(dir)/Screen/CaptionLine.swift"
-    static let motionFile = "\(dir)/Screen/StaggeredEntrance.swift"
+    static let motionFile = "\(dir)/Screen/ListMotion.swift"
 
     // MARK: The gate, as values
 
@@ -31,14 +32,6 @@ import Testing
         let theme = ThemeID.fallback.theme(palette: palette)
         #expect(ListMotion.animation(theme, reduceMotion: true) == nil)
         #expect(ListMotion.rise(theme, reduceMotion: true) == nil)
-    }
-
-    /// Each row draws over every row below it, so a row rising into its
-    /// place passes over its lower neighbor, never under it.
-    @Test func eachRowStacksAboveTheRowsBelowIt() {
-        for index in 0..<AlertFeed.listLimit {
-            #expect(ListMotion.stacking(index: index) > ListMotion.stacking(index: index + 1))
-        }
     }
 
     // MARK: The lint: every animation and transition is gated, and none
@@ -98,9 +91,9 @@ import Testing
         let app = try CloudKitStructureTests.swiftFiles(under: Self.dir)
         let failures = Self.motionFailures(app)
         #expect(failures.isEmpty, "\(failures)")
-        // Not vacuous: the scan sees the one animated site, the entrance
-        // and the arriving row's transition. The screen animates nothing
-        // itself.
+        // Not vacuous: the scan sees the one animated site, the arriving
+        // row's transition. The screen, its header and the cat animate
+        // nothing themselves (the cat changes drawings: `CatViewTests`).
         let sites = app.filter { CloudKitStructureTests.codeOnly($0.text).contains(".animation(") }.map(\.path)
         #expect(sites == [Self.motionFile])
     }
@@ -149,15 +142,18 @@ import Testing
 
     // MARK: The screen's wiring
 
-    /// Each row: one flattened card (a fade never shows the shadow through
-    /// the fill), over the rows below it, inserted through the gated
-    /// transition.
+    /// Each row inserted through the gated transition, and each day's block
+    /// too, flattened (a fade never shows its fill through its border); the
+    /// name over the block is not in it, so the cat on it never fades.
     static let wiring = [
         "@Environment(\\.accessibilityReduceMotion) private var reduceMotion",
-        "AlertRow(alert: alert) .themedCard() .compositingGroup() .staggeredEntrance(index: index, revealed: revealed) "
-            + ".zIndex(ListMotion.stacking(index: index)) .transition(ListMotion.transition(theme, reduceMotion: reduceMotion))",
-        "if let cap = Self.capLine(rowCount: alerts.count) { CaptionLine(line: cap) }",
+        "band(day.heading, isFirst) .padding(.top, isFirst ? 0 : theme.sectionGap - theme.innerGap) block(day, now: context.date) "
+            + ".compositingGroup() .transition(ListMotion.transition(theme, reduceMotion: reduceMotion))",
+        "ForEach(day.alerts) { alert in AlertRow(alert: alert, time: day.time(of: alert, now: now, calendar: clock.calendar)) "
+            + ".overlay(alignment: .top) { if alert.id != day.alerts.first?.id { divider } } "
+            + ".transition(ListMotion.transition(theme, reduceMotion: reduceMotion))",
     ]
+    static let cap = "if let cap = Self.capLine(rowCount: alerts.count) { CaptionLine(line: cap) }"
     /// The transition: identity under Reduce Motion; otherwise it carries
     /// the gated curve itself, and fades and lowers the row while drawing.
     static let transitionWiring = [
@@ -167,42 +163,45 @@ import Testing
     ]
     static let spoken = ".accessibilityElement(children: .ignore) .accessibilityLabel(line.spoken)"
 
-    static func wiringFailures(screen: String, caption: String, motion: String) -> [String] {
-        let code = SettingsReachabilityTests.flat(screen)
+    static func wiringFailures(screen: String, days: String, caption: String, motion: String) -> [String] {
+        let code = SettingsReachabilityTests.flat(days)
         var failures = wiring.filter { !code.contains($0) }.map { "missing: \($0)" }
+        if !SettingsReachabilityTests.flat(screen).contains(cap) { failures.append("missing: \(cap)") }
         let motionCode = SettingsReachabilityTests.flat(motion)
         failures += transitionWiring.filter { !motionCode.contains($0) }.map { "missing: \($0)" }
         if !SettingsReachabilityTests.flat(caption).contains(spoken) { failures.append("the caption is not one spoken line") }
         return failures
     }
 
-    /// Rows insert through the gated transition as flattened cards stacked
-    /// over their lower neighbors, the arriving row carries its own curve,
-    /// and the cap line is a caption: one VoiceOver element that reads the
-    /// line.
+    /// Rows and the days' blocks insert through the gated transition, which
+    /// carries its own curve, and the cap line is a caption: one VoiceOver
+    /// element that reads the line.
     @Test func theListAnimatesInsertionsAndSaysItsCap() throws {
         let app = try CloudKitStructureTests.swiftFiles(under: Self.dir)
         let screen = try #require(app.first { $0.path == Self.screenFile }).text
+        let days = try #require(app.first { $0.path == Self.daysFile }).text
         let caption = try #require(app.first { $0.path == Self.captionFile }).text
         let motion = try #require(app.first { $0.path == Self.motionFile }).text
-        #expect(Self.wiringFailures(screen: screen, caption: caption, motion: motion).isEmpty,
-                "\(Self.wiringFailures(screen: screen, caption: caption, motion: motion))")
+        let failures = Self.wiringFailures(screen: screen, days: days, caption: caption, motion: motion)
+        #expect(failures.isEmpty, "\(failures)")
         let mutants = [
-            (screen.replacingOccurrences(of: "                                .compositingGroup()\n", with: ""), caption, motion),
-            (screen.replacingOccurrences(of: "                                .zIndex(ListMotion.stacking(index: index))\n",
-                                         with: ""), caption, motion),
-            (screen.replacingOccurrences(of: "CaptionLine(line: cap)", with: "Text(cap.text)"), caption, motion),
-            (screen, caption.replacingOccurrences(of: ".accessibilityLabel(line.spoken)", with: ""), motion),
-            (screen, caption, motion.replacingOccurrences(
+            (screen, days.replacingOccurrences(of: "                        .compositingGroup()\n", with: ""), caption, motion),
+            (screen, days.replacingOccurrences(of: "                        .compositingGroup()\n                        .transition(ListMotion.transition(theme, reduceMotion: reduceMotion))\n",
+                                               with: "                        .compositingGroup()\n"), caption, motion),
+            (screen, days.replacingOccurrences(of: "                        if alert.id != day.alerts.first?.id { divider }\n                    }\n                    .transition(ListMotion.transition(theme, reduceMotion: reduceMotion))\n",
+                                               with: "                        if alert.id != day.alerts.first?.id { divider }\n                    }\n"), caption, motion),
+            (screen.replacingOccurrences(of: "CaptionLine(line: cap)", with: "Text(cap.text)"), days, caption, motion),
+            (screen, days, caption.replacingOccurrences(of: ".accessibilityLabel(line.spoken)", with: ""), motion),
+            (screen, days, caption, motion.replacingOccurrences(
                 of: "ArrivingRow(rise: rise).animation(animation(theme, reduceMotion: reduceMotion))",
                 with: "ArrivingRow(rise: rise)")),
-            (screen, caption, motion.replacingOccurrences(
+            (screen, days, caption, motion.replacingOccurrences(
                 of: ".visualEffect { effect, _ in effect.offset(y: lowered) }", with: ".offset(y: lowered)")),
         ]
-        for (mutantScreen, mutantCaption, mutantMotion) in mutants {
-            #expect(mutantScreen != screen || mutantCaption != caption || mutantMotion != motion,
+        for (mutantScreen, mutantDays, mutantCaption, mutantMotion) in mutants {
+            #expect(mutantScreen != screen || mutantDays != days || mutantCaption != caption || mutantMotion != motion,
                     "a mutation did not apply")
-            #expect(!Self.wiringFailures(screen: mutantScreen, caption: mutantCaption, motion: mutantMotion).isEmpty)
+            #expect(!Self.wiringFailures(screen: mutantScreen, days: mutantDays, caption: mutantCaption, motion: mutantMotion).isEmpty)
         }
     }
 }

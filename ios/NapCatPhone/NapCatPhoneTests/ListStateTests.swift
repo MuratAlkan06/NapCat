@@ -114,6 +114,21 @@ import UIKit
         #expect(EmptyHero.noAlerts.message == "No alerts. Your Mac hasn't needed you.")
     }
 
+    /// The empty screen draws the message as its first sentence, larger, and
+    /// what follows; the two are the whole message, word for word.
+    @Test func eachHerosMessageIsDrawnWhole() {
+        let parts: [[String?]] = EmptyHero.allCases.map { [$0.opening, $0.rest] }
+        #expect(parts == [
+            ["Checking for alerts…", nil],
+            ["iCloud unavailable.", "Alerts can't arrive without it."],
+            ["Couldn't check for alerts just now.", "Pull down to check again."],
+            ["No alerts.", "Your Mac hasn't needed you."],
+        ])
+        for hero in EmptyHero.allCases {
+            #expect([hero.opening, hero.rest].compactMap { $0 }.joined(separator: " ") == hero.message)
+        }
+    }
+
     /// Each stale note gives its own cause. Only the failed query is
     /// passing ("just now"); no iCloud is said as the cause it is.
     @Test func eachStaleNoteSaysExactlyThis() {
@@ -188,7 +203,7 @@ import UIKit
     // MARK: The screen takes its hero from the list state
 
     static let screenFile = "\(CloudKitStructureTests.appDir)/Screen/ReceiverScreen.swift"
-    static let heroSite = "switch list { case .empty(let hero): EmptyStateView(hero: hero)"
+    static let heroSite = "switch list { case .empty(let hero): EmptyStateView(hero: hero, grooms: grooms, groomed: { hasGroomed = true })"
 
     static func heroFailures(_ app: [CloudKitStructureTests.Source]) -> [String] {
         var failures: [String] = []
@@ -206,7 +221,7 @@ import UIKit
         let app = try CloudKitStructureTests.swiftFiles(under: CloudKitStructureTests.appDir)
         #expect(Self.heroFailures(app).isEmpty, "\(Self.heroFailures(app))")
         let mutants = [
-            "EmptyStateView(hero: hero)": "EmptyStateView(hero: .noAlerts)",
+            "EmptyStateView(hero: hero,": "EmptyStateView(hero: .noAlerts,",
             "switch list {": "switch ListState.rows {",
         ]
         for (from, to) in mutants {

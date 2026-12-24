@@ -1,82 +1,62 @@
 import SwiftUI
-import UIKit
 
-/// The peak-end hero: the empty list ends on the cat and one sentence. No
-/// alerts is the good outcome, but the sentence claims it only when the
-/// list state allows (`EmptyHero`, `ListState`); otherwise it says what is
-/// known: checking, no iCloud, or couldn't check.
+/// The peak-end hero: the empty list ends on the cat, large, on his floor
+/// line, and the message under it, never over him. No alerts is the good
+/// outcome, but the message claims it only when the list state allows
+/// (`EmptyHero`, `ListState`); otherwise it says what is known: checking, no
+/// iCloud, or couldn't check. While checking there is the sentence alone,
+/// where the good outcome's will stand: the cat comes with the answer, on an
+/// empty screen or on the list, and nothing that was there moves for him.
 struct EmptyStateView: View {
     let hero: EmptyHero
+    var grooms = false
+    var groomed: () -> Void = {}
 
     @Environment(\.theme) private var theme
 
     var body: some View {
-        Group {
-            switch theme.emptyArt {
-            case .groomWatermark(let height):
-                ZStack {
-                    GroomArt()
-                        .frame(height: height)
-                    messageText
-                }
+        VStack(spacing: theme.innerGap * 3) {
+            CatOnTheFloor(grooms: grooms, groomed: groomed)
+                .opacity(hero == .checking ? 0 : 1)
+            ZStack(alignment: .top) {
+                if hero == .checking { message(.noAlerts).hidden() }
+                message(hero)
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(hero.message)
     }
 
-    private var messageText: some View {
-        Text(hero.message)
-            .font(theme.emptyFont)
-            .foregroundStyle(theme.ink)
+    /// The message at the owner's text size, or, where a word of its opening
+    /// would be broken there, at the largest of these that keeps it whole.
+    private func message(_ hero: EmptyHero) -> some View {
+        WholeWords(text: hero.opening, font: theme.headlineFont, alignment: .top) {
+            VStack(spacing: theme.innerGap) {
+                Text(verbatim: hero.opening)
+                    .font(theme.headlineFont)
+                    .foregroundStyle(theme.ink)
+                if let rest = hero.rest {
+                    Text(verbatim: rest)
+                        .font(theme.emptyFont)
+                        .foregroundStyle(theme.inkSecondary)
+                }
+            }
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, theme.innerGap * 4)
-    }
-}
-
-extension Image {
-    /// The repository's art is bundled as loose PNGs (no asset catalog), which
-    /// `UIImage(named:)` resolves (including the @2x frames) and SwiftUI's
-    /// `Image(_:)` does not.
-    init(repoArt name: String) {
-        self.init(uiImage: UIImage(named: name) ?? UIImage())
-    }
-}
-
-/// The grooming cat (art/groom-source.png) in the theme's art tint, the whole
-/// drawing: the filled shape with the line work drawn over it in the same
-/// tint, so the lines read darker.
-struct GroomArt: View {
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        ZStack {
-            Image(repoArt: RepoArt.groom)
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .foregroundStyle(theme.artTint)
-            lineWork
         }
     }
+}
 
-    /// The drawing is black line over grey fill on a clear ground. Laid on
-    /// white and inverted, the ground goes black, the fill near-black and the
-    /// line white, so its luminance masks the tint down to the line work.
-    private var lineWork: some View {
-        theme.artTint
-            .mask {
-                ZStack {
-                    Color.white
-                    Image(repoArt: RepoArt.groom)
-                        .resizable()
-                        .scaledToFit()
-                }
-                .compositingGroup()
-                .colorInvert()
-                .luminanceToAlpha()
-            }
-            .aspectRatio(1, contentMode: .fit)
+/// The box of a screen that is empty: most of the screen's height, the cat
+/// and his sentence in its middle, and taller where they need more, so the
+/// text grows downwards and never over what stands above it (#392).
+struct HeroBox: ViewModifier {
+    nonisolated static let share: CGFloat = 0.8
+
+    func body(content: Content) -> some View {
+        ZStack {
+            Color.clear.containerRelativeFrame(.vertical) { length, _ in length * Self.share }
+            content
+        }
     }
 }

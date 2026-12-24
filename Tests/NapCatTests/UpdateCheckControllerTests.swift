@@ -49,8 +49,7 @@ struct UpdateCheckControllerTests {
 
     @MainActor
     final class Harness {
-        let defaults: UserDefaults
-        let suite: String
+        let defaults = ScratchDefaults()
         let checker = ScriptedReleaseChecker()
         var clock = UpdateCheckControllerTests.t0
         var opened: [URL] = []
@@ -58,8 +57,6 @@ struct UpdateCheckControllerTests {
         private(set) var controller: UpdateCheckController!
 
         init(running: ReleaseVersion = UpdateCheckControllerTests.v160) {
-            suite = "com.muratalkan.napcat.tests.update.\(UUID().uuidString)"
-            defaults = UserDefaults(suiteName: suite)!
             controller = makeController(running: running)
         }
 
@@ -75,8 +72,6 @@ struct UpdateCheckControllerTests {
             checker.answer(outcome)
             await drainMain()
         }
-
-        deinit { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
     }
 
     // MARK: Opportunistic checks
@@ -199,9 +194,8 @@ struct UpdateCheckControllerTests {
     // MARK: The wiring predicate
 
     @Test func theControllerIsAbsentInDebugModeAndWithoutAVersion() throws {
-        let suite = "com.muratalkan.napcat.tests.update.make.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         #expect(UpdateCheckController.makeIfEnabled(debugBattery: true, runningVersion: "1.6.0", defaults: defaults) == nil)
         for version in [nil, "", "1.6", "1.6.0-dev", "v1.6.0"] as [String?] {
             #expect(UpdateCheckController.makeIfEnabled(debugBattery: false, runningVersion: version,

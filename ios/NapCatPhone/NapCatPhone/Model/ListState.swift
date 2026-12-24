@@ -32,6 +32,16 @@ enum EmptyHero: CaseIterable, Sendable {
         case .noAlerts: return "No alerts. Your Mac hasn't needed you."
         }
     }
+
+    /// The message's first sentence, drawn larger, and what follows it, if
+    /// anything does.
+    var opening: String { sentences.opening }
+    var rest: String? { sentences.rest }
+
+    private var sentences: (opening: String, rest: String?) {
+        guard let stop = message.firstRange(of: ". ") else { return (message, nil) }
+        return (String(message[..<stop.lowerBound]) + ".", String(message[stop.upperBound...]))
+    }
 }
 
 /// Why the rows already listed could not be checked: what their note says.

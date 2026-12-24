@@ -243,8 +243,8 @@ test: build-tests
 clean:
 	rm -rf .build $(DIST)
 
-# Regenerates Resources/frames/*.png: run/sit from the in-code pixel grids,
-# idle from art/idle/idle00…idle16.png (the hand-drawn groom→sit cycle).
+# Regenerates Resources/frames/*.png: idle from art/idle/idle00…idle16.png (the
+# hand-drawn groom→sit cycle), run, rare, rise and down from art/run/.
 # Output is byte-deterministic (self-contained PNG encoder + pure processing,
 # no timestamps), so rerunning leaves `git status` clean. Frames are committed AND
 # regenerable; `make all` copies the committed PNGs into the app bundle without

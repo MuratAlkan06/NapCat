@@ -14,10 +14,10 @@ power state is, and gives you two switches that macOS hides:
 - **The cat sits** when charging is paused at your charge limit: plugged in,
   battery parked at (for example) 90%.
 
-Original frames, rendered as template images so they follow light/dark menu
-bars: the grooming cat is a hand-drawn 17-frame cycle (it licks its paw,
-settles into a sit, then raises the paw again); the running and sitting cats
-are 18×18 pixel art.
+It is one cat in original frames, rendered as template images so they follow
+light/dark menu bars: a hand-drawn 17-frame grooming cycle (it licks its paw,
+settles into a sit, then raises the paw again), and the same cat getting up,
+running, and turning round once to sit down again.
 
 <p align="center">
   <picture>
@@ -960,7 +960,10 @@ It is a **beta** and it is **off by default**:
 - **"Accepted by iCloud" is as far as NapCat can see**, like "accepted by
   ntfy": the push to the phone happens after that. **Settings › Alerts** shows
   the last phone alert under History; a failed or unconfirmed one also shows
-  in the menu, below the cards.
+  in the menu, below the cards. When iCloud refused it because your iCloud
+  storage is full, that line says so and what ntfy did with the alert, and
+  Settings adds the way out: free up space in iCloud or upgrade your iCloud
+  plan. Both go away with the next alert iCloud accepts.
 - **The records stay in your iCloud database.** This beta never deletes them.
 
 ### Remote approvals: register the channel server (preview)
@@ -1263,7 +1266,7 @@ nothing left it ends with "Done." and status 0.
 make            # release build + assemble dist/NapCat.app + ad-hoc codesign
 make run        # build, then (re)launch the app
 make test       # unit tests (Swift Testing)
-make frames     # re-render the icon frames: hand-drawn art + in-code grids
+make frames     # re-render the menu bar cat's frames from art/idle and art/run
 make smc        # build the vendored smc CLI to dist/smc
 make release-artifacts  # make, then dist/NapCat-<version>.dmg + .sha256
 make clean      # remove .build/ and dist/
@@ -1291,7 +1294,7 @@ Notes:
   dependencies, no network.
 - Frames are committed *and* regenerable: `scripts/render_frames.swift`
   emits byte-deterministic PNGs, so `make frames` leaves a clean
-  `git status` unless the pixel grids actually changed.
+  `git status` unless the art actually changed.
 - History is tagged at phase boundaries (`v0.1.0` scaffold, `v0.2.0` stay
   awake, `v0.3.0` charge limit, `v0.4.0` animation, `v1.0.0` polish, and
   later `v1.0.1` watchdog charging re-enable + MIT license, `v1.1.0`
@@ -1355,4 +1358,4 @@ in [Security model](#security-model) above.
   and [third_party/smc/PROVENANCE.md](third_party/smc/PROVENANCE.md). The
   `smc` binary is built and installed as a separate standalone program
   invoked via `sudo`; it is not linked into NapCat.
-- The pixel-art cat frames are original artwork drawn for this project.
+- The cat frames are original artwork drawn for this project.
