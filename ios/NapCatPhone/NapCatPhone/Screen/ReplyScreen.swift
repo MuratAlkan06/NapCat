@@ -257,7 +257,12 @@ struct ReplyScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: theme.rowGap) {
                 if cards.isEmpty {
-                    CaptionLine(line: Self.emptyLine)
+                    VStack(spacing: theme.innerGap * 3) {
+                        CatOnTheFloor()
+                        CaptionLine(line: Self.emptyLine)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .modifier(HeroBox())
                 }
                 ForEach(cards) { card in
                     ReplyCardView(card: card, now: now, biometry: biometry, edit: edit, send: send)

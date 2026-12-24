@@ -26,8 +26,9 @@ import Testing
             + #" still running, and Stay Awake is off\."#),
     ] }
 
-    @Test func thereAreMoreRowsThanTheStaggerSteps() {
-        #expect(Self.alerts.count > StaggerTiming.staggeredRows)
+    /// Enough rows to scroll on every iPhone.
+    @Test func thereAreMoreRowsThanAScreenShows() {
+        #expect(Self.alerts.count > 8)
     }
 
     @Test func bothLanesAppear() {

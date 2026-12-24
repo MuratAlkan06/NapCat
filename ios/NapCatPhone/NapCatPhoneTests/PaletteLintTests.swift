@@ -6,27 +6,28 @@ import Testing
 /// The color lints every palette passes in light and in dark mode (#92),
 /// on the colors as SwiftUI resolves them:
 ///
-/// 1. Opaque: every token but the watermark has alpha 1, so the ratios
-///    below are the ones on screen.
+/// 1. Opaque: every token has alpha 1, so the ratios below are the ones on
+///    screen.
 /// 2. Text: ink, secondary ink, accent, warning and error reach 4.5:1
 ///    (WCAG 1.4.3, AA) on the ground, a card and the pill.
-/// 3. Borders: the hairline (card and pill borders, the hard shadow)
-///    reaches 3:1 (WCAG 1.4.11) on the ground and on a card.
-/// 4. Faint watermark: the cat's tint has an alpha above 0 and at most 0.2.
-/// 5. Readable over the watermark: ink reaches 4.5:1 over the darkest part
-///    of the cat, its line work, where `GroomArt` lays the tint twice
-///    (alpha 1-(1-a)^2 over the ground).
+/// 3. Borders: the hairline (card borders, the hard shadow, the header's
+///    line) reaches 3:1 (WCAG 1.4.11) on the ground and on a card. The
+///    pill's border is its severity's text color, so rule 2 holds it to
+///    more than that.
+/// 4. The cat: he and his floor line reach 3:1 on the ground, and so do his
+///    eyes and lines, which are the ground seen through him. Nothing is
+///    written over him (`CatViewTests`).
 ///
 /// Contrast is the WCAG 2 ratio of relative luminances. Composites are
 /// taken in gamma-encoded sRGB, as the variant pass measured them.
 enum PaletteLint {
     static let textMinimum = 4.5
     static let borderMinimum = 3.0
-    static let watermarkCeiling = 0.2
+    static let catMinimum = 3.0
     static let schemes: [ColorScheme] = [.light, .dark]
 
     enum Role: String, CaseIterable {
-        case ground, surface, ink, inkSecondary, accent, hairline, pillFill, artTint, warning, error
+        case ground, surface, ink, inkSecondary, accent, hairline, pillFill, cat, warning, error
 
         func token(in palette: Palette) -> ColorToken {
             switch self {
@@ -37,7 +38,7 @@ enum PaletteLint {
             case .accent: return palette.accent
             case .hairline: return palette.hairline
             case .pillFill: return palette.pillFill
-            case .artTint: return palette.artTint
+            case .cat: return palette.cat
             case .warning: return palette.warning
             case .error: return palette.error
             }
@@ -53,7 +54,7 @@ enum PaletteLint {
             case .accent: return theme.accent
             case .hairline: return theme.hairline
             case .pillFill: return theme.pillFill
-            case .artTint: return theme.artTint
+            case .cat: return theme.cat
             case .warning: return theme.warning
             case .error: return theme.error
             }
@@ -107,14 +108,11 @@ enum PaletteLint {
 
     static func ratio(_ value: Double) -> String { String(format: "%.2f:1", value) }
 
-    /// Rule 4 alone. Compared at the resolved color's own (Float)
-    /// precision, where the ceiling 0.2 itself reads 0.2000000030.
-    static func faintnessFailures(_ palette: Palette, _ scheme: ColorScheme) -> [String] {
-        let opacity = Float(SRGB(palette.artTint.color, scheme).opacity)
-        guard opacity > 0 && opacity <= Float(watermarkCeiling) else {
-            return ["\(name(scheme)) artTint opacity \(opacity) is outside (0, \(watermarkCeiling)]"]
-        }
-        return []
+    /// Rule 4 alone.
+    static func catFailures(_ palette: Palette, _ scheme: ColorScheme) -> [String] {
+        let value = contrast(SRGB(palette.cat.color, scheme), SRGB(palette.ground.color, scheme))
+        guard value < catMinimum else { return [] }
+        return ["\(name(scheme)) cat on ground \(ratio(value)) < \(ratio(catMinimum))"]
     }
 
     /// Every rule. Empty when the palette passes in `scheme`.
@@ -122,7 +120,7 @@ enum PaletteLint {
         let mode = name(scheme)
         func color(_ role: Role) -> SRGB { SRGB(role.token(in: palette).color, scheme) }
         var failures: [String] = []
-        for role in Role.allCases where role != .artTint && color(role).opacity != 1 {
+        for role in Role.allCases where color(role).opacity != 1 {
             failures.append("\(mode) \(role) is not opaque (\(color(role).opacity))")
         }
         for text in textRoles {
@@ -139,14 +137,7 @@ enum PaletteLint {
                 failures.append("\(mode) hairline on \(background) \(ratio(value)) < \(ratio(borderMinimum))")
             }
         }
-        failures += faintnessFailures(palette, scheme)
-        let art = color(.artTint)
-        let lineWork = art.over(color(.ground), alpha: 1 - pow(1 - art.opacity, 2))
-        let overArt = contrast(color(.ink), lineWork)
-        if overArt < textMinimum {
-            failures.append("\(mode) ink over the watermark's line work \(ratio(overArt)) < \(ratio(textMinimum))")
-        }
-        return failures
+        return failures + catFailures(palette, scheme)
     }
 }
 
@@ -168,7 +159,7 @@ enum PaletteLint {
     }
 
     @Test(arguments: PaletteID.allCases, PaletteLint.schemes)
-    func everyPalettePassesTheContrastAndFaintnessLints(_ id: PaletteID, _ scheme: ColorScheme) {
+    func everyPalettePassesTheContrastLints(_ id: PaletteID, _ scheme: ColorScheme) {
         let failures = PaletteLint.failures(id.colors, scheme)
         #expect(failures.isEmpty, "\(id): \(failures)")
     }
@@ -200,20 +191,13 @@ enum PaletteLint {
         // Rule 3: a hairline that vanishes into the dark ground.
         let lost = PaletteLint.failures(mutant { $0.hairline.dark = 0x3A3732 }, .dark)
         #expect(lost.count == 2 && lost.allSatisfy { $0.hasPrefix("dark hairline on ") }, "\(lost)")
-        // Rule 4: a watermark too strong, and one that is not there.
-        let loud = PaletteLint.failures(mutant { $0.artTint.darkAlpha = 0.3 }, .dark)
-        #expect(loud.contains { $0.hasPrefix("dark artTint opacity") }, "\(loud)")
-        let gone = PaletteLint.failures(mutant { $0.artTint.lightAlpha = 0 }, .light)
-        #expect(gone == PaletteLint.faintnessFailures(mutant { $0.artTint.lightAlpha = 0 }, .light) && gone.count == 1)
-        // Rule 5: lighter ink still passes on the grounds (6.21:1), but not
-        // over a black cat at the ceiling alpha (2.48:1).
-        let heavy = PaletteLint.failures(mutant {
-            $0.ink.light = 0x5E5E5E
-            $0.artTint = ColorToken(light: 0x000000, dark: 0xD8C3A0, lightAlpha: 0.2, darkAlpha: 0.08)
-        }, .light)
-        #expect(heavy.count == 1 && heavy[0].hasPrefix("light ink over the watermark's line work 2.48:1"), "\(heavy)")
-        // Rule 1: a see-through card.
+        // Rule 4: a cat too pale to see (the sand he was drawn in, solid).
+        let pallid = PaletteLint.failures(mutant { $0.cat.light = 0xD8C3A0 }, .light)
+        #expect(pallid.count == 1 && pallid[0].hasPrefix("light cat on ground 1."), "\(pallid)")
+        // Rule 1: a see-through card, and the watermark he was.
         let glass = PaletteLint.failures(mutant { $0.surface.lightAlpha = 0.5 }, .light)
         #expect(glass == ["light surface is not opaque (0.5)"], "\(glass)")
+        let faint = PaletteLint.failures(mutant { $0.cat.darkAlpha = 0.5 }, .dark)
+        #expect(faint == ["dark cat is not opaque (0.5)"], "\(faint)")
     }
 }
