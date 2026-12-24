@@ -37,14 +37,35 @@ struct ScaffoldTests {
                 "CFBundleShortVersionString '\(version)' must be MAJOR.MINOR.PATCH")
     }
 
-    @Test func placeholderIconIsTemplateAtIconPointHeight() {
+    /// The placeholder is as big as every frame, so the item keeps its width
+    /// when it stays. (21 points high: user decision 2026-07-10.)
+    @Test func placeholderIconIsATemplateOfTheFrameSize() {
         let icon = StatusItemController.placeholderIcon()
         #expect(icon.isTemplate, "menu bar icon must be a template image")
-        #expect(StatusItemController.iconPointHeight == 21, "locked render size (user decision 2026-07-10)")
-        #expect(icon.size == NSSize(
-            width: StatusItemController.iconPointHeight,
-            height: StatusItemController.iconPointHeight
+        #expect(FrameStripView.frameSize == NSSize(width: 27, height: 21))
+        #expect(icon.size == FrameStripView.frameSize)
+    }
+
+    /// Its cat has the size it had in a square icon (14 × 16.3 points: the
+    /// 12 × 14 units of the drawing at 21/18) and stands in the middle.
+    @Test func thePlaceholdersCatIsCentredAndKeepsItsSize() throws {
+        let icon = StatusItemController.placeholderIcon()
+        let rep = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 270, pixelsHigh: 210, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
         ))
+        rep.size = icon.size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        icon.draw(in: NSRect(origin: .zero, size: icon.size))
+        NSGraphicsContext.restoreGraphicsState()
+        let data = try #require(rep.bitmapData)
+        let columns = (0..<270).filter { x in (0..<210).contains { data[$0 * rep.bytesPerRow + x * 4 + 3] > 127 } }
+        let rows = (0..<210).filter { y in (0..<270).contains { data[y * rep.bytesPerRow + $0 * 4 + 3] > 127 } }
+        let first = try #require(columns.first), last = try #require(columns.last)
+        #expect(abs(first - (269 - last)) <= 1, "centred: \(first) free on the left, \(269 - last) on the right")
+        #expect(abs(columns.count - 140) <= 2, "\(columns.count) of 140 wide")
+        #expect(abs(rows.count - 163) <= 2, "\(rows.count) of 163 high")
     }
 
     /// UI audit M1b (2026-11-19): the status item's button — only the cat
@@ -62,8 +83,8 @@ struct ScaffoldTests {
         StatusItemController.nameButton(button)
         #expect(button.accessibilityLabel() == "NapCat")
         #expect(button.toolTip == nil, "the menu bar icon shows no hover tooltip")
-        // Every animation frame swaps the image; the label stays, and no
-        // tooltip appears.
+        // With a further display every frame swaps the image; the label
+        // stays, and no tooltip appears.
         button.image = StatusItemController.placeholderIcon()
         #expect(button.accessibilityLabel() == "NapCat")
         #expect(button.toolTip == nil)

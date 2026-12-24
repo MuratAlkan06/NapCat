@@ -9,9 +9,10 @@
 //
 // Outputs (all in docs/):
 //   menubar-idle.png         714×42  the 17 idle frames (Resources/frames/
-//                            idle0@2x…idle16@2x) side by side, recoloured
-//                            white for a dark menu bar: the sprite sheet the
-//                            page steps through with CSS. Gray + alpha.
+//                            idle0@2x…idle16@2x) side by side, each without
+//                            its empty columns left and right (42 of 54 px),
+//                            recoloured white for a dark menu bar: the sprite
+//                            sheet the page steps through with CSS. Gray + alpha.
 //   menu-panel-light.png     600×634 the menu panel at 2x on the light and
 //   menu-panel-dark.png              dark menu background (PANEL below). RGB.
 //   og-image.png             1200×630 social card: the menu bar with the cat,
@@ -334,7 +335,8 @@ func verifyPNG(_ data: Data, _ w: Int, _ h: Int, _ format: PixelFormat, _ pixels
     }
 }
 
-// MARK: - Decoding committed inputs (exact bytes; 8-bit straight RGBA only)
+// MARK: - Decoding committed inputs (exact bytes; 8-bit straight RGBA, and
+// 8-bit gray + alpha for the menu bar frames)
 
 struct Image {
     let w: Int, h: Int
@@ -359,6 +361,18 @@ func decodeRGBA(_ url: URL, requireSRGB: Bool = false) -> Image {
         }
     }
     return Image(w: img.width, h: img.height, rgba: out)
+}
+
+/// The alpha of a committed menu bar frame (black + alpha), top row first.
+func decodeFrameAlpha(_ url: URL, width: Int, height: Int) -> [UInt8] {
+    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+          let img = CGImageSourceCreateImageAtIndex(src, 0, nil),
+          img.width == width, img.height == height,
+          img.bitsPerComponent == 8, img.bitsPerPixel == 16, img.alphaInfo == .last,
+          let data = img.dataProvider?.data as Data? else {
+        fail("\(url.lastPathComponent): expected a \(width)x\(height) 8-bit gray + alpha frame")
+    }
+    return (0..<(width * height)).map { data[data.startIndex + ($0 / width) * img.bytesPerRow + ($0 % width) * 2 + 1] }
 }
 
 // MARK: - Canvas (premultiplied Double RGBA, src-over — as in render_appicon.swift)
@@ -564,16 +578,20 @@ if let panelCaptures {
     }
 }
 
-// 2. The menu-bar sprite: idle0@2x…idle16@2x side by side, white + alpha.
+// 2. The menu-bar sprite: idle0@2x…idle16@2x side by side, white + alpha. The
+// cat fills the middle 42 of a frame's 54 columns; the rest must be empty.
 let idleCount = 17
 let cell = 42
+let frameWidth = 54, margin = (frameWidth - cell) / 2
 var sprite = Canvas(cell * idleCount, cell)
 for i in 0..<idleCount {
-    let frame = decodeRGBA(framesDir.appendingPathComponent("idle\(i)@2x.png"))
-    guard frame.w == cell, frame.h == cell else { fail("idle\(i)@2x.png must be \(cell)x\(cell)") }
+    let frame = decodeFrameAlpha(framesDir.appendingPathComponent("idle\(i)@2x.png"), width: frameWidth, height: cell)
+    for (p, a) in frame.enumerated() where a != 0 && !(margin..<(margin + cell)).contains(p % frameWidth) {
+        fail("idle\(i)@2x.png: art in column \(p % frameWidth), outside the middle \(cell)")
+    }
     for y in 0..<cell {
         for x in 0..<cell {
-            let a = Double(frame.rgba[(y * cell + x) * 4 + 3]) / 255
+            let a = Double(frame[y * frameWidth + margin + x]) / 255
             let o = (y * sprite.w + i * cell + x) * 4
             sprite.p[o] = a; sprite.p[o + 1] = a; sprite.p[o + 2] = a; sprite.p[o + 3] = a
         }
