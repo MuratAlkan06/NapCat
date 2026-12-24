@@ -292,7 +292,10 @@ one. The README's
 [Remote approvals](README.md#remote-approvals-register-the-channel-server-preview)
 section says who can reach the server and what it relays.
 
-NapCat's bundle also holds a second small helper, `napcat-link`, for a
-later version's replies: nothing starts it in this version, and each end
-of its link checks that the other runs as this user before it reads a
-line.
+NapCat's bundle also holds a second small helper, `napcat-link`, for
+replies. NapCat does not start it: a Claude Code session with the reply
+plugin does, and NapCat never registers that plugin by itself. You do,
+with `./scripts/install-claude-plugin.sh`, which accepts NapCat only at
+`/Applications/NapCat.app`, signed with NapCat's Developer ID, and stops
+before it registers anything if a check fails. Each end of the link
+checks that the other runs as this user before it reads a line.

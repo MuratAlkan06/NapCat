@@ -41,9 +41,12 @@ targets:
       - path: NapCatPhone
         type: syncedFolder
       # The repository's own committed art, referenced in place (never
-      # copied): the grooming-cat source drawing.
-      - path: ../../art/groom-source.png
+      # copied): the menu bar cat's drawings, the ones `make frames` renders
+      # the Mac's frames from. The folder is bundled whole, as it is, so a
+      # drawing changed there changes here with the next build.
+      - path: ../../art/idle
         group: RepoArt
+        type: folder
         buildPhase: resources
     dependencies:
       - package: NapCat
@@ -74,7 +77,9 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: NapCat
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        # The launch screen's ground (UILaunchScreen has no build setting for
+        # it), merged with the generated keys; nothing else is in that file.
+        INFOPLIST_FILE: Info.plist
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         # Export compliance: the app's only encryption is the system's own

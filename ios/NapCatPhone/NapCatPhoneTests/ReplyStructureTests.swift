@@ -87,8 +87,10 @@ import Testing
     static let settingsFile = "\(appDir)/Settings/SettingsScreen.swift"
     /// The reply path's own sources. AMENDED (#368): with the live reply
     /// source, the Replies switch and the stop, so none names a timer, a
-    /// store or a log of its own.
-    static let replyFiles = [offerFile, signerFile, composerFile, screenFile, recordsFile, fixtureFile, sourceFile, switchFile, stopFile]
+    /// store or a log of its own. AMENDED (#413): with the haptic's file, which
+    /// is handed the cards.
+    static let replyFiles = [offerFile, signerFile, composerFile, screenFile, recordsFile, fixtureFile, sourceFile, switchFile, stopFile, feelFile]
+    static let feelFile = "\(appDir)/Screen/OutcomeFeel.swift"
 
     static func app() throws -> [Source] {
         try CloudKitStructureTests.swiftFiles(under: appDir)
@@ -540,10 +542,12 @@ import Testing
         + "CaptionLine(line: write, confirmation: ReplyScreen.confirmationSymbol(card.write)) }"
     /// The caption's glyph and words: a severity's glyph in its tint, a good
     /// outcome's in the accent with its words in the ink.
+    /// AMENDED (#413): a line that says how things stand or ended has its
+    /// words in the ink too, whatever it says; the glyph's rule is the same.
     static let captionDrawn = "if let glyph = line.severity.symbol ?? confirmation { Image(systemName: glyph) "
         + ".symbolVariant(theme.symbolVariant) .fontWeight(theme.symbolWeight) "
         + ".foregroundStyle(line.severity.symbol == nil ? theme.accent : theme.tint(for: line.severity)) } "
-        + "Text(verbatim: line.text) .foregroundStyle(confirmation == nil ? theme.inkSecondary : theme.ink)"
+        + "Text(verbatim: line.text) .foregroundStyle(confirmation == nil && !isOutcome ? theme.inkSecondary : theme.ink)"
     /// The reply field, named by its header's words.
     static let fieldNamed = "ReplyTextInput(text: composer.text, editable: !composer.isFrozen, ink: theme.ink, changed: { edit(card.slot, $0) }) "
         + ".accessibilityLabel(Text(verbatim: ReplyScreen.draftHeader))"
@@ -619,7 +623,11 @@ import Testing
             ("an outcome other speech cuts off", Self.mutate(app, Self.captionFile) {
                 $0.replacingOccurrences(of: "accessibilitySpeechAnnouncementPriority = .high", with: "accessibilitySpeechAnnouncementPriority = .low") }),
             ("a good outcome's words in the quiet ink", Self.mutate(app, Self.captionFile) {
-                $0.replacingOccurrences(of: "confirmation == nil ? theme.inkSecondary : theme.ink", with: "theme.inkSecondary") }),
+                $0.replacingOccurrences(of: "confirmation == nil && !isOutcome ? theme.inkSecondary : theme.ink", with: "theme.inkSecondary") }),
+            ("a state's words in the quiet ink", Self.mutate(app, Self.captionFile) {
+                $0.replacingOccurrences(of: "confirmation == nil && !isOutcome ?", with: "confirmation == nil ?") }),
+            ("every outcome's glyph a good one's", Self.mutate(app, Self.captionFile) {
+                $0.replacingOccurrences(of: "line.severity.symbol == nil ? theme.accent", with: "isOutcome ? theme.accent") }),
             ("a good outcome's glyph not drawn", Self.mutate(app, Self.captionFile) {
                 $0.replacingOccurrences(of: "line.severity.symbol ?? confirmation {", with: "line.severity.symbol {") }),
             ("the caption's words through a key", Self.mutate(app, Self.captionFile) {
@@ -628,6 +636,135 @@ import Testing
         Self.checkCanaries(mutants, app, Self.statusLineFailures)
         #expect(Self.statusLineFailures(Self.mutate(app, Self.screenFile) {
             $0 + "\n/// never a bare CaptionLine here\nlet spareCaptionLines = 1"
+        }).isEmpty)
+    }
+
+    // MARK: 5c. The field above the keyboard, the headings and a button that is off (#392)
+
+    static let buttonFile = "\(appDir)/Screen/RequestButtonStyle.swift"
+    /// The field's part of the page, from its making to its removal: the
+    /// keyboard followed for this view alone, one turn of the main queue
+    /// after the system says it is up, and let go of with it; the space
+    /// around it from the theme and Reduce Motion from the environment, read
+    /// at every update; the focus asked for first; one scroll, the system's
+    /// own.
+    static let keyboardPins: [(head: String, body: String, what: String)] = [
+        ("func makeUIView(context: Context) -> UITextView {",
+         "let view = UITextView() Self.configure(view) view.font = UIFont.preferredFont(forTextStyle: .body) "
+            + "view.adjustsFontForContentSizeCategory = true view.backgroundColor = .clear view.delegate = context.coordinator "
+            + "context.coordinator.followKeyboard(for: view) return view", "the field's making"),
+        ("func updateUIView(_ view: UITextView, context: Context) {",
+         "context.coordinator.changed = changed context.coordinator.margin = context.environment.theme.rowGap "
+            + "context.coordinator.reduceMotion = context.environment.accessibilityReduceMotion if view.text != text { view.text = text } "
+            + "view.isEditable = editable view.textColor = UIColor(ink)", "the field's update"),
+        ("static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {", "coordinator.stopFollowingKeyboard()", "the field's removal"),
+        ("func textViewDidChange(_ textView: UITextView) {", "changed(textView.text ?? \"\") reveal(textView, typing: true)", "a change handed on"),
+        ("func followKeyboard(for view: UITextView, center: NotificationCenter = .default) {",
+         "keyboard = center.publisher(for: UIResponder.keyboardDidShowNotification).receive(on: DispatchQueue.main) "
+            + ".sink { [weak self, weak view] _ in guard let self, let view else { return } self.reveal(view, typing: false) }", "the keyboard followed"),
+        ("func stopFollowingKeyboard() {", "keyboard?.cancel() keyboard = nil", "the keyboard let go of"),
+        ("private func reveal(_ view: UITextView, typing: Bool) {",
+         "guard view.isFirstResponder else { return } var parent = view.superview "
+            + "while let next = parent, !(next is UIScrollView) { parent = next.superview } guard let page = parent as? UIScrollView else { return } "
+            + "let caret = view.selectedTextRange.map { view.caretRect(for: $0.end) } ?? view.bounds "
+            + "guard let target = ReplyTextInput.target(field: view.convert(view.bounds, to: page), line: view.convert(caret, to: page), "
+            + "visible: page.bounds.inset(by: page.adjustedContentInset), margin: margin, typing: typing) else { return } "
+            + "page.scrollRectToVisible(target, animated: !reduceMotion)", "the page's one scroll"),
+    ]
+    /// The app's one follower of the keyboard and its one scroll by code.
+    static let keyboardSites: [String: Int] = CloudKitStructureTests.appSites(["Screen/ReplyScreen.swift": [
+        "keyboard = center.publisher(for: UIResponder.keyboardDidShowNotification).receive(on: DispatchQueue.main)": 1,
+    ]])
+    static let scrollSites: [String: Int] = CloudKitStructureTests.appSites(["Screen/ReplyScreen.swift": [
+        "page.scrollRectToVisible(target, animated: !reduceMotion)": 1,
+    ]])
+
+    /// The screen's title, in both roots under an inline bar, each offer's
+    /// label and each section's header are headings; the field's least
+    /// height follows the text; an empty draft leaves no row under its
+    /// header. Each as often as it stands. AMENDED (#413): the title in the
+    /// sheets' one title font, a section's header in the main screen's.
+    static let screenShapes: [(shape: String, count: Int)] = [
+        (".navigationBarTitleDisplayMode(.inline) .toolbar { ToolbarItem(placement: .principal) { Text(verbatim: ReplyScreen.title) "
+            + ".font(theme.sheetTitleFont) .foregroundStyle(theme.ink) .accessibilityAddTraits(.isHeader) }", 2),
+        ("Text(verbatim: offer.label.isEmpty ? ReplyScreen.noLabel : offer.labelText) .font(theme.metaFont) .foregroundStyle(theme.ink) "
+            + ".accessibilityAddTraits(.isHeader)", 1),
+        ("private func header(_ words: String) -> some View { Text(verbatim: words) .font(theme.shelfFont) "
+            + ".foregroundStyle(theme.inkSecondary) .accessibilityAddTraits(.isHeader) }", 1),
+        (".isHeader", 4),
+        ("@ScaledMetric(relativeTo: .body) private var fieldHeight: CGFloat = 88", 1),
+        (".frame(minHeight: max(theme.minTouchTarget * 2, fieldHeight))", 1),
+        ("header(ReplyScreen.previewHeader) if !composer.text.isEmpty { marked(composer.text) }", 1),
+    ]
+    /// A button that is off: its ink by its state, and no shadow.
+    static let buttonShapes: [String] = [
+        "@Environment(\\.isEnabled) private var isEnabled",
+        ".foregroundStyle(RequestButtonStyle.ink(emphasis, isEnabled: isEnabled, in: theme))",
+        "ThemedSurface(fill: theme.surface, cornerRadius: theme.cornerRadius, castsShadow: isEnabled)",
+    ]
+
+    static func layoutFailures(_ app: [Source]) -> [String] {
+        var failures: [String] = keyboardPins.flatMap { pinned($0.head, $0.body, in: screenFile, app, what: $0.what) }
+        failures += CloudKitStructureTests.appSiteFailures(#"\bkeyboard\w*Notification\b"#, in: code(app), allowed: keyboardSites,
+                                                           rule: "one field follows the keyboard")
+        failures += CloudKitStructureTests.appSiteFailures(#"\b(?:scrollRectToVisible|setContentOffset|contentOffset|scrollTo)\b"#, in: code(app),
+                                                           allowed: scrollSites, rule: "one scroll by code, without animation under Reduce Motion")
+        let screen = SettingsReachabilityTests.flat(text(screenFile, in: app))
+        for (shape, count) in screenShapes where CloudKitStructureTests.occurrences(of: shape, in: screen) != count {
+            failures.append("the reply screen holds '\(shape)' \(count) times")
+        }
+        let button = SettingsReachabilityTests.flat(text(buttonFile, in: app))
+        failures += buttonShapes.filter { !button.contains($0) }.map { "the button lost '\($0)'" }
+        return failures
+    }
+
+    @Test func theFieldFollowsTheKeyboardAndTheHeadingsStand() throws {
+        let app = try Self.app()
+        #expect(Self.layoutFailures(app).isEmpty, "\(Self.layoutFailures(app))")
+        func screen(_ old: String, _ new: String) -> [Source] {
+            Self.mutate(app, Self.screenFile) { $0.replacingOccurrences(of: old, with: new) }
+        }
+        func button(_ old: String, _ new: String) -> [Source] {
+            Self.mutate(app, Self.buttonFile) { $0.replacingOccurrences(of: old, with: new) }
+        }
+        /// `old` changed at its last site alone: the sheet's, after the
+        /// fixture root's.
+        func sheet(_ old: String, _ new: String) -> [Source] {
+            Self.mutate(app, Self.screenFile) { text in
+                guard let last = text.range(of: old, options: .backwards) else { return text }
+                return text.replacingCharacters(in: last, with: new)
+            }
+        }
+        let title = "                            .foregroundStyle(theme.ink)\n                            .accessibilityAddTraits(.isHeader)\n"
+        let mutants: [(String, [Source])] = [
+            ("the focus not asked for", screen("            guard view.isFirstResponder else { return }\n", "")),
+            ("the page moved with animation under Reduce Motion", screen("animated: !reduceMotion)", "animated: true)")),
+            ("Reduce Motion not read", screen("        context.coordinator.reduceMotion = context.environment.accessibilityReduceMotion\n", "")),
+            ("the space around the field not the theme's", screen("context.environment.theme.rowGap", "0")),
+            ("the line being typed not followed", screen("            reveal(textView, typing: true)\n", "")),
+            ("the keyboard not followed", screen("        context.coordinator.followKeyboard(for: view)\n", "")),
+            ("the keyboard followed past the field", screen("        coordinator.stopFollowingKeyboard()\n", "")),
+            ("the field held by its follower", screen("[weak self, weak view]", "[self, view]")),
+            ("the page moved before it knows the keyboard's height", screen(".receive(on: DispatchQueue.main)\n", "\n")),
+            ("a second follower of the keyboard", Self.mutate(app, Self.settingsFile) {
+                $0 + "\nlet spare = NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)" }),
+            ("a second scroll by code", Self.mutate(app, Self.settingsFile) {
+                $0 + "\nfunc spare(v: UIScrollView) { v.setContentOffset(.zero, animated: true) }" }),
+            ("the title no heading, in one root", sheet(title, "                            .foregroundStyle(theme.ink)\n")),
+            ("the large title's band, in one root", sheet("                .navigationBarTitleDisplayMode(.inline)\n", "")),
+            ("the label no heading", screen("                    .foregroundStyle(theme.ink)\n                    .accessibilityAddTraits(.isHeader)\n",
+                                            "                    .foregroundStyle(theme.ink)\n")),
+            ("a section's header no heading", screen("            .foregroundStyle(theme.inkSecondary)\n            .accessibilityAddTraits(.isHeader)\n",
+                                                     "            .foregroundStyle(theme.inkSecondary)\n")),
+            ("the field's height fixed", screen("max(theme.minTouchTarget * 2, fieldHeight)", "theme.minTouchTarget * 2")),
+            ("an empty row under the preview's header", screen("        if !composer.text.isEmpty {\n            marked(composer.text)\n        }\n",
+                                                               "        marked(composer.text)\n")),
+            ("a button that is off in its own ink", button("isEnabled: isEnabled,", "isEnabled: true,")),
+            ("a button that is off with its shadow", button(", castsShadow: isEnabled)", ")")),
+        ]
+        Self.checkCanaries(mutants, app, Self.layoutFailures)
+        #expect(Self.layoutFailures(Self.mutate(app, Self.screenFile) {
+            $0 + "\n/// never a second keyboardWillShowNotification, never setContentOffset\nlet spareKeyboard = 1"
         }).isEmpty)
     }
 
@@ -1106,13 +1243,15 @@ import Testing
     /// confirmation alone, and the confirmation's destructive button is the
     /// one place that runs the routine. The button is drawn in the theme's
     /// error ink (the secondary ink while a stop is out), and the outcome
-    /// with its severity's glyph and words (`CaptionLine`).
+    /// with its severity's glyph and words (`CaptionLine`). AMENDED (#413):
+    /// its row stands on a block's ground, between the block's two empty
+    /// rows, and the outcome is drawn as the sheets draw one.
     static let stopSectionHead = "private func stopSection(_ stop: RemoteStop) -> some View {"
-    static let stopSectionBody = "Section { Button(role: .destructive, action: { confirmsStop = true }) { Text(Self.stopTitle) "
+    static let stopSectionBody = "Section { BlockEdge() Button(role: .destructive, action: { confirmsStop = true }) { Text(Self.stopTitle) "
         + ".foregroundStyle(stop.phase == .stopping ? theme.inkSecondary : theme.error) } "
-        + ".disabled(stop.phase == .stopping) } header: { header(Self.stopHeader) } footer: { "
-        + "if let line = Self.stopLine(stop.phase) { CaptionLine(line: line) } else { footer(Self.stopFooter) } } "
-        + ".listRowBackground(theme.surface) "
+        + ".disabled(stop.phase == .stopping) BlockEdge() } header: { header(Self.stopHeader) } footer: { "
+        + "if let line = Self.stopLine(stop.phase) { CaptionLine(line: line) .outcomeLines() .besideBlock(.bottom, in: theme) } "
+        + "else { footer(Self.stopFooter) } } .blockRow(in: theme) "
         + ".confirmationDialog(Self.stopConfirmTitle, isPresented: $confirmsStop, titleVisibility: .visible) { "
         + "Button(Self.stopConfirmAction, role: .destructive) { Task { await stopRemoteControl(stop) } } }"
     /// Each outcome announced to VoiceOver as it comes, its severity first,

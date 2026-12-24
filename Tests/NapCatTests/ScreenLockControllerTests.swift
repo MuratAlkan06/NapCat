@@ -119,8 +119,8 @@ struct ScreenLockControllerTests {
     /// lock flow itself (MenuContentView owns dismissal + the async run).
     @Test @MainActor func lockScreenForwardsThroughTheHook() {
         let simulator = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true)
-        let defaults = UserDefaults(suiteName: "com.muratalkan.napcat.tests.screenlock")!
-        defaults.removePersistentDomain(forName: "com.muratalkan.napcat.tests.screenlock")
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         let limiter = ChargeLimiter(power: simulator, isAppleSilicon: true, defaults: defaults)
         let model = MenuStateModel(
             power: simulator,

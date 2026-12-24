@@ -10,16 +10,13 @@ import Testing
 /// plus the live-wiring guarantees the open-menu panel relies on
 /// (2026-07-10 menu-stays-open fix).
 struct MenuStateModelTests {
-    /// Isolated defaults suite so tests never touch com.muratalkan.napcat.
-    private static let testSuite = "com.muratalkan.napcat.tests.menustatemodel"
-
+    /// Over defaults of its own (never com.muratalkan.napcat), which go when the run ends.
     @MainActor
     private func makeModel(
         simulator: DebugPowerSimulator = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true),
         turnOn: StayAwakeTurnOnFeedback? = nil
     ) -> MenuStateModel {
-        let defaults = UserDefaults(suiteName: Self.testSuite)!
-        defaults.removePersistentDomain(forName: Self.testSuite)
+        let defaults = ScratchDefaults()
         let limiter = ChargeLimiter(power: simulator, isAppleSilicon: true, defaults: defaults)
         guard let turnOn else {
             return MenuStateModel(power: simulator, sleep: SleepStateController(), limiter: limiter, simulator: simulator)
@@ -193,9 +190,8 @@ struct MenuStateModelTests {
     /// SAVED toggle + limit are kept as-is, but the panel row is hidden and
     /// carries no caption; nothing is written.
     @Test @MainActor func controlUnavailableKeepsTheSavedStateAndHidesTheRow() {
-        let suite = "com.muratalkan.napcat.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         defaults.set(true, forKey: DefaultsKey.limitEnabled)
         defaults.set(85, forKey: DefaultsKey.limit)
         let simulator = DebugPowerSimulator(batteryPercent: 95, adapterConnected: true)
@@ -218,9 +214,8 @@ struct MenuStateModelTests {
     /// re-evaluates, the model re-reads), the row is back with the SAVED
     /// toggle and limit, and the note has given way to the controls.
     @Test @MainActor func aRevivedProbeBringsTheRowBackWithTheSavedState() {
-        let suite = "com.muratalkan.napcat.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         defaults.set(true, forKey: DefaultsKey.limitEnabled)
         defaults.set(85, forKey: DefaultsKey.limit)
         let simulator = DebugPowerSimulator(batteryPercent: 60, adapterConnected: true)
@@ -484,9 +479,8 @@ struct MenuStateModelTests {
     @Test @MainActor func refreshMirrorsTheFinishAlertController() async throws {
         typealias H = FinishAlertHarness
         try await withFinishAlertHarness { h in
-            let suite = "com.muratalkan.napcat.tests.menustatemodel.finish.\(UUID().uuidString)"
-            let defaults = UserDefaults(suiteName: suite)!
-            defer { defaults.removePersistentDomain(forName: suite) }
+            let defaults = ScratchDefaults()
+            defer { defaults.discard() }
             let lid = LidGuardHarness(defaults: defaults, sender: RecordingMessageSender())
             defaults.set(true, forKey: DefaultsKey.claudeFinishAlertEnabled)
             let simulator = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true)
@@ -537,9 +531,8 @@ struct MenuStateModelTests {
     @Test @MainActor func refreshMirrorsTheAlertHealingOfflineFlag() async throws {
         typealias H = FinishAlertHarness
         try await withFinishAlertHarness(connectivity: ConnectivitySimulator()) { h in
-            let suite = "com.muratalkan.napcat.tests.menustatemodel.healing.\(UUID().uuidString)"
-            let defaults = UserDefaults(suiteName: suite)!
-            defer { defaults.removePersistentDomain(forName: suite) }
+            let defaults = ScratchDefaults()
+            defer { defaults.discard() }
             let lid = LidGuardHarness(defaults: defaults, sender: RecordingMessageSender())
             defaults.set(true, forKey: DefaultsKey.claudeFinishAlertEnabled)
             let simulator = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true)
@@ -675,9 +668,8 @@ struct MenuStateModelTests {
         topic: String?,
         _ body: (MenuContentView, LidGuardHarness, RecordingMessageSender, FinishAlertController) throws -> Void
     ) throws {
-        let suite = "com.muratalkan.napcat.tests.menustatemodel.toggle.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("napcat-sessiontoggle-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -761,7 +753,7 @@ struct MenuStateModelTests {
     @MainActor
     private func makeModel(lidLock: LidLockController?) -> MenuStateModel {
         let simulator = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true)
-        let defaults = UserDefaults(suiteName: Self.testSuite)!
+        let defaults = ScratchDefaults()
         let limiter = ChargeLimiter(power: simulator, isAppleSilicon: true, defaults: defaults)
         return MenuStateModel(power: simulator, sleep: SleepStateController(), limiter: limiter, lidLock: lidLock)
     }

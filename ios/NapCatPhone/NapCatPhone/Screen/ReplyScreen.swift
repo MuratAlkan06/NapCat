@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -33,11 +34,13 @@ struct ReplyRoot: View {
                         edit: { slot, text in board.edit(slot, text: text) },
                         send: { slot in Task { await board.send(slot) } })
                 .refreshable { await board.refresh() }
+                .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .principal) {
                         Text(verbatim: ReplyScreen.title)
-                            .font(theme.metaFont)
+                            .font(theme.sheetTitleFont)
                             .foregroundStyle(theme.ink)
+                            .accessibilityAddTraits(.isHeader)
                     }
                 }
         }
@@ -86,11 +89,13 @@ struct ReplySheet: View {
                         edit: { slot, text in board.edit(slot, text: text) },
                         send: { slot in Task { await board.send(slot) } })
                 .refreshable { await board.refresh() }
+                .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .principal) {
                         Text(verbatim: ReplyScreen.title)
-                            .font(theme.metaFont)
+                            .font(theme.sheetTitleFont)
                             .foregroundStyle(theme.ink)
+                            .accessibilityAddTraits(.isHeader)
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button(action: { dismiss() }) { Text(verbatim: Self.done) }
@@ -113,7 +118,9 @@ struct ReplySheet: View {
 /// caption (`CaptionLine`), and VoiceOver hears each outcome as it comes.
 /// Every word reaches the screen as a stored string, through
 /// `Text(verbatim:)` or the mark drawing: nothing is read as markup, a link
-/// or a data pattern (lint-locked). Words are stand-ins until the UI pass.
+/// or a data pattern (lint-locked). The screen's title, each offer's label
+/// and each section's header are headings for VoiceOver (#392). Words are
+/// stand-ins until the UI pass.
 struct ReplyScreen: View {
     nonisolated static let title = "Replies"
     nonisolated static let emptyLine = PhoneLine(text: "No reply is open.", severity: .nominal)
@@ -238,6 +245,17 @@ struct ReplyScreen: View {
         return lines.isEmpty ? nil : lines.joined(separator: ". ")
     }
 
+    /// The one haptic of what is announced (`announcement`), the loudest where
+    /// several outcomes come together: a success for Sent and Delivered alone,
+    /// the line's own severity for every other, and none for a note.
+    nonisolated static func feel(from old: [ReplyCard], to new: [ReplyCard]) -> OutcomeFeel? {
+        new.compactMap { card -> OutcomeFeel? in
+            guard announcement(from: old, to: [card]) != nil, let line = outcome(card) else { return nil }
+            let isGood: Bool = if let status = card.status { confirmationSymbol(status) != nil } else { confirmationSymbol(card.write) != nil }
+            return OutcomeFeel(line, isConfirmation: isGood)
+        }.max()
+    }
+
     let cards: [ReplyCard]
     let now: Date
     let biometry: BiometricAvailability
@@ -250,7 +268,12 @@ struct ReplyScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: theme.rowGap) {
                 if cards.isEmpty {
-                    CaptionLine(line: Self.emptyLine)
+                    VStack(spacing: theme.innerGap * 3) {
+                        CatOnTheFloor()
+                        CaptionLine(line: Self.emptyLine)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .modifier(HeroBox())
                 }
                 ForEach(cards) { card in
                     ReplyCardView(card: card, now: now, biometry: biometry, edit: edit, send: send)
@@ -265,6 +288,7 @@ struct ReplyScreen: View {
             guard let text = Self.announcement(from: old, to: new) else { return }
             AccessibilityNotification.Announcement(outcome: text).post()
         }
+        .outcomeFeel(of: cards) { Self.feel(from: $0, to: $1) }
     }
 }
 
@@ -277,6 +301,9 @@ private struct ReplyCardView: View {
     let send: ([UInt8]) -> Void
 
     @Environment(\.theme) private var theme
+    /// The reply field's least height at the default text size, two touch
+    /// targets; it grows with the text size (#392), and is never lower.
+    @ScaledMetric(relativeTo: .body) private var fieldHeight: CGFloat = 88
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.innerGap * 2) {
@@ -284,6 +311,7 @@ private struct ReplyCardView: View {
                 Text(verbatim: offer.label.isEmpty ? ReplyScreen.noLabel : offer.labelText)
                     .font(theme.metaFont)
                     .foregroundStyle(theme.ink)
+                    .accessibilityAddTraits(.isHeader)
                 Text(verbatim: ReplyScreen.ageLine(minted: offer.mintedAt, now: now))
                     .font(theme.detailFont)
                     .foregroundStyle(theme.inkSecondary)
@@ -301,12 +329,15 @@ private struct ReplyCardView: View {
             if let composer = card.composer {
                 draft(composer)
             }
-            if let write = ReplyScreen.drawnWriteLine(card) {
-                CaptionLine(line: write, confirmation: ReplyScreen.confirmationSymbol(card.write))
+            Group {
+                if let write = ReplyScreen.drawnWriteLine(card) {
+                    CaptionLine(line: write, confirmation: ReplyScreen.confirmationSymbol(card.write))
+                }
+                if let status = card.status {
+                    CaptionLine(line: ReplyScreen.statusLine(status), confirmation: ReplyScreen.confirmationSymbol(status))
+                }
             }
-            if let status = card.status {
-                CaptionLine(line: ReplyScreen.statusLine(status), confirmation: ReplyScreen.confirmationSymbol(status))
-            }
+            .outcomeLines()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .themedCard()
@@ -318,13 +349,16 @@ private struct ReplyCardView: View {
         header(ReplyScreen.draftHeader)
         ReplyTextInput(text: composer.text, editable: !composer.isFrozen, ink: theme.ink, changed: { edit(card.slot, $0) })
             .accessibilityLabel(Text(verbatim: ReplyScreen.draftHeader))
-            .frame(minHeight: theme.minTouchTarget * 2)
+            .frame(minHeight: max(theme.minTouchTarget * 2, fieldHeight))
             .background { ThemedSurface(fill: theme.surface, cornerRadius: theme.cornerRadius, castsShadow: false) }
         header(ReplyScreen.previewHeader)
-        marked(composer.text)
+        if !composer.text.isEmpty {
+            marked(composer.text)
+        }
         CaptionLine(line: ReplyScreen.verdictLine(composer.verdict))
         if composer.isFrozen {
             CaptionLine(line: ReplyScreen.frozenLine)
+                .outcomeLines()
         }
         if case .available(let kind) = biometry {
             Button(action: { send(card.slot) }) {
@@ -348,9 +382,9 @@ private struct ReplyCardView: View {
 
     private func header(_ words: String) -> some View {
         Text(verbatim: words)
-            .font(theme.sectionFont)
-            .textCase(.uppercase)
+            .font(theme.shelfFont)
             .foregroundStyle(theme.inkSecondary)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -360,14 +394,21 @@ private struct ReplyCardView: View {
 /// no smart insert and delete, no spell checking, and (#368) no Writing
 /// Tools and no inline prediction. It holds plain text only, and hands every
 /// change on as typed.
+///
+/// Its height is its row's: a longer reply scrolls inside it, so the line
+/// being typed stays in the field. The field itself is brought above the
+/// keyboard (#392, `target`): as the keyboard comes up, and as the reply is
+/// typed if the line being typed has left the screen; only while it has the
+/// focus, and without animation under Reduce Motion.
 struct ReplyTextInput: UIViewRepresentable {
     let text: String
     let editable: Bool
     let ink: Color
     let changed: (String) -> Void
 
-    /// The field's input traits, each off; and one element for VoiceOver,
-    /// read only too (a frozen draft), so its name is read with its text.
+    /// The field's input traits, each off; one element for VoiceOver, read
+    /// only too (a frozen draft), so its name is read with its text; and as
+    /// much room beside the text as a card has.
     static func configure(_ view: UITextView) {
         view.autocorrectionType = .no
         view.autocapitalizationType = .none
@@ -378,6 +419,27 @@ struct ReplyTextInput: UIViewRepresentable {
         view.writingToolsBehavior = .none
         view.inlinePredictionType = .no
         view.isAccessibilityElement = true
+        let theme = ThemeID.fallback.theme
+        view.textContainer.lineFragmentPadding = 0
+        view.textContainerInset = UIEdgeInsets(top: theme.innerGap, left: theme.rowPadding, bottom: theme.innerGap, right: theme.rowPadding)
+    }
+
+    /// What the page scrolls into its `visible` part, all in the page's
+    /// coordinates; nil when nothing has to move. The whole `field` with
+    /// `margin` above and below it, or, where that is taller than the
+    /// visible part, the `line` being typed with the same margin. While the
+    /// reply is being typed (`typing`), nothing moves as long as that line
+    /// is visible. The line is read as within the field, which scrolls its
+    /// own text to it.
+    nonisolated static func target(field: CGRect, line: CGRect, visible: CGRect, margin: CGFloat, typing: Bool) -> CGRect? {
+        func shown(_ part: CGRect) -> Bool { part.minY >= visible.minY && part.maxY <= visible.maxY }
+        var typed = line.isNull || line.isInfinite ? field : line
+        typed.origin.y = max(field.minY, min(typed.minY, field.maxY - typed.height))
+        typed = typed.insetBy(dx: 0, dy: -margin)
+        if typing && shown(typed) { return nil }
+        let whole = field.insetBy(dx: 0, dy: -margin)
+        let target = whole.height <= visible.height ? whole : typed
+        return shown(target) ? nil : target
     }
 
     func makeUIView(context: Context) -> UITextView {
@@ -387,24 +449,37 @@ struct ReplyTextInput: UIViewRepresentable {
         view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear
         view.delegate = context.coordinator
+        context.coordinator.followKeyboard(for: view)
         return view
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.changed = changed
+        context.coordinator.margin = context.environment.theme.rowGap
+        context.coordinator.reduceMotion = context.environment.accessibilityReduceMotion
         if view.text != text { view.text = text }
         view.isEditable = editable
         view.textColor = UIColor(ink)
+    }
+
+    static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {
+        coordinator.stopFollowingKeyboard()
     }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(changed: changed)
     }
 
-    /// Hands each change on, as typed.
+    /// Hands each change on, as typed, and keeps the field above the
+    /// keyboard.
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
         var changed: (String) -> Void
+        /// The space kept around the field: the theme's, between cards.
+        var margin: CGFloat = 0
+        var reduceMotion = false
+        /// Held from the field's making to its removal, never longer.
+        private var keyboard: AnyCancellable?
 
         init(changed: @escaping (String) -> Void) {
             self.changed = changed
@@ -412,6 +487,38 @@ struct ReplyTextInput: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             changed(textView.text ?? "")
+            reveal(textView, typing: true)
+        }
+
+        /// The system says so each time the keyboard has come up, and again
+        /// as the focus moves to another field under it or as a taller
+        /// keyboard takes its place. The page learns the new height only
+        /// after that, so it is moved one turn of the main queue later; a
+        /// field removed by then moves nothing.
+        func followKeyboard(for view: UITextView, center: NotificationCenter = .default) {
+            keyboard = center.publisher(for: UIResponder.keyboardDidShowNotification).receive(on: DispatchQueue.main)
+                .sink { [weak self, weak view] _ in
+                    guard let self, let view else { return }
+                    self.reveal(view, typing: false)
+                }
+        }
+
+        func stopFollowingKeyboard() {
+            keyboard?.cancel()
+            keyboard = nil
+        }
+
+        /// Scrolls the page to `target`, while the field has the focus.
+        private func reveal(_ view: UITextView, typing: Bool) {
+            guard view.isFirstResponder else { return }
+            var parent = view.superview
+            while let next = parent, !(next is UIScrollView) { parent = next.superview }
+            guard let page = parent as? UIScrollView else { return }
+            let caret = view.selectedTextRange.map { view.caretRect(for: $0.end) } ?? view.bounds
+            guard let target = ReplyTextInput.target(field: view.convert(view.bounds, to: page), line: view.convert(caret, to: page),
+                                                     visible: page.bounds.inset(by: page.adjustedContentInset), margin: margin,
+                                                     typing: typing) else { return }
+            page.scrollRectToVisible(target, animated: !reduceMotion)
         }
     }
 }

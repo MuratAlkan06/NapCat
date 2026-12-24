@@ -3819,6 +3819,8 @@ struct DecisionSinkStructureTests {
         "func alertsPane(now: Double) -> SettingsPaneContent {": 1, "nonisolated static func alertsPane(": 1, "server: PanelLine,": 1,
         "topic: PanelLine,": 1, "lidLastSend: PanelLine,": 1, "sessionAlerts: (minimumRunSeconds: Int, lastSend: PanelLine)?,": 1,
         "phone: (isOn: Bool, line: PanelLine?)?": 1, "var claudePane: SettingsPaneContent {": 1, "nonisolated static func claudePane(": 1,
+        // #142: the phone line's hint's one parameter.
+        "phoneHint: String? = nil,": 1,
         "status: PanelLine,": 1, "hook: PanelLine,": 1, "hookVersion: PanelLine?,": 1, "awake: PanelLine?,": 1, "paused: Bool,": 1,
         "approvals: (isOn: Bool, status: PanelLine, policy: PanelLine?)? = nil,": 1,
         // #303: the prompt lifetime's one parameter.

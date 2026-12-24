@@ -340,7 +340,7 @@ struct BusyMarkerStoreTests {
     /// this `@MainActor` suite it also counts the wait for the main actor,
     /// which on a slow hosted runner lasts almost the whole test run, so it
     /// sits well above the slowest run seen on CI (#32, #287).
-    @Test(.timeLimit(.minutes(25)))
+    @Test(.timeLimit(.minutes(30)))
     func aSessionShapedFifoIsSkippedWithoutBlocking() throws {
         try withTempDir { root in
             let store = MarkerDirectoryStore(root: root)
@@ -482,7 +482,7 @@ struct BusyMarkerStoreTests {
     /// a directory and a FIFO are refused — the FIFO without blocking (the
     /// elapsed check, with the releaser; the time limit is only a backstop,
     /// as above).
-    @Test(.timeLimit(.minutes(25)))
+    @Test(.timeLimit(.minutes(30)))
     func installedHookVersionRefusesNonRegularFiles() throws {
         try withTempDir { root in
             let real = root.appendingPathComponent("real-hook.sh")

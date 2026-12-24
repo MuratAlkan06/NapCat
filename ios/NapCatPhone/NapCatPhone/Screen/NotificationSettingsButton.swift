@@ -23,16 +23,23 @@ struct NotificationSettingsButton: View {
 
 /// A text then a trailing link-out glyph: the label of every affordance
 /// that leaves the app. Not a `Label`: inside a List row a Label's icon
-/// takes the row's icon column.
+/// takes the row's icon column. In a request screen's button and in
+/// Settings, at the accessibility text sizes, the glyph is under the text,
+/// which has the whole width.
 struct LinkOutLabel: View {
     nonisolated static let symbol = "arrow.up.forward.app"
 
     let title: String
 
     @Environment(\.theme) private var theme
+    @Environment(\.stacksGlyphs) private var isStacked
+    @Environment(\.multilineTextAlignment) private var alignment
 
     var body: some View {
-        HStack(spacing: theme.innerGap) {
+        let layout = isStacked
+            ? AnyLayout(VStackLayout(alignment: alignment == .center ? .center : .leading, spacing: theme.innerGap))
+            : AnyLayout(HStackLayout(spacing: theme.innerGap))
+        layout {
             Text(title)
             Image(systemName: Self.symbol)
                 .symbolVariant(theme.symbolVariant)

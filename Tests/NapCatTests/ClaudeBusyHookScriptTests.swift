@@ -48,7 +48,14 @@ enum HookChildStdin {
 /// a BEHAVIORAL run against the shipped script, and a PARITY byte-match of the
 /// shell constants against the Swift source of truth (the watchdog byte-match
 /// precedent applied to Track B).
-@MainActor
+///
+/// The suite is off the main actor, so its tests run side by side: each one
+/// that runs a script does so in a temporary HOME of its own, and most of its
+/// time goes into waiting for that child. The three tests that hold a hook
+/// run to under 3 s of real time (a FIFO at the marker's path) stay on the
+/// main actor, where nothing else of this suite runs: they go one at a time,
+/// and in a full run usually after the tests of the thread pool, so the clock
+/// reads the hook, not its neighbours.
 struct ClaudeBusyHookScriptTests {
     /// SIGPIPE ignored before any test here writes a hook's stdin (#119;
     /// process-global — see `HookChildStdin`).
@@ -575,7 +582,15 @@ struct ClaudeBusyHookScriptTests {
         home.appendingPathComponent(ClaudeBusyConstants.markerDirRelativePath)
     }
 
-    private func waitForFile(_ url: URL, present: Bool, timeout: Double = 3) -> Bool {
+    /// How long the polls below wait for a marker (or for its removal)
+    /// before they give up. Each returns as soon as it sees what it waits
+    /// for. A marker that comes late but within this limit counts: these
+    /// polls check what the hook writes, not how fast. The three FIFO tests
+    /// hold the hook's return to 3 s, and the episode-read one also the
+    /// marker written in the background.
+    private static let pollLimit: Double = 30
+
+    private func waitForFile(_ url: URL, present: Bool, timeout: Double = Self.pollLimit) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if FileManager.default.fileExists(atPath: url.path) == present { return true }
@@ -587,7 +602,7 @@ struct ClaudeBusyHookScriptTests {
     /// Polls a marker until its content records `event=<event>` and returns it.
     /// The keep path re-writes an ALREADY-PRESENT marker in the background, so
     /// `waitForFile(present:true)` alone can observe the pre-reconcile content.
-    private func waitForMarkerEvent(_ url: URL, event: String, timeout: Double = 3) -> String {
+    private func waitForMarkerEvent(_ url: URL, event: String, timeout: Double = Self.pollLimit) -> String {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if let c = try? String(contentsOf: url, encoding: .utf8), c.contains("event=\(event) ") { return c }
@@ -1082,6 +1097,7 @@ struct ClaudeBusyHookScriptTests {
                 #expect(log.hasSuffix(" ignore reason=\(reason) event=invalid\n"),
                         "\(event) must be logged as event=invalid, got \(String(reflecting: log))")
                 #expect(!log.contains(raw), "the raw event name of \(event) must never reach hook.log")
+                Thread.sleep(forTimeInterval: 0.15)
                 #expect(sessionShapedFiles(in: markerDir(home)).isEmpty, "an ignored event writes no marker")
             }
         }
@@ -1477,6 +1493,7 @@ struct ClaudeBusyHookScriptTests {
                 let log = hookLog(home)
                 #expect(log.hasSuffix(" ignore reason=stdin-not-json\n") && log.split(separator: "\n").count == 1,
                         "\(String(reflecting: bad)) must be rejected at the gate, got \(String(reflecting: log))")
+                Thread.sleep(forTimeInterval: 0.15)
                 #expect(sessionShapedFiles(in: markerDir(home)).isEmpty)
                 #expect(payloadTempFiles(in: markerDir(home)).isEmpty, "the payload is removed on the reject path")
             }
@@ -2665,7 +2682,7 @@ struct ClaudeBusyHookScriptTests {
 
     /// Polls until the marker holds a hook-written (`src=unknown`, hook v7
     /// `ep=` last) line with `event=<token>`; returns the last content seen.
-    private func waitForRewrite(_ url: URL, event token: String, timeout: Double = 3) -> String {
+    private func waitForRewrite(_ url: URL, event token: String, timeout: Double = Self.pollLimit) -> String {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if let c = try? String(contentsOf: url, encoding: .utf8),
@@ -2972,18 +2989,25 @@ struct ClaudeBusyHookScriptTests {
     /// UX safety: a FIFO planted under the marker's name must never block the
     /// hook (opening a FIFO for reading waits for a writer). The probe reads
     /// regular files only, so the run returns at once with phase "none".
-    @Test func aFifoAtTheMarkerPathNeverBlocksTheHook() {
+    @Test @MainActor func aFifoAtTheMarkerPathNeverBlocksTheHook() {
         withHome { home in
             let session = "b2f00003-0059-4abc-8def-000000000059"
             let marker = markerDir(home).appendingPathComponent(session)
             try? FileManager.default.createDirectory(at: markerDir(home), withIntermediateDirectories: true)
             #expect(mkfifo(marker.path, 0o600) == 0, "setup: FIFO created")
             // Belt and braces: if a regression ever blocks on the FIFO, open
-            // it for writing (non-blocking) so the reader gets EOF and the
-            // test fails instead of hanging.
-            let unblocker = DispatchWorkItem {
-                let fd = open(marker.path, O_WRONLY | O_NONBLOCK)
-                if fd >= 0 { close(fd) }
+            // it for reading and writing (non-blocking) so a waiting reader or
+            // writer goes on and the test fails instead of hanging; again and
+            // again until the test's HOME is gone, for a hook that opens it
+            // more than once.
+            // `@Sendable`: the block runs on a background queue, so it must
+            // not belong to the main actor.
+            let unblocker = DispatchWorkItem { @Sendable in
+                while FileManager.default.fileExists(atPath: marker.path) {
+                    let fd = open(marker.path, O_RDWR | O_NONBLOCK)
+                    if fd >= 0 { close(fd) }
+                    Thread.sleep(forTimeInterval: 0.03)
+                }
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: unblocker)
             let started = Date()
@@ -3105,22 +3129,27 @@ struct ClaudeBusyHookScriptTests {
     /// UX safety on the new read: a FIFO planted under the marker's name never
     /// blocks the backgrounded write (the probe reads regular files only); the
     /// write replaces it with a fresh-episode marker and the hook returns at once.
-    @Test func aFifoAtTheMarkerPathNeverBlocksTheEpisodeRead() {
+    @Test @MainActor func aFifoAtTheMarkerPathNeverBlocksTheEpisodeRead() {
         withHome { home in
             let session = "e7000004-0074-4abc-8def-000000000074"
             let marker = markerDir(home).appendingPathComponent(session)
             try? FileManager.default.createDirectory(at: markerDir(home), withIntermediateDirectories: true)
             #expect(mkfifo(marker.path, 0o600) == 0, "setup: FIFO created")
-            let unblocker = DispatchWorkItem {
-                let fd = open(marker.path, O_WRONLY | O_NONBLOCK)
-                if fd >= 0 { close(fd) }
+            let unblocker = DispatchWorkItem { @Sendable in
+                while FileManager.default.fileExists(atPath: marker.path) {
+                    let fd = open(marker.path, O_RDWR | O_NONBLOCK)
+                    if fd >= 0 { close(fd) }
+                    Thread.sleep(forTimeInterval: 0.03)
+                }
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: unblocker)
             let started = Date()
             let result = runHook(json: promptJSON(session), home: home)
             #expect(result.exitCode == 0)
             #expect(Date().timeIntervalSince(started) < 3, "the hook must return at once")
-            let contents = waitForRewrite(marker, event: "UserPromptSubmit")
+            // Its own 3 s: a write stuck on the FIFO ends the poll here,
+            // before the unblocker, and fails the last check below.
+            let contents = waitForRewrite(marker, event: "UserPromptSubmit", timeout: 3)
             let elapsed = Date().timeIntervalSince(started)
             unblocker.cancel()
             let parsed = ClaudeActivityPolicy.parseMarker(contents)
@@ -4466,15 +4495,18 @@ struct ClaudeBusyHookScriptTests {
 
     /// UX safety on the new read: a FIFO planted under the marker's name
     /// never blocks PostToolUse (the probe reads regular files only).
-    @Test func aFifoAtTheMarkerPathNeverBlocksTheQuestionProbe() {
+    @Test @MainActor func aFifoAtTheMarkerPathNeverBlocksTheQuestionProbe() {
         withHome { home in
             let session = "a9000006-0206-4abc-8def-000000000206"
             let marker = markerDir(home).appendingPathComponent(session)
             try? FileManager.default.createDirectory(at: markerDir(home), withIntermediateDirectories: true)
             #expect(mkfifo(marker.path, 0o600) == 0, "setup: FIFO created")
-            let unblocker = DispatchWorkItem {
-                let fd = open(marker.path, O_WRONLY | O_NONBLOCK)
-                if fd >= 0 { close(fd) }
+            let unblocker = DispatchWorkItem { @Sendable in
+                while FileManager.default.fileExists(atPath: marker.path) {
+                    let fd = open(marker.path, O_RDWR | O_NONBLOCK)
+                    if fd >= 0 { close(fd) }
+                    Thread.sleep(forTimeInterval: 0.03)
+                }
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: unblocker)
             let started = Date()
@@ -4887,7 +4919,7 @@ struct ClaudeBusyHookScriptTests {
 /// the main actor, which on a loaded full run approaches the whole run's wall
 /// time. Nothing here touches a main-actor type, so the limit measures the
 /// hook run itself. The helpers are copies of `ClaudeBusyHookScriptTests`'
-/// (whose statics are main-actor isolated there).
+/// (which are private there).
 struct ClaudeBusyHookSignalWindowTests {
     /// SIGPIPE ignored before any test here writes a hook's stdin (#119;
     /// process-global — see `HookChildStdin`).

@@ -107,6 +107,7 @@ struct PendingRequestSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(PendingRequestScreen.closeTitle) { dismiss() }
                 }
+                ToolbarItem(placement: .principal) { SheetTitle(title: PendingRequestScreen.title) }
             }
         }
         .tint(theme.accent)

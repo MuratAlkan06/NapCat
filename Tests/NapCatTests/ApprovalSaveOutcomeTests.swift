@@ -866,6 +866,7 @@ struct ApprovalWithdrawalWiringTests {
         armed.database.answerDeletions(.script(RoutedIntake.deletionRefused))
         let (id, _) = try armed.forward("abcde")
         armed.world.controller.setEnabled(false)
+        #expect(armed.world.waitForNote(.seamClosed), "the off disconnects the server; the next prompt connects anew")
         #expect(armed.heard(id, "retracted.killSwitch"))
         armed.settled()
         #expect(armed.database.deletions.count == 1 && armed.world.host?.isWithdrawalTimerScheduled == false)

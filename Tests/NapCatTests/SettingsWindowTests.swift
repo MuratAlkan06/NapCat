@@ -2135,8 +2135,10 @@ struct SettingsWindowTests {
     /// #84: the note is a fact, not a control — the info glyph (hidden from
     /// VoiceOver: the text says it all) and the text, both secondary, with
     /// nothing focusable, tappable or actionable. The composition builds it
-    /// exactly once, from the existing constant, for the gated state only.
-    @Test func theNoteIsAQuietFactForTheGatedStateOnly() throws {
+    /// in two places: from the existing constant, for the gated state only,
+    /// and (AMENDED, #142) under the phone alert's line, from that line's
+    /// hint while it has one.
+    @Test func theNoteIsAQuietFactInItsTwoPlaces() throws {
         let views = try Self.code(Self.settingsViewFile)
         #expect(Self.occurrences(of: "case let .note(text):", in: views) == 1)
         let note = try #require(views.components(separatedBy: "case let .note(text):").dropFirst().first?
@@ -2148,12 +2150,15 @@ struct SettingsWindowTests {
             "} .foregroundStyle(.secondary)",
         ].joined(separator: " "), "the note was rewired: \(MenuPanelStructureTests.flat(note))")
         let composition = MenuPanelStructureTests.flat(try Self.code(Self.compositionFile))
-        #expect(Self.occurrences(of: ".note(", in: composition) == 1, "one note")
+        #expect(Self.occurrences(of: ".note(", in: composition) == 2, "two notes")
         #expect(composition.contains(
             "if featureState == .controlUnavailable { "
                 + "sections.append(SettingsSection(title: \"Charge Limit\", rows: [.note(chargeControlUnavailableText)])) "
                 + "} else if featureState != .hidden {"),
             "the note replaces the controls for the gated state only")
+        #expect(composition.contains("if let line = phone?.line { history.append(.line(line)) "
+                    + "if let phoneHint { history.append(.note(phoneHint)) } }"),
+                "the hint stands right under the phone alert's line")
     }
 
     /// Issue #242: the minimum-run row is its popup (forwarding to the model)

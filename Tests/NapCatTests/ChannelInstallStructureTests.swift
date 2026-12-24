@@ -259,11 +259,12 @@ struct ChannelInstallStructureTests {
     /// server's own dispatch queue label.
     static let identifierMentions = ["Sources/NapCatChannel/ChannelServer.swift"]
 
-    /// The files that define the link helper's signing identifier, each on
-    /// one line. No source spells it.
+    /// The three files that define the link helper's signing identifier,
+    /// each on one line. No source spells it.
     static let linkIdentifierDefinitions: [(path: String, prefix: String, suffix: String)] = [
         (makefilePath, "LINK_IDENTIFIER := ", ""),
         (checkPath, "LINK_IDENTIFIER=\"", "\""),
+        (ReplyPluginInstallStructureTests.installPath, "LINK_IDENTIFIER=\"", "\""),
     ]
 
     /// Every text file the identifier could hide in: the build, the scripts,
@@ -361,7 +362,8 @@ struct ChannelInstallStructureTests {
     }
 
     /// The link helper is signed as the app's bundle identifier + ".link":
-    /// one string, in the Makefile and the release check, and nowhere else.
+    /// one string, in the Makefile, the release check and the reply plugin's
+    /// installer, and nowhere else.
     @Test func theLinkIdentifierIsOneStringEverywhere() throws {
         let files = try Self.identifierScanFiles()
         #expect(files.contains { $0.path == LinkStructureTests.mainPath }, "vacuity: the link helper's folders are read")
@@ -373,8 +375,8 @@ struct ChannelInstallStructureTests {
         #expect(failures.isEmpty, "\(failures)")
     }
 
-    /// Canaries: a drift in either defining file, a second copy, a copy in
-    /// a source or a script outside the lock.
+    /// Canaries: a drift in each of the three defining files, a second copy,
+    /// a copy in a source or a script outside the lock.
     @Test func theLinkIdentifierParityCatchesEveryDrift() throws {
         let files = try Self.identifierScanFiles()
         let expected = "com.muratalkan.napcat.link"
@@ -413,48 +415,55 @@ struct ChannelInstallStructureTests {
     static let teamRequirement =
         "TEAM_REQUIREMENT=\"anchor apple generic and " + developerIDClauses + "certificate leaf[subject.OU] = \\\"$TEAM_IDENTIFIER\\\"\""
 
-    /// Every violation: the installer defines the team once, as `expected`
-    /// (the team the release is signed for), spells it nowhere else, and
-    /// builds its Apple-anchored requirement from that one definition.
-    static func teamFailures(install: String, expected: String) -> [String] {
+    /// The installers that check a bundle's team: the channel server's and
+    /// the reply plugin's.
+    static let teamInstallers = [installPath, ReplyPluginInstallStructureTests.installPath]
+
+    /// Every violation: the installer at `path` defines the team once, as
+    /// `expected` (the team the release is signed for), spells it nowhere
+    /// else, and builds its Apple-anchored requirement from that one
+    /// definition.
+    static func teamFailures(_ path: String, install: String, expected: String) -> [String] {
         var failures: [String] = []
         let defining = lines(install).filter { $0.hasPrefix(teamPrefix) }
         if defining != [teamPrefix + expected + "\""] {
-            failures.append("install-channel.sh must define the team once as \(expected): \(defining)")
+            failures.append("\(path) must define the team once as \(expected): \(defining)")
         }
         if count(expected, in: install) != 1 {
-            failures.append("install-channel.sh spells \(expected) \(count(expected, in: install)) times; use the variable")
+            failures.append("\(path) spells \(expected) \(count(expected, in: install)) times; use the variable")
         }
         if codeLines(install).filter({ $0 == teamRequirement }).count != 1 {
-            failures.append("install-channel.sh must build its requirement once as \(teamRequirement)")
+            failures.append("\(path) must build its requirement once as \(teamRequirement)")
         }
         return failures
     }
 
-    /// The installer's team is the one the committed entitlements name (the
-    /// release's Developer ID team). Canaries: a drift on either side, a
-    /// second copy, and a requirement that spells the team itself or drops
-    /// its Apple anchor or its Developer ID clauses.
+    /// Each installer's team is the one the committed entitlements name (the
+    /// release's Developer ID team). Canaries, in both: a drift on either
+    /// side, a second copy, and a requirement that spells the team itself or
+    /// drops its Apple anchor or its Developer ID clauses.
     @Test func theInstallerPinsTheTeamTheReleaseIsSignedFor() throws {
         let entitlements = try PropertyListSerialization.propertyList(
             from: Data(try Self.read(Self.entitlementsPath).utf8), format: nil) as? [String: Any]
         let team = try #require(entitlements?["com.apple.developer.team-identifier"] as? String)
-        let install = try Self.read(Self.installPath)
-        let failures = Self.teamFailures(install: install, expected: team)
-        #expect(failures.isEmpty, "\(failures)")
         let drifted = "ABCDE12345"
-        #expect(!Self.teamFailures(install: install, expected: drifted).isEmpty, "the entitlements' team moved alone")
-        let mutants: [(String, String)] = [
-            ("the installer's team drifted", install.replacingOccurrences(of: Self.teamPrefix + team, with: Self.teamPrefix + drifted)),
-            ("a second copy", install.replacingOccurrences(of: "\nexit 0\n", with: "\n# signed for \(team)\nexit 0\n")),
-            ("the requirement spells the team", install.replacingOccurrences(
-                of: "= \\\"$TEAM_IDENTIFIER\\\"\"", with: "= \\\"\(team)\\\"\"")),
-            ("the requirement drops its anchor", install.replacingOccurrences(of: "\"anchor apple generic and ", with: "\"")),
-            ("the requirement drops its Developer ID clauses", install.replacingOccurrences(of: Self.developerIDClauses, with: "")),
-        ]
-        for (name, mutant) in mutants {
-            #expect(mutant != install, "canary setup '\(name)': target text must exist")
-            #expect(!Self.teamFailures(install: mutant, expected: team).isEmpty, "canary '\(name)' was NOT caught")
+        for path in Self.teamInstallers {
+            let install = try Self.read(path)
+            let failures = Self.teamFailures(path, install: install, expected: team)
+            #expect(failures.isEmpty, "\(failures)")
+            #expect(!Self.teamFailures(path, install: install, expected: drifted).isEmpty, "\(path): the entitlements' team moved alone")
+            let mutants: [(String, String)] = [
+                ("the installer's team drifted", install.replacingOccurrences(of: Self.teamPrefix + team, with: Self.teamPrefix + drifted)),
+                ("a second copy", install.replacingOccurrences(of: "\nexit 0\n", with: "\n# signed for \(team)\nexit 0\n")),
+                ("the requirement spells the team", install.replacingOccurrences(
+                    of: "= \\\"$TEAM_IDENTIFIER\\\"\"", with: "= \\\"\(team)\\\"\"")),
+                ("the requirement drops its anchor", install.replacingOccurrences(of: "\"anchor apple generic and ", with: "\"")),
+                ("the requirement drops its Developer ID clauses", install.replacingOccurrences(of: Self.developerIDClauses, with: "")),
+            ]
+            for (name, mutant) in mutants {
+                #expect(mutant != install, "\(path): canary setup '\(name)': target text must exist")
+                #expect(!Self.teamFailures(path, install: mutant, expected: team).isEmpty, "\(path): canary '\(name)' must be caught")
+            }
         }
     }
 

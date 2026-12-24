@@ -248,6 +248,7 @@ final class MenuStateModel: ObservableObject {
     @Published private(set) var phoneTransportAvailable = false
     @Published private(set) var phoneLastOutcome: MessageSendOutcome?
     @Published private(set) var phoneLastOutcomeAt: Double?
+    @Published private(set) var phoneLastFallback: MessageSendOutcome?
 
     // Issue #111 (update check) mirrors — stored state plus this session's
     // last result. No controller (debugBattery mode) ⇒ no Updates group and
@@ -468,6 +469,7 @@ final class MenuStateModel: ObservableObject {
         phoneTransportAvailable = phone?.available ?? false
         phoneLastOutcome = phone?.lastOutcome
         phoneLastOutcomeAt = phone?.lastOutcomeAt
+        phoneLastFallback = phone?.lastFallback
         // Issue #111 mirrors. Stored state only — reading never checks.
         updateCheckAutoEnabled = updateCheck?.autoEnabled ?? true
         updateCheckInFlight = updateCheck?.inFlight ?? false
@@ -705,7 +707,15 @@ final class MenuStateModel: ObservableObject {
     func phoneAlertStatus(now: Double) -> PanelLine? {
         guard phoneTransportVisible else { return nil }
         return Self.phoneAlertLine(enabled: phoneTransportEnabled, available: phoneTransportAvailable,
-                                   outcome: phoneLastOutcome, at: phoneLastOutcomeAt, now: now)
+                                   outcome: phoneLastOutcome, at: phoneLastOutcomeAt, now: now,
+                                   fallback: phoneLastFallback)
+    }
+
+    /// #142: what Settings › Alerts adds under that line while iCloud's
+    /// storage is full.
+    var phoneAlertHint: String? {
+        Self.phoneAlertHint(enabled: phoneTransportEnabled, available: phoneTransportAvailable,
+                            outcome: phoneLastOutcome, at: phoneLastOutcomeAt)
     }
 
     /// Issue #111: the panel's ONE update line, only while a newer release
@@ -1564,13 +1574,17 @@ final class MenuStateModel: ObservableObject {
     /// - unconfirmed → warning (it may have landed; ntfy was NOT used — the
     ///   double-buzz rule);
     /// - failed → warning (iCloud refused the alert or did not confirm it;
-    ///   ntfy was used instead).
+    ///   ntfy was used instead);
+    /// - refused because the account's iCloud storage is full (#142) → the
+    ///   same warning in its own words, with what `fallback`, ntfy's answer
+    ///   for that alert, was.
     nonisolated static func phoneAlertLine(
         enabled: Bool,
         available: Bool,
         outcome: MessageSendOutcome?,
         at: Double?,
-        now: Double
+        now: Double,
+        fallback: MessageSendOutcome? = nil
     ) -> PanelLine? {
         guard enabled else { return nil }
         let severity = phoneAlertSeverity(enabled: enabled, available: available, outcome: outcome, at: at)
@@ -1588,12 +1602,45 @@ final class MenuStateModel: ObservableObject {
         case .timedOutUnconfirmed:
             return PanelLine(text: "Phone alert: unconfirmed \(when) — it may still reach your phone",
                              severity: severity)
+        case .sendFailed where CloudKitMessageSender.isStorageFull(outcome):
+            return PanelLine(text: phoneStorageFullText(when: when, fallback: fallback), severity: severity)
         case .sendFailed(let detail):
             return PanelLine(text: "Phone alert: failed \(when) — \(detail); ntfy was used instead",
                              severity: severity)
         case .rejected:
             return PanelLine(text: "Phone alert: refused by iCloud \(when)", severity: severity)
         }
+    }
+
+    /// #142: a phone alert iCloud refused for a full account: the subject, as
+    /// in the lane's other lines, then the state word. It tells that ONE
+    /// alert's story, and only as far as ntfy answered for it: every later
+    /// alert tries iCloud again, so nothing here is "paused", and what ntfy
+    /// does with the next one is not known yet.
+    nonisolated static func phoneStorageFullText(when: String, fallback: MessageSendOutcome?) -> String {
+        let ending: String
+        switch fallback {
+        case nil: ending = "trying ntfy instead"
+        case .accepted?: ending = "the alert went out over ntfy"
+        case .timedOutUnconfirmed?: ending = "ntfy did not confirm the alert"
+        case .rejected?, .sendFailed?: ending = "ntfy did not take the alert either"
+        }
+        return "Phone alert: refused \(when) — iCloud storage is full; \(ending)"
+    }
+
+    /// #142: the way out, in Settings only, exactly while the line above is
+    /// the storage one.
+    nonisolated static let phoneStorageHint =
+        "To get phone alerts through iCloud again, free up space in iCloud or upgrade your iCloud plan."
+
+    nonisolated static func phoneAlertHint(
+        enabled: Bool,
+        available: Bool,
+        outcome: MessageSendOutcome?,
+        at: Double?
+    ) -> String? {
+        guard enabled, available, at != nil, let outcome, CloudKitMessageSender.isStorageFull(outcome) else { return nil }
+        return phoneStorageHint
     }
 
     /// The line's severity alone (it does not depend on the clock), for the

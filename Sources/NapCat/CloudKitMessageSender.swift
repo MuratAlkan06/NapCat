@@ -361,6 +361,15 @@ final class CloudKitMessageSender: MessageSender, @unchecked Sendable {
         }
     }
 
+    /// #142: whether an outcome of THIS sender is iCloud's refusal for a full
+    /// account. `quotaExceededText` is the detail of that one code and of no
+    /// other (locked over every code), so here it is the reason's identity;
+    /// the panel and Settings word the refusal themselves
+    /// (`MenuStateModel.phoneStorageFullText`).
+    static func isStorageFull(_ outcome: MessageSendOutcome) -> Bool {
+        outcome == .sendFailed(quotaExceededText)
+    }
+
     /// A batch `partialFailure` around exactly ONE record error is that
     /// record's error; anything else is returned unchanged.
     static func recordLevelError(_ error: NSError) -> NSError {
