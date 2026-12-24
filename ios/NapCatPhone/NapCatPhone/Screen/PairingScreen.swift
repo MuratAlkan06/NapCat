@@ -183,6 +183,17 @@ struct PairingScreen: View {
         }
     }
 
+    /// The haptic of a ceremony's end, as it is announced (`announcement`): a
+    /// success for Paired alone, the line's own severity for every other end;
+    /// none for a note (Cancelled, Expired) or for the code to compare, which
+    /// is a step.
+    nonisolated static func feel(from old: PairingCeremony.Phase, to new: PairingCeremony.Phase, camera: CameraState,
+                                 biometry: BiometricAvailability) -> OutcomeFeel? {
+        guard announcement(from: old, to: new, camera: camera, biometry: biometry) != nil else { return nil }
+        let isPaired: Bool = if case .paired = new { true } else { false }
+        return OutcomeFeel(line(for: new, camera: camera, biometry: biometry), isConfirmation: isPaired)
+    }
+
     let phase: PairingCeremony.Phase
     let camera: CameraState
     /// Whether the ceremony's biometric match can happen on this phone.
@@ -211,6 +222,7 @@ struct PairingScreen: View {
                     viewfinder
                 }
                 stateLine
+                    .outcomeLines()
                 if case .waiting = phase {
                     Text(Self.compareHint)
                         .font(theme.detailFont)
@@ -240,6 +252,7 @@ struct PairingScreen: View {
             spoken.accessibilitySpeechAnnouncementPriority = .high
             AccessibilityNotification.Announcement(spoken).post()
         }
+        .outcomeFeel(of: phase) { Self.feel(from: $0, to: $1, camera: camera, biometry: biometry) }
     }
 
     /// This iPhone's code in a card, drawn as the Mac draws its own: plain,
@@ -250,8 +263,7 @@ struct PairingScreen: View {
     private func codeCard(_ fingerprint: KeyFingerprint, muted: Bool) -> some View {
         VStack(alignment: .leading, spacing: theme.innerGap) {
             Text(Self.codeHeader)
-                .font(theme.sectionFont)
-                .textCase(.uppercase)
+                .font(theme.shelfFont)
                 .foregroundStyle(theme.inkSecondary)
             ViewThatFits(in: .horizontal) {
                 codeText(fingerprint).lineLimit(1)
@@ -295,12 +307,12 @@ struct PairingScreen: View {
         .accessibilityLabel(Self.viewfinderLabel)
     }
 
-    /// The state in words. Paired is a confirmation: its glyph and its words
-    /// in the ink; every other state is a caption.
+    /// The state in words, in the ink at the body's size. Paired is a
+    /// confirmation, with its glyph; every other state is a caption.
     @ViewBuilder private var stateLine: some View {
         let line = Self.line(for: phase, camera: camera, biometry: biometry)
         if case .paired = phase {
-            HStack(alignment: .firstTextBaseline, spacing: theme.innerGap) {
+            GlyphAndWords {
                 Image(systemName: Self.pairedSymbol)
                     .symbolVariant(theme.symbolVariant)
                     .fontWeight(theme.symbolWeight)
@@ -309,7 +321,8 @@ struct PairingScreen: View {
                     .foregroundStyle(theme.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .font(theme.detailFont)
+            .font(theme.bodyFont)
+            .imageScale(.large)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(line.spoken)
         } else {
@@ -403,6 +416,7 @@ struct PairingSheet: View {
                             dismiss()
                         }
                     }
+                    ToolbarItem(placement: .principal) { SheetTitle(title: PairingScreen.title) }
                 }
         }
         .tint(theme.accent)

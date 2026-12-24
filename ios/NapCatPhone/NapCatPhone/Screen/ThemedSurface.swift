@@ -25,6 +25,19 @@ struct ThemedSurface: View {
     }
 }
 
+/// The thin line between two rows of one block, from border to border, never
+/// over it.
+struct RowDivider: View {
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        Rectangle()
+            .fill(theme.divider)
+            .frame(height: theme.dividerWidth)
+            .padding(.horizontal, theme.borderWidth)
+    }
+}
+
 /// A row as a card on the theme's ground. Without its shadow it lies flat:
 /// a card that is only read, not acted on.
 struct ThemedCard: ViewModifier {

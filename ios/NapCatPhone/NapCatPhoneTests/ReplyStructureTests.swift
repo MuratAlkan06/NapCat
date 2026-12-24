@@ -87,8 +87,10 @@ import Testing
     static let settingsFile = "\(appDir)/Settings/SettingsScreen.swift"
     /// The reply path's own sources. AMENDED (#368): with the live reply
     /// source, the Replies switch and the stop, so none names a timer, a
-    /// store or a log of its own.
-    static let replyFiles = [offerFile, signerFile, composerFile, screenFile, recordsFile, fixtureFile, sourceFile, switchFile, stopFile]
+    /// store or a log of its own. AMENDED (#413): with the haptic's file, which
+    /// is handed the cards.
+    static let replyFiles = [offerFile, signerFile, composerFile, screenFile, recordsFile, fixtureFile, sourceFile, switchFile, stopFile, feelFile]
+    static let feelFile = "\(appDir)/Screen/OutcomeFeel.swift"
 
     static func app() throws -> [Source] {
         try CloudKitStructureTests.swiftFiles(under: appDir)
@@ -540,10 +542,12 @@ import Testing
         + "CaptionLine(line: write, confirmation: ReplyScreen.confirmationSymbol(card.write)) }"
     /// The caption's glyph and words: a severity's glyph in its tint, a good
     /// outcome's in the accent with its words in the ink.
+    /// AMENDED (#413): a line that says how things stand or ended has its
+    /// words in the ink too, whatever it says; the glyph's rule is the same.
     static let captionDrawn = "if let glyph = line.severity.symbol ?? confirmation { Image(systemName: glyph) "
         + ".symbolVariant(theme.symbolVariant) .fontWeight(theme.symbolWeight) "
         + ".foregroundStyle(line.severity.symbol == nil ? theme.accent : theme.tint(for: line.severity)) } "
-        + "Text(verbatim: line.text) .foregroundStyle(confirmation == nil ? theme.inkSecondary : theme.ink)"
+        + "Text(verbatim: line.text) .foregroundStyle(confirmation == nil && !isOutcome ? theme.inkSecondary : theme.ink)"
     /// The reply field, named by its header's words.
     static let fieldNamed = "ReplyTextInput(text: composer.text, editable: !composer.isFrozen, ink: theme.ink, changed: { edit(card.slot, $0) }) "
         + ".accessibilityLabel(Text(verbatim: ReplyScreen.draftHeader))"
@@ -619,7 +623,11 @@ import Testing
             ("an outcome other speech cuts off", Self.mutate(app, Self.captionFile) {
                 $0.replacingOccurrences(of: "accessibilitySpeechAnnouncementPriority = .high", with: "accessibilitySpeechAnnouncementPriority = .low") }),
             ("a good outcome's words in the quiet ink", Self.mutate(app, Self.captionFile) {
-                $0.replacingOccurrences(of: "confirmation == nil ? theme.inkSecondary : theme.ink", with: "theme.inkSecondary") }),
+                $0.replacingOccurrences(of: "confirmation == nil && !isOutcome ? theme.inkSecondary : theme.ink", with: "theme.inkSecondary") }),
+            ("a state's words in the quiet ink", Self.mutate(app, Self.captionFile) {
+                $0.replacingOccurrences(of: "confirmation == nil && !isOutcome ?", with: "confirmation == nil ?") }),
+            ("every outcome's glyph a good one's", Self.mutate(app, Self.captionFile) {
+                $0.replacingOccurrences(of: "line.severity.symbol == nil ? theme.accent", with: "isOutcome ? theme.accent") }),
             ("a good outcome's glyph not drawn", Self.mutate(app, Self.captionFile) {
                 $0.replacingOccurrences(of: "line.severity.symbol ?? confirmation {", with: "line.severity.symbol {") }),
             ("the caption's words through a key", Self.mutate(app, Self.captionFile) {
@@ -674,13 +682,14 @@ import Testing
     /// The screen's title, in both roots under an inline bar, each offer's
     /// label and each section's header are headings; the field's least
     /// height follows the text; an empty draft leaves no row under its
-    /// header. Each as often as it stands.
+    /// header. Each as often as it stands. AMENDED (#413): the title in the
+    /// sheets' one title font, a section's header in the main screen's.
     static let screenShapes: [(shape: String, count: Int)] = [
         (".navigationBarTitleDisplayMode(.inline) .toolbar { ToolbarItem(placement: .principal) { Text(verbatim: ReplyScreen.title) "
-            + ".font(theme.metaFont) .foregroundStyle(theme.ink) .accessibilityAddTraits(.isHeader) }", 2),
+            + ".font(theme.sheetTitleFont) .foregroundStyle(theme.ink) .accessibilityAddTraits(.isHeader) }", 2),
         ("Text(verbatim: offer.label.isEmpty ? ReplyScreen.noLabel : offer.labelText) .font(theme.metaFont) .foregroundStyle(theme.ink) "
             + ".accessibilityAddTraits(.isHeader)", 1),
-        ("private func header(_ words: String) -> some View { Text(verbatim: words) .font(theme.sectionFont) .textCase(.uppercase) "
+        ("private func header(_ words: String) -> some View { Text(verbatim: words) .font(theme.shelfFont) "
             + ".foregroundStyle(theme.inkSecondary) .accessibilityAddTraits(.isHeader) }", 1),
         (".isHeader", 4),
         ("@ScaledMetric(relativeTo: .body) private var fieldHeight: CGFloat = 88", 1),
@@ -1234,13 +1243,15 @@ import Testing
     /// confirmation alone, and the confirmation's destructive button is the
     /// one place that runs the routine. The button is drawn in the theme's
     /// error ink (the secondary ink while a stop is out), and the outcome
-    /// with its severity's glyph and words (`CaptionLine`).
+    /// with its severity's glyph and words (`CaptionLine`). AMENDED (#413):
+    /// its row stands on a block's ground, between the block's two empty
+    /// rows, and the outcome is drawn as the sheets draw one.
     static let stopSectionHead = "private func stopSection(_ stop: RemoteStop) -> some View {"
-    static let stopSectionBody = "Section { Button(role: .destructive, action: { confirmsStop = true }) { Text(Self.stopTitle) "
+    static let stopSectionBody = "Section { BlockEdge() Button(role: .destructive, action: { confirmsStop = true }) { Text(Self.stopTitle) "
         + ".foregroundStyle(stop.phase == .stopping ? theme.inkSecondary : theme.error) } "
-        + ".disabled(stop.phase == .stopping) } header: { header(Self.stopHeader) } footer: { "
-        + "if let line = Self.stopLine(stop.phase) { CaptionLine(line: line) } else { footer(Self.stopFooter) } } "
-        + ".listRowBackground(theme.surface) "
+        + ".disabled(stop.phase == .stopping) BlockEdge() } header: { header(Self.stopHeader) } footer: { "
+        + "if let line = Self.stopLine(stop.phase) { CaptionLine(line: line) .outcomeLines() .besideBlock(.bottom, in: theme) } "
+        + "else { footer(Self.stopFooter) } } .blockRow(in: theme) "
         + ".confirmationDialog(Self.stopConfirmTitle, isPresented: $confirmsStop, titleVisibility: .visible) { "
         + "Button(Self.stopConfirmAction, role: .destructive) { Task { await stopRemoteControl(stop) } } }"
     /// Each outcome announced to VoiceOver as it comes, its severity first,

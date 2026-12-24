@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// Settings: one standard grouped Form in the current palette.
+/// Settings: one standard grouped Form in the current palette, each section
+/// on the main screen's bordered block (`blockRow`).
 ///
-/// - Appearance picks the palette. A palette changes colors only, and the
-///   whole app (this screen included) redraws in it at once.
 /// - Notifications shows whether the iPhone may buzz, with the way to this
 ///   app's page in the system's notification settings.
 /// - Pairing (F4 slice S-PAIR-C1.6, #172): Pair with Mac opens the pairing
@@ -26,6 +25,9 @@ import SwiftUI
 ///   match, paired or not; shown whenever the launch can reach iCloud. After
 ///   a stop that saved or may have saved, it turns the phone's own two
 ///   switches off.
+/// - Appearance picks the palette, each with a sample of its colors. A
+///   palette changes colors only, and the whole app (this screen included)
+///   redraws in it at once.
 /// - About shows the running build, read from the bundle, and the project
 ///   site.
 ///
@@ -123,6 +125,13 @@ struct SettingsScreen: View {
         }
     }
 
+    /// The haptic of what is announced as a stop comes to its outcome
+    /// (`stopAnnouncement`): a success for a stop that was saved alone.
+    nonisolated static func stopFeel(from old: RemoteStop.Phase?, to new: RemoteStop.Phase?) -> OutcomeFeel? {
+        guard let old, let new, stopAnnouncement(from: old, to: new) != nil, let line = stopLine(new) else { return nil }
+        return OutcomeFeel(line, isConfirmation: new == .stopped)
+    }
+
     /// The switch as the row shows and sets it: the stored choice on a
     /// phone with a committed key; off on any other, whatever is stored,
     /// and nothing set there is kept (the row is disabled there too).
@@ -150,6 +159,7 @@ struct SettingsScreen: View {
 
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// The ceremony the pairing sheet runs: a new one for each tap. It is
     /// the sheet's item (#178): the sheet is up exactly while there is one,
     /// and its content is handed that ceremony, so it never opens blank.
@@ -160,7 +170,6 @@ struct SettingsScreen: View {
     var body: some View {
         NavigationStack {
             Form {
-                appearance
                 notificationsSection
                 if let pairing {
                     pairingSection(pairing)
@@ -173,8 +182,11 @@ struct SettingsScreen: View {
                 if let stop {
                     stopSection(stop)
                 }
+                appearance
                 about
             }
+            .holdsBlocks(in: theme)
+            .environment(\.stacksGlyphs, typeSize.isAccessibilitySize)
             .scrollContentBackground(.hidden)
             .background(theme.ground.ignoresSafeArea())
             .font(theme.bodyFont)
@@ -184,6 +196,7 @@ struct SettingsScreen: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(Self.done) { dismiss() }
                 }
+                ToolbarItem(placement: .principal) { SheetTitle(title: Self.title) }
             }
         }
         .tint(theme.accent)
@@ -196,31 +209,47 @@ struct SettingsScreen: View {
             spoken.accessibilitySpeechAnnouncementPriority = .high
             AccessibilityNotification.Announcement(spoken).post()
         }
+        .outcomeFeel(of: stop?.phase) { Self.stopFeel(from: $0, to: $1) }
     }
 
     // MARK: Sections
 
     private var appearance: some View {
         Section {
-            Picker(Self.paletteLabel, selection: $palette) {
-                ForEach(PaletteID.allCases) { option in
-                    Text(option.displayName)
-                        .foregroundStyle(theme.ink)
-                        .tag(option)
+            BlockEdge()
+            // The picker's own rows, each told its place in the block: a
+            // picker hands no background on to its options.
+            Group(subviews: palettes) { rows in
+                ForEach(rows) { row in
+                    row.blockRow(isFirst: row.id == rows.first?.id, isLast: row.id == rows.last?.id, in: theme)
                 }
             }
-            .pickerStyle(.inline)
-            .labelsHidden()
+            BlockEdge()
         } header: {
             header(Self.appearanceHeader)
         } footer: {
             footer(Self.paletteFooter)
         }
-        .listRowBackground(theme.surface)
+    }
+
+    private var palettes: some View {
+        Picker(Self.paletteLabel, selection: $palette) {
+            ForEach(PaletteID.allCases) { option in
+                HStack(spacing: theme.innerGap * 2) {
+                    PaletteSample(palette: option)
+                    Text(option.displayName)
+                        .foregroundStyle(theme.ink)
+                }
+                .tag(option)
+            }
+        }
+        .pickerStyle(.inline)
+        .labelsHidden()
     }
 
     private var notificationsSection: some View {
         Section {
+            BlockEdge()
             LabeledContent {
                 HStack(spacing: theme.innerGap) {
                     if let glyph = notifications.line.severity.symbol {
@@ -238,8 +267,11 @@ struct SettingsScreen: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Self.statusLabel)
             .accessibilityValue(notifications.line.spoken)
+            .blockRow(isLast: false, in: theme)
 
             NotificationSettingsButton(title: notifications.action)
+                .blockRow(isFirst: false, in: theme)
+            BlockEdge()
         } header: {
             header(Self.notificationsHeader)
         } footer: {
@@ -247,79 +279,88 @@ struct SettingsScreen: View {
                 footer(detail)
             }
         }
-        .listRowBackground(theme.surface)
     }
 
     /// One row: Pair with Mac, which opens a new ceremony's sheet.
     private func pairingSection(_ pairing: LivePairing) -> some View {
         Section {
+            BlockEdge()
             Button(Self.pairTitle) {
                 ceremony = pairing.makeCeremony()
             }
+            BlockEdge()
         } header: {
             header(Self.pairingHeader)
         } footer: {
             footer(Self.pairingFooter(pairing.biometric()))
         }
-        .listRowBackground(theme.surface)
+        .blockRow(in: theme)
     }
 
     /// One switch: the phone's own (#194), under Pairing, following the
     /// phone's pairing as it stands (`keyHealth`).
     private func approvalsSection(_ keyHealth: PhoneKeyring.Health) -> some View {
         Section {
+            BlockEdge()
             Toggle(isOn: Self.shownSwitch($approvals, keyHealth: keyHealth)) {
                 Text(Self.approvalsLabel)
                     .foregroundStyle(ApprovalsSwitch.isCommitted(keyHealth) ? theme.ink : theme.inkSecondary)
             }
             .disabled(!ApprovalsSwitch.isCommitted(keyHealth))
+            BlockEdge()
         } header: {
             header(Self.approvalsHeader)
         } footer: {
             footer(Self.approvalsFooter(for: keyHealth))
         }
-        .listRowBackground(theme.surface)
+        .blockRow(in: theme)
     }
 
     /// One switch: the phone's own Replies switch (#368), under Remote
     /// approvals, following the phone's pairing as it stands (`keyHealth`).
     private func repliesSection(_ keyHealth: PhoneKeyring.Health) -> some View {
         Section {
+            BlockEdge()
             Toggle(isOn: Self.shownRepliesSwitch(replies, keyHealth: keyHealth)) {
                 Text(Self.repliesLabel)
                     .foregroundStyle(ApprovalsSwitch.isCommitted(keyHealth) ? theme.ink : theme.inkSecondary)
             }
             .disabled(!ApprovalsSwitch.isCommitted(keyHealth))
+            BlockEdge()
         } header: {
             header(Self.repliesHeader)
         } footer: {
             footer(Self.repliesFooter(for: keyHealth))
         }
-        .listRowBackground(theme.surface)
+        .blockRow(in: theme)
     }
 
     /// One button: Stop Remote Control (#368), after a confirmation, with no
     /// biometric match, in the theme's error ink; off while a stop is out,
     /// its label dimmed to the secondary ink. Its footer says what the last
-    /// stop came to, with its severity (`CaptionLine`), and VoiceOver hears
-    /// each outcome as it comes.
+    /// stop came to, with its severity (`CaptionLine`), as the sheets draw an
+    /// outcome, and VoiceOver hears each outcome as it comes.
     private func stopSection(_ stop: RemoteStop) -> some View {
         Section {
+            BlockEdge()
             Button(role: .destructive, action: { confirmsStop = true }) {
                 Text(Self.stopTitle)
                     .foregroundStyle(stop.phase == .stopping ? theme.inkSecondary : theme.error)
             }
             .disabled(stop.phase == .stopping)
+            BlockEdge()
         } header: {
             header(Self.stopHeader)
         } footer: {
             if let line = Self.stopLine(stop.phase) {
                 CaptionLine(line: line)
+                    .outcomeLines()
+                    .besideBlock(.bottom, in: theme)
             } else {
                 footer(Self.stopFooter)
             }
         }
-        .listRowBackground(theme.surface)
+        .blockRow(in: theme)
         .confirmationDialog(Self.stopConfirmTitle, isPresented: $confirmsStop, titleVisibility: .visible) {
             Button(Self.stopConfirmAction, role: .destructive) {
                 Task { await stopRemoteControl(stop) }
@@ -337,6 +378,7 @@ struct SettingsScreen: View {
 
     private var about: some View {
         Section {
+            BlockEdge()
             LabeledContent {
                 Text(version.text)
                     .foregroundStyle(theme.inkSecondary)
@@ -347,33 +389,34 @@ struct SettingsScreen: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Self.versionLabel)
             .accessibilityValue(version.spoken)
+            .blockRow(isLast: Self.siteURL == nil, in: theme)
 
             if let site = Self.siteURL {
                 Link(destination: site) {
                     LinkOutLabel(title: Self.siteLabel)
                 }
+                .blockRow(isFirst: false, in: theme)
             }
+            BlockEdge()
         } header: {
             header(Self.aboutHeader)
         }
-        .listRowBackground(theme.surface)
     }
 
     // MARK: Type
 
-    /// A section header, as the sheets'.
+    /// A section's name, as the main screen's.
     private func header(_ text: String) -> some View {
-        Text(text)
-            .font(theme.sectionFont)
-            .textCase(.uppercase)
-            .foregroundStyle(theme.inkSecondary)
-            .accessibilityAddTraits(.isHeader)
+        Shelf(name: text, holdsCat: false)
+            .textCase(nil)
+            .besideBlock(.top, in: theme)
     }
 
     private func footer(_ text: String) -> some View {
         Text(text)
             .font(theme.detailFont)
             .foregroundStyle(theme.inkSecondary)
+            .besideBlock(.bottom, in: theme)
     }
 }
 

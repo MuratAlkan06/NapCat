@@ -12,7 +12,7 @@ enum PaletteID: String, CaseIterable, Identifiable, Sendable {
     case nightGroom
     /// Deeper cream grounds and a warmer night.
     case deepCream
-    /// Night Groom with a gray cat in light mode.
+    /// Plain gray grounds and inks, a gray cat in light mode.
     case neutral
 
     /// The palette a fresh install uses.
@@ -105,11 +105,19 @@ extension Palette {
         return palette
     }()
 
-    /// Neutral: Night Groom with a gray cat in light mode. Dark mode
-    /// is Night Groom's.
+    /// Neutral: gray alone, in both modes: the grounds, the inks and the
+    /// lines have no color in them, and the cat is a gray of his own in light
+    /// mode. The accent and the severities are Night Groom's.
     static let neutral: Palette = {
         var palette = Palette.nightGroom
-        palette.cat.light = 0x606060
+        palette.ground = ColorToken(light: 0xEEEEEE, dark: 0x222222)
+        palette.surface = ColorToken(light: 0xE2E2E2, dark: 0x2F2F2F)
+        palette.pillFill = ColorToken(light: 0xE2E2E2, dark: 0x2F2F2F)
+        palette.ink = ColorToken(light: 0x1F1F1F, dark: 0xEDEDED)
+        palette.inkSecondary = ColorToken(light: 0x5A5A5A, dark: 0xB0B0B0)
+        palette.hairline = ColorToken(light: 0x1F1F1F, dark: 0x909090)
+        palette.divider = ColorToken(light: 0xC2C2C2, dark: 0x4C4C4C)
+        palette.cat = ColorToken(light: 0x606060, dark: 0xEDEDED)
         return palette
     }()
 }

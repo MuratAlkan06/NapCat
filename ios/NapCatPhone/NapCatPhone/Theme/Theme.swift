@@ -61,15 +61,19 @@ struct Theme: Sendable {
     // MARK: Type
 
     let titleFont: Font
-    let sectionFont: Font
-    /// The name over one of the main screen's blocks: a day, Waiting, Replies.
+    /// A sheet's title, in its bar.
+    let sheetTitleFont: Font
+    /// The name over a block or a part of one: a day, Waiting, Command,
+    /// Pairing.
     let shelfFont: Font
     let bodyFont: Font
-    /// A short label or a button in a card.
+    /// A short label in a card.
     let metaFont: Font
+    /// A button's label (`RequestButtonStyle`).
+    let buttonFont: Font
     /// What kind of alert a row is ("Session alert"), and when it came.
     let noteFont: Font
-    /// Secondary explanatory text (the permission row's detail).
+    /// Secondary explanatory text (the permission row's detail, a quiet line).
     let detailFont: Font
     /// The tool's name on a waiting prompt's card.
     let toolFont: Font
@@ -98,8 +102,8 @@ struct Theme: Sendable {
     let rowGap: CGFloat
     /// Gap between elements inside a row.
     let innerGap: CGFloat
-    /// The space between two blocks of the main screen, over the next one's
-    /// name.
+    /// The space between two blocks of the main screen or of Settings, over
+    /// the next one's name.
     let sectionGap: CGFloat
     /// The height of the line between two rows.
     let dividerWidth: CGFloat
@@ -113,6 +117,8 @@ struct Theme: Sendable {
     let minTouchTarget: CGFloat
     /// The side of the tile a waiting prompt's glyph stands in.
     let tileSide: CGFloat
+    /// The side of the color sample beside a palette's name.
+    let sampleSide: CGFloat
 
     // MARK: Icon family
 
