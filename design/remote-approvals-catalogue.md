@@ -147,7 +147,8 @@ order, that matches:
   (`pkill -x NapCat`, a folder named `NapCat`).
 - `privilegedFootprint`: the root helper's folder (`/usr/local/napcat`),
   the sleep setting (`pmset -a disablesleep 1`), the sudoers file, the
-  failsafe login item, the busy hook and the install scripts.
+  failsafe login item, the busy hook and the scripts that install the
+  channel, the hook and the reply plugin.
 - `sourceTree`: NapCat's source folders and build files.
 - `keychain`: the keychain as a whole: the `security` command in any letter
   case, the keychain files, the keychain API's names and the tool's item

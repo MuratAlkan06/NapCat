@@ -27,8 +27,9 @@ LINK_IDENTIFIER := com.muratalkan.napcat.link
 # F4 replies: Claude Code's plugin for replies, a local marketplace of four
 # files, ships inside the bundle as Contents/Resources/claude. `make` copies
 # the committed files and compares each copy with its source before anything
-# is signed; a copy that differs stops the build. Nothing here, in the app or
-# in a script puts the plugin into Claude Code.
+# is signed; a copy that differs stops the build. Nothing here or in the app
+# puts the plugin into Claude Code: scripts/install-claude-plugin.sh does,
+# when the user runs it.
 PLUGIN_SOURCE := Resources/claude
 PLUGIN_COPY   := $(APP)/Contents/Resources/claude
 
