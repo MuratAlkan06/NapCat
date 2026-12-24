@@ -153,6 +153,14 @@ struct PendingRequestScreen: View {
         return new.note?.spoken
     }
 
+    /// The haptic of what is announced (`announcement`), and of nothing else:
+    /// a success for Sent alone, the note's own severity for an answer iCloud
+    /// did not confirm.
+    nonisolated static func feel(from old: RequestStatus, to new: RequestStatus, at now: Date) -> OutcomeFeel? {
+        guard announcement(from: old, to: new, at: now) != nil else { return nil }
+        return OutcomeFeel(new.note ?? new.line(at: now), isConfirmation: confirmationSymbol(new) != nil)
+    }
+
     /// Which answers the screen offers: both, or after iCloud left an
     /// answer unconfirmed that one alone, sent again (#154), or neither.
     /// Each asks for the same match.
@@ -271,8 +279,12 @@ struct PendingRequestScreen: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .outcomeLines()
             .padding(.horizontal, theme.margin)
-            .padding(.vertical, theme.rowGap)
+            // Half the space over the card: the command starts no lower for
+            // the larger name over it.
+            .padding(.top, theme.innerGap)
+            .padding(.bottom, theme.rowGap)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { screenHeight = $0 }
         .background(theme.ground.ignoresSafeArea())
@@ -283,6 +295,7 @@ struct PendingRequestScreen: View {
             spoken.accessibilitySpeechAnnouncementPriority = .high
             AccessibilityNotification.Announcement(spoken).post()
         }
+        .outcomeFeel(of: status) { Self.feel(from: $0, to: $1, at: now) }
     }
 
     /// The tool, the project and the command, the whole command drawn with
@@ -313,8 +326,7 @@ struct PendingRequestScreen: View {
                     .frame(width: glyphColumn)
             }
             Text(Self.inputHeader)
-                .font(theme.sectionFont)
-                .textCase(.uppercase)
+                .font(theme.shelfFont)
                 .foregroundStyle(theme.inkSecondary)
             inputBox(muted: muted)
             let options = Self.optionLines(decoded)
@@ -329,6 +341,7 @@ struct PendingRequestScreen: View {
         .themedCard(castsShadow: !muted)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Self.spoken(request, decoded))
+        .outcomeLines(false)
     }
 
     /// The command with its whitespace marked (`VisibleWhitespace`), chunk
@@ -348,13 +361,14 @@ struct PendingRequestScreen: View {
         }
     }
 
-    /// The state in words. Sent is a confirmation: its glyph and its words
-    /// in the ink; every other state is a caption. While the match is asked
-    /// for, the line names the answer and this phone's biometric.
+    /// The state in words, in the ink at the body's size. Sent is a
+    /// confirmation, with its glyph; every other state is a caption. While
+    /// the match is asked for, the line names the answer and this phone's
+    /// biometric.
     @ViewBuilder private var stateLine: some View {
         let line = status.line(at: now, biometric: biometry.kind)
         if let symbol = Self.confirmationSymbol(status) {
-            HStack(alignment: .firstTextBaseline, spacing: theme.innerGap) {
+            GlyphAndWords {
                 Image(systemName: symbol)
                     .symbolVariant(theme.symbolVariant)
                     .fontWeight(theme.symbolWeight)
@@ -363,7 +377,8 @@ struct PendingRequestScreen: View {
                     .foregroundStyle(theme.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .font(theme.detailFont)
+            .font(theme.bodyFont)
+            .imageScale(.large)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(line.spoken)
         } else {
@@ -371,11 +386,18 @@ struct PendingRequestScreen: View {
         }
     }
 
+    /// What is offered, as it is drawn: the answers of one height; or the
+    /// reason there are none, as the state over it.
+    private var answers: some View {
+        let offer = Self.offer(for: status, biometry: biometry, key: key, readOnly: readOnly)
+        return EvenHeights(spacing: theme.rowGap) { offered }.outcomeLines(offer.answers == nil)
+    }
+
     /// Allow in the accent, Deny in the ink, each with the biometric's
     /// glyph and words, each only while on offer (after iCloud left an
     /// answer unconfirmed, that one alone, sent again); or the reason there
     /// are none.
-    @ViewBuilder private var answers: some View {
+    @ViewBuilder private var offered: some View {
         let offer = Self.offer(for: status, biometry: biometry, key: key, readOnly: readOnly)
         if let caption = offer.caption {
             CaptionLine(line: caption)

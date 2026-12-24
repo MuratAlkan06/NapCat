@@ -64,7 +64,8 @@ borders, square corners, monospaced labels and an 8 pt spacing rhythm. On
 the main screen the hard shadow is only under what can be tapped. It comes
 in three palettes, which change colors only:
 **Night Groom** (the default), **Deep Cream** (deeper cream grounds and a
-warmer night) and **Neutral** (a gray cat in light mode).
+warmer night) and **Neutral** (plain gray grounds, inks and lines, and a
+gray cat in light mode).
 
 The main screen's **header** is one row that stays while the list scrolls:
 the app's name, the connection state and the Settings gear. **Connected**
@@ -201,10 +202,9 @@ the Mac generates it. No topic, server, host or user name appears anywhere.
 
 The gear in the main screen's header opens Settings
 (`NapCatPhone/Settings/`) as a sheet; **Done** or a swipe down closes it.
-It is one standard grouped form in the current palette:
+It is one standard grouped form in the current palette, each section on one
+of the main screen's bordered blocks (`blockRow`):
 
-- **Appearance**: the palette. It changes colors only, applies at once (the
-  form included), and is kept across launches.
 - **Notifications**: whether this iPhone may buzz (**On**, **Off** or
   **Checking…**), and a button to this app's page in the system's
   notification settings. It shares its words and that button with the main
@@ -229,6 +229,9 @@ It is one standard grouped form in the current palette:
   no Face ID, it writes the stop record that stops remote control at the
   Mac until you turn it back on there. Once the stop saved, or may have,
   both switches above go off. Its footer says what the last stop came to.
+- **Appearance**: the palette, each with a small sample of its ground, card
+  and accent (VoiceOver reads the names alone). It changes colors only,
+  applies at once (the form included), and is kept across launches.
 - **About**: the version and build, read from the app's Info.plist, and a
   link to the [project site](https://muratalkan06.github.io/NapCat/).
 
@@ -237,6 +240,27 @@ iCloud or network calls of its own, and a test scans its source to keep it
 that way; the pairing it opens writes its one record to iCloud through the
 live pairing it is handed, and the switch it sets is handed on to the
 inbox, which does the reading.
+
+## The sheets
+
+Settings, a permission prompt, pairing and Replies are full-height sheets
+with one title style, and their section names are the main screen's.
+
+- A button's words are at the body's size and centered, also when they wrap;
+  at the accessibility text sizes the glyph has a line of its own, and no
+  word is broken at any of the 12 text sizes. Allow and Deny are always of
+  one height.
+- The line that says how a request, a pairing, a reply or a stop stands or
+  ended is in the ink at the body's size, and so is the reason a prompt can't
+  be answered here. Its glyph tells a good end from any other: the accent for
+  Sent, Paired and Delivered, the warning's or the error's color for the rest
+  that have one.
+- An outcome VoiceOver is told also plays one haptic: a success for Sent,
+  Paired, Delivered and a stop that was saved; a warning for a line drawn as
+  one, such as an answer iCloud did not confirm; an error for one drawn as an
+  error, such as a reply that was not sent. A note (Expired, Withdrawn,
+  Cancelled, Answered at the Mac, Ended) plays none. A sheet that opens on
+  something finished plays none, and neither does a row or a press.
 
 ## Live alerts (device builds)
 

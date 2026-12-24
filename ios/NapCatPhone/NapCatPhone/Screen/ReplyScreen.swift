@@ -38,7 +38,7 @@ struct ReplyRoot: View {
                 .toolbar {
                     ToolbarItem(placement: .principal) {
                         Text(verbatim: ReplyScreen.title)
-                            .font(theme.metaFont)
+                            .font(theme.sheetTitleFont)
                             .foregroundStyle(theme.ink)
                             .accessibilityAddTraits(.isHeader)
                     }
@@ -93,7 +93,7 @@ struct ReplySheet: View {
                 .toolbar {
                     ToolbarItem(placement: .principal) {
                         Text(verbatim: ReplyScreen.title)
-                            .font(theme.metaFont)
+                            .font(theme.sheetTitleFont)
                             .foregroundStyle(theme.ink)
                             .accessibilityAddTraits(.isHeader)
                     }
@@ -245,6 +245,17 @@ struct ReplyScreen: View {
         return lines.isEmpty ? nil : lines.joined(separator: ". ")
     }
 
+    /// The one haptic of what is announced (`announcement`), the loudest where
+    /// several outcomes come together: a success for Sent and Delivered alone,
+    /// the line's own severity for every other, and none for a note.
+    nonisolated static func feel(from old: [ReplyCard], to new: [ReplyCard]) -> OutcomeFeel? {
+        new.compactMap { card -> OutcomeFeel? in
+            guard announcement(from: old, to: [card]) != nil, let line = outcome(card) else { return nil }
+            let isGood: Bool = if let status = card.status { confirmationSymbol(status) != nil } else { confirmationSymbol(card.write) != nil }
+            return OutcomeFeel(line, isConfirmation: isGood)
+        }.max()
+    }
+
     let cards: [ReplyCard]
     let now: Date
     let biometry: BiometricAvailability
@@ -277,6 +288,7 @@ struct ReplyScreen: View {
             guard let text = Self.announcement(from: old, to: new) else { return }
             AccessibilityNotification.Announcement(outcome: text).post()
         }
+        .outcomeFeel(of: cards) { Self.feel(from: $0, to: $1) }
     }
 }
 
@@ -317,12 +329,15 @@ private struct ReplyCardView: View {
             if let composer = card.composer {
                 draft(composer)
             }
-            if let write = ReplyScreen.drawnWriteLine(card) {
-                CaptionLine(line: write, confirmation: ReplyScreen.confirmationSymbol(card.write))
+            Group {
+                if let write = ReplyScreen.drawnWriteLine(card) {
+                    CaptionLine(line: write, confirmation: ReplyScreen.confirmationSymbol(card.write))
+                }
+                if let status = card.status {
+                    CaptionLine(line: ReplyScreen.statusLine(status), confirmation: ReplyScreen.confirmationSymbol(status))
+                }
             }
-            if let status = card.status {
-                CaptionLine(line: ReplyScreen.statusLine(status), confirmation: ReplyScreen.confirmationSymbol(status))
-            }
+            .outcomeLines()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .themedCard()
@@ -343,6 +358,7 @@ private struct ReplyCardView: View {
         CaptionLine(line: ReplyScreen.verdictLine(composer.verdict))
         if composer.isFrozen {
             CaptionLine(line: ReplyScreen.frozenLine)
+                .outcomeLines()
         }
         if case .available(let kind) = biometry {
             Button(action: { send(card.slot) }) {
@@ -366,8 +382,7 @@ private struct ReplyCardView: View {
 
     private func header(_ words: String) -> some View {
         Text(verbatim: words)
-            .font(theme.sectionFont)
-            .textCase(.uppercase)
+            .font(theme.shelfFont)
             .foregroundStyle(theme.inkSecondary)
             .accessibilityAddTraits(.isHeader)
     }
@@ -391,8 +406,9 @@ struct ReplyTextInput: UIViewRepresentable {
     let ink: Color
     let changed: (String) -> Void
 
-    /// The field's input traits, each off; and one element for VoiceOver,
-    /// read only too (a frozen draft), so its name is read with its text.
+    /// The field's input traits, each off; one element for VoiceOver, read
+    /// only too (a frozen draft), so its name is read with its text; and as
+    /// much room beside the text as a card has.
     static func configure(_ view: UITextView) {
         view.autocorrectionType = .no
         view.autocapitalizationType = .none
@@ -403,6 +419,9 @@ struct ReplyTextInput: UIViewRepresentable {
         view.writingToolsBehavior = .none
         view.inlinePredictionType = .no
         view.isAccessibilityElement = true
+        let theme = ThemeID.fallback.theme
+        view.textContainer.lineFragmentPadding = 0
+        view.textContainerInset = UIEdgeInsets(top: theme.innerGap, left: theme.rowPadding, bottom: theme.innerGap, right: theme.rowPadding)
     }
 
     /// What the page scrolls into its `visible` part, all in the page's

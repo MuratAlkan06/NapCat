@@ -48,11 +48,5 @@ struct AlertDays<Band: View>: View {
         .background { ThemedSurface(fill: theme.surface, cornerRadius: theme.cornerRadius, castsShadow: false) }
     }
 
-    /// From border to border, never over it.
-    private var divider: some View {
-        Rectangle()
-            .fill(theme.divider)
-            .frame(height: theme.dividerWidth)
-            .padding(.horizontal, theme.borderWidth)
-    }
+    private var divider: some View { RowDivider() }
 }

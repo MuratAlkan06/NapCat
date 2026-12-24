@@ -9,8 +9,20 @@ import UIKit
     struct Drawn {
         /// The characters of each line, as offsets into the text's UTF-16.
         let lines: [[Int]]
+        /// Where each character of each line stands in the view, by the same
+        /// offsets.
+        let places: [[Int: CGRect]]
         /// Where the text stands in the view.
         let frame: CGRect
+
+        /// The middle of each line's words, without the space it ends in.
+        func middles(in text: String) -> [CGFloat] {
+            let units = Array(text.utf16)
+            return places.map { line in
+                let words = line.filter { units.indices.contains($0.key) && units[$0.key] != 0x20 }.values
+                return ((words.map(\.minX).min() ?? 0) + (words.map(\.maxX).max() ?? 0)) / 2
+            }
+        }
 
         /// The words of `text` that stand on more than one line. A name may
         /// break after its hyphen: its parts are words.
@@ -36,7 +48,23 @@ import UIKit
 
     static func read(_ content: some View, width: CGFloat, size: DynamicTypeSize) -> [Drawn] {
         let notes = Notes()
-        let laidOut = content.environment(\.dynamicTypeSize, size).backgroundPreferenceValue(Text.LayoutKey.self) { texts in
+        let renderer = ImageRenderer(content: noted(content, in: notes).environment(\.dynamicTypeSize, size))
+        renderer.proposedSize = ProposedViewSize(width: width, height: nil)
+        renderer.render { _, _ in }
+        return notes.last
+    }
+
+    /// The texts of a screen that is up, as `read` tells them.
+    static func live(_ content: some View, size: CGSize, text: DynamicTypeSize = .large) async throws -> [Drawn] {
+        let notes = Notes()
+        let live = try LiveView(noted(content, in: notes), size: size, text: text)
+        defer { live.close() }
+        try await live.run(for: .milliseconds(200))
+        return notes.last
+    }
+
+    private static func noted(_ content: some View, in notes: Notes) -> some View {
+        content.backgroundPreferenceValue(Text.LayoutKey.self) { texts in
             GeometryReader { place in
                 let _ = notes.last = texts.map { text in
                     let origin: CGPoint = place[text.origin]
@@ -46,15 +74,21 @@ import UIKit
                     let lines: [[Int]] = text.layout.map { line in
                         line.flatMap { run in run.characterIndices.map { unsafeBitCast($0, to: Int.self) } }
                     }
-                    return Drawn(lines: lines, frame: box.offsetBy(dx: origin.x, dy: origin.y))
+                    let places: [[Int: CGRect]] = text.layout.map { line in
+                        var found: [Int: CGRect] = [:]
+                        for run in line {
+                            for at in run.indices {
+                                let place = run[at..<(at + 1)].typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y)
+                                for index in run[at..<(at + 1)].characterIndices { found[unsafeBitCast(index, to: Int.self)] = place }
+                            }
+                        }
+                        return found
+                    }
+                    return Drawn(lines: lines, places: places, frame: box.offsetBy(dx: origin.x, dy: origin.y))
                 }
                 Color.clear
             }
         }
-        let renderer = ImageRenderer(content: laidOut)
-        renderer.proposedSize = ProposedViewSize(width: width, height: nil)
-        renderer.render { _, _ in }
-        return notes.last
     }
 
     /// The view as a picture, at one point a pixel unless told otherwise.
