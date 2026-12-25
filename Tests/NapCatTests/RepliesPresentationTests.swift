@@ -31,6 +31,8 @@ struct RepliesPresentationTests {
     nonisolated static let troubles: [(RepliesTrouble, settings: String, panel: String)] = [
         (.iCloud, "Replies not getting through iCloud — check this Mac's internet, iCloud sign-in and iCloud storage",
          "Replies not getting through iCloud — check this Mac's internet, iCloud sign-in and iCloud storage"),
+        (.sessions, "Replies cannot reach Claude Code sessions — turn Replies off and on here",
+         "Replies cannot reach Claude Code sessions — turn Replies off and on in Settings › Claude"),
     ]
 
     /// The panel's two lines for Replies while a re-arm is out.
@@ -277,6 +279,24 @@ struct RepliesPresentationTests {
             #expect(Self.row(model)?.lines == left && Self.row(model)?.isOn == isPublished)
             let written: [Bool] = isPublished ? [true] : [true, false]
             #expect(world.values == written, "the line writes no switch")
+            world.controller.shutdown()
+        }
+    }
+
+    /// An armed file that could not be made shows its line in both places
+    /// from the start on, each saying where the switch is from there.
+    @Test func anArmedFileThatCannotBeMadeShowsInBothPlaces() async throws {
+        let world = try RepliesWorld()
+        try FileManager.default.createDirectory(atPath: world.armedFile, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: world.link.root.path + "/link")
+        try await SettingsWindowTests.withClaudeModel(replies: world.controller) { model in
+            world.controller.setChangeHandler { model.refresh() }
+            model.setRepliesEnabled(true)
+            await world.spin { model.repliesPhase == .on }
+            let line: PanelLine = MenuStateModel.repliesTroubleLine(.sessions)
+            #expect(Self.row(model)?.lines == [line] && Self.row(model)?.isOn == true)
+            #expect(model.repliesPanelStatus == MenuStateModel.repliesTroublePanelLine(.sessions) && model.settingsBadge == .warning)
             world.controller.shutdown()
         }
     }

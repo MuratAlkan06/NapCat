@@ -87,6 +87,8 @@ enum RepliesOfferReport: Equatable, CaseIterable, Sendable {
 enum RepliesTrouble: Equatable, CaseIterable, Sendable {
     /// An offer's save failed, or iCloud twice did not answer.
     case iCloud
+    /// The armed file could not be made, so no session looks for the link.
+    case sessions
 }
 
 /// The Replies switch as stored, read twice: what the app's OWN persistent
@@ -168,6 +170,9 @@ enum RepliesEvent: Equatable, Sendable {
     case halted(ReplyLinkHost.Halt)
     /// What became of an offer. It has no effect, in any state.
     case offered(RepliesOfferReport)
+    /// The armed file could not be made after the host's start. It has no
+    /// effect, in any state.
+    case armedFileNotMade
     /// A remote stop was found: the stored switch is off already.
     case remoteStop
     /// NapCat is quitting: final.
@@ -258,15 +263,26 @@ struct RepliesState: Equatable, Sendable {
             // has no effect.
             take(report, stopped: stopped)
             return []
+        case .armedFileNotMade:
+            // Replies stay on. The start after the next off makes it again.
+            if counts(stopped) { trouble = .sessions }
+            return []
         }
     }
 
-    /// What one offer came to, as the line shows it. It counts while Replies
-    /// are on with no stop in force; otherwise no line stands. A failed save
-    /// shows at the first; an answer that did not come from iCloud at the
-    /// second with no published offer in between.
+    /// Whether what is told of the offers counts: while Replies are on with no
+    /// stop in force. Otherwise no line stands.
+    private mutating func counts(_ stopped: Bool) -> Bool {
+        if phase == .on, !stopped { return true }
+        forgetOffers()
+        return false
+    }
+
+    /// What one offer came to, as the line shows it. A failed save shows at
+    /// the first; an answer that did not come from iCloud at the second with
+    /// no published offer in between. The newest reason shows.
     private mutating func take(_ report: RepliesOfferReport, stopped: Bool) {
-        guard phase == .on, !stopped else { return forgetOffers() }
+        guard counts(stopped) else { return }
         switch report {
         case .published: forgetOffers()
         case .notSaved: trouble = .iCloud

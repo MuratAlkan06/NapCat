@@ -257,7 +257,9 @@ struct RepliesStructureTests {
         + " audit(.ended(cause)) case .storeNote(let note): writeNote(note) " + noteReadBackLine
         + " case .clearNote: clearNote() " + noteGoneLine
         + " case .storeOff: storeOff() case .readSlot: readPairing() case .start: listen()"
-        + " case .makeArmedFile: if !RepliesArmedFile.make(at: armedFile) { audit(.armedFileNotMade) }"
+        // AMENDED (#425, deliberate): an armed file that could not be made is
+        // logged, then told to the policy (was: logged alone).
+        + " case .makeArmedFile: " + makeLine
         + " case .askRearm: askRearm() case .dropRearm: dropRearm() } }"
     static let noteReadBackLine = "if readNote().note != note { audit(.noteNotReadBack) }"
     static let noteGoneLine = "if !readNote().isGone { audit(.noteNotCleared) }"
@@ -356,9 +358,11 @@ struct RepliesStructureTests {
     /// #425: the line for offers that do not get through, and its twin at the
     /// panel's top level.
     static let troubleWhole = "nonisolated static func repliesTroubleLine(_ trouble: RepliesTrouble) -> PanelLine { switch trouble {"
-        + " case .iCloud: PanelLine(text: repliesICloudText, severity: .warning) } }"
+        + " case .iCloud: PanelLine(text: repliesICloudText, severity: .warning)"
+        + " case .sessions: PanelLine(text: repliesSessionsText, severity: .warning) } }"
     static let troublePanelWhole = "nonisolated static func repliesTroublePanelLine(_ trouble: RepliesTrouble) -> PanelLine { switch trouble {"
-        + " case .iCloud: PanelLine(text: repliesICloudText, severity: .warning) } }"
+        + " case .iCloud: PanelLine(text: repliesICloudText, severity: .warning)"
+        + " case .sessions: PanelLine(text: repliesSessionsPanelText, severity: .warning) } }"
     // AMENDED (#388, deliberate): the two above, the launch member and the
     // host's three sinks join (was: seventeen pins).
     // AMENDED (#425, deliberate): twenty-seven, with the offers' closure, the
@@ -444,7 +448,13 @@ struct RepliesStructureTests {
             ("the flow's code told as no pairing", Self.swapped(sources, "if let report = Self.offerReport($0) { offered(report) }",
                                                                 "if Self.offerReport($0) != nil { unpaired() }")),
             ("a default arm in the line", Host.mutate(sources, "MenuStateModel.swift") {
-                $0.replacingOccurrences(of: Self.troubleArm, with: "default: PanelLine(text: repliesICloudText, severity: .warning)") }),
+                $0.replacingOccurrences(of: "case .sessions: PanelLine(text: repliesSessionsText", with: "default: PanelLine(text: repliesSessionsText") }),
+            ("a default arm in the line's twin", Host.mutate(sources, "MenuStateModel.swift") {
+                $0.replacingOccurrences(of: "case .sessions: PanelLine(text: repliesSessionsPanelText", with: "default: PanelLine(text: repliesSessionsPanelText") }),
+            ("the panel given the words under the switch", Host.mutate(sources, "MenuStateModel.swift") {
+                $0.replacingOccurrences(of: "repliesSessionsPanelText, severity", with: "repliesSessionsText, severity") }),
+            ("an armed file that could not be made logged alone", Self.swapped(sources, "audit(.armedFileNotMade); run(.armedFileNotMade)",
+                                                                               "audit(.armedFileNotMade)")),
             ("the line shown as a calm fact", Host.mutate(sources, "MenuStateModel.swift") {
                 $0.replacingOccurrences(of: Self.troubleArm, with: "case .iCloud: PanelLine(text: repliesICloudText, severity: .info)") }),
             // #388: the launch member and the factory's parts.
@@ -498,7 +508,8 @@ struct RepliesStructureTests {
     static let linkPlaceLine = #"public static let armedFileRelativePath = SeamPaths.directoryRelativePath + "/napcat-reply-armed""#
     static let nameSites: [String: [String: Int]] = [switchFile: [nameLine: 1], LinkStructureTests.pathsPath: [linkPlaceLine: 1]]
     static let removalLine = "RepliesArmedFile.remove(at: armedFile)"
-    static let makeLine = "if !RepliesArmedFile.make(at: armedFile) { audit(.armedFileNotMade) }"
+    // AMENDED (#425, deliberate): and tells the policy so (was: logs it alone).
+    static let makeLine = "if !RepliesArmedFile.make(at: armedFile) { audit(.armedFileNotMade); run(.armedFileNotMade) }"
     /// The type's lines: its declaration, its removal on three (the trip
     /// sink, the off funnel and the controller's construction, which is
     /// launch), its making on one.

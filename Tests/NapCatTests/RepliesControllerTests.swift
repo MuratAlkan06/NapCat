@@ -857,7 +857,9 @@ struct RepliesControllerTests {
         #expect(!RepliesArmedFile.make(at: link.root.path + "/none/" + RepliesArmedFile.name), "no folder, no file")
     }
 
-    @Test func anArmedFileThatCannotBeMadeIsOneCodeAndChangesNothingElse() async throws {
+    // AMENDED (#425, deliberate): it shows one line too, until a start that
+    // makes the file (was: one code alone).
+    @Test func anArmedFileThatCannotBeMadeIsOneCodeAndOneLineAndChangesNothingElse() async throws {
         let world = try World()
         try FileManager.default.createDirectory(atPath: world.armedFile, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
@@ -865,6 +867,18 @@ struct RepliesControllerTests {
         world.controller.setReplies(true)
         await world.spin { world.controller.phase == .on }
         #expect(world.controller.phase == .on && world.lines == [.listening, .armedFileNotMade] && world.link.socketExists)
+        #expect(world.controller.trouble == .sessions && world.values == [true])
+        world.controller.reconcile()
+        await world.settle()
+        #expect(world.controller.trouble == .sessions && world.lines == [.listening, .armedFileNotMade], "an opening makes no file")
+        // Its place free again: an off and an on make it.
+        try FileManager.default.removeItem(atPath: world.armedFile)
+        world.controller.setReplies(false)
+        #expect(world.controller.trouble == nil)
+        await world.turnOn()
+        #expect(world.controller.trouble == nil && world.built == 1)
+        let lines: [RepliesAudit] = [.listening, .armedFileNotMade, .ended(.repliesOff), .listening]
+        #expect(world.lines == lines, "\(world.lines)")
         world.controller.shutdown()
         #expect(!world.link.socketExists)
     }

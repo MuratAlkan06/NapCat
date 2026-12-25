@@ -507,7 +507,7 @@ final class RepliesController {
         case .start:
             listen()
         case .makeArmedFile:
-            if !RepliesArmedFile.make(at: armedFile) { audit(.armedFileNotMade) }
+            if !RepliesArmedFile.make(at: armedFile) { audit(.armedFileNotMade); run(.armedFileNotMade) }
         case .askRearm:
             askRearm()
         case .dropRearm:

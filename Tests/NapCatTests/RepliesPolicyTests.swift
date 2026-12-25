@@ -47,8 +47,8 @@ struct RepliesPolicyTests {
         .started(true), .started(false), .unpaired, .pairingReplaced, .remoteStop, .shutdown,
     ] + halts.map { .halted($0) } + reported
 
-    /// What the offers' side tells.
-    static let reported: [RepliesEvent] = RepliesOfferReport.allCases.map { .offered($0) }
+    /// What the offers' side tells, and that the armed file was not made.
+    static let reported: [RepliesEvent] = RepliesOfferReport.allCases.map { .offered($0) } + [.armedFileNotMade]
 
     static func isEnd(_ effect: RepliesEffect) -> Bool {
         if case .end = effect { return true } else { return false }
@@ -461,6 +461,30 @@ struct RepliesPolicyTests {
             #expect(Self.on(after: reports + [.published]) == Self.state(.on), "\(reports)")
             #expect(Self.on(after: reports + [.published, .unanswered]).trouble == nil, "\(reports)")
         }
+    }
+
+    /// The newest reason shows: the armed file's at once, then iCloud's after
+    /// a failed save, and the other way round. A first answer that did not
+    /// come leaves the line that stands.
+    @Test func theNewestReasonShows() {
+        var state = Self.state(.on)
+        let steps: [(RepliesEvent, RepliesTrouble)] = [
+            (.armedFileNotMade, .sessions), (.offered(.unanswered), .sessions), (.offered(.notSaved), .iCloud), (.armedFileNotMade, .sessions),
+            (.offered(.unanswered), .iCloud),
+        ]
+        for (index, (event, trouble)) in steps.enumerated() {
+            #expect(state.apply(event, stopped: false, reachable: true) == [])
+            #expect(state.trouble == trouble, "step \(index), \(event)")
+        }
+        Self.run(&state, [.offered(.published)])
+        #expect(state == Self.state(.on), "one line at a time: nothing is left under it")
+    }
+
+    /// A published offer takes the armed file's line away too.
+    @Test func aPublishedOfferClearsTheArmedFilesLine() {
+        var state = Self.state(.on)
+        Self.run(&state, [.armedFileNotMade, .offered(.published)])
+        #expect(state == Self.state(.on))
     }
 
     /// Every way Replies come to be not on takes the line, and what counted
