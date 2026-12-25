@@ -1066,7 +1066,12 @@ session states and the end of Claude's last message, both as received.
 NapCat looks for the stop record before every offer: while it is there, or
 if NapCat cannot check iCloud for it, NapCat makes no offer. When an offer
 ends, NapCat writes its outcome as at most one signed record. It starts no
-such write after **Unpair…** or a new pairing.
+such write after **Unpair…** or a new pairing. When an offer could not be
+saved in iCloud, when iCloud twice did not answer for an offer with none
+published in between, when this Mac's key did not sign one, or when NapCat
+could not make the file that tells sessions Replies are on, the menu and
+**Settings › Claude** say so in one line with what to do. The line goes
+with the next published offer or when Replies end.
 
 While an offer is open, NapCat looks for the reply to it, by that offer's
 own name. Every look reads the stop record first: while it is there, or
