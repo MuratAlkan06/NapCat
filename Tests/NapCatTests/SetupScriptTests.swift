@@ -40,20 +40,38 @@ struct SetupScriptTests {
 
     private static func read(_ url: URL) throws -> String { try String(contentsOf: url, encoding: .utf8) }
 
+    /// The script's lines as the shell reads them: each ends at a line feed
+    /// byte, and a carriage return in front of it stays on its line. A NUL is
+    /// dropped, as the shell drops it. The three characters Unicode equates
+    /// with `;`, a backtick and `K` stand as U+FFFD, so a line equals an ASCII
+    /// text only byte for byte.
     private static func lines(_ script: String) -> [String] {
-        script.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var text = script
+        for lookAlike in ["\u{37E}", "\u{1FEF}", "\u{212A}"] {
+            text = text.replacingOccurrences(of: lookAlike, with: "\u{FFFD}", options: .literal)
+        }
+        let scalars = text.unicodeScalars.filter { $0.value != 0 }
+        return scalars.split(separator: "\n", omittingEmptySubsequences: false).map { String($0) }
+    }
+
+    /// A line without the blanks and tabs around it, the two characters the
+    /// shell skips there. Any other white space is part of a word and stays.
+    private static func trimmed(_ line: String) -> String {
+        line.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
     }
 
     /// Executable lines: trimmed, non-blank, not a full-line shell comment.
     /// Heredoc bodies are included; no rule that uses this matches them.
     private static func codeLines(_ script: String) -> [String] {
         lines(script)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .map { trimmed($0) }
             .filter { !$0.isEmpty && !$0.hasPrefix("#") }
     }
 
+    /// Whether `pattern` matches anywhere in `line`, whatever follows the
+    /// match: asked of the NSString, whose ranges may end at any code unit.
     private static func matches(_ line: String, _ pattern: String) -> Bool {
-        line.range(of: pattern, options: .regularExpression) != nil
+        (line as NSString).range(of: pattern, options: .regularExpression).location != NSNotFound
     }
 
     // MARK: - F1: the sudoers entries
@@ -91,7 +109,7 @@ struct SetupScriptTests {
     static func parseSudoersGrant(_ script: String) -> SudoersGrant {
         var grant = SudoersGrant()
         let all = lines(script)
-        let trimmed = all.map { $0.trimmingCharacters(in: .whitespaces) }
+        let trimmed = all.map { Self.trimmed($0) }
 
         // The ONE block that generates the sudoers file: `{ … } > "$TMP"`.
         guard let end = trimmed.firstIndex(of: #"} > "$TMP""#),
@@ -114,12 +132,14 @@ struct SetupScriptTests {
                 if raw == "EOF" { inHeredoc = false; continue }
                 // The heredoc is UNQUOTED: a `$(…)` or backtick anywhere in it
                 // (comments included) would run as root while the file is
-                // generated. The one expansion allowed is the entry prefix.
+                // generated. The one expansion allowed is the entry prefix;
+                // the rest of the line is read byte for byte, as the shell
+                // reads it: no `$` (0x24) and no backtick (0x60).
                 let afterUser = raw.hasPrefix("$TARGET_USER ") ? String(raw.dropFirst("$TARGET_USER".count)) : raw
-                if afterUser.contains("$") || afterUser.contains("`") {
+                if afterUser.utf8.contains(0x24) || afterUser.utf8.contains(0x60) {
                     grant.failures.append("shell expansion in the sudoers heredoc: '\(raw)'")
                 }
-                if raw.hasSuffix("\\") {
+                if raw.utf8.last == 0x5C {  // a backslash
                     grant.failures.append("line continuation in the sudoers heredoc: '\(raw)'")
                 }
                 // Blank lines and plain `# ` comments only. `#include`,
@@ -180,7 +200,7 @@ struct SetupScriptTests {
 
         let all = lines(script)
         for index in all.indices where !block.contains(index) {
-            let line = all[index].trimmingCharacters(in: .whitespaces)
+            let line = trimmed(all[index])
             guard !line.hasPrefix("#") else { continue }
             // No passwordless grant may be written from anywhere else.
             if line.contains("NOPASSWD:") && line != sudoersSummaryLine {
@@ -198,7 +218,7 @@ struct SetupScriptTests {
         if tmpWrites != [#"} > "$TMP""#] {
             failures.append(#"$TMP must be written only by the parsed block: "# + "\(tmpWrites)")
         }
-        let sudoersInstalls = code.filter { $0.contains("install") && $0.contains(#""$SUDOERS_FILE""#) }
+        let sudoersInstalls = code.filter { $0.contains("install") && LidGuardStructureTests.holds(#""$SUDOERS_FILE""#, in: $0) }
         if sudoersInstalls != [#"/usr/bin/install -m 0440 -o root -g wheel "$TMP" "$SUDOERS_FILE""#] {
             failures.append("the sudoers file must be installed from $TMP, 0440 root:wheel, once: \(sudoersInstalls)")
         }
@@ -243,6 +263,8 @@ struct SetupScriptTests {
         let pmsetOn = "NOPASSWD: /usr/bin/pmset -a disablesleep 1\n"
         let pmsetOff = "NOPASSWD: /usr/bin/pmset -a disablesleep 0\n"
         let ch0bDisable = "$TARGET_USER ALL=(root) NOPASSWD: /usr/local/napcat/smc -k CH0B -w 02\n"
+        let comment = "# Remove with: sudo ./scripts/uninstall.sh\n"
+        let visudoCheck = #"if ! /usr/sbin/visudo -cf "$TMP"; then"#
         let mutants: [(String, String, String)] = [
             ("wildcard smc write (audit example)",
              "smc -k CHTE -w 00000000", "smc -k * -w *"),
@@ -258,6 +280,22 @@ struct SetupScriptTests {
              pmsetOff, pmsetOff + "#0 ALL=(ALL) NOPASSWD: ALL\n"),
             ("command substitution in a heredoc comment",
              "# Remove with: sudo ./scripts/uninstall.sh\n", "# Remove with: $(touch /tmp/napcat-pwn)\n"),
+            ("command substitution behind a joining letter",
+             comment, "# Remove with: \u{D4E}$(touch /tmp/napcat-pwn)\n"),
+            ("expansion whose $ carries a combining mark",
+             comment, "# Remove with: $\u{301}\n"),
+            ("backticks that carry a combining mark",
+             comment, "# Remove with: `\u{301}; touch /tmp/napcat-pwn`\u{301}\n"),
+            ("line continuation behind a joining letter",
+             comment, "# Remove with: \u{D4E}\\\n"),
+            ("line continuation in front of a NUL",
+             comment, "# Remove with: \\\0\n"),
+            ("heredoc opener whose delimiter ends in a no-break space",
+             "cat <<EOF\n", "cat <<EOF\u{A0}\n"),
+            ("rule on the line after a carriage return and a line feed",
+             comment, "# Remove with:\r\nsomeone ALL=(ALL) NOPASSWD: ALL\n"),
+            ("heredoc closed and reopened between carriage returns",
+             comment, "# Remove with:\r\nEOF\n# a\r\ntouch /tmp/napcat-pwn\n# b\r\ncat <<EOF\n"),
             ("negated (any-but) entry",
              "/usr/bin/pmset -a disablesleep 0\nEOF", "!/usr/bin/pmset -a disablesleep 0\nEOF"),
             ("duplicate entry",
@@ -267,6 +305,10 @@ struct SetupScriptTests {
             ("NOPASSWD grant written outside the heredoc",
              #"if ! /usr/sbin/visudo -cf "$TMP"; then"#,
              #"echo "$TARGET_USER ALL=(root) NOPASSWD: /bin/sh" >> "$TMP""# + "\n" + #"if ! /usr/sbin/visudo -cf "$TMP"; then"#),
+            ("second writer behind a no-break space and a #",
+             visudoCheck, "\u{A0}# || cat /tmp/napcat >> \"$TMP\"\n" + visudoCheck),
+            ("sudoers file installed under a second name",
+             visudoCheck, "/usr/bin/install -m 0440 /tmp/napcat \"$SUDOERS_FILE\"\u{301}\n" + visudoCheck),
             ("second sudoers file",
              #"SMC_DIR="/usr/local/napcat""#, #"EXTRA_SUDOERS="/etc/sudoers.d/napcat-extra""# + "\n" + #"SMC_DIR="/usr/local/napcat""#),
         ]
@@ -293,14 +335,20 @@ struct SetupScriptTests {
     static func failsafeAgentLintFailures(_ script: String) -> [String] {
         var failures: [String] = []
         let all = lines(script)
-        let openers = all.indices.filter { all[$0].trimmingCharacters(in: .whitespaces) == agentHeredocOpener }
+        let openers = all.indices.filter { trimmed(all[$0]) == agentHeredocOpener }
         guard openers.count == 1, let open = openers.first,
               let close = all[(open + 1)...].firstIndex(of: "EOF") else {
             return ["exactly one `\(agentHeredocOpener)` … `EOF` heredoc expected (the lock would be vacuous)"]
         }
         let body = all[(open + 1)..<close]
-        if body.contains(where: { $0.contains("$") || $0.contains("`") }) {
+        // Read byte for byte, as the shell reads it: no `$` (0x24), no backtick (0x60).
+        if body.contains(where: { $0.utf8.contains(0x24) || $0.utf8.contains(0x60) }) {
             failures.append("shell expansion inside the UNQUOTED agent heredoc (it would run as root at generation time)")
+        }
+        // No backslash (0x5C) and no byte 0x01 either: the file written is the
+        // text parsed below, byte for byte.
+        if body.contains(where: { $0.utf8.contains(0x5C) || $0.utf8.contains(0x01) }) {
+            failures.append("a backslash or a byte 0x01 inside the UNQUOTED agent heredoc (the file written must be the text linted here)")
         }
         let data = Data(body.joined(separator: "\n").utf8)
         guard let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else {
@@ -351,6 +399,26 @@ struct SetupScriptTests {
              "<dict>\n", "<dict>\n\t<key>Program</key>\n\t<string>/bin/sh</string>\n"),
             ("command substitution in the plist heredoc",
              "<dict>\n", "<dict>\n<!-- $(id) -->\n"),
+            ("command substitution behind a joining letter",
+             "<dict>\n", "<dict>\n<!-- \u{D4E}$(id) -->\n"),
+            ("expansion whose $ carries a combining mark",
+             "<dict>\n", "<dict>\n<!-- $\u{301} -->\n"),
+            ("backticks that carry a combining mark",
+             "<dict>\n", "<dict>\n<!-- `\u{301}; id`\u{301} -->\n"),
+            ("heredoc closed after a carriage return and a line feed",
+             "<dict>\n", "<dict>\n<!--\r\nEOF\nid\n: -->\n"),
+            ("heredoc closed by a delimiter in front of a NUL",
+             "<dict>\n", "<dict>\n<!--\nEOF\0\nid\n: -->\n"),
+            ("heredoc closed by a delimiter split over two lines",
+             "<dict>\n", "<dict>\n<!--\nE\\\nOF\nid\n: -->\n"),
+            ("last line of the plist ends in a backslash",
+             "</plist>\nEOF\n", "</plist>\\\nEOF\n"),
+            ("Program key behind a comment end split over two lines",
+             "<dict>\n", "<dict>\n<!-- -\\\n->\n\t<key>Program</key>\n\t<string>/bin/sh</string>\n<!-- -->\n"),
+            ("Program key behind a comment end that holds a byte 0x01",
+             "<dict>\n", "<dict>\n<!-- -\u{1}->\n\t<key>Program</key>\n\t<string>/bin/sh</string>\n<!-- -->\n"),
+            ("opener whose delimiter ends in a no-break space",
+             Self.agentHeredocOpener + "\n", Self.agentHeredocOpener + "\u{A0}\n"),
             ("second writer appends to the linted file",
              #"if ! /usr/bin/plutil -lint -s "$TMP_AGENT"; then"#,
              #"echo "<!-- -->" >> "$TMP_AGENT""# + "\n" + #"if ! /usr/bin/plutil -lint -s "$TMP_AGENT"; then"#),
@@ -379,7 +447,7 @@ struct SetupScriptTests {
     }
 
     private static func touchesUserHome(_ line: String) -> Bool {
-        ["$TARGET_HOME", "$AGENT_DIR", "$AGENT_FILE", "$DEFAULTS_PLIST"].contains { line.contains($0) }
+        ["$TARGET_HOME", "$AGENT_DIR", "$AGENT_FILE", "$DEFAULTS_PLIST"].contains { LidGuardStructureTests.holds($0, in: line) }
     }
 
     /// Every F2 violation across both scripts; empty == locked.
@@ -480,6 +548,15 @@ struct SetupScriptTests {
             ("symlink test neutered", {
                 $0.replacingOccurrences(of: #"if [ -L "$1" ]; then"#, with: "if false; then")
             }),
+            ("symlink test spelled with U+037E for its semicolon", {
+                $0.replacingOccurrences(of: #"if [ -L "$1" ]; then"#, with: "if [ -L \"$1\" ]\u{37E} then\nfalse\nthen")
+            }),
+            ("root write to a path whose variable carries a combining mark", {
+                $0.replacingOccurrences(of: firstTempFile, with: firstTempFile + "/bin/mkdir \"$AGENT_DIR\u{301}\"\n")
+            }),
+            ("root redirect to a path whose variable carries a combining mark", {
+                $0.replacingOccurrences(of: firstTempFile, with: firstTempFile + ": > \"$AGENT_FILE\u{301}\"\n")
+            }),
             ("~/Library refusal moved after the first write", {
                 $0.replacingOccurrences(of: libraryRefusal, with: "")
                     .replacingOccurrences(of: firstTempFile, with: libraryRefusal + firstTempFile)
@@ -568,6 +645,9 @@ struct SetupScriptTests {
                         .replacingOccurrences(of: rootCheck, with: pinAndUmask + rootCheck)
                 }),
                 ("umask dropped", { $0.replacingOccurrences(of: "\numask 022\n", with: "\n") }),
+                ("PATH reassigned later, its = with a combining mark", {
+                    $0.replacingOccurrences(of: rootCheck, with: "PATH=\u{301}/tmp:$PATH\n" + rootCheck)
+                }),
                 ("PATH reassigned later", {
                     $0.replacingOccurrences(of: rootCheck, with: #"export PATH="$HOME/bin:$PATH""# + "\n" + rootCheck)
                 }),
@@ -600,7 +680,7 @@ struct SetupScriptTests {
         let code = codeLines(script)
         if let start = all.firstIndex(of: smcGuardFunction),
            let end = all[start...].firstIndex(of: "}") {
-            let body = all[start...end].map { $0.trimmingCharacters(in: .whitespaces) }
+            let body = all[start...end].map { trimmed($0) }
             for rule in [#"for path in /usr/local "$SMC_DIR" "$SMC_BIN"; do"#,
                          #"if [ -L "$path" ]; then"#,
                          #"if [ "$owner" -ne 0 ]; then"#,
@@ -629,7 +709,7 @@ struct SetupScriptTests {
             failures.append("a failed helper check must skip only the smc step, never exit")
         }
         // The helper runs ONLY inside the run branch, after the guard.
-        let runs = code.indices.filter { code[$0].contains(#""$SMC_BIN" -k"#) }
+        let runs = code.indices.filter { LidGuardStructureTests.holds(#""$SMC_BIN" -k"#, in: code[$0]) }
         if runs.isEmpty { failures.append("no smc invocation found (the lock would be vacuous)") }
         for index in runs where index <= runBranch {
             failures.append("smc runs as root before the helper check: '\(code[index])'")
@@ -658,6 +738,8 @@ struct SetupScriptTests {
             ("skip turned into an abort", Self.smcGuardBranch, Self.smcGuardBranch + "\n    exit 1"),
             ("helper run before the check", Self.smcGuardCall,
              #""$SMC_BIN" -k CHTE -w 00000000"# + "\n" + Self.smcGuardCall),
+            ("helper run before the check, its option with a combining mark", Self.smcGuardCall,
+             "\"$SMC_BIN\" -k\u{301}\n" + Self.smcGuardCall),
         ]
         for (name, target, replacement) in mutants {
             let mutant = original.replacingOccurrences(of: target, with: replacement)
@@ -711,7 +793,7 @@ struct SetupScriptTests {
             return ["\(shortNameFunctionHead) is missing from setup.sh or uninstall.sh"]
         }
         if function != twin { failures.append("setup.sh and uninstall.sh carry different is_valid_short_name bodies") }
-        let body = lines(function).map { $0.trimmingCharacters(in: .whitespaces) }
+        let body = lines(function).map { trimmed($0) }
         let newlineCase = body.firstIndex(of: #"*$'\n'* | *$'\r'*) return 1 ;;"#)
         let match = body.firstIndex(of: #"[[ "$1" =~ ^[a-z_][a-z0-9_-]*$ ]]"#)
         if let newlineCase, let match {
