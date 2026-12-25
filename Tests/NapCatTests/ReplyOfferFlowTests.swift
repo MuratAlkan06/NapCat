@@ -123,6 +123,8 @@ final class ReplyOfferWorld: @unchecked Sendable {
     let onMint = Inside<ReplySlotID>()
     let onKeep = Inside<Void>()
     let onFact = Inside<Void>()
+    /// Run once as the host next reads its clock, in the turn that does.
+    let onClock = Inside<Void>()
 
     /// `remembered`: the stored value the names' store is built over.
     init(paired: Bool = true, starts: Bool = true, remembered: Any? = nil,
@@ -168,7 +170,11 @@ final class ReplyOfferWorld: @unchecked Sendable {
     func makeHost(stop: (isStopped: @Sendable () -> Bool, isThere: @Sendable () -> Void)? = nil, unpaired: @escaping @Sendable () -> Void = {},
                   halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {
         let (queue, link, slot, doors, steps, time, key) = (queue, link, slot, doors, steps, time, key)
-        let (stopped, isDeaf, onSign, onMint, onFact) = (stopped, isDeaf, onSign, onMint, onFact)
+        let (stopped, isDeaf, onSign, onMint, onFact, onClock) = (stopped, isDeaf, onSign, onMint, onFact, onClock)
+        let hostClock: @Sendable () -> ReplyClockReading = { [hostClock] in
+            onClock.pass(())
+            return hostClock()
+        }
         let (lines, deskLines, roundLines, refusals, minted, founds) = (lines, deskLines, roundLines, refusals, minted, founds)
         let after: ReplyFlowTimer.After = { time.after($0, $1) }
         let refused: @Sendable (MacSignerRefusal) -> Void = {
