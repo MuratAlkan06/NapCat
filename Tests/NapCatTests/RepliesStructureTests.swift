@@ -16,8 +16,10 @@ import Testing
 ///    rounds';
 /// 3. the road is pinned whole: the off funnel, the trip sink, the
 ///    construction, the start, the owner's gesture, the stored off, the
-///    armed file's making and removal, and the map from what the host told
-///    to what the owner reads, with no `default`;
+///    armed file's making and removal, the map from what the host told to
+///    what the owner reads, and what the offers' side tells: its hand-over,
+///    the reading of the flow's codes, the line and its twin (#425); with no
+///    `default`;
 /// 4. the controller is built in its factory alone, pinned whole;
 /// 5. the armed file's name stands on one line of the app and on the link
 ///    helper's one, its path at its sites, its removal is called on three,
@@ -73,7 +75,9 @@ struct RepliesStructureTests {
         ], "the policy's state is kept by the controller alone")
         failures += Host.sites(sources.filter { $0.name == switchFile }, #"\bstate\b"#, [switchFile: [
             "private(set) var state = RepliesState()": 1, "var phase: RepliesPhase { state.phase }": 1,
-            "var note: RepliesNote? { state.note }": 1, "if !state.enabled { storeOff() }": 1, "let before = state": 1,
+            // AMENDED (#425, deliberate): the panel's reading of why offers do
+            // not get through joins, nine lines (was: eight).
+            "var note: RepliesNote? { state.note }": 1, "var trouble: RepliesTrouble? { state.trouble }": 1, "if !state.enabled { storeOff() }": 1, "let before = state": 1,
             "for effect in state.apply(event, stopped: stopInForce(), reachable: reachable) {": 1,
             "if state != before { changeHandler?() }": 1, "guard state.enabled else { return }": 1,
         ]], "the state is changed by run alone, with the stopped fact read as the event runs")
@@ -102,7 +106,10 @@ struct RepliesStructureTests {
 
     // AMENDED (#388, deliberate): the start hands the host factory the
     // closure of no pairing beside the trip sink (was: the trip sink alone).
-    static let startLine = "let host = self.host ?? makeHost(Self.unpairedSink(controller: self), Self.haltSink(armedFile: armedFile, controller: self))"
+    // AMENDED (#425, deliberate): and the closure that tells what became of
+    // an offer between the two (was: the two alone).
+    static let startLine = "let host = self.host ?? makeHost(Self.unpairedSink(controller: self), Self.offeredSink(controller: self), "
+        + "Self.haltSink(armedFile: armedFile, controller: self))"
     // AMENDED (#388, deliberate): and the three lines of `liveHost`: the host
     // it builds, handed to the offers' doors and returned (was: none).
     static let hostSites: [String: Int] = [
@@ -149,6 +156,7 @@ struct RepliesStructureTests {
             ("the host's version named", Host.appended(sources, "MenuStateModel.swift", "\nlet zz = ReplyLinkHost.lowestVersion")),
             ("a host made and kept elsewhere", Self.swapped(sources, funnel, funnel + "        let zz = makeHost({ _ in })\n")),
             ("a host made with no closure of no pairing", Self.swapped(sources, "makeHost(Self.unpairedSink(controller: self), Self", "makeHost({}, Self")),
+            ("a host made with a deaf closure for the offers", Self.swapped(sources, "Self.offeredSink(controller: self), Self", "{ _ in }, Self")),
             ("a mint from the app", Host.appended(sources, "NapCatApp.swift", "\nfunc zz(_ h: Spare) { h.mint(on: id, shown: s) }")),
         ]
         let controls: [(String, Sources)] = [
@@ -204,17 +212,25 @@ struct RepliesStructureTests {
     // AMENDED (#395, deliberate): the reply rounds are built on one line
     // between the desk's and the flow's, and the flow's line hands them over
     // (was: without them).
+    // AMENDED (#425, deliberate): the head takes the closure for what became
+    // of an offer on the line of no pairing's, and the flow's code is logged,
+    // then told to it where it counts (was: without it; logged alone).
     static let hostWhole = [
         "nonisolated static func liveHost(socketPath: String, keys: PairedKeyStore, database: (any ReplyRecordDatabase)?, names: ReplyRecordNames?,",
         "queue: DispatchQueue, stop: (isStopped: @Sendable () -> Bool, isThere: @Sendable () -> Void),",
-        "unpaired: @escaping @Sendable () -> Void, halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {",
+        "unpaired: @escaping @Sendable () -> Void, offered: @escaping @Sendable (RepliesOfferReport) -> Void, halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {",
         "let doors = ReplyOfferDoors() let flow: ReplyOfferFlow? if let database, let names {",
-        "let refused: @Sendable (MacSignerRefusal) -> Void = { if Self.saysUnpaired($0) { unpaired() } }",
+        // AMENDED (#425, deliberate): a refusal that is not told as no pairing
+        // is told to the offers' closure where it counts (was: the class
+        // alone).
+        "let refused: @Sendable (MacSignerRefusal) -> Void = { " + refusedLine + " }",
         writerLine, signerLine, deskLine,
         "noStatusCount: { doors.noStatusCount }, refused: refused, audit: { RepliesLog.record(.offerStatus($1)) })",
-        roundsLine, flowLine, flowClockLine, "audit: { RepliesLog.record(.offer($0)) })",
+        roundsLine, flowLine, flowClockLine,
+        "audit: { RepliesLog.record(.offer($0)) if let report = Self.offerReport($0) { offered(report) } })",
         "} else { flow = nil RepliesLog.record(.noOffers) }", Host.construction, "doors.host = host return host }",
     ].joined(separator: " ")
+    static let refusedLine = "if Self.saysUnpaired($0) { unpaired() } else if let report = Self.refusalReport($0) { offered(report) }"
     static let writerLine = "let writer = ReplyRecordWriter(database: database)"
     static let signerLine = "let signer = MacSigner(keys: keys, enclave: MacEnclaveSigner())"
     static let deskLine = "let desk = ReplyStatusDesk(signer: signer, writer: writer, queue: queue, clock: ReplyClock.now,"
@@ -245,7 +261,9 @@ struct RepliesStructureTests {
         + " audit(.ended(cause)) case .storeNote(let note): writeNote(note) " + noteReadBackLine
         + " case .clearNote: clearNote() " + noteGoneLine
         + " case .storeOff: storeOff() case .readSlot: readPairing() case .start: listen()"
-        + " case .makeArmedFile: if !RepliesArmedFile.make(at: armedFile) { audit(.armedFileNotMade) }"
+        // AMENDED (#425, deliberate): an armed file that could not be made is
+        // logged, then told to the policy (was: logged alone).
+        + " case .makeArmedFile: " + makeLine
         + " case .askRearm: askRearm() case .dropRearm: dropRearm() } }"
     static let noteReadBackLine = "if readNote().note != note { audit(.noteNotReadBack) }"
     static let noteGoneLine = "if !readNote().isGone { audit(.noteNotCleared) }"
@@ -274,8 +292,10 @@ struct RepliesStructureTests {
         "stopInForce: { [weak remoteApprovals] in remoteApprovals?.stopInForce ?? true },", askLine, dropLine, sweepLine,
         hostLine, joinLine, "return controller", "}",
     ].joined(separator: " ")
+    // AMENDED (#425, deliberate): three closures, in the head's order (was:
+    // two, without the offers').
     static let hostLine = "makeHost: { Self.liveHost(socketPath: socketPath, keys: keys, database: database, names: names, queue: queue, stop: stop,"
-        + " unpaired: $0, halted: $1) })"
+        + " unpaired: $0, offered: $1, halted: $2) })"
     static let queueLine = #"let queue = DispatchQueue(label: "com.muratalkan.napcat.replies.offers")"#
     static let databaseLine = "let database = " + PhoneTransportStructureTests.replyFactoryCall
     /// The names' store, on one line, over the value read from the app's own
@@ -330,9 +350,40 @@ struct RepliesStructureTests {
     static let refusalWhole = "nonisolated static func saysUnpaired(_ refusal: MacSignerRefusal) -> Bool { switch refusal {"
         + " case .noPairing: true case .unpairOutstanding: true case .notLive: true case .unreadable: false case .messageRefused: false"
         + " case .restoreRefused: false case .keyMismatch: false case .signatureRefused: false } }"
+    /// #425: the one closure that tells the policy what became of an offer,
+    /// and the reading of the flow's codes that runs it: fourteen arms, no
+    /// `default`.
+    static let offeredWhole = "nonisolated static func offeredSink(controller: RepliesController) -> @Sendable (RepliesOfferReport) -> Void {"
+        + " { [weak controller] report in Task { @MainActor in controller?.run(.offered(report)) } } }"
+    static let reportWhole = "nonisolated static func offerReport(_ line: ReplyOfferLine) -> RepliesOfferReport? { switch line {"
+        + " case .published: .published case .replaced: nil case .overtaken: nil case .stopInForce: nil case .stopThere: nil"
+        + " case .stopUnread: .unanswered case .noTail: nil case .nothingShown: nil case .notMinted: nil case .endedFirst: nil"
+        + " case .notSigned: nil case .notConfirmed: .unanswered case .notSaved: .notSaved case .nameTaken: nil } }"
+    /// #425: and the reading of the signer's refusals for the same closure:
+    /// eight arms, no `default`.
+    static let refusalReportWhole = "nonisolated static func refusalReport(_ refusal: MacSignerRefusal) -> RepliesOfferReport? { switch refusal {"
+        + " case .noPairing: nil case .unpairOutstanding: nil case .notLive: nil case .unreadable: nil case .messageRefused: nil"
+        + " case .restoreRefused: .notSigned case .keyMismatch: .notSigned case .signatureRefused: .notSigned } }"
+    /// #425: the line for offers that do not get through, and its twin at the
+    /// panel's top level.
+    static let troubleWhole = "nonisolated static func repliesTroubleLine(_ trouble: RepliesTrouble) -> PanelLine { switch trouble {"
+        + " case .iCloud: PanelLine(text: repliesICloudText, severity: .warning)"
+        + " case .sessions: PanelLine(text: repliesSessionsText, severity: .warning)"
+        + " case .key: PanelLine(text: repliesKeyText, severity: .warning) } }"
+    static let troublePanelWhole = "nonisolated static func repliesTroublePanelLine(_ trouble: RepliesTrouble) -> PanelLine { switch trouble {"
+        + " case .iCloud: PanelLine(text: repliesICloudText, severity: .warning)"
+        + " case .sessions: PanelLine(text: repliesSessionsPanelText, severity: .warning)"
+        + " case .key: PanelLine(text: repliesKeyPanelText, severity: .warning) } }"
     // AMENDED (#388, deliberate): the two above, the launch member and the
     // host's three sinks join (was: seventeen pins).
+    // AMENDED (#425, deliberate): twenty-eight, with the offers' closure, the
+    // readings of the flow's codes and of the signer's refusals, the line and
+    // its twin (was: twenty-three).
     static let pins: [WholePin] = [
+        (switchFile, #"\bfunc\s+offeredSink\b"#, offeredWhole), (switchFile, #"\bfunc\s+offerReport\b"#, reportWhole),
+        (switchFile, #"\bfunc\s+refusalReport\b"#, refusalReportWhole),
+        ("MenuStateModel.swift", #"\bfunc\s+repliesTroubleLine\b"#, troubleWhole),
+        ("MenuStateModel.swift", #"\bfunc\s+repliesTroublePanelLine\b"#, troublePanelWhole),
         (switchFile, #"\bfunc\s+idleSink\b"#, idleSinkWhole), (switchFile, #"\bfunc\s+tailSink\b"#, tailSinkWhole),
         (switchFile, #"\bfunc\s+statusSink\b"#, statusSinkWhole),
         (switchFile, #"\bfunc\s+deleteRememberedRecords\b"#, launchWhole),
@@ -347,6 +398,9 @@ struct RepliesStructureTests {
         (switchFile, #"\bfunc\s+perform\b"#, performWhole), (switchFile, #"\bfunc\s+make\b"#, makeWhole),
         (switchFile, #"\bfunc\s+remove\b"#, removeWhole), (policyFile, #"\binit\b"#, noteWhole),
     ]
+
+    /// The line's arm for iCloud, in both functions.
+    static let troubleArm = "case .iCloud: PanelLine(text: repliesICloudText, severity: .warning)"
 
     /// `sources`: `uncutPathSources()`.
     static func roadFailures(_ sources: Sources) -> [String] {
@@ -396,7 +450,33 @@ struct RepliesStructureTests {
             ("the rounds left out of the flow", Self.swapped(sources, "desk: desk, rounds: rounds, queue", "desk: desk, rounds: zzRounds, queue")),
             ("the host left out of the offers' doors", Self.swapped(sources, "        doors.host = host\n", "")),
             ("the start with no closure of no pairing", Self.swapped(sources, "makeHost(Self.unpairedSink(controller: self), Self", "makeHost({}, Self")),
-            ("a class of refusals of the host's own", Self.swapped(sources, "if Self.saysUnpaired($0) { unpaired() }", "unpaired()")),
+            // AMENDED (#425, deliberate): over the line as it is now (was: the
+            // class alone).
+            ("a class of refusals of the host's own", Self.swapped(sources, Self.refusedLine, "unpaired()")),
+            ("a refusal of the key told as no pairing", Self.swapped(sources, Self.refusedLine,
+                                                                    "if Self.saysUnpaired($0) || Self.refusalReport($0) != nil { unpaired() }")),
+            ("a refusal of the key told to nobody", Self.swapped(sources, Self.refusedLine, "if Self.saysUnpaired($0) { unpaired() }")),
+            ("a default arm in the reading of the refusals", Self.swapped(sources, "        case .signatureRefused: .notSigned\n", "        default: .notSigned\n")),
+            ("an unreadable key told as one that did not sign", Self.swapped(sources, "        case .unreadable: nil\n", "        case .unreadable: .notSigned\n")),
+            // #425: what became of an offer: its hand-over, the reading of
+            // the flow's codes, and the line's two functions.
+            ("a hand-over of a report that waits", Self.swapped(sources, "report in Task { @MainActor in controller?.run(.offered(report)) } }",
+                                                                "report in DispatchQueue.main.sync { controller?.run(.offered(report)) } }")),
+            ("a hand-over of a report that raises another event", Self.swapped(sources, "controller?.run(.offered(report))", "controller?.run(.switchedOff)")),
+            ("a default arm in the reading of the flow's codes", Self.swapped(sources, "        case .nameTaken: nil\n", "        default: nil\n")),
+            ("the flow's code told to nobody", Self.swapped(sources, "if let report = Self.offerReport($0) { offered(report) }", "")),
+            ("the flow's code told as no pairing", Self.swapped(sources, "if let report = Self.offerReport($0) { offered(report) }",
+                                                                "if Self.offerReport($0) != nil { unpaired() }")),
+            ("a default arm in the line", Host.mutate(sources, "MenuStateModel.swift") {
+                $0.replacingOccurrences(of: "case .sessions: PanelLine(text: repliesSessionsText", with: "default: PanelLine(text: repliesSessionsText") }),
+            ("a default arm in the line's twin", Host.mutate(sources, "MenuStateModel.swift") {
+                $0.replacingOccurrences(of: "case .sessions: PanelLine(text: repliesSessionsPanelText", with: "default: PanelLine(text: repliesSessionsPanelText") }),
+            ("the panel given the words under the switch", Host.mutate(sources, "MenuStateModel.swift") {
+                $0.replacingOccurrences(of: "repliesSessionsPanelText, severity", with: "repliesSessionsText, severity") }),
+            ("an armed file that could not be made logged alone", Self.swapped(sources, "audit(.armedFileNotMade); run(.armedFileNotMade)",
+                                                                               "audit(.armedFileNotMade)")),
+            ("the line shown as a calm fact", Host.mutate(sources, "MenuStateModel.swift") {
+                $0.replacingOccurrences(of: Self.troubleArm, with: "case .iCloud: PanelLine(text: repliesICloudText, severity: .info)") }),
             // #388: the launch member and the factory's parts.
             ("a sweep where the build does not reach iCloud", Self.swapped(sources, "        guard reachable else { return }\n        sweepRecords()\n", "        sweepRecords()\n")),
             ("a signer built in the factory", Self.swapped(sources, "        let controller = RepliesController(\n",
@@ -448,7 +528,8 @@ struct RepliesStructureTests {
     static let linkPlaceLine = #"public static let armedFileRelativePath = SeamPaths.directoryRelativePath + "/napcat-reply-armed""#
     static let nameSites: [String: [String: Int]] = [switchFile: [nameLine: 1], LinkStructureTests.pathsPath: [linkPlaceLine: 1]]
     static let removalLine = "RepliesArmedFile.remove(at: armedFile)"
-    static let makeLine = "if !RepliesArmedFile.make(at: armedFile) { audit(.armedFileNotMade) }"
+    // AMENDED (#425, deliberate): and tells the policy so (was: logs it alone).
+    static let makeLine = "if !RepliesArmedFile.make(at: armedFile) { audit(.armedFileNotMade); run(.armedFileNotMade) }"
     /// The type's lines: its declaration, its removal on three (the trip
     /// sink, the off funnel and the controller's construction, which is
     /// launch), its making on one.
@@ -670,7 +751,9 @@ struct RepliesStructureTests {
         "PairingController.swift": [PairingStructureTests.killSwitchLine: 1, PairingStructureTests.commitHooksLine: 2],
         toggleFile: [clearedCall: 1, "replies?.remoteStopArrived()": 1],
         "MenuContentView.swift": ["replies?.setChangeHandler { [weak self] in": 1, "replies?.reconcile()": 2],
-        "MenuStateModel.swift": ["repliesPhase = replies?.phase ?? .off": 1, "repliesNote = replies?.note": 1,
+        // AMENDED (#425, deliberate): and why offers do not get through (was:
+        // the phase and the note).
+        "MenuStateModel.swift": ["repliesPhase = replies?.phase ?? .off": 1, "repliesNote = replies?.note": 1, "repliesTrouble = replies?.trouble": 1,
                                  "replies?.setReplies(enabled)": 1],
         "SettingsContent.swift": [
             "let status: [PanelLine] = replies.isOn || replies.status.severity != .nominal ? [replies.status] : []": 3,

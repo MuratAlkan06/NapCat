@@ -34,6 +34,10 @@ import os
 // neither the switch nor the code. The owner's switch-on here, once the store
 // confirms it, removes the code.
 //
+// WHAT BECOMES OF AN OFFER reaches the policy as one closed value
+// (`offeredSink`, pinned whole), handed over without waiting. It has no
+// effect there: it shows one line, or takes it away.
+//
 // The main actor waits on the link queue through the host's `start` and
 // `kill` alone; the link queue never waits on the main actor. The pairing is
 // read off the main actor, since the keychain can be slow to answer.
@@ -135,9 +139,10 @@ enum RepliesArmedFile {
 @MainActor
 final class RepliesController {
     /// Builds the host around the one closure that tells the policy of a
-    /// reading and the sink its own off is told to (`liveHost` in the app;
-    /// tests inject their own socket and slot).
-    typealias HostFactory = (_ unpaired: @escaping @Sendable () -> Void, _ halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost
+    /// reading, the one that tells it what became of an offer, and the sink
+    /// its own off is told to (`liveHost` in the app; tests inject their own
+    /// socket and slot).
+    typealias HostFactory = (_ unpaired: @escaping @Sendable () -> Void, _ offered: @escaping @Sendable (RepliesOfferReport) -> Void, _ halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost
 
     private let armedFile: String
     /// Whether this build reaches iCloud: a fact of the build, read once.
@@ -238,7 +243,7 @@ final class RepliesController {
             askRearm: { [weak remoteApprovals] in remoteApprovals?.rearmForReplies() },
             dropRearm: { [weak remoteApprovals] in remoteApprovals?.dropRearm() },
             sweepRecords: { queue.async { names?.sweep() } },
-            makeHost: { Self.liveHost(socketPath: socketPath, keys: keys, database: database, names: names, queue: queue, stop: stop, unpaired: $0, halted: $1) })
+            makeHost: { Self.liveHost(socketPath: socketPath, keys: keys, database: database, names: names, queue: queue, stop: stop, unpaired: $0, offered: $1, halted: $2) })
         remoteApprovals.join(controller)
         return controller
     }
@@ -248,15 +253,20 @@ final class RepliesController {
     /// the sink its own off is told to, and the offers' three sinks, each one
     /// hand-over that never waits. Built with it, at the first start and not
     /// before, each on one line: the writer, the signer, the status desk, the
-    /// reply rounds and the offer flow (lint-locked).
+    /// reply rounds and the offer flow (lint-locked). The flow's code is
+    /// logged, then told to `offered` where it counts (`offerReport`); a
+    /// refused signature is told as no pairing (`saysUnpaired`) or, when it
+    /// is not, to `offered` where it counts (`refusalReport`).
     nonisolated static func liveHost(socketPath: String, keys: PairedKeyStore, database: (any ReplyRecordDatabase)?, names: ReplyRecordNames?,
                                      queue: DispatchQueue, stop: (isStopped: @Sendable () -> Bool, isThere: @Sendable () -> Void),
-                                     unpaired: @escaping @Sendable () -> Void,
+                                     unpaired: @escaping @Sendable () -> Void, offered: @escaping @Sendable (RepliesOfferReport) -> Void,
                                      halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {
         let doors = ReplyOfferDoors()
         let flow: ReplyOfferFlow?
         if let database, let names {
-            let refused: @Sendable (MacSignerRefusal) -> Void = { if Self.saysUnpaired($0) { unpaired() } }
+            let refused: @Sendable (MacSignerRefusal) -> Void = {
+                if Self.saysUnpaired($0) { unpaired() } else if let report = Self.refusalReport($0) { offered(report) }
+            }
             let writer = ReplyRecordWriter(database: database)
             let signer = MacSigner(keys: keys, enclave: MacEnclaveSigner())
             let desk = ReplyStatusDesk(signer: signer, writer: writer, queue: queue, clock: ReplyClock.now,
@@ -264,7 +274,10 @@ final class RepliesController {
             let rounds = ReplyRounds(doors: doors, names: names, queue: queue, clock: ReplyClock.now, isStopped: stop.isStopped, audit: { RepliesLog.record(.offerRound($0)) })
             flow = ReplyOfferFlow(doors: doors, database: database, names: names, signer: signer, writer: writer, desk: desk, rounds: rounds, queue: queue,
                                   clock: ReplyClock.now, isStopped: stop.isStopped, stopIsThere: stop.isThere, refused: refused,
-                                  audit: { RepliesLog.record(.offer($0)) })
+                                  audit: {
+                                      RepliesLog.record(.offer($0))
+                                      if let report = Self.offerReport($0) { offered(report) }
+                                  })
         } else {
             flow = nil
             RepliesLog.record(.noOffers)
@@ -307,6 +320,34 @@ final class RepliesController {
         { [weak controller] in Task { @MainActor in controller?.run(.slotRead(false)) } }
     }
 
+    /// The one closure that tells the policy what became of an offer (pinned
+    /// whole): from any queue, without waiting. What the policy hears is the
+    /// closed value alone, which says nothing of the pairing.
+    nonisolated static func offeredSink(controller: RepliesController) -> @Sendable (RepliesOfferReport) -> Void {
+        { [weak controller] report in Task { @MainActor in controller?.run(.offered(report)) } }
+    }
+
+    /// What the offer flow's code tells the policy (pinned whole): one arm
+    /// for each code, no `default`. nil tells it nothing.
+    nonisolated static func offerReport(_ line: ReplyOfferLine) -> RepliesOfferReport? {
+        switch line {
+        case .published: .published
+        case .replaced: nil
+        case .overtaken: nil
+        case .stopInForce: nil
+        case .stopThere: nil
+        case .stopUnread: .unanswered
+        case .noTail: nil
+        case .nothingShown: nil
+        case .notMinted: nil
+        case .endedFirst: nil
+        case .notSigned: nil
+        case .notConfirmed: .unanswered
+        case .notSaved: .notSaved
+        case .nameTaken: nil
+        }
+    }
+
     /// Whether a refused signature is told to the policy as a reading of the
     /// slot is (pinned whole): one arm for each refusal, no `default`.
     /// Nothing whose signature was refused is written.
@@ -320,6 +361,23 @@ final class RepliesController {
         case .restoreRefused: false
         case .keyMismatch: false
         case .signatureRefused: false
+        }
+    }
+
+    /// What a refused signature tells the policy of the offers (pinned
+    /// whole): one arm for each refusal, no `default`. The three that say this
+    /// Mac's key did not sign; none of them is told as no pairing. nil tells
+    /// it nothing.
+    nonisolated static func refusalReport(_ refusal: MacSignerRefusal) -> RepliesOfferReport? {
+        switch refusal {
+        case .noPairing: nil
+        case .unpairOutstanding: nil
+        case .notLive: nil
+        case .unreadable: nil
+        case .messageRefused: nil
+        case .restoreRefused: .notSigned
+        case .keyMismatch: .notSigned
+        case .signatureRefused: .notSigned
         }
     }
 
@@ -362,6 +420,9 @@ final class RepliesController {
     /// What the host's own off left for the owner to read, in this run or in
     /// a past one.
     var note: RepliesNote? { state.note }
+    /// Why offers do not get through while Replies are on; nil while none is
+    /// known.
+    var trouble: RepliesTrouble? { state.trouble }
 
     /// Called (on the main actor) after every change they render.
     func setChangeHandler(_ handler: (() -> Void)?) {
@@ -467,7 +528,7 @@ final class RepliesController {
         case .start:
             listen()
         case .makeArmedFile:
-            if !RepliesArmedFile.make(at: armedFile) { audit(.armedFileNotMade) }
+            if !RepliesArmedFile.make(at: armedFile) { audit(.armedFileNotMade); run(.armedFileNotMade) }
         case .askRearm:
             askRearm()
         case .dropRearm:
@@ -504,7 +565,7 @@ final class RepliesController {
     /// switch whose pairing read paired.
     private func listen() {
         guard state.enabled else { return }
-        let host = self.host ?? makeHost(Self.unpairedSink(controller: self), Self.haltSink(armedFile: armedFile, controller: self))
+        let host = self.host ?? makeHost(Self.unpairedSink(controller: self), Self.offeredSink(controller: self), Self.haltSink(armedFile: armedFile, controller: self))
         self.host = host
         let started = host.start()
         audit(started ? .listening : .listenFailed)

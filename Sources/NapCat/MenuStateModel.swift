@@ -289,11 +289,12 @@ final class MenuStateModel: ObservableObject {
     @Published private(set) var remoteApprovalsRearming = false
     @Published private(set) var remoteApprovalsRearmFailed = false
     // F4 replies mirrors: where the Replies switch stands, what the host's
-    // own off left for the owner to read, and whether the re-arm that is
-    // out was asked for by this switch. No controller (debugBattery mode)
-    // ⇒ off, no row, no line.
+    // own off left for the owner to read, why offers do not get through
+    // while it is on, and whether the re-arm that is out was asked for by
+    // this switch. No controller (debugBattery mode) ⇒ off, no row, no line.
     @Published private(set) var repliesPhase: RepliesPhase = .off
     @Published private(set) var repliesNote: RepliesNote?
+    @Published private(set) var repliesTrouble: RepliesTrouble?
     @Published private(set) var repliesRearming = false
     /// F4 slice S-PAIR-C1 mirror — what Settings › Claude shows for the
     /// pairing. No controller (debugBattery mode) ⇒ nil, no rows.
@@ -488,6 +489,7 @@ final class MenuStateModel: ObservableObject {
         remoteApprovalsRearmFailed = remoteApprovals?.rearmFailed ?? false
         repliesPhase = replies?.phase ?? .off
         repliesNote = replies?.note
+        repliesTrouble = replies?.trouble
         repliesRearming = remoteApprovals?.rearmingReplies ?? false
         remoteApprovalsFinding = remoteApprovals?.finding
         remoteApprovalsLifetimeSeconds = remoteApprovals?.promptLifetimeSeconds ?? RemoteApprovalsPolicy.defaultPromptLifetimeSeconds
@@ -772,12 +774,19 @@ final class MenuStateModel: ObservableObject {
     var repliesEnabled: Bool { repliesPhase != .off }
 
     /// Where the Replies switch stands (nil without its controller), under
-    /// the switch in Settings › Claude.
-    var repliesStatus: PanelLine? { repliesVisible ? Self.repliesStatus(phase: repliesPhase) : nil }
+    /// the switch in Settings › Claude: while Replies are on and offers do
+    /// not get through, that, in place of the line that it listens.
+    var repliesStatus: PanelLine? {
+        guard repliesVisible else { return nil }
+        return repliesTrouble.map(Self.repliesTroubleLine) ?? Self.repliesStatus(phase: repliesPhase)
+    }
 
     /// The same below the panel's cards while it is not nominal, in words
     /// that say what to do from there.
-    var repliesPanelStatus: PanelLine? { repliesVisible ? Self.repliesPanelStatus(phase: repliesPhase) : nil }
+    var repliesPanelStatus: PanelLine? {
+        guard repliesVisible else { return nil }
+        return repliesTrouble.map(Self.repliesTroublePanelLine) ?? Self.repliesPanelStatus(phase: repliesPhase)
+    }
 
     /// What the host's own off left for the owner to read, under the switch
     /// until the owner turns Replies on again.
@@ -855,12 +864,14 @@ final class MenuStateModel: ObservableObject {
             // row's caption, where it surfaces and is acted on.
             // S-PAIR-C1: the pairing line (nominal in every state but a
             // refused Unpair, #240, whose warning raises the badge). F4
-            // replies: a host that could not listen and what the host's own
-            // off left. No paired iPhone and no iCloud raise no badge, as on
-            // the Remote approvals row; the stop is that row's.
+            // replies: a host that could not listen, what the host's own off
+            // left and offers that do not get through. No paired iPhone and
+            // no iCloud raise no badge, as on the Remote approvals row; the
+            // stop is that row's.
             return [hookStatus.severity, claudeAwakeLine?.severity ?? .nominal, hookVersionStatus?.severity ?? .nominal,
                     remoteApprovalsPolicyLine?.severity ?? .nominal, pairingLine?.severity ?? .nominal,
-                    repliesVisible ? Self.repliesBadgeSeverity(phase: repliesPhase) : .nominal, repliesNoteLine?.severity ?? .nominal]
+                    repliesVisible ? Self.repliesBadgeSeverity(phase: repliesPhase) : .nominal, repliesNoteLine?.severity ?? .nominal,
+                    repliesTrouble.map { Self.repliesTroubleLine($0).severity } ?? .nominal]
         }
     }
 
@@ -1889,17 +1900,49 @@ final class MenuStateModel: ObservableObject {
     }
 
     nonisolated static let repliesUnconfirmedText =
-        "Replies turned off — a session reported a reply it could not confirm. Its words may still be in that conversation: type nothing there, and clear or close it. Turn Replies on here to resume."
+        "Replies are off — a session reported a reply it could not confirm. Its words may still be in that conversation: type nothing there, and clear or close it. Turn Replies on here to resume."
     nonisolated static let repliesNoWordText =
-        "Replies turned off — no word from a session after a reply. Its words may still be in that conversation: type nothing there, and clear or close it. Turn Replies on here to resume."
+        "Replies are off — no word from a session after a reply. Its words may still be in that conversation: type nothing there, and clear or close it. Turn Replies on here to resume."
     nonisolated static let repliesCommandText =
-        "Replies turned off — a session reported a reply as a command. Check that session, then turn Replies on here to resume."
+        "Replies are off — a session reported a reply as a command. Check that session, then turn Replies on here to resume."
     nonisolated static let repliesUnconfirmedPanelText =
-        "Replies turned off — a session reported a reply it could not confirm. Its words may still be in that conversation: type nothing there, and clear or close it. Turn Replies on in Settings › Claude to resume."
+        "Replies are off — a session reported a reply it could not confirm. Its words may still be in that conversation: type nothing there, and clear or close it. Turn Replies on in Settings › Claude to resume."
     nonisolated static let repliesNoWordPanelText =
-        "Replies turned off — no word from a session after a reply. Its words may still be in that conversation: type nothing there, and clear or close it. Turn Replies on in Settings › Claude to resume."
+        "Replies are off — no word from a session after a reply. Its words may still be in that conversation: type nothing there, and clear or close it. Turn Replies on in Settings › Claude to resume."
     nonisolated static let repliesCommandPanelText =
-        "Replies turned off — a session reported a reply as a command. Check that session, then turn Replies on in Settings › Claude to resume."
+        "Replies are off — a session reported a reply as a command. Check that session, then turn Replies on in Settings › Claude to resume."
+
+    /// THE line for offers that do not get through while Replies are on
+    /// (pinned whole): one fixed text each, with what to do. A warning, so it
+    /// shows with its icon.
+    nonisolated static func repliesTroubleLine(_ trouble: RepliesTrouble) -> PanelLine {
+        switch trouble {
+        case .iCloud: PanelLine(text: repliesICloudText, severity: .warning)
+        case .sessions: PanelLine(text: repliesSessionsText, severity: .warning)
+        case .key: PanelLine(text: repliesKeyText, severity: .warning)
+        }
+    }
+
+    /// Its twin at the panel's top level (pinned whole): the same reason, and
+    /// where the switch is when the step is there.
+    nonisolated static func repliesTroublePanelLine(_ trouble: RepliesTrouble) -> PanelLine {
+        switch trouble {
+        case .iCloud: PanelLine(text: repliesICloudText, severity: .warning)
+        case .sessions: PanelLine(text: repliesSessionsPanelText, severity: .warning)
+        case .key: PanelLine(text: repliesKeyPanelText, severity: .warning)
+        }
+    }
+
+    nonisolated static let repliesICloudText =
+        "Replies not getting through iCloud — check this Mac's internet, iCloud sign-in and iCloud storage"
+    nonisolated static let repliesSessionsText =
+        "Replies cannot reach Claude Code sessions — turn Replies off and on here"
+    nonisolated static let repliesSessionsPanelText =
+        "Replies cannot reach Claude Code sessions — turn Replies off and on in Settings › Claude"
+    nonisolated static let repliesKeyText =
+        "Replies not getting through — this Mac's key did not sign; pair your iPhone again"
+    nonisolated static let repliesKeyPanelText =
+        "Replies not getting through — this Mac's key did not sign; pair your iPhone again in Settings › Claude"
 
     /// What the file tier of Claude Code's managed settings says about the
     /// per-session development flag (in user words, "the preview option") —

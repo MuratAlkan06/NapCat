@@ -2113,8 +2113,10 @@ struct PairingStructureTests {
     /// code — no block is handed out for it.
     /// AMENDED (#388, deliberate): the Replies switch's class of refused
     /// signatures names it, at one arm (was: no line there).
+    /// AMENDED (#425, deliberate): so does the reading of refusals for the
+    /// offers' line, at one arm that tells nothing (was: the class alone).
     static let notLiveSites: [String: [String: Int]] = [
-        ReplyLinkHostStructureTests.switchFile: [notLiveRefusalLine: 1],
+        ReplyLinkHostStructureTests.switchFile: [notLiveRefusalLine: 1, notLiveReportLine: 1],
         slotFile: ["case notLive": 1, "return PairingLiveMarker.names(marker, held) ? .paired(phone) : .notLive": 1,
                    signerReadLine: 1],
         signerFile: ["case notLive": 1, "case .notLive: return .notLive": 2],
@@ -2129,6 +2131,8 @@ struct PairingStructureTests {
     ]
     /// #388: the class of refused signatures' arm.
     static let notLiveRefusalLine = "case .notLive: true"
+    /// #425: and the arm of the reading for the offers' line.
+    static let notLiveReportLine = "case .notLive: nil"
     /// #339: the pane's arm for a stored key no live marker names.
     static let notLivePaneLine = "case .notLive: return running ? .pairing : .notLive"
     /// #355: the signer's read's arm: the block on `.paired` alone.

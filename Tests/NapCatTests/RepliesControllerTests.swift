@@ -59,6 +59,9 @@ final class RepliesWorld {
     var holdsReadings = false
     private(set) var lines: [RepliesAudit] = []
     private(set) var changes = 0
+    /// The closure the controller hands its host's factory for what became
+    /// of an offer.
+    private var offered: (@Sendable (RepliesOfferReport) -> Void)?
     /// Each value the host told, put here after the controller's own sink
     /// returned.
     let told = ApprovalsInbox<ReplyLinkHost.Halt>()
@@ -111,8 +114,9 @@ final class RepliesWorld {
                 onDrop()
             },
             sweepRecords: { [unowned self] in sweeps += 1 },
-            makeHost: { [unowned self] _, halted in
+            makeHost: { [unowned self] _, offered, halted in
                 built += 1
+                self.offered = offered
                 let host = Self.host(link, told: told, halted: halted)
                 link.host = host
                 return host
@@ -153,6 +157,13 @@ final class RepliesWorld {
 
     /// Suspends a little, for a step that must NOT happen.
     func settle() async { try? await Task.sleep(nanoseconds: 150_000_000) }
+
+    /// Hands over what became of an offer as the offers' side does, from
+    /// another thread: a hand-over that waits then holds no row.
+    func tell(_ report: RepliesOfferReport) {
+        guard let offered else { Issue.record("no host was built"); return }
+        DispatchQueue.global().async { offered(report) }
+    }
 
     /// Switched on by the owner, and listening.
     func turnOn() async {
@@ -846,7 +857,9 @@ struct RepliesControllerTests {
         #expect(!RepliesArmedFile.make(at: link.root.path + "/none/" + RepliesArmedFile.name), "no folder, no file")
     }
 
-    @Test func anArmedFileThatCannotBeMadeIsOneCodeAndChangesNothingElse() async throws {
+    // AMENDED (#425, deliberate): it shows one line too, until a start that
+    // makes the file (was: one code alone).
+    @Test func anArmedFileThatCannotBeMadeIsOneCodeAndOneLineAndChangesNothingElse() async throws {
         let world = try World()
         try FileManager.default.createDirectory(atPath: world.armedFile, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
@@ -854,6 +867,18 @@ struct RepliesControllerTests {
         world.controller.setReplies(true)
         await world.spin { world.controller.phase == .on }
         #expect(world.controller.phase == .on && world.lines == [.listening, .armedFileNotMade] && world.link.socketExists)
+        #expect(world.controller.trouble == .sessions && world.values == [true])
+        world.controller.reconcile()
+        await world.settle()
+        #expect(world.controller.trouble == .sessions && world.lines == [.listening, .armedFileNotMade], "an opening makes no file")
+        // Its place free again: an off and an on make it.
+        try FileManager.default.removeItem(atPath: world.armedFile)
+        world.controller.setReplies(false)
+        #expect(world.controller.trouble == nil)
+        await world.turnOn()
+        #expect(world.controller.trouble == nil && world.built == 1)
+        let lines: [RepliesAudit] = [.listening, .armedFileNotMade, .ended(.repliesOff), .listening]
+        #expect(world.lines == lines, "\(world.lines)")
         world.controller.shutdown()
         #expect(!world.link.socketExists)
     }
@@ -881,12 +906,67 @@ struct RepliesControllerTests {
         let link = try ReplyLinkWorld(start: false)
         let told = ApprovalsInbox<ReplyLinkHost.Halt>()
         let host = RepliesController.liveHost(socketPath: link.socketPath, keys: link.keys, database: nil, names: nil, queue: DispatchQueue(label: "test.replies.offers"),
-                                              stop: ({ false }, {}), unpaired: {}, halted: { told.put($0) })
+                                              stop: ({ false }, {}), unpaired: {}, offered: { _ in }, halted: { told.put($0) })
         #expect(host.start() && link.socketExists)
         let session = link.session()
         #expect(session.say(ReplyLinkWorld.hello()) && session.say(.trip(.command)))
         #expect(told.next() == .command && !link.socketExists)
         host.kill(.quit)
+    }
+
+    /// What each of the offer flow's codes tells the policy: that an offer
+    /// was published, that its save failed, or that iCloud did not answer.
+    @Test func eachOfTheFlowsCodesIsToldAsItsOwnReport() {
+        let told: [ReplyOfferLine: RepliesOfferReport] = [
+            .published: .published, .notSaved: .notSaved, .stopUnread: .unanswered, .notConfirmed: .unanswered,
+        ]
+        for line in ReplyOfferLine.allCases {
+            #expect(RepliesController.offerReport(line) == told[line], "\(line)")
+        }
+        #expect(ReplyOfferLine.allCases.count == 14)
+    }
+
+    /// Which refusals of the signer tell the policy that this Mac's key did
+    /// not sign: three, and none of them is told as no pairing.
+    @Test func threeRefusalsSayTheKeyDidNotSignAndNoneOfThemSaysNoPairing() {
+        let signs: Set<MacSignerRefusal> = [.restoreRefused, .keyMismatch, .signatureRefused]
+        for refusal in MacSignerRefusal.allCases {
+            let expected: RepliesOfferReport? = signs.contains(refusal) ? .notSigned : nil
+            #expect(RepliesController.refusalReport(refusal) == expected, "\(refusal)")
+            #expect(expected == nil || !RepliesController.saysUnpaired(refusal), "\(refusal): one road alone")
+        }
+        #expect(MacSignerRefusal.allCases.count == 8)
+    }
+
+    /// Whether `step`, run on another thread, returns while this one holds
+    /// the main actor. One that waits for it is let go after 5 s.
+    static func returnsWhileTheMainActorIsBusy(_ step: @escaping @Sendable () -> Void) -> Bool {
+        let returned = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            step()
+            returned.signal()
+        }
+        return returned.wait(timeout: .now() + 5) == .success
+    }
+
+    /// The hand-over of what became of an offer returns while the main actor
+    /// is busy, which hears it once it is free; once the controller is gone
+    /// it does nothing.
+    @Test func theHandOverOfAReportWaitsForNothing() async throws {
+        var world: World? = try World()
+        await world?.turnOn()
+        let sink = RepliesController.offeredSink(controller: try #require(world?.controller))
+        #expect(Self.returnsWhileTheMainActorIsBusy { sink(.notSaved) })
+        #expect(world?.controller.trouble == nil, "and what it handed over has not run yet")
+        await world?.spin { world?.controller.trouble != nil }
+        #expect(world?.controller.trouble == .iCloud)
+        world?.controller.shutdown()
+        weak var gone = world?.controller
+        world = nil
+        #expect(gone == nil, "the hand-over does not keep the controller")
+        #expect(Self.returnsWhileTheMainActorIsBusy { sink(.notSaved) })
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        #expect(gone == nil)
     }
 
     @Test func theLogCarriesClosedCodesOnly() {

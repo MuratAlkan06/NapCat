@@ -3278,14 +3278,29 @@ this Mac turns Replies on.
   it. A taller pane scrolls, so the Replies switch, **Unpair…** and
   Advanced are in reach on every screen; a pane that fits has its own
   height and does not scroll.
-- **The gear.** A host that could not listen and the line of the host's
-  own off raise the gear's badge. No iCloud and no paired iPhone show in
-  words and raise none, as on the Remote approvals row.
+- **When offers do not get through (#425).** While Replies are on, one
+  warning line takes the place of "On — listening" under the switch and
+  shows at the panel's top level with its icon. It shows after an offer's
+  save that failed, and after the second time iCloud did not answer for an
+  offer, with none published in between: a stop record that was not read,
+  or a save that was not confirmed. It then says what to check. It also
+  shows when the armed file could not be made, and says to turn Replies off
+  and on. When this Mac's key did not sign an offer or a status, it says so
+  and says to pair the iPhone again. One line at a time, the newest reason. The
+  next published offer clears it, and so does everything that ends Replies.
+  It is kept in memory alone, holds nothing of a session, an offer or a
+  reply, and turns nothing on or off.
+- **The gear.** A host that could not listen, the line of the host's own
+  off and the line for offers that do not get through raise the gear's
+  badge. No iCloud and no paired iPhone show in words and raise none, as on
+  the Remote approvals row.
 - **Threads.** The main actor waits for the host in its start and its
   stop alone. The host never waits for the main actor. Since #388 offers,
   statuses and deletions share one queue of their own, and since #395 the
   fetches of replies run on it too; it waits on the host at the mint door
-  alone, and neither the host nor the main actor waits on it.
+  alone, and neither the host nor the main actor waits on it. What became
+  of an offer is handed to the main actor as one closed value, without
+  waiting (#425).
 - **Logs.** Closed codes in the category `replies`.
 - **Fail closed.** Anything that is not read as on, paired and free of a
   stop keeps Replies off or not listening. A stored off that does not
@@ -3300,10 +3315,12 @@ this Mac turns Replies on.
   the stored switch's writers, the kept code's one key and every call the
   app makes on the switch.
   Since #388 it also keeps the offer flow's one call of the mint door, the
-  launch's one deletion pass, the one function that reads the signer's
+  launch's one deletion pass, the two functions that read the signer's
   refusals, and the two lines that tell the policy of a reading. Since
   #395 it keeps the one line that hands a reply to the host, and the one
-  that hands on a record that is not one.
+  that hands on a record that is not one. Since #425 it also keeps
+  whole the one function that reads the offer flow's codes for the line,
+  the hand-over to the main actor, and the line's two functions.
 
 ## Replies: the plugin in Claude Code (#387)
 

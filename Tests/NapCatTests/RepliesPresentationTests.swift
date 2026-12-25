@@ -9,22 +9,33 @@ import Testing
 /// Claude, where it stands, and one of three fixed lines after the host
 /// turned Replies off by itself, shown under the switch and, in words that
 /// say where the switch is, at the panel's top level until the owner turns
-/// Replies on again, NapCat quit and opened again in between included.
+/// Replies on again, NapCat quit and opened again in between included; and,
+/// while Replies are on and offers do not get through, one line that says why.
 /// Through the real Replies controller and its real host.
 @MainActor
 struct RepliesPresentationTests {
-    nonisolated static let unconfirmed = "Replies turned off — a session reported a reply it could not confirm. Its words may still be in "
+    nonisolated static let unconfirmed = "Replies are off — a session reported a reply it could not confirm. Its words may still be in "
         + "that conversation: type nothing there, and clear or close it. Turn Replies on here to resume."
-    nonisolated static let noWord = "Replies turned off — no word from a session after a reply. Its words may still be in that "
+    nonisolated static let noWord = "Replies are off — no word from a session after a reply. Its words may still be in that "
         + "conversation: type nothing there, and clear or close it. Turn Replies on here to resume."
-    nonisolated static let command = "Replies turned off — a session reported a reply as a command. Check that session, then turn Replies on here to resume."
+    nonisolated static let command = "Replies are off — a session reported a reply as a command. Check that session, then turn Replies on here to resume."
     /// The panel's twins: the same report, and where the switch is.
-    nonisolated static let unconfirmedPanel = "Replies turned off — a session reported a reply it could not confirm. Its words may still be in "
+    nonisolated static let unconfirmedPanel = "Replies are off — a session reported a reply it could not confirm. Its words may still be in "
         + "that conversation: type nothing there, and clear or close it. Turn Replies on in Settings › Claude to resume."
-    nonisolated static let noWordPanel = "Replies turned off — no word from a session after a reply. Its words may still be in that "
+    nonisolated static let noWordPanel = "Replies are off — no word from a session after a reply. Its words may still be in that "
         + "conversation: type nothing there, and clear or close it. Turn Replies on in Settings › Claude to resume."
-    nonisolated static let commandPanel = "Replies turned off — a session reported a reply as a command. Check that session, then turn Replies on "
+    nonisolated static let commandPanel = "Replies are off — a session reported a reply as a command. Check that session, then turn Replies on "
         + "in Settings › Claude to resume."
+
+    /// Why offers do not get through, under the switch and in the panel.
+    nonisolated static let troubles: [(RepliesTrouble, settings: String, panel: String)] = [
+        (.iCloud, "Replies not getting through iCloud — check this Mac's internet, iCloud sign-in and iCloud storage",
+         "Replies not getting through iCloud — check this Mac's internet, iCloud sign-in and iCloud storage"),
+        (.sessions, "Replies cannot reach Claude Code sessions — turn Replies off and on here",
+         "Replies cannot reach Claude Code sessions — turn Replies off and on in Settings › Claude"),
+        (.key, "Replies not getting through — this Mac's key did not sign; pair your iPhone again",
+         "Replies not getting through — this Mac's key did not sign; pair your iPhone again in Settings › Claude"),
+    ]
 
     /// The panel's two lines for Replies while a re-arm is out.
     static let turningBackOn = PanelLine(text: "Replies turning back on — checking that the stop is cleared", severity: .info)
@@ -142,6 +153,24 @@ struct RepliesPresentationTests {
         }
     }
 
+    /// Why offers do not get through: one fixed line for each reason under
+    /// the switch and one in the panel, a warning with its icon, with no
+    /// number in it. Only the panel's says where the switch is.
+    @Test func eachReasonOffersDoNotGetThroughHasItsOneLine() {
+        #expect(Self.troubles.map(\.0) == RepliesTrouble.allCases)
+        for (trouble, settings, panel) in Self.troubles {
+            let line = MenuStateModel.repliesTroubleLine(trouble)
+            let twin = MenuStateModel.repliesTroublePanelLine(trouble)
+            #expect(line == PanelLine(text: settings, severity: .warning), "\(trouble)")
+            #expect(twin == PanelLine(text: panel, severity: .warning), "\(trouble)")
+            #expect(MenuStateModel.placement(ofSettingsLine: line.severity) == .topLevel && MenuStateModel.severitySymbol(line.severity) != nil)
+            for text in [line.text, twin.text] {
+                #expect(text.rangeOfCharacter(from: .decimalDigits) == nil && text.hasPrefix("Replies "), "\(trouble)")
+            }
+            #expect(!line.text.contains("Settings ›"), "\(trouble): the panel's directions under the switch")
+        }
+    }
+
     // MARK: - The Settings group
 
     /// The group is last, there with its controller alone; its status shows
@@ -214,6 +243,63 @@ struct RepliesPresentationTests {
             model.refresh()
             #expect(model.repliesPhase == .unavailable(hold) && model.repliesStatus?.severity == .info)
             #expect(model.settingsBadge == calm && calm == .nominal, "the gear is as it was")
+            world.controller.shutdown()
+        }
+    }
+
+    /// While Replies are on and an offer did not get through, one line says
+    /// so in place of the line that they listen, the switch still on; the
+    /// panel says it once, and the gear has its badge. An opening leaves it
+    /// there. The next published offer, and an off, take all of it away.
+    @Test(arguments: [(RepliesOfferReport.notSaved, RepliesTrouble.iCloud), (.notSigned, .key)], [true, false])
+    func anOfferThatDoesNotGetThroughShowsInBothPlaces(_ told: (RepliesOfferReport, RepliesTrouble), _ isPublished: Bool) async throws {
+        let (report, trouble) = told
+        let world = try RepliesWorld()
+        try await SettingsWindowTests.withClaudeModel(replies: world.controller) { model in
+            world.controller.setChangeHandler { model.refresh() }
+            let calm = model.settingsBadge
+            #expect(calm == .nominal && model.repliesTrouble == nil)
+            model.setRepliesEnabled(true)
+            await world.spin { model.repliesPhase == .on }
+            let listening: PanelLine = MenuStateModel.repliesStatus(phase: .on)
+            #expect(Self.row(model)?.lines == [listening] && model.repliesPanelStatus == listening && model.settingsBadge == calm)
+            world.tell(report)
+            await world.spin { model.repliesTrouble != nil }
+            world.controller.reconcile()
+            await world.settle()
+            model.refresh()
+            let line: PanelLine = MenuStateModel.repliesTroubleLine(trouble)
+            #expect(Self.row(model)?.lines == [line] && Self.row(model)?.isOn == true && model.repliesPhase == .on)
+            #expect(model.repliesPanelStatus == MenuStateModel.repliesTroublePanelLine(trouble))
+            #expect(model.repliesNotePanelLine == nil && model.repliesRearmPanelLine == nil, "the panel says it once")
+            let own: [PanelSeverity] = model.settingsResidentSeverities(.claude).filter { $0 == .warning }
+            #expect(model.settingsBadge == .warning && own.count == 1, "\(own)")
+            if isPublished { world.tell(.published) } else { model.setRepliesEnabled(false) }
+            await world.spin { model.repliesTrouble == nil }
+            model.refresh()
+            #expect(model.repliesTrouble == nil && model.settingsBadge == calm)
+            let left: [PanelLine] = isPublished ? [listening] : []
+            #expect(Self.row(model)?.lines == left && Self.row(model)?.isOn == isPublished)
+            let written: [Bool] = isPublished ? [true] : [true, false]
+            #expect(world.values == written, "the line writes no switch")
+            world.controller.shutdown()
+        }
+    }
+
+    /// An armed file that could not be made shows its line in both places
+    /// from the start on, each saying where the switch is from there.
+    @Test func anArmedFileThatCannotBeMadeShowsInBothPlaces() async throws {
+        let world = try RepliesWorld()
+        try FileManager.default.createDirectory(atPath: world.armedFile, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: world.link.root.path + "/link")
+        try await SettingsWindowTests.withClaudeModel(replies: world.controller) { model in
+            world.controller.setChangeHandler { model.refresh() }
+            model.setRepliesEnabled(true)
+            await world.spin { model.repliesPhase == .on }
+            let line: PanelLine = MenuStateModel.repliesTroubleLine(.sessions)
+            #expect(Self.row(model)?.lines == [line] && Self.row(model)?.isOn == true)
+            #expect(model.repliesPanelStatus == MenuStateModel.repliesTroublePanelLine(.sessions) && model.settingsBadge == .warning)
             world.controller.shutdown()
         }
     }

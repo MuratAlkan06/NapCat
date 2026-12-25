@@ -18,6 +18,12 @@
 // (`RepliesNote`), so it is there again when NapCat has quit and opened: a
 // run that finds the code starts as the host's own off left the last one,
 // off and kept off, with that line. The code never turns Replies on.
+//
+// While Replies are on, one line says why offers do not get through
+// (`RepliesTrouble`), in memory alone. What the offers' side tells of an
+// offer (`RepliesOfferReport`) has no effect in any state: it starts nothing,
+// ends nothing and writes nothing. Whatever leaves Replies not on takes the
+// line with it.
 
 /// Why Replies are switched on and nothing listens. The first that holds.
 enum RepliesHold: Equatable, CaseIterable, Sendable {
@@ -62,6 +68,32 @@ enum RepliesNote: String, Equatable, CaseIterable, Sendable {
         case .command: .command
         }
     }
+}
+
+/// What the offers' side tells the policy of one offer: a result, and
+/// nothing else.
+enum RepliesOfferReport: Equatable, CaseIterable, Sendable {
+    /// Saved, its slot still open and no stop meanwhile.
+    case published
+    /// Its save failed.
+    case notSaved
+    /// iCloud did not answer: the stop was not read before it, or its save
+    /// was not confirmed.
+    case unanswered
+    /// This Mac did not sign it, or did not sign a status: its key was not
+    /// restored, was not the stored one, or gave no signature.
+    case notSigned
+}
+
+/// Why offers do not get through while Replies are on: each shown as one
+/// fixed line until the next published offer, or until Replies are not on.
+enum RepliesTrouble: Equatable, CaseIterable, Sendable {
+    /// An offer's save failed, or iCloud twice did not answer.
+    case iCloud
+    /// The armed file could not be made, so no session looks for the link.
+    case sessions
+    /// This Mac's key did not sign.
+    case key
 }
 
 /// The Replies switch as stored, read twice: what the app's OWN persistent
@@ -141,6 +173,11 @@ enum RepliesEvent: Equatable, Sendable {
     case pairingReplaced
     /// The host turned Replies off by itself, and told why.
     case halted(ReplyLinkHost.Halt)
+    /// What became of an offer. It has no effect, in any state.
+    case offered(RepliesOfferReport)
+    /// The armed file could not be made after the host's start. It has no
+    /// effect, in any state.
+    case armedFileNotMade
     /// A remote stop was found: the stored switch is off already.
     case remoteStop
     /// NapCat is quitting: final.
@@ -149,13 +186,23 @@ enum RepliesEvent: Equatable, Sendable {
 
 /// The Replies switch's state machine.
 struct RepliesState: Equatable, Sendable {
-    private(set) var phase: RepliesPhase = .off
+    /// Whatever leaves it not `.on` takes `trouble` with it, and what counts
+    /// toward it.
+    private(set) var phase: RepliesPhase = .off {
+        didSet { if phase != .on { forgetOffers() } }
+    }
     /// An off is kept: no read of the stored switch turns Replies on. Only
     /// an owner's switch-on the store confirms releases it.
     private(set) var offKept = false
     /// What the host's own off left for the owner to read, in this run or in
     /// a past one. Only an owner's switch-on the store confirms clears it.
     private(set) var note: RepliesNote?
+    /// Why offers do not get through while Replies are on, the newest reason;
+    /// nil while none is known. In memory alone.
+    private(set) var trouble: RepliesTrouble?
+    /// Whether iCloud did not answer for an offer since the last one
+    /// published: the next time shows.
+    private(set) var unanswered = false
     /// After `.shutdown` nothing starts again.
     private(set) var shutDown = false
 
@@ -216,7 +263,45 @@ struct RepliesState: Equatable, Sendable {
             guard enabled else { return [] }
             phase = listening ? .on : .unavailable(.notListening)
             return listening ? [.makeArmedFile] : []
+        case .offered(let report):
+            // Told of an offer, never of the pairing: whatever it says, it
+            // has no effect.
+            take(report, stopped: stopped)
+            return []
+        case .armedFileNotMade:
+            // Replies stay on. The start after the next off makes it again.
+            if counts(stopped) { trouble = .sessions }
+            return []
         }
+    }
+
+    /// Whether what is told of the offers counts: while Replies are on with no
+    /// stop in force. Otherwise no line stands.
+    private mutating func counts(_ stopped: Bool) -> Bool {
+        if phase == .on, !stopped { return true }
+        forgetOffers()
+        return false
+    }
+
+    /// What one offer came to, as the line shows it. A failed save and a
+    /// refusal of the key show at the first; an answer that did not come from
+    /// iCloud at the second with no published offer in between. The newest
+    /// reason shows.
+    private mutating func take(_ report: RepliesOfferReport, stopped: Bool) {
+        guard counts(stopped) else { return }
+        switch report {
+        case .published: forgetOffers()
+        case .notSaved: trouble = .iCloud
+        case .unanswered:
+            if unanswered { trouble = .iCloud }
+            unanswered = true
+        case .notSigned: trouble = .key
+        }
+    }
+
+    private mutating func forgetOffers() {
+        trouble = nil
+        unanswered = false
     }
 
     /// Off, and kept off.
