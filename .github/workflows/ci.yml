@@ -47,9 +47,8 @@ jobs:
     # unsigned and runs its unit tests on a simulator picked at run time.
     name: iOS tests
     runs-on: macos-26
-    # At least 30% headroom: the slowest of 15 successful runs took 24 min
-    # 39 s (#287).
-    timeout-minutes: 40
+    # At least 30% headroom: the slowest run took 38 min 43 s (#431).
+    timeout-minutes: 55
     steps:
       - name: Print runner inventory
         run: |
