@@ -3356,11 +3356,14 @@ struct ApprovalRecordPathStructureTests {
     /// verifier's and the decision verifier's differential tests.
     /// AMENDED (#388, deliberate): and the remembered reply names', the
     /// status desk's and the offer flow's.
+    /// AMENDED (#395, deliberate): and the reply rounds' and a reply's
+    /// delivery's.
     static let s3TestFiles = ["ApprovalRecordFakes.swift", "ApprovalRecordWriterTests.swift", "DecisionRecordReaderTests.swift",
                               "ApprovalRecordRoutingTests.swift", "ApprovalSaveOutcomeTests.swift", "ApprovalRecordGuardTests.swift",
                               "ApprovalArmingGateTests.swift", "KeychainReadDeadlineTests.swift", "CloudKitReplyRecordTests.swift",
                               "ReplySlotTableTests.swift", "ReplyVerifierTests.swift", "DecisionVerifierDifferentialTests.swift",
-                              "ReplyRecordNamesTests.swift", "ReplyStatusDeskTests.swift", "ReplyOfferFlowTests.swift"]
+                              "ReplyRecordNamesTests.swift", "ReplyStatusDeskTests.swift", "ReplyOfferFlowTests.swift",
+                              "ReplyRoundsTests.swift", "ReplyDeliveryStopTests.swift"]
 
     /// S2's list (defaults, keychain, the real home, processes, the probe,
     /// the toggle's production factory), plus CloudKit's live doors and

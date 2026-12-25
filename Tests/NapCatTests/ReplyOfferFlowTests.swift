@@ -95,6 +95,7 @@ final class ReplyOfferWorld: @unchecked Sendable {
     let steps = ApprovalsInbox<String>()
     let lines = ApprovalsInbox<ReplyOfferLine>()
     let deskLines = ApprovalsInbox<ReplyStatusLine>()
+    let roundLines = ApprovalsInbox<ReplyRoundLine>()
     let refusals = ApprovalsInbox<(MacSignerRefusal, Bool)>()
     let minted = ApprovalsInbox<ReplySlotID>()
     let kept = ApprovalsInbox<[String]>()
@@ -104,6 +105,10 @@ final class ReplyOfferWorld: @unchecked Sendable {
     let sessions = ApprovalsInbox<ReplyLinkSession>()
     /// How often what a stop record there runs was run.
     let founds = ApprovalsInbox<Void>()
+    /// The rounds a row answered, and the slots whose offer's save it
+    /// answered as saved.
+    let answered = ApprovalsInbox<Void>()
+    let saved = ApprovalsInbox<ReplySlotID>()
     /// The stopped fact.
     let stopped = Held(false)
     /// How far the suspending clock is behind: the time asleep.
@@ -118,6 +123,8 @@ final class ReplyOfferWorld: @unchecked Sendable {
     let onMint = Inside<ReplySlotID>()
     let onKeep = Inside<Void>()
     let onFact = Inside<Void>()
+    /// Run once as the host next reads its clock, in the turn that does.
+    let onClock = Inside<Void>()
 
     /// `remembered`: the stored value the names' store is built over.
     init(paired: Bool = true, starts: Bool = true, remembered: Any? = nil,
@@ -155,16 +162,20 @@ final class ReplyOfferWorld: @unchecked Sendable {
         if starts { precondition(makeHost(halted: { _ in }).start(), "the scratch host must listen") }
     }
 
-    /// The writer, the signer, the desk, the flow and the host, in that
-    /// order, over the world's one database, names' store and queue, with
+    /// The writer, the signer, the desk, the rounds, the flow and the host,
+    /// in that order, over the world's one database, names' store and queue, with
     /// the app's own three sinks and its own class of refusals. `stop`: the
     /// stopped fact and what a stop record there runs, the world's own when
     /// nil. `unpaired`: what a refusal of that class runs.
     func makeHost(stop: (isStopped: @Sendable () -> Bool, isThere: @Sendable () -> Void)? = nil, unpaired: @escaping @Sendable () -> Void = {},
                   halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {
         let (queue, link, slot, doors, steps, time, key) = (queue, link, slot, doors, steps, time, key)
-        let (stopped, isDeaf, onSign, onMint, onFact) = (stopped, isDeaf, onSign, onMint, onFact)
-        let (lines, deskLines, refusals, minted, founds) = (lines, deskLines, refusals, minted, founds)
+        let (stopped, isDeaf, onSign, onMint, onFact, onClock) = (stopped, isDeaf, onSign, onMint, onFact, onClock)
+        let hostClock: @Sendable () -> ReplyClockReading = { [hostClock] in
+            onClock.pass(())
+            return hostClock()
+        }
+        let (lines, deskLines, roundLines, refusals, minted, founds) = (lines, deskLines, roundLines, refusals, minted, founds)
         let after: ReplyFlowTimer.After = { time.after($0, $1) }
         let refused: @Sendable (MacSignerRefusal) -> Void = {
             refusals.put(($0, DispatchQueue.getSpecific(key: key) == true))
@@ -174,12 +185,13 @@ final class ReplyOfferWorld: @unchecked Sendable {
         let signer = MacSigner(keys: slot.keys, enclave: InterruptedMacEnclave(inner: slot.enclave) { onSign.pass(()) }, audit: { _ in })
         let desk = ReplyStatusDesk(signer: signer, writer: writer, queue: queue, clock: clock, after: after,
                                    noStatusCount: { doors.noStatusCount }, refused: refused, audit: { deskLines.put($1) })
-        let flow = ReplyOfferFlow(doors: doors, database: database, names: names, signer: signer, writer: writer, desk: desk, queue: queue,
-                                  clock: clock, after: after,
-                                  isStopped: {
-                                      onFact.pass(())
-                                      return stop?.isStopped() ?? stopped.value
-                                  },
+        let isStopped: @Sendable () -> Bool = {
+            onFact.pass(())
+            return stop?.isStopped() ?? stopped.value
+        }
+        let rounds = ReplyRounds(doors: doors, names: names, queue: queue, clock: clock, isStopped: isStopped, audit: { roundLines.put($0) })
+        let flow = ReplyOfferFlow(doors: doors, database: database, names: names, signer: signer, writer: writer, desk: desk, rounds: rounds,
+                                  queue: queue, clock: clock, after: after, isStopped: isStopped,
                                   stopIsThere: {
                                       founds.put(())
                                       if let stop { stop.isThere() } else { stopped.value = true }
@@ -275,13 +287,25 @@ final class ReplyOfferWorld: @unchecked Sendable {
         return (session, try report(session))
     }
 
-    /// CloudKit's part on the `index`th round, the last when nil.
-    func answerRound(_ stop: DecisionFetchScript.StopAnswer = .absent, _ index: Int? = nil) {
+    /// CloudKit's part on the `index`th round, the last when nil: the stop's
+    /// answer, then each reply asked for beside it, its record in `found`,
+    /// its error in `errors` or no record by its ID, then the batch's.
+    func answerRound(_ stop: DecisionFetchScript.StopAnswer = .absent, _ index: Int? = nil, found: [ReplySlotID: CKRecord] = [:],
+                     errors: [ReplySlotID: NSError] = [:], batch: DecisionFetchScript.Step = .batchSucceeded) {
         let rounds = database.held.fetched
         guard let round = index.map({ rounds[$0] }) ?? rounds.last else { Issue.record("no round is out"); return }
-        DecisionFetchScript([.batchSucceeded], stop: stop).run(on: round)
+        let records: [String: CKRecord] = Dictionary(uniqueKeysWithValues: found.map { ($0.key.hex + "-reply", $0.value) })
+        let failed: [String: NSError] = Dictionary(uniqueKeysWithValues: errors.map { ($0.key.hex + "-reply", $0.value) })
+        let replies: [DecisionFetchScript.Step] = (round.recordIDs ?? []).enumerated().dropFirst().map { index, id in
+            records[id.recordName].map { .record(index, $0) } ?? .failed(index, failed[id.recordName] ?? DecisionFetchScript.ck(.unknownItem))
+        }
+        answered.put(())
+        DecisionFetchScript(replies + [batch], stop: stop).run(on: round)
         settle()
     }
+
+    /// Whether a round has begun and the row has not answered it.
+    var isRoundOut: Bool { rounds > answered.all.count }
 
     /// A session's tail, taken by the host.
     func sendTail(_ session: ReplyLinkSession, _ text: String = ReplyOfferWorld.tail) throws {
@@ -312,10 +336,24 @@ final class ReplyOfferWorld: @unchecked Sendable {
         return made
     }
 
+    /// One more offer saved and published, by a round of its own, begun
+    /// 2.5 s after the last one: a round that is out finds the stop absent
+    /// first, and no reply.
+    func alsoPublished(_ claim: String) throws -> (ReplyLinkSession, ReplyLinkID, ReplySlotID) {
+        if isRoundOut { answerRound() }
+        let (session, id) = try joined(claim)
+        if !isRoundOut { advance(.milliseconds(2_500)) }
+        let slot = try offer(session)
+        answerSave(.saved, offers.count - 1)
+        #expect(lines.all.last == .published)
+        return (session, id, slot)
+    }
+
     /// CloudKit's part on the `index`th offer's save.
     func answerSave(_ save: ReplyRecordSave, _ index: Int = 0) {
         let saves = database.held.submitted.filter { $0.recordsToSave?.first?.recordType == ReplyWire.RecordType.offer.rawValue }
         guard saves.indices.contains(index) else { Issue.record("no save \(index) is out"); return }
+        if save == .saved, let slot = (saves[index].recordsToSave?.first?.recordID.recordName).flatMap(ReplySlotID.init(hex:)) { saved.put(slot) }
         let ck: (CKError.Code) -> NSError = { ModifyOperationScript.ck($0) }
         let steps: [ModifyOperationScript.Step] = switch save {
         case .saved: [.saved(0), .batchSucceeded]
@@ -324,6 +362,13 @@ final class ReplyOfferWorld: @unchecked Sendable {
         case .taken: [.saveFailed(0, ck(.serverRecordChanged)), .batchFailed(ck(.partialFailure))]
         }
         ModifyOperationScript(steps).run(on: saves[index])
+        settle()
+    }
+
+    /// CloudKit's part on the last deletion submitted: every name deleted.
+    func confirmLastDeletion() {
+        guard let last = database.held.submitted.last(where: { $0.recordIDsToDelete?.isEmpty == false }) else { return }
+        ModifyOperationScript((last.recordIDsToDelete ?? []).indices.map { .deleted($0) } + [.batchSucceeded]).run(on: last)
         settle()
     }
 
@@ -347,6 +392,8 @@ final class ReplyOfferWorld: @unchecked Sendable {
         database.held.submitted.map { ($0.recordIDsToDelete ?? []).map(\.recordName) }.filter { !$0.isEmpty }
     }
     var rounds: Int { database.held.fetched.count }
+    /// The record names each round asked for, in order.
+    var asked: [[String]] { database.held.fetched.map { ($0.recordIDs ?? []).map(\.recordName) } }
     var signatures: Int { slot.enclave.signCount }
     /// How often the mint door was called: each call is one line.
     var doorCalls: Int { link.audits.all.filter { $0.hasPrefix("reply.mint.") || $0.hasSuffix(" reply.slot.minted") }.count }
@@ -381,7 +428,7 @@ final class ReplyOfferWorld: @unchecked Sendable {
     /// No label and no byte of a tail in a line, a record name, a stored
     /// value or a file.
     func expectNoClaim(_ note: String) {
-        let told: [String] = link.audits.all + lines.all.map(\.code) + deskLines.all.map(\.code)
+        let told: [String] = link.audits.all + lines.all.map(\.code) + deskLines.all.map(\.code) + roundLines.all.map(\.code)
         let recordNames: [String] = database.held.submitted.flatMap { operation in
             (operation.recordsToSave ?? []).map(\.recordID.recordName) + (operation.recordIDsToDelete ?? []).map(\.recordName)
         }
@@ -712,6 +759,9 @@ final class ReplyOfferWorld: @unchecked Sendable {
     /// Each outcome of the save, and each with the slot already ended by
     /// itself: whether the slot is published, how it ends, when its names
     /// are deleted and whether its status is written.
+    // AMENDED (#395, deliberate): a deletion that is out is answered before
+    // the next one goes: the end mark's before the one at the save's return,
+    // and that one before the last (was: each at its own time).
     @Test(arguments: Outcome.all)
     func eachSaveOutcomeEndsAsItsOwn(_ outcome: Outcome) throws {
         let world = try World()
@@ -725,6 +775,10 @@ final class ReplyOfferWorld: @unchecked Sendable {
         }
         let before = world.deletions.count
         world.answerSave(outcome.save)
+        if outcome.endedFirst {
+            #expect(world.deletions == [names], "one is out")
+            world.failLastDeletion()
+        }
         let mayStand: Bool = outcome.save == .saved || outcome.save == .unconfirmed
         let line: ReplyOfferLine = switch outcome.save {
         case .saved: outcome.endedFirst ? .endedFirst : .published
@@ -752,6 +806,7 @@ final class ReplyOfferWorld: @unchecked Sendable {
         #expect(world.statuses.map(\.recordID.recordName) == statuses)
         #expect(world.deskLines.all == dropped, "\(world.deskLines.all)")
         // 600 s after the slot's end its three names are deleted once more.
+        world.confirmLastDeletion()
         world.advance(.seconds(World.life + 600))
         #expect(world.deletions.last == Names.allThree(slot) && world.offers.count == 1 && world.rounds == 1)
         world.expectNoClaim(outcome.testDescription)
@@ -781,6 +836,8 @@ final class ReplyOfferWorld: @unchecked Sendable {
     /// minted, signed, remembered or submitted for it by the steps that
     /// left before; deletions go on; and an offer already submitted is
     /// deleted when its save returns, with the status its cause asks for.
+    // AMENDED (#395, deliberate): in the last three cases the deletion at the
+    // save's return follows the end mark's answer (was: at once).
     @Test(arguments: Asked.allCases)
     func aStopAskedAtEachStepEndsTheOffer(_ asked: Asked) throws {
         let world = try World()
@@ -878,6 +935,8 @@ final class ReplyOfferWorld: @unchecked Sendable {
             #expect(world.deletions == [names] && world.statuses.isEmpty, "\(world.deletions)")
             world.answerSave(.saved)
             #expect(world.publishedSlots.isEmpty && world.lines.all == [.overtaken], "\(world.lines.all)")
+            #expect(world.deletions == [names], "one is out")
+            world.confirmLastDeletion()
             #expect(world.deletions == [names, names])
             #expect(world.statuses.map(\.recordID.recordName) == [slot.hex + "-status"], "the held status is written")
         }
@@ -982,6 +1041,31 @@ final class ReplyOfferWorld: @unchecked Sendable {
         let order: [String] = ["deletion", "round", "minted", "kept", "offer"]
         #expect(Array(world.steps.all.dropFirst(before)) == order, "\(world.steps.all)")
         #expect(world.deletions == [Names.offerAndReply(slot), Names.offerAndReply(slot)])
+    }
+
+    /// Two deletions overdue after a wake (#395): the first is submitted
+    /// before the next report's round and mint; the door does not wait for
+    /// the second, which goes out when the first has answered.
+    @Test func theDoorDoesNotWaitForASecondOwedDeletion() throws {
+        let world = try World()
+        let (one, _, first) = try world.published("zz-claim-one")
+        let (two, _, second) = try world.alsoPublished("zz-claim-two")
+        for session in [one, two] {
+            #expect(session.say(.busy))
+            _ = try #require(world.link.statuses.next())
+            world.settle()
+            world.failLastDeletion()
+        }
+        #expect(world.deletions == [Names.offerAndReply(first), Names.offerAndReply(second)], "both owed again")
+        world.sleep(.seconds(31))
+        let before = world.steps.all.count
+        try world.report(one)
+        _ = try world.offer(one)
+        let order: [String] = ["deletion", "round", "minted", "kept", "offer"]
+        #expect(Array(world.steps.all.dropFirst(before)) == order, "\(world.steps.all)")
+        #expect(world.deletions.count == 3 && world.deletions.last == Names.offerAndReply(first), "the one owed first")
+        world.failLastDeletion()
+        #expect(world.deletions.count == 4 && world.deletions.last == Names.offerAndReply(second))
     }
 
     // MARK: One report, one offer
@@ -1389,12 +1473,16 @@ struct ReplyOfferWiringTests {
     /// deleted, with the switch off and no host built. In a build that does
     /// not reach iCloud nothing is asked for; with nothing remembered
     /// nothing is submitted and no pass is asked for.
+    // AMENDED (#395, deliberate): the second slot's deletion follows the
+    // first one's answer (was: both at once).
     @Test func theLaunchDeletesWhatIsRememberedWithRepliesOff() async throws {
         let remembered: [String] = [Self.first.hex, Self.second.hex]
         for stored in [nil, false] as [Any?] {
             let world = try World(stored: stored, remembered: remembered)
             world.controller.deleteRememberedRecords()
             world.offers.settle()
+            #expect(world.offers.deletions == [Names.allThree(Self.first)], "\(world.offers.deletions)")
+            world.offers.failLastDeletion()
             #expect(world.offers.deletions == [Names.allThree(Self.first), Names.allThree(Self.second)], "\(world.offers.deletions)")
             world.controller.reconcile()
             await world.settle()
@@ -1631,6 +1719,9 @@ struct ReplyOfferWiringTests {
     /// Every cause Replies end for, with an offer published: its names are
     /// deleted, and its status is written when the cause asks for one, and
     /// none when it asks for none.
+    // AMENDED (#395, deliberate): one deletion is out at a time, so the last
+    // one follows the answer of the one before it, of the offer's and the
+    // reply's names (was: the last deletion alone).
     @Test(arguments: ReplyKillCause.allCases)
     func everyCauseDeletesThePublishedOffersNames(_ cause: ReplyKillCause) async throws {
         let world = try World()
@@ -1657,7 +1748,10 @@ struct ReplyOfferWiringTests {
         let (_, _, last) = try quiet.offers.published()
         await quiet.end(cause)
         if cause != .unpaired { quiet.controller.setReplies(false) }
-        quiet.offers.advance(.seconds(ReplyOfferWorld.life + 599))
+        quiet.offers.advance(.milliseconds(2_500))
+        #expect(quiet.offers.deletions == [Names.offerAndReply(last)], "the slot's end")
+        quiet.offers.confirmLastDeletion()
+        quiet.offers.advance(.milliseconds((ReplyOfferWorld.life + 599) * 1_000 - 2_500))
         #expect(!quiet.offers.deletions.contains(Names.allThree(last)), "not sooner")
         quiet.offers.advance(.seconds(1))
         #expect(quiet.offers.deletions.last == Names.allThree(last) && quiet.offers.statuses.isEmpty && quiet.offers.rounds == 1)
@@ -1667,6 +1761,8 @@ struct ReplyOfferWiringTests {
     /// The same causes asked while the offer's save is out: once it is back
     /// the names are deleted, whatever it answers, and the offer was never
     /// published. The three that ask for no status leave none.
+    // AMENDED (#395, deliberate): with a status, that one's end mark's
+    // deletion is out as the save returns, and is answered first (was: not).
     @Test(arguments: ReplyKillCause.allCases)
     func everyCauseAskedDuringTheSaveDeletesTheOffer(_ cause: ReplyKillCause) async throws {
         let world = try World()
@@ -1674,7 +1770,9 @@ struct ReplyOfferWiringTests {
         let (_, _, slot) = try world.offers.offered()
         await world.end(cause)
         let before = world.offers.deletions.count
+        #expect(before == (cause.asksForStatus ? 1 : 0))
         world.offers.answerSave(.saved)
+        if cause.asksForStatus { world.offers.failLastDeletion() }
         #expect(world.offers.deletions.count == before + 1 && world.offers.deletions.last == Names.offerAndReply(slot))
         #expect(world.offers.publishedSlots.isEmpty && world.offers.lines.all == [.overtaken], "\(world.offers.lines.all)")
         #expect(world.offers.statuses.count == (cause.asksForStatus ? 1 : 0))
@@ -1767,6 +1865,9 @@ struct ReplyOfferWiringTests {
     /// The flow outlives the host's stop: the status an off asked for and
     /// the deletions are submitted after it, again when one is not
     /// confirmed; and a start after the off uses the same flow.
+    // AMENDED (#395, deliberate): the end mark's deletion fails first, the
+    // one at the save's return goes then, and it is that one, failed, which
+    // is made again (was: the last of two that were out together).
     @Test func theFlowOutlivesAnOffAndIsUsedAgain() async throws {
         let world = try World()
         await world.turnOn()
@@ -1777,10 +1878,14 @@ struct ReplyOfferWiringTests {
         #expect(world.offers.statuses.isEmpty, "held while the save is out")
         world.offers.answerSave(.saved)
         #expect(world.offers.statuses.map(\.recordID.recordName) == [slot.hex + "-status"])
-        let made = world.offers.deletions.count
+        #expect(world.offers.deletions == [Names.offerAndReply(slot)], "the end mark's")
         world.offers.failLastDeletion()
-        world.offers.advance(.seconds(10))
-        #expect(world.offers.deletions.count == made + 1, "again, with Replies off")
+        #expect(world.offers.deletions.count == 2, "the one at the save's return, sent by that answer")
+        world.offers.failLastDeletion()
+        world.offers.advance(.milliseconds(9_999))
+        #expect(world.offers.deletions.count == 2)
+        world.offers.advance(.milliseconds(1))
+        #expect(world.offers.deletions.count == 3 && world.offers.deletions.last == Names.offerAndReply(slot), "again, with Replies off")
         await world.turnOn()
         #expect(world.built == 1 && world.offers.flow === flow)
         let (_, _, next) = try world.offers.offered("zz-claim-two")
@@ -1857,6 +1962,8 @@ struct ReplyOfferWiringTests {
     /// report and another's tail are taken in, and an off asked from another
     /// thread returns. Once what was held returns, no offer is signed,
     /// remembered or submitted for any of them.
+    // AMENDED (#395, deliberate): each deletion that is out is answered
+    // before the last line, until none is owed (was: all were out).
     @Test(arguments: HeldIn.allCases)
     func aHeldFlowHoldsNobody(_ held: HeldIn) async throws {
         let world = try World()
@@ -1922,6 +2029,11 @@ struct ReplyOfferWiringTests {
         offers.advance(.seconds(60))
         #expect(offers.kept.all == kept && offers.offers.count == made, "\(offers.steps.all)")
         #expect(offers.publishedSlots.isEmpty && offers.minted.all.count == mints)
+        var answered = 0
+        while answered < offers.deletions.count {
+            answered = offers.deletions.count
+            offers.confirmLastDeletion()
+        }
         #expect(offers.deletions.contains(Names.offerAndReply(open)) && offers.lines.all.contains(.overtaken), "\(offers.lines.all)")
         world.controller.shutdown()
     }
@@ -1982,8 +2094,12 @@ struct ReplyOfferFlowStructureTests {
     static let signLine =
         "let answer = signer.signOffer(ReplyOfferTerms(slot: slot, kind: .idle, minted: minted, expires: expires, shown: shown))"
     static let saveLine = "writer.save(offer) { [queue, weak self] save in"
-    static let roundLine = "database.submit(CloudKitReplyRecords.makeRoundFetchOperation(replies: []) { [queue, weak self] stop, _ in"
-    static let presenceLine = "private func cameBack(_ stop: StopPresence) {"
+    // AMENDED (#395, deliberate): the round's fetch names the replies the
+    // rounds chose, and its return takes the pause and the answer beside the
+    // stop's presence (was: the stop alone, both).
+    static let roundLine = "database.submit(CloudKitReplyRecords.makeRoundFetchOperation(replies: replies) { [queue, weak self] stop, pause, answer in"
+    static let presenceLine = "func cameBack(_ stop: StopPresence, _ pause: Duration, _ answer: ReplyRoundAnswer) {"
+    static let handOverLine = "rounds.handOver(answer, for: began.replies.filter { slots[$0]?.isPublished == true }, from: began.stops)"
 
     static let callSites: [(pattern: String, lines: [String: Int], rule: String)] = [
         (#"\.\s*mint\s*\("#, [mintLine: 1], "the mint door is called on one line"),
@@ -2002,6 +2118,19 @@ struct ReplyOfferFlowStructureTests {
                                 "guard !isStopped() else { return end(link, .stopInForce) }": 1,
                                 "guard !isStopped() else { return drop(slot, .stopInForce) }": 1, "entry.isPublished = !isStopped()": 1],
          "the stopped fact is read before a round, last before the door, first after it, and at the save's return"),
+        // #395: each member of the rounds the flow calls, on its one line;
+        // the answer, handed over once and let go once; and the return,
+        // reached from the round's fetch alone.
+        (#"\brounds\b"#, ["private let rounds: ReplyRounds": 1, "self.rounds = rounds": 2,
+                          "desk: ReplyStatusDesk, rounds: ReplyRounds, queue: DispatchQueue, clock: @escaping @Sendable () -> ReplyClockReading, after: ReplyFlowTimer.After? = nil,": 1,
+                          "return slots.values.filter(\\.isPublished).map(\\.heard).max().map { rounds.interval(sinceMintAt: $0) }": 1,
+                          "guard !rounds.isPaused else { return }": 1, "let replies: [ReplySlotID] = rounds.due(published)": 1,
+                          "rounds.pause(for: pause)": 1, handOverLine: 1], "each member of the rounds is called on one line"),
+        (#"\banswer\b"#, [roundLine: 1, "queue.async { [weak self] in self?.cameBack(stop, pause, answer) }": 1, presenceLine: 1,
+                          "defer { answer.letGo() }": 1, handOverLine: 1, signLine: 1, "switch answer {": 1],
+         "a round's answer is handed over on one line and let go on one, and nothing else of it is asked"),
+        (#"\bcameBack\b"#, [presenceLine: 1, "queue.async { [weak self] in self?.cameBack(stop, pause, answer) }": 1],
+         "a round comes back from its own fetch alone"),
     ]
 
     /// `sources`: `uncutPathSources()`.
@@ -2021,8 +2150,20 @@ struct ReplyOfferFlowStructureTests {
             ("another member of the gate", Self.changed(sources, "ReplyOfferContext.shown(label:", "ReplyOfferContext.context(of: tail) as Any; _ = (label:")),
             ("a second signature", Self.added(sources, "func zz(_ s: MacSigner, _ t: T) { _ = s.signOffer(t) }")),
             ("a second save", Self.added(sources, "func zz(_ w: W, _ o: O) { w.save(o) { _ in } }")),
-            ("a second round", Self.added(sources, "func zz(_ d: D) { d.submit(CloudKitReplyRecords.makeRoundFetchOperation(replies: []) { _, _ in }) }")),
-            ("a reply named in the round", Self.changed(sources, "makeRoundFetchOperation(replies: [])", "makeRoundFetchOperation(replies: Array(slots.keys))")),
+            ("a second round", Self.added(sources, "func zz(_ d: D) { d.submit(CloudKitReplyRecords.makeRoundFetchOperation(replies: []) { _, _, _ in }) }")),
+            // AMENDED (#395, deliberate): the same plant under its true name
+            // (was: "a reply named in the round").
+            ("a name the rounds did not choose", Self.changed(sources, "makeRoundFetchOperation(replies: replies)", "makeRoundFetchOperation(replies: Array(slots.keys))")),
+            // #395: the replies of a round.
+            ("the hand-over before the count is compared", Self.changed(sources, "        let served: [Attempt]",
+                                                                        "        rounds.handOver(answer, for: began.replies, from: began.stops)\n        let served: [Attempt]")),
+            ("the hand-over with the stop unread", Self.changed(sources, "                served.forEach { end($0.link, .stopUnread) }\n",
+                                                               "                served.forEach { end($0.link, .stopUnread) }\n                \(Self.handOverLine)\n")),
+            ("the answer not let go", Self.changed(sources, "        defer { answer.letGo() }\n", "")),
+            ("a second hand-over", Self.changed(sources, "                \(Self.handOverLine)\n", "                \(Self.handOverLine)\n                \(Self.handOverLine)\n")),
+            ("the pause not taken in", Self.changed(sources, "        rounds.pause(for: pause)\n", "")),
+            ("a record taken by the flow", Self.changed(sources, "        defer { answer.letGo() }\n", "        defer { answer.letGo() }\n        _ = answer.take(zzSlot)\n")),
+            ("a round that comes back from elsewhere", Self.added(sources, "func zz(_ f: F, _ a: A) { f.cameBack(.absent, .zero, a) }")),
             ("a second reading of the stop", Self.added(sources, "func zz(_ s: StopPresence) -> Bool { s == .stopped }")),
             ("what a stop runs, run again", Self.changed(sources, "            case .unreached:\n", "            case .unreached:\n                stopIsThere()\n")),
             ("the stopped fact unread before a round", Self.changed(sources, "        guard !isStopped() else { return waiting.forEach { end($0.link, .stopInForce) } }\n", "")),
@@ -2040,8 +2181,11 @@ struct ReplyOfferFlowStructureTests {
 
     static let replySources: [String] = [
         "CloudKitReplyRecords.swift", "RepliesController.swift", "RepliesPolicy.swift", "ReplyClock.swift", "ReplyLinkHost.swift",
-        "ReplyOfferContext.swift", file, "ReplyRecordNames.swift", "ReplySlots.swift", "ReplyStatusDesk.swift", "ReplyVerifier.swift",
+        // AMENDED (#395, deliberate): and the reply rounds' (was: the
+        // eleven others).
+        "ReplyOfferContext.swift", file, "ReplyRecordNames.swift", roundsFile, "ReplySlots.swift", "ReplyStatusDesk.swift", "ReplyVerifier.swift",
     ]
+    static let roundsFile = "ReplyRounds.swift"
 
     /// Whether a source is one of the reply sources by its name.
     static func isReplySource(_ name: String) -> Bool {
@@ -2068,7 +2212,9 @@ struct ReplyOfferFlowStructureTests {
             ("the lock's state by its reader", "func zz(_ m: M) -> Bool { m.screenIsLocked(in: nil) }"), ("a presence check", "let zz = LAContext()"),
             ("a biometry check", "func zz(_ c: C) -> Bool { c.biometryType == .none }"), ("a policy asked", "func zz(_ c: C) { c.evaluatePolicy(.p) }"),
             ("the lid", "let zz: LidStateSource? = nil"), ("the lid's lock", "let zz = LidLockPolicy.self"),
-        ].map { ($0.0, Self.added(sources, $0.1)) }
+        ].map { ($0.0, Self.added(sources, $0.1)) } + [
+            ("the lock's controller in the rounds", Self.added(sources, "let zz: ScreenLockController? = nil", in: Self.roundsFile)),
+        ]
         let controls: [(String, Sources)] = [
             ("another source", Self.added(sources, "let zz: ScreenLockController? = nil", in: "MenuStateModel.swift")),
         ]
@@ -2095,7 +2241,10 @@ struct ReplyOfferFlowStructureTests {
     static func panelFailures(_ sources: Sources) -> [String] {
         let screens: Sources = sources.filter { panelFiles.contains($0.name) || $0.name.hasPrefix("ios/") }
         var failures: [String] = screens.count > panelFiles.count + 5 ? [] : ["the app's screens are not read: \(screens.map(\.name))"]
-        failures += Host.sites(screens, #"\bReplyOffer(?:Flow|Doors|Line)\b"#, [:], "no panel, Settings or iPhone source names the offer flow")
+        // AMENDED (#395, deliberate): and the rounds' two types (was: the
+        // flow's three).
+        failures += Host.sites(screens, #"\bReplyOffer(?:Flow|Doors|Line)\b|\bReplyRounds\b|\bReplyRoundLine\b"#, [:],
+                               "no panel, Settings or iPhone source names the offer flow or its rounds")
         return failures
     }
 
@@ -2105,6 +2254,7 @@ struct ReplyOfferFlowStructureTests {
         let canaries: [(String, Sources)] = [
             ("the flow in a Settings pane", Self.added(sources, "let zz: ReplyOfferFlow? = nil", in: "SettingsPanes.swift")),
             ("a code of the flow's in the panel", Self.added(sources, "let zz = ReplyOfferLine.published", in: "MenuPanelView.swift")),
+            ("the rounds in a Settings pane", Self.added(sources, "let zz: ReplyRounds? = nil", in: "SettingsPanes.swift")),
             ("the flow in the iPhone app", Self.added(sources, "let zz: ReplyOfferFlow? = nil", in: phone)),
         ]
         let controls: [(String, Sources)] = [
@@ -2207,6 +2357,8 @@ struct ReplyOfferFlowStructureTests {
         Host.expectCanaries(sources, Self.shownFailures, canaries: canaries, controls: controls)
     }
 
+    // AMENDED (#395, deliberate): the flow holds the rounds, and for when the
+    // next look is asked for (was: whether one is).
     /// The flow's three types print and reflect as their names and members,
     /// a code as its own word: none has a member to show a claim by.
     @Test func theFlowsTypesPrintNoClaim() throws {
@@ -2214,8 +2366,8 @@ struct ReplyOfferFlowStructureTests {
         #expect(String(describing: world.flow!) == "NapCat.ReplyOfferFlow" && String(describing: world.doors) == "NapCat.ReplyOfferDoors")
         #expect(String(describing: ReplyOfferLine.notMinted) == "notMinted")
         let members: [String] = Mirror(reflecting: world.flow!).children.compactMap(\.label)
-        let expected: [String] = ["doors", "database", "names", "signer", "writer", "desk", "queue", "clock", "after", "isStopped", "stopIsThere",
-                                  "refused", "audit", "reports", "attempts", "mints", "round", "roundBegan", "isRoundAsked", "slots"]
+        let expected: [String] = ["doors", "database", "names", "signer", "writer", "desk", "rounds", "queue", "clock", "after", "isStopped",
+                                  "stopIsThere", "refused", "audit", "reports", "attempts", "mints", "round", "roundBegan", "lookAsked", "slots"]
         #expect(members == expected, "\(members)")
     }
 }

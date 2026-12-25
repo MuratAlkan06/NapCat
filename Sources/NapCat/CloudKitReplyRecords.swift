@@ -4,11 +4,12 @@ import NapCatWire
 
 // F4 replies: the Mac's reply records (#365). Offers and statuses are
 // written through this file's seam, behind the Replies switch, and one
-// slot's records deleted; no reply record is read in this build. The stop is
-// read by the approvals record path, which names `StopPresence` and the
-// stop's members of `CloudKitReplyRecords` (its ID, the selection of its own
-// result, the stop-only fetch), and by the offer flow's round, each at a
-// pinned site (lint-locked). Design: design/remote-approvals.md, "Replies:
+// slot's records deleted; a reply is read by the name of an offer this Mac
+// saved, in the fetch that reads the stop first. The stop is read by the
+// approvals record path, which names `StopPresence` and the stop's members of
+// `CloudKitReplyRecords` (its ID, the selection of its own result, the
+// stop-only fetch), and by the offer flow's round, each at a pinned site
+// (lint-locked). Design: design/remote-approvals.md, "Replies:
 // the Mac's records" and "Stop remote control".
 //
 // THIRD FILE THAT MAY NAME CLOUDKIT (lint-locked by path, with its own exact
@@ -41,9 +42,12 @@ import NapCatWire
 // - It builds the stop record's one DELETION, the owner's re-arm at the Mac
 //   alone reaches (lint-locked): the stop's one ID, nothing else, nothing
 //   saved. Nothing here saves under the stop's name.
-// - It builds one slot's DELETION for the reply seam: record names of that
-//   one slot, nothing saved. No other operation here deletes.
-// - It builds the round's FETCH for the reply seam, by record ID alone.
+// - It builds one slot's DELETION for the reply seam: one of three sets of
+//   that one slot's names, nothing saved. No other operation here deletes.
+// - It builds the round's FETCH for the reply seam, by record ID alone. What
+//   the fetch brought back is handed on unread (`ReplyRoundAnswer`): a reply
+//   record is read as it is taken out of that answer, and what is not taken
+//   out is let go unread.
 //
 // UNPRIVILEGED — no sudo, no privileged command, no subprocess.
 
@@ -115,6 +119,48 @@ enum StopPresence: String, Equatable, Sendable {
     /// Anything else: another error, or no result of its own. Never read as
     /// absent.
     case unreached
+}
+
+/// Which of one slot's names a deletion names: these three sets and no
+/// other.
+enum ReplySlotNames: Equatable, Sendable {
+    /// The reply's alone: its record was read.
+    case reply
+    /// The offer's and the reply's: the slot ended.
+    case offerAndReply
+    /// The offer's, the reply's and the status's.
+    case all
+}
+
+/// What one round's fetch brought back, unread. Its records leave it two
+/// ways: one at a time, as `take` reads it, or all at once and unread, by
+/// `letGo`. The fetch's own blocks hold the same records for as long as
+/// CloudKit keeps the operation, so whoever is handed one empties it. It
+/// hands out no CloudKit value and prints and reflects as its type's name.
+struct ReplyRoundAnswer: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    private let fetched: StopResults
+
+    fileprivate init(_ fetched: StopResults) { self.fetched = fetched }
+
+    /// Takes the record under `slot`'s reply name out of the answer and
+    /// reads it, here alone (lint-locked). A record there whose own ID is
+    /// another reads as malformed. nil: no record came back under that name,
+    /// or an error did.
+    func take(_ slot: ReplySlotID) -> ReplyRecordReading? {
+        guard let id = CloudKitReplyRecords.replyRecordID(of: slot), case .success(let record)? = fetched.take(id) else { return nil }
+        guard record.recordID == id else { return .malformed(.wrongRecordName) }
+        return CloudKitReplyRecords.reading(of: record)
+    }
+
+    /// Lets go of everything still in the answer, unread.
+    func letGo() { fetched.letGo() }
+
+    /// For tests: how many results are still held.
+    var held: Int { fetched.count }
+
+    var description: String { "ReplyRoundAnswer" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
 }
 
 enum CloudKitReplyRecords {
@@ -377,13 +423,12 @@ enum CloudKitReplyRecords {
     /// CloudKit's part on the real thing: the stop record by its one ID,
     /// then the reply record of each slot in `slots` by its own name, and
     /// nothing else; with no slot, the stop alone. The stop-only fetch's
-    /// configuration. The stop comes first: `completion` receives, once, the
-    /// stop's presence, judged from its own result (`stopPresence(in:)`),
-    /// and the reply records found, each as it read. Under any presence but
-    /// `absent` no reply record is read and none is handed on. A slot with
-    /// no record of its own in the answer is not in the readings.
+    /// configuration. `completion` receives, once: the stop's presence,
+    /// judged from its own result (`stopPresence(in:)`); the pause iCloud
+    /// asked for (`pause`); and the answer, unread. Under any presence but
+    /// `absent` the answer is emptied before it is handed on.
     static func makeRoundFetchOperation(replies slots: [ReplySlotID],
-                                        completion: @escaping @Sendable (StopPresence, [ReplySlotID: ReplyRecordReading]) -> Void)
+                                        completion: @escaping @Sendable (StopPresence, Duration, ReplyRoundAnswer) -> Void)
         -> CKFetchRecordsOperation {
         let round = CKFetchRecordsOperation(recordIDs: [stopRecordID] + slots.compactMap { replyRecordID(of: $0) })
         let configuration = CKOperation.Configuration()
@@ -394,11 +439,28 @@ enum CloudKitReplyRecords {
         round.configuration = configuration
         let fetched = StopResults()
         round.perRecordResultBlock = { id, result in fetched.note(id, result) }
-        round.fetchRecordsResultBlock = { _ in
+        round.fetchRecordsResultBlock = { batch in
             guard let stop = fetched.finish() else { return }
-            completion(stop, stop == .absent ? fetched.readings(of: slots) : [:])
+            let asked = pause(askedBy: fetched.errors(with: batch))
+            let answer = ReplyRoundAnswer(fetched)
+            if stop != .absent { answer.letGo() }
+            completion(stop, asked, answer)
         }
         return round
+    }
+
+    /// The longest pause of iCloud's that is honoured, in seconds.
+    static let longestPause = 60
+
+    /// The pause iCloud asked for: the largest retry-after on `errors`, a
+    /// round's batch error and its records' own, in whole seconds, rounded
+    /// up, at most `longestPause`. One that is not a finite number is the
+    /// longest; with none it is zero.
+    static func pause(askedBy errors: [any Error]) -> Duration {
+        let asked: [Int] = errors.compactMap { ($0 as? CKError)?.retryAfterSeconds }.map {
+            $0.isFinite ? Int(min(max($0, 0), Double(longestPause)).rounded(.up)) : longestPause
+        }
+        return .seconds(asked.max() ?? 0)
     }
 
     /// The reply record's ID for `slot`: its reply name in the approvals
@@ -410,18 +472,24 @@ enum CloudKitReplyRecords {
     // MARK: One slot's names
 
     /// THE deletion of one slot's names for the reply seam (pinned whole):
-    /// `slot`'s offer and reply names and, with `andStatus`, its status
-    /// name, each in the approvals zone; nothing to save, and no name from
-    /// anywhere but the slot's own ID. NOT ATOMIC: each name is deleted and
-    /// answered on its own, so one name's failure holds back no other.
+    /// the set of `slot`'s names that `which` says, each in the approvals
+    /// zone; nothing to save, and no name from anywhere but the slot's own
+    /// ID. NOT ATOMIC: each name is deleted and answered on its own, so one
+    /// name's failure holds back no other.
     /// Not long-lived; the record path's request ceiling on both timeouts;
     /// user-initiated. `completion` receives, once, whether the deletion is
     /// confirmed: every name's own result read deleted or already gone
     /// (`unknownItem`). Any other result for a name, or none, is false.
-    static func makeSlotDeletionOperation(_ slot: ReplySlotID, andStatus: Bool, completion: @escaping @Sendable (Bool) -> Void)
+    static func makeSlotDeletionOperation(_ slot: ReplySlotID, _ which: ReplySlotNames, completion: @escaping @Sendable (Bool) -> Void)
         -> CKModifyRecordsOperation {
-        var names = [ReplyWire.name(of: .offer(slot: slot.bytes)), ReplyWire.name(of: .reply(slot: slot.bytes))]
-        if andStatus { names.append(ReplyWire.name(of: .status(slot: slot.bytes))) }
+        let offer = ReplyWire.name(of: .offer(slot: slot.bytes))
+        let reply = ReplyWire.name(of: .reply(slot: slot.bytes))
+        let status = ReplyWire.name(of: .status(slot: slot.bytes))
+        let names = switch which {
+        case .reply: [reply]
+        case .offerAndReply: [offer, reply]
+        case .all: [offer, reply, status]
+        }
         let doomed = names.compactMap { $0 }.map { CKRecord.ID(recordName: $0, zoneID: zoneID) }
         let removal = CKModifyRecordsOperation(recordsToSave: nil, recordIDsToDelete: doomed)
         removal.isAtomic = false
@@ -569,9 +637,9 @@ private final class CreateResult: @unchecked Sendable {
 /// Holds a stop fetch's per-record results, by full record ID, until the
 /// batch result arrives, then says once what the stop's own result reads as
 /// (`CloudKitReplyRecords.stopPresence(in:)`). Each ID's first result is its
-/// own; nothing of the stop's record is read. For the round's fetch it then
-/// reads the reply records of the slots asked for, each found by its slot's
-/// own full record ID.
+/// own; nothing of the stop's record is read. For the round's fetch it keeps
+/// the results, unread, until its answer (`ReplyRoundAnswer`) takes each out
+/// or lets them go.
 private final class StopResults: @unchecked Sendable {
     private let lock = NSLock()
     private var results: [CKRecord.ID: Result<CKRecord, any Error>] = [:]
@@ -591,17 +659,34 @@ private final class StopResults: @unchecked Sendable {
         return CloudKitReplyRecords.stopPresence(in: results)
     }
 
-    /// The reply record of each slot in `slots` that came back, as it
-    /// reads; a slot whose record did not come back is left out.
-    func readings(of slots: [ReplySlotID]) -> [ReplySlotID: ReplyRecordReading] {
+    /// The batch's error and every record's own.
+    func errors(with batch: Result<Void, any Error>) -> [any Error] {
         lock.lock()
         defer { lock.unlock() }
-        var readings: [ReplySlotID: ReplyRecordReading] = [:]
-        for slot in slots {
-            guard let id = CloudKitReplyRecords.replyRecordID(of: slot), case .success(let record)? = results[id] else { continue }
-            readings[slot] = CloudKitReplyRecords.reading(of: record)
-        }
-        return readings
+        var errors: [any Error] = []
+        if case .failure(let error) = batch { errors.append(error) }
+        for case .failure(let error) in results.values { errors.append(error) }
+        return errors
+    }
+
+    /// The result under `id`, held here no longer.
+    func take(_ id: CKRecord.ID) -> Result<CKRecord, any Error>? {
+        lock.lock()
+        defer { lock.unlock() }
+        return results.removeValue(forKey: id)
+    }
+
+    /// Every result still held, let go of.
+    func letGo() {
+        lock.lock()
+        defer { lock.unlock() }
+        results = [:]
+    }
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return results.count
     }
 }
 

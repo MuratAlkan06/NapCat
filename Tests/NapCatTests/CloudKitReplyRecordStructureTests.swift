@@ -32,7 +32,8 @@ import Testing
 ///    declaration and the writer's two submits alone, the seam's `submit` by
 ///    its requirement and those two, and the operation by the factory's own
 ///    lines. AMENDED (#388, deliberate): the seam has two requirements, a
-///    modify operation's and a fetch's (was: one).
+///    modify operation's and a fetch's (was: one). The round's fetch is
+///    pinned whole (#395).
 /// 4. The stop's own result, judged at one site (stop remote control): the
 ///    judgment, the missing check and the selection by the stop's full
 ///    record ID, each pinned whole; every line of the file naming the
@@ -41,12 +42,17 @@ import Testing
 ///    (#388, deliberate): and the slot deletion's holder's line (was: the
 ///    stop's two holders alone).
 ///
+/// 4b. A reply record is read on one line, as it is taken out of its
+///    round's answer, and taken out on one line, in the reply rounds; the
+///    answer is let go of where it is made and by the offer flow (#395).
+///
 /// 5. Built where the wiring builds them (#388): the remembered names'
 ///    store on one line of the Replies factory; the status desk and the
 ///    offer flow each on one line where the host is built. Each is named
 ///    there, on its declaration, where it is handed on and, the first two,
 ///    where the flow holds what it is handed, alone, however a construction
 ///    of one is spelled. AMENDED (deliberate; was: none of the three built).
+///    AMENDED (#395, deliberate): and the reply rounds (was: those three).
 ///
 /// Each lock is a pure function over `uncutPathSources()` and fails on each
 /// of its canaries, so none can pass vacuously.
@@ -65,12 +71,16 @@ struct CloudKitReplyRecordStructureTests {
     /// `ReplyOfferValueStructureTests`).
     // AMENDED (#388, deliberate): eleven types, the slot deletion's result
     // holder among them (was: ten).
+    // AMENDED (#395, deliberate): thirteen, a round's answer and which names
+    // a deletion names among them (was: eleven).
     static let types: [(name: String, declaration: String)] = [
         ("ReplyRecordDatabase", "protocol ReplyRecordDatabase: AnyObject, Sendable {"),
         ("ReplyRecordReading", "enum ReplyRecordReading: Sendable {"),
         ("ReplyRecordFault", "enum ReplyRecordFault: String, CaseIterable, Sendable {"),
         ("ReplyRecordSave", "enum ReplyRecordSave: String, Equatable, Sendable {"),
         ("StopPresence", "enum StopPresence: String, Equatable, Sendable {"),
+        ("ReplySlotNames", "enum ReplySlotNames: Equatable, Sendable {"),
+        ("ReplyRoundAnswer", "struct ReplyRoundAnswer: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {"),
         ("CloudKitReplyRecords", "enum CloudKitReplyRecords {"),
         ("ReplyRecordWriter", "struct ReplyRecordWriter: Sendable {"),
         ("CreateResult", "private final class CreateResult: @unchecked Sendable {"),
@@ -101,12 +111,19 @@ struct CloudKitReplyRecordStructureTests {
     // reads of a record's fields (was: the approvals live check's one line).
     // AMENDED (#388, deliberate): and the remembered names' three lines: the
     // seam held and handed in, and one slot's deletion (was: none).
+    // AMENDED (#395, deliberate): the deletion's line names one of three sets
+    // of names, and the store's purposes say which on one line more (was:
+    // with or without the status's name, on the deletion's line).
     // AMENDED (#388, deliberate): and the status desk's four lines: the
     // writer held and handed in, and a save's outcome taken twice, the
     // offer's and the status's (was: none).
     // AMENDED (#388, deliberate): and the offer flow's five lines: the seam
     // held and handed in with the writer, the round's one fetch, the stop's
     // presence and the offer's save as each comes back (was: none).
+    // AMENDED (#395, deliberate): the round's return names its answer beside
+    // the stop's presence (was: the presence alone).
+    // AMENDED (#395, deliberate): and the reply rounds' two lines, which take
+    // that answer (was: none).
     static let stopSites: [String: [String: Int]] = [
         RecordPath.recordPathFile: [
             "let operation = CKFetchRecordsOperation(recordIDs: asked.map { decisionRecordID($0) } + [CloudKitReplyRecords.stopRecordID])": 1,
@@ -136,6 +153,10 @@ struct CloudKitReplyRecordStructureTests {
             "private let database: any ReplyRecordDatabase": 1,
             "init(stored: Any?, database: any ReplyRecordDatabase, queue: DispatchQueue, clock: @escaping @Sendable () -> ReplyClockReading,": 1,
             namesDeletionLine: 1,
+            "var names: ReplySlotNames {": 1,
+        ],
+        roundsFile: [
+            ReplyRoundsStructureTests.handOverHead: 1, ReplyRoundsStructureTests.handOnReplyHead: 1,
         ],
         deskFile: [
             "private let writer: ReplyRecordWriter": 1,
@@ -146,7 +167,7 @@ struct CloudKitReplyRecordStructureTests {
         flowFile: [
             "private let database: any ReplyRecordDatabase": 1, "private let writer: ReplyRecordWriter": 1,
             "init(doors: ReplyOfferDoors, database: any ReplyRecordDatabase, names: ReplyRecordNames, signer: MacSigner, writer: ReplyRecordWriter,": 2,
-            ReplyOfferFlowStructureTests.roundLine: 1, ReplyOfferFlowStructureTests.presenceLine: 1,
+            ReplyOfferFlowStructureTests.roundLine: 1, ReplyOfferFlowStructureTests.presenceLine: 2,
             "private func returned(_ slot: ReplySlotID, _ save: ReplyRecordSave) {": 1,
         ],
         // AMENDED (#388, deliberate): and the Replies wiring's two lines: the
@@ -165,7 +186,9 @@ struct CloudKitReplyRecordStructureTests {
     /// on one line.
     static let namesFile = "ReplyRecordNames.swift"
     static let namesDeletionLine = "database.submit(CloudKitReplyRecords.makeSlotDeletionOperation(deletion.slot, "
-        + "andStatus: deletion.purpose != .atEnd) { [queue, weak self] confirmed in"
+        + "deletion.purpose.names) { [queue, weak self] confirmed in"
+    /// #395: the reply rounds take a round's answer.
+    static let roundsFile = ReplyLinkHostStructureTests.roundsFile
 
     /// The types `text` declares, by name, nested or not (whole-line
     /// comments are already removed; a trailing one is read as code).
@@ -233,27 +256,30 @@ struct CloudKitReplyRecordStructureTests {
             ("a second conformer in the container's file", Self.mutate(sources, "CloudKitMessageSender.swift") {
                 $0 + "\nprivate final class SpareDatabase: ReplyRecordDatabase, @unchecked Sendable {}" }),
             ("the container's file builds a reply operation", Self.mutate(sources, "CloudKitMessageSender.swift") {
-                $0 + "\nlet zz = CloudKitReplyRecords.makeRoundFetchOperation(replies: []) { _, _ in }" }),
+                $0 + "\nlet zz = CloudKitReplyRecords.makeRoundFetchOperation(replies: []) { _, _, _ in }" }),
             ("the check's reading of an offer gone", Self.mutate(sources, "CloudKitMessageSender.swift") {
                 $0.replacingOccurrences(of: "return CloudKitReplyRecords.isWhole(record, .offer)", with: "return true") }),
             ("the database held by the model", Self.mutate(sources, "MenuStateModel.swift") {
                 $0 + "\nlet zz: (any ReplyRecordDatabase)? = nil" }),
             ("a second deletion in the names' store", Self.mutate(sources, Self.namesFile) {
-                $0 + "\nfunc zz(_ d: D, _ s: ReplySlotID) { d.submit(CloudKitReplyRecords.makeSlotDeletionOperation(s, andStatus: true) { _ in }) }" }),
+                $0 + "\nfunc zz(_ d: D, _ s: ReplySlotID) { d.submit(CloudKitReplyRecords.makeSlotDeletionOperation(s, .all) { _ in }) }" }),
             ("the names' store fetches", Self.mutate(sources, Self.namesFile) {
-                $0 + "\nfunc zz(_ d: D) { d.submit(CloudKitReplyRecords.makeRoundFetchOperation(replies: []) { _, _ in }) }" }),
+                $0 + "\nfunc zz(_ d: D) { d.submit(CloudKitReplyRecords.makeRoundFetchOperation(replies: []) { _, _, _ in }) }" }),
             ("the names' store builds a writer", Self.mutate(sources, Self.namesFile) {
                 $0 + "\nfunc zz(_ d: D) -> Any { ReplyRecordWriter(database: d) }" }),
             ("the status named at an end mark", Self.mutate(sources, Self.namesFile) {
-                $0.replacingOccurrences(of: "andStatus: deletion.purpose != .atEnd", with: "andStatus: true") }),
+                $0.replacingOccurrences(of: "makeSlotDeletionOperation(deletion.slot, deletion.purpose.names)", with: "makeSlotDeletionOperation(deletion.slot, .all)") }),
+            ("the rounds read a reply record", Self.mutate(sources, Self.roundsFile) { $0 + "\nfunc zz(_ r: ReplyRecordReading) {}" }),
+            ("the rounds take a second answer", Self.mutate(sources, Self.roundsFile) { $0 + "\nfunc zz(_ a: ReplyRoundAnswer) {}" }),
+            ("the desk takes a round's answer", Self.mutate(sources, Self.deskFile) { $0 + "\nfunc zz(_ a: ReplyRoundAnswer) {}" }),
             ("the status desk builds a writer", Self.mutate(sources, Self.deskFile) {
                 $0 + "\nfunc zz(_ d: D) -> Any { ReplyRecordWriter(database: d) }" }),
             ("the status desk deletes a slot's names", Self.mutate(sources, Self.deskFile) {
-                $0 + "\nfunc zz(_ d: D, _ s: ReplySlotID) { d.submit(CloudKitReplyRecords.makeSlotDeletionOperation(s, andStatus: true) { _ in }) }" }),
+                $0 + "\nfunc zz(_ d: D, _ s: ReplySlotID) { d.submit(CloudKitReplyRecords.makeSlotDeletionOperation(s, .all) { _ in }) }" }),
             ("the offer flow builds a writer", Self.mutate(sources, Self.flowFile) {
                 $0 + "\nfunc zz(_ d: D) -> Any { ReplyRecordWriter(database: d) }" }),
             ("the offer flow deletes a slot's names", Self.mutate(sources, Self.flowFile) {
-                $0 + "\nfunc zz(_ d: D, _ s: ReplySlotID) { d.submit(CloudKitReplyRecords.makeSlotDeletionOperation(s, andStatus: true) { _ in }) }" }),
+                $0 + "\nfunc zz(_ d: D, _ s: ReplySlotID) { d.submit(CloudKitReplyRecords.makeSlotDeletionOperation(s, .all) { _ in }) }" }),
             ("the offer flow reads a reply record", Self.mutate(sources, Self.flowFile) {
                 $0 + "\nfunc zz(_ r: ReplyRecordReading) {}" }),
             ("a further stop site in the live checks", Self.mutate(sources, "CloudKitMessageSender.swift") {
@@ -305,6 +331,8 @@ struct CloudKitReplyRecordStructureTests {
     /// holder), each exactly so often.
     // AMENDED (#388, deliberate): and one slot's deletion, its builder's
     // three lines (was: the save's empty list and the stop's deletion).
+    // AMENDED (#395, deliberate): that builder's first line takes one of
+    // three sets of names (was: with or without the status's).
     static let deletionWordSites: [String: Int] = [
         operationConstruction: 1,
         RemoteStopStructureTests.deletionHead: 1,
@@ -321,7 +349,7 @@ struct CloudKitReplyRecordStructureTests {
         "removal.perRecordDeleteBlock = { id, result in answers.note(id, result) }": 1,
     ]
     static let slotDeletionHead =
-        "static func makeSlotDeletionOperation(_ slot: ReplySlotID, andStatus: Bool, completion: @escaping @Sendable (Bool) -> Void)"
+        "static func makeSlotDeletionOperation(_ slot: ReplySlotID, _ which: ReplySlotNames, completion: @escaping @Sendable (Bool) -> Void)"
     static let savePolicy = "operation.savePolicy = .ifServerRecordUnchanged"
     static let atomic = "operation.isAtomic = true"
     static let notAtomic = "removal.isAtomic = false"
@@ -426,7 +454,7 @@ struct CloudKitReplyRecordStructureTests {
             ("the stop among a slot's names", changed {
                 $0.replacingOccurrences(of: "recordIDsToDelete: doomed)", with: "recordIDsToDelete: doomed + [stopRecordID])") }),
             ("a second deletion of a slot's names", changed {
-                $0 + "\nfunc zz(_ s: ReplySlotID) { _ = CloudKitReplyRecords.makeSlotDeletionOperation(s, andStatus: true) { _ in } }" }),
+                $0 + "\nfunc zz(_ s: ReplySlotID) { _ = CloudKitReplyRecords.makeSlotDeletionOperation(s, .all) { _ in } }" }),
             ("the round's fetch without the stop", changed {
                 $0.replacingOccurrences(of: "recordIDs: [stopRecordID] + slots", with: "recordIDs: slots") }),
             ("a second round's fetch", changed { $0 + "\nlet zz = CKFetchRecordsOperation(recordIDs: [])" }),
@@ -449,16 +477,19 @@ struct CloudKitReplyRecordStructureTests {
         }).isEmpty)
     }
 
-    // MARK: - The slot deletion's builder and the check's reading of the fields, whole (#388)
+    // MARK: - The slot deletion's builder, the check's reading of the fields and the round's fetch, whole (#388, #395)
 
-    /// One slot's deletion, whole: the slot's own offer and reply names and,
-    /// when asked for, its status name; nothing saved; not atomic, so each
-    /// name is answered on its own; and the answer of its holder, which asks
-    /// for every one of those names.
+    /// One slot's deletion, whole: one of three sets of the slot's own names;
+    /// nothing saved; not atomic, so each name is answered on its own; and
+    /// the answer of its holder, which asks for every one of those names.
+    // AMENDED (#395, deliberate): the reply's name alone, the offer's and the
+    // reply's, or all three, as one closed value with no `default` (was: the
+    // offer's and the reply's, with or without the status's).
     static let slotDeletionWhole: String = [
         slotDeletionHead, "-> CKModifyRecordsOperation {",
-        "var names = [ReplyWire.name(of: .offer(slot: slot.bytes)), ReplyWire.name(of: .reply(slot: slot.bytes))]",
-        "if andStatus { names.append(ReplyWire.name(of: .status(slot: slot.bytes))) }",
+        "let offer = ReplyWire.name(of: .offer(slot: slot.bytes))", "let reply = ReplyWire.name(of: .reply(slot: slot.bytes))",
+        "let status = ReplyWire.name(of: .status(slot: slot.bytes))", "let names = switch which {",
+        replySetLine, "case .offerAndReply: [offer, reply]", "case .all: [offer, reply, status]", "}",
         "let doomed = names.compactMap { $0 }.map { CKRecord.ID(recordName: $0, zoneID: zoneID) }",
         slotDeletionConstruction, notAtomic,
         "let configuration = CKOperation.Configuration()", "configuration.qualityOfService = .userInitiated",
@@ -481,13 +512,43 @@ struct CloudKitReplyRecordStructureTests {
         "return record.recordType == type.rawValue && clear == Set(fields).subtracting(encrypted)",
         "&& hidden.isSubset(of: encrypted) && hidden.isSuperset(of: Set(encrypted).subtracting(leftOut))", "}",
     ].joined(separator: " ")
+    static let replySetLine = "case .reply: [reply]"
+    /// #395: the round's fetch, whole: the stop, then the replies asked for,
+    /// by their names alone; and what is handed on, once: the stop's
+    /// presence, the pause iCloud asked for, and the answer, unread, emptied
+    /// first under any presence but `absent`.
+    static let roundWhole: String = [
+        "static func makeRoundFetchOperation(replies slots: [ReplySlotID],",
+        "completion: @escaping @Sendable (StopPresence, Duration, ReplyRoundAnswer) -> Void)", "-> CKFetchRecordsOperation {",
+        roundConstruction, "let configuration = CKOperation.Configuration()", "configuration.qualityOfService = .userInitiated",
+        "configuration.isLongLived = false", "configuration.timeoutIntervalForRequest = LidGuardTuning.requestTimeout",
+        "configuration.timeoutIntervalForResource = LidGuardTuning.requestTimeout", "round.configuration = configuration",
+        "let fetched = StopResults()", "round.perRecordResultBlock = { id, result in fetched.note(id, result) }",
+        "round.fetchRecordsResultBlock = { batch in", "guard let stop = fetched.finish() else { return }",
+        "let asked = pause(askedBy: fetched.errors(with: batch))", "let answer = ReplyRoundAnswer(fetched)", emptiedLine,
+        "completion(stop, asked, answer)", "}", "return round", "}",
+    ].joined(separator: " ")
+    static let emptiedLine = "if stop != .absent { answer.letGo() }"
+    /// #395: a record's way out of a round's answer, whole: found by the name
+    /// asked for, held no longer, its own ID the one asked for, whole, and
+    /// read here.
+    static let takeWhole: String = "func take(_ slot: ReplySlotID) -> ReplyRecordReading? { " + [
+        "guard let id = CloudKitReplyRecords.replyRecordID(of: slot), case .success(let record)? = fetched.take(id) else { return nil }",
+        ownIDLine, readingLine, "}",
+    ].joined(separator: " ")
+    static let ownIDLine = "guard record.recordID == id else { return .malformed(.wrongRecordName) }"
+    static let readingLine = "return CloudKitReplyRecords.reading(of: record)"
     /// Read with every whole pin (`DecisionSinkStructureTests`).
+    // AMENDED (#395, deliberate): the round's fetch, and a record's way out
+    // of its answer, join (was: the first two).
     static let pins: [DecisionSinkStructureTests.WholePin] = [
         (file, #"\bfunc\s+makeSlotDeletionOperation\b"#, slotDeletionWhole),
         (file, #"\bfunc\s+isWhole\b"#, isWholeWhole),
+        (file, #"\bfunc\s+makeRoundFetchOperation\b"#, roundWhole),
+        (file, #"\bfunc\s+take\(_ slot\b"#, takeWhole),
     ]
 
-    @Test func theSlotDeletionAndTheChecksReadingArePinnedWhole() throws {
+    @Test func theSlotDeletionTheChecksReadingAndTheRoundsFetchArePinnedWhole() throws {
         let sources = try RecordPath.uncutPathSources()
         let failures = DecisionSinkStructureTests.wholeFailures(sources, Self.pins)
         #expect(failures.isEmpty, "\(failures)")
@@ -496,9 +557,22 @@ struct CloudKitReplyRecordStructureTests {
             ("the slot's deletion set atomic", changed { $0.replacingOccurrences(of: Self.notAtomic, with: "removal.isAtomic = true") }),
             ("the slot's deletion left at the framework's default", changed {
                 $0.replacingOccurrences(of: "        " + Self.notAtomic + "\n", with: "") }),
-            ("the reply's name left out", changed {
-                $0.replacingOccurrences(of: ", ReplyWire.name(of: .reply(slot: slot.bytes))]", with: "]") }),
-            ("the status's name always deleted", changed { $0.replacingOccurrences(of: "        if andStatus { names", with: "        do { names") }),
+            ("the reply's name left out", changed { $0.replacingOccurrences(of: "case .offerAndReply: [offer, reply]", with: "case .offerAndReply: [offer]") }),
+            ("the status's name always deleted", changed {
+                $0.replacingOccurrences(of: "case .offerAndReply: [offer, reply]", with: "case .offerAndReply: [offer, reply, status]") }),
+            // #395: the three sets, and no other.
+            ("the offer's name in the reply's set", changed { $0.replacingOccurrences(of: Self.replySetLine, with: "case .reply: [offer, reply]") }),
+            ("a fourth set", changed {
+                $0.replacingOccurrences(of: "        " + Self.replySetLine + "\n", with: "        " + Self.replySetLine + "\n        case .offer: [offer]\n") }),
+            ("a set by a default arm", changed { $0.replacingOccurrences(of: "case .all: [offer, reply, status]", with: "default: [offer, reply, status]") }),
+            // #395: the round's fetch, and a record's way out of its answer.
+            ("an answer handed on with a stop found", changed { $0.replacingOccurrences(of: "            " + Self.emptiedLine + "\n", with: "") }),
+            ("an answer handed on with the stop unread", changed { $0.replacingOccurrences(of: Self.emptiedLine, with: "if stop == .stopped { answer.letGo() }") }),
+            ("the pause read after the answer is emptied", changed {
+                $0.replacingOccurrences(of: "completion(stop, asked, answer)", with: "completion(stop, pause(askedBy: fetched.errors(with: batch)), answer)") }),
+            ("a record read whatever its own ID", changed { $0.replacingOccurrences(of: "        " + Self.ownIDLine + "\n", with: "") }),
+            ("a record's own ID compared by its name alone", changed {
+                $0.replacingOccurrences(of: "guard record.recordID == id else", with: "guard record.recordID.recordName == id.recordName else") }),
             ("one name never asked about", changed { $0.replacingOccurrences(of: "SlotRemoval(doomed)", with: "SlotRemoval(Array(doomed.dropLast()))") }),
             ("confirmed whatever the names' results", changed { $0.replacingOccurrences(of: "completion(confirmed)", with: "completion(true)") }),
             ("a second builder of the same name", changed {
@@ -640,16 +714,62 @@ struct CloudKitReplyRecordStructureTests {
         }).isEmpty)
     }
 
+    // MARK: - 4b. A reply record, read at one site (#395)
+
+    static let readingHead = "static func reading(of record: CKRecord) -> ReplyRecordReading {"
+    static let takeHead = "func take(_ slot: ReplySlotID) -> ReplyRecordReading? {"
+    static let takeCall = "switch answer.take(slot) {"
+    static let letGoHead = "func letGo() { fetched.letGo() }"
+
+    /// `sources`: `uncutPathSources()`. The reply reading is called by a
+    /// record's way out of a round's answer alone, that by the rounds'
+    /// hand-over alone; the answer's holder gives a record up there alone,
+    /// and is emptied by the answer alone.
+    static func readingFailures(_ sources: Sources) -> [String] {
+        ReplyLinkHostStructureTests.sites(sources.filter { $0.name == file }, #"\breading\s*\("#, [file: [readingHead: 1, readingLine: 1]],
+                                          "a reply record is read on one line, as it is taken out of its round's answer")
+            + ReplyLinkHostStructureTests.sites(sources.filter { $0.name == file || $0.name.hasPrefix("Repl") }, #"\btake\s*\(\s*(?:_ slot|_ id|slot|id)\b"#, [
+                file: [takeHead: 1, "func take(_ id: CKRecord.ID) -> Result<CKRecord, any Error>? {": 1,
+                       "guard let id = CloudKitReplyRecords.replyRecordID(of: slot), case .success(let record)? = fetched.take(id) else { return nil }": 1],
+                roundsFile: [takeCall: 1],
+            ], "a record is taken out of a round's answer on one line, in the rounds' hand-over")
+            + ReplyLinkHostStructureTests.sites(sources, #"\bletGo\s*\(\s*\)"#, [
+                file: [letGoHead: 2, "func letGo() {": 1, emptiedLine: 1], flowFile: ["defer { answer.letGo() }": 1],
+            ], "a round's answer is let go where it is made, under any presence but `absent`, and by the offer flow on one line")
+    }
+
+    @Test func aReplyRecordIsReadAsItIsTakenOutAlone() throws {
+        let sources = try RecordPath.uncutPathSources()
+        func changed(_ transform: (String) -> String) -> Sources { Self.mutate(sources, Self.file, transform) }
+        let canaries: [(String, Sources)] = [
+            ("a second reading in the file", changed { $0 + "\nfunc zz(_ r: CKRecord) -> Any { CloudKitReplyRecords.reading(of: r) }" }),
+            ("a record read as it comes", changed {
+                $0.replacingOccurrences(of: "round.perRecordResultBlock = { id, result in fetched.note(id, result) }",
+                                        with: "round.perRecordResultBlock = { id, result in fetched.note(id, result); if case .success(let r) = result { _ = reading(of: r) } }") }),
+            ("a second taking in the rounds", Self.mutate(sources, Self.roundsFile) { $0 + "\nfunc zz(_ a: A, _ slot: S) { _ = a.take(slot) }" }),
+            ("a taking in the offer flow", Self.mutate(sources, Self.flowFile) { $0 + "\nfunc zz(_ a: A, _ slot: S) { _ = a.take(slot) }" }),
+            ("the flow's letting go left out", Self.mutate(sources, Self.flowFile) { $0.replacingOccurrences(of: "        defer { answer.letGo() }\n", with: "") }),
+        ]
+        let controls: [(String, Sources)] = [
+            ("names that only contain the words", Self.mutate(sources, Self.roundsFile) {
+                $0 + "\nenum ZZ { static let takes = 0, retake = 1, letGoes = 2 }" + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never answer.take(slot), never answer.letGo()") }),
+        ]
+        ReplyLinkHostStructureTests.expectCanaries(sources, Self.readingFailures, canaries: canaries, controls: controls)
+    }
+
     // MARK: - 5. Built where the wiring builds them
 
     /// #388: the types pinned by construction, each named on its
     /// declaration, by its file.
     // AMENDED (#388, deliberate): three, the offer flow among them (was: the
     // names' store and the status desk).
+    // AMENDED (#395, deliberate): four, the reply rounds among them (was:
+    // three).
     static let unbuiltTypes: [(name: String, file: String, declaration: String)] = [
         ("ReplyRecordNames", namesFile, "final class ReplyRecordNames: @unchecked Sendable {"),
         ("ReplyStatusDesk", deskFile, "final class ReplyStatusDesk: @unchecked Sendable {"),
         ("ReplyOfferFlow", flowFile, "final class ReplyOfferFlow: @unchecked Sendable {"),
+        ("ReplyRounds", roundsFile, "final class ReplyRounds: @unchecked Sendable {"),
     ]
     // AMENDED (#388, deliberate): the flow's member and the line of its
     // initializer that takes it, for the two it is handed (was: each type on
@@ -658,19 +778,29 @@ struct CloudKitReplyRecordStructureTests {
     // the desk and the one that builds the flow, where the host is built, the
     // flow's value there, and the three sinks that hand over to it (was:
     // built by no app source).
+    // AMENDED (#395, deliberate): the names' store is held by the reply
+    // rounds too, and the rounds are built on one line where the host is
+    // built and held by the flow (was: the store held by the flow alone).
     static let holderLines: [String: [String: [String: Int]]] = [
         "ReplyRecordNames": [flowFile: [
             "private let names: ReplyRecordNames": 1,
             "init(doors: ReplyOfferDoors, database: any ReplyRecordDatabase, names: ReplyRecordNames, signer: MacSigner, writer: ReplyRecordWriter,": 1],
+                             roundsFile: [
+            "private let names: ReplyRecordNames": 1,
+            "init(doors: ReplyOfferDoors, names: ReplyRecordNames, queue: DispatchQueue, clock: @escaping @Sendable () -> ReplyClockReading,": 1],
                              wiringFile: [RepliesStructureTests.namesLine: 1, hostHeadLine: 1]],
+        "ReplyRounds": [flowFile: ["private let rounds: ReplyRounds": 1, flowSecondLine: 1], wiringFile: [RepliesStructureTests.roundsLine: 1]],
         "ReplyOfferFlow": [wiringFile: [
             "let flow: ReplyOfferFlow?": 1, RepliesStructureTests.flowLine: 1, RepliesStructureTests.idleSinkHead: 1,
             RepliesStructureTests.tailSinkHead: 1, RepliesStructureTests.statusSinkHead: 1]],
         "ReplyStatusDesk": [flowFile: [
-            "private let desk: ReplyStatusDesk": 1,
-            "desk: ReplyStatusDesk, queue: DispatchQueue, clock: @escaping @Sendable () -> ReplyClockReading, after: ReplyFlowTimer.After? = nil,": 1],
+            "private let desk: ReplyStatusDesk": 1, flowSecondLine: 1],
                             wiringFile: [RepliesStructureTests.deskLine: 1]],
     ]
+    /// The flow's initializer's second line, which takes the desk and, #395,
+    /// the rounds.
+    static let flowSecondLine = "desk: ReplyStatusDesk, rounds: ReplyRounds, queue: DispatchQueue, "
+        + "clock: @escaping @Sendable () -> ReplyClockReading, after: ReplyFlowTimer.After? = nil,"
     /// The first line of `liveHost`, which takes the database and the store.
     static let hostHeadLine =
         "nonisolated static func liveHost(socketPath: String, keys: PairedKeyStore, database: (any ReplyRecordDatabase)?, names: ReplyRecordNames?,"
@@ -701,7 +831,7 @@ struct CloudKitReplyRecordStructureTests {
         return RecordPath.unique(failures)
     }
 
-    @Test func theNamesStoreTheStatusDeskAndTheOfferFlowAreBuiltOnTheirLinesAlone() throws {
+    @Test func theNamesStoreTheStatusDeskTheRoundsAndTheOfferFlowAreBuiltOnTheirLinesAlone() throws {
         let sources = try RecordPath.uncutPathSources()
         #expect(Self.unbuiltFailures(sources).isEmpty, "\(Self.unbuiltFailures(sources))")
         let app = "NapCatApp.swift"
@@ -738,6 +868,12 @@ struct CloudKitReplyRecordStructureTests {
                 $0.replacingOccurrences(of: RepliesStructureTests.deskLine, with: RepliesStructureTests.deskLine + "\n" + RepliesStructureTests.deskLine) }),
             ("a second flow where the host is built", Self.mutate(sources, Self.wiringFile) {
                 $0.replacingOccurrences(of: "        doors.host = host\n", with: "        doors.host = host\n        let zz = ReplyOfferFlow(doors: doors)\n") }),
+            ("second rounds where the host is built", Self.mutate(sources, Self.wiringFile) {
+                $0.replacingOccurrences(of: "        doors.host = host\n", with: "        doors.host = host\n        let zz = ReplyRounds(doors: doors)\n") }),
+            ("rounds built by the app", Self.mutate(sources, app) { $0 + "\nlet zz: ReplyRounds = .init(doors: d, names: n, queue: q)" }),
+            ("rounds built in their own file", Self.mutate(sources, Self.roundsFile) {
+                $0.replacingOccurrences(of: "    static let lastInterval: Duration = .seconds(60)\n",
+                                        with: "    static let lastInterval: Duration = .seconds(60)\n    static func zz(_ d: D) -> Any { Self(doors: d) }\n") }),
             ("the names' store built in the channel's target", Self.mutate(sources, ApprovalChannelStructureTests.serverPath) {
                 $0 + "\nlet zz = ReplyRecordNames(stored: nil)" }),
         ]

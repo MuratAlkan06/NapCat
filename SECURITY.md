@@ -175,7 +175,22 @@ when it ends (within ten minutes) and the record format's version number.
 The label and the end of the message are the session's own statements, shown
 as received. NapCat reads the stop record before every offer: while it is
 there, or while it is not read as gone, no offer is made. A stop found ends
-every open reply. No reply from a phone is read or delivered by this build.
+every open reply.
+
+A reply from the iPhone is one record in the same zone, named after its
+offer. It holds its kind, its text and the paired key's signature, each
+encrypted; and, not encrypted, when it was sent and the record format's
+version number. While an offer is open, NapCat asks for its reply by that
+name alone, together with the stop record, and hands no reply on unless that
+same answer says the stop record is gone. A reply counts only when its
+record has exactly the expected type, zone, name and fields, its text passes
+the reply rules, and the paired key's signature verifies over a message
+NapCat builds itself: from its own pairing, that offer's ID, a digest of the
+text it received, the reply's time and a digest of what that offer showed.
+NapCat hands the text to the link that offer was made for and to no other,
+once, after that link has answered that it is ready, and reads the Replies
+switch again right before. An offer takes one reply. NapCat deletes each
+reply it has read, whatever became of it. Anything else delivers nothing.
 
 Each offer gets at most one status, its outcome, as one more signed record.
 It holds the outcome, a digest of the pairing, a digest of the reply where

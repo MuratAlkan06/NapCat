@@ -138,6 +138,11 @@ struct LinkShellTests {
             return try #require(connections.next(within: LinkShellTests.patience), "the shell connected")
         }
 
+        /// Waits until the shell's queue has run everything handed to it so
+        /// far: after a start, the shell has checked its peer and reads both
+        /// sides.
+        func settle() { shellQueue.sync {} }
+
         let writerQueue = DispatchQueue(label: "test.link.writer")
 
         /// Writes `line` and a line feed toward the shell, all of it: at once
@@ -552,6 +557,7 @@ struct LinkShellTests {
     @Test func theSocketsCloseEndsTheLink() throws {
         let rig = try Rig()
         let connection = try rig.connected()
+        rig.settle()
         rig.serverClose(connection)
         let end = try #require(rig.end())
         #expect(end == .socketClosed && end.status == 0)

@@ -140,6 +140,7 @@ final class ReplyLinkHost: @unchecked Sendable {
         case tailRefused(TailRefusal)
         case tailDropped
         case offerIdle
+        case recordIdle
         case halted(Halt)
         case table(ReplySlotAudit)
         case verifier(ReplyVerifierAudit)
@@ -164,6 +165,7 @@ final class ReplyLinkHost: @unchecked Sendable {
             case .tailRefused(let reason): "reply.tail.door." + reason.rawValue
             case .tailDropped: "reply.tail.dropped"
             case .offerIdle: "reply.offer.idle"
+            case .recordIdle: "reply.record.idle"
             case .halted(let halt): "reply.link.halted." + halt.token
             case .table(.ignored(_, .noSlot)): ReplySlotAudit.ignored(nil, .noSlot).code
             case .table(let line): line.code
@@ -226,8 +228,9 @@ final class ReplyLinkHost: @unchecked Sendable {
     /// The count of every stop as `start()` read it when the latch went on.
     private var startedAt = 0
     /// THE switch: on while the latch is on and no stop was counted since.
-    /// The mint, tail, offer and evidence doors and every write to a link
-    /// read it, and the table right before the reply's text leaves.
+    /// The mint, tail and offer doors, the two doors for a reply record and
+    /// every write to a link read it, and the table right before the reply's
+    /// text leaves.
     private var isOn: Bool { running && stops.all == startedAt }
     /// The one slot table, built at its first use, on the host's queue.
     private lazy var table: ReplySlotTable = ReplySlotTable(repliesOn: { [weak self] in self?.isOn == true }, lifetime: lifetime)
@@ -352,6 +355,13 @@ final class ReplyLinkHost: @unchecked Sendable {
     /// hop's first step runs on the host's queue.
     func receive(_ evidence: ReplyEvidence) {
         queue.async { [weak self] in self?.hand(evidence) }
+    }
+
+    /// The other door for a reply record, from any queue; never waits: the
+    /// record asked for under a slot's reply name does not read as a reply.
+    /// It takes that slot and nothing of the record, and answers nothing.
+    func recordRefused(_ slot: ReplySlotID) {
+        queue.async { [weak self] in self?.refuseRecord(slot) }
     }
 
     // MARK: - The listener
@@ -566,6 +576,14 @@ final class ReplyLinkHost: @unchecked Sendable {
     private func endOffer(_ slot: ReplySlotID, _ how: ReplyOfferEnd) {
         guard isOn else { return audit(.offerIdle) }
         apply(.offerEnded(slot, how), at: now())
+    }
+
+    /// The step of the door for a record that does not read as a reply, on
+    /// the host's queue: the table's event for that slot, while the switch
+    /// is on. No key is read.
+    private func refuseRecord(_ slot: ReplySlotID) {
+        guard isOn else { return audit(.recordIdle) }
+        apply(.unverified(slot), at: now())
     }
 
     /// One event, its step executed.

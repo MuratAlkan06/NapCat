@@ -65,10 +65,11 @@ enum RepliesAudit: Equatable, Sendable {
     /// A slot's reply records are confirmed deleted for the last time, and
     /// how many slots are still kept: that number alone.
     case recordsDeleted(stillKept: Int)
-    /// What became of a report or its offer, and of a slot's status: each
-    /// that part's own closed code.
+    /// What became of a report or its offer, of a slot's status and of a
+    /// round's replies: each that part's own closed code.
     case offer(ReplyOfferLine)
     case offerStatus(ReplyStatusLine)
+    case offerRound(ReplyRoundLine)
     /// The build's own iCloud database is not there: no offer is made.
     case noOffers
 
@@ -86,6 +87,7 @@ enum RepliesAudit: Equatable, Sendable {
         case .recordsDeleted(let stillKept): "replies.records.deleted.stillKept.\(stillKept)"
         case .offer(let line): line.code
         case .offerStatus(let line): line.code
+        case .offerRound(let line): line.code
         case .noOffers: "replies.offers.none"
         }
     }
@@ -245,8 +247,8 @@ final class RepliesController {
     /// verifier, the table's own cap as the lifetime, which reads nothing,
     /// the sink its own off is told to, and the offers' three sinks, each one
     /// hand-over that never waits. Built with it, at the first start and not
-    /// before, each on one line: the writer, the signer, the status desk and
-    /// the offer flow (lint-locked).
+    /// before, each on one line: the writer, the signer, the status desk, the
+    /// reply rounds and the offer flow (lint-locked).
     nonisolated static func liveHost(socketPath: String, keys: PairedKeyStore, database: (any ReplyRecordDatabase)?, names: ReplyRecordNames?,
                                      queue: DispatchQueue, stop: (isStopped: @Sendable () -> Bool, isThere: @Sendable () -> Void),
                                      unpaired: @escaping @Sendable () -> Void,
@@ -259,7 +261,8 @@ final class RepliesController {
             let signer = MacSigner(keys: keys, enclave: MacEnclaveSigner())
             let desk = ReplyStatusDesk(signer: signer, writer: writer, queue: queue, clock: ReplyClock.now,
                                        noStatusCount: { doors.noStatusCount }, refused: refused, audit: { RepliesLog.record(.offerStatus($1)) })
-            flow = ReplyOfferFlow(doors: doors, database: database, names: names, signer: signer, writer: writer, desk: desk, queue: queue,
+            let rounds = ReplyRounds(doors: doors, names: names, queue: queue, clock: ReplyClock.now, isStopped: stop.isStopped, audit: { RepliesLog.record(.offerRound($0)) })
+            flow = ReplyOfferFlow(doors: doors, database: database, names: names, signer: signer, writer: writer, desk: desk, rounds: rounds, queue: queue,
                                   clock: ReplyClock.now, isStopped: stop.isStopped, stopIsThere: stop.isThere, refused: refused,
                                   audit: { RepliesLog.record(.offer($0)) })
         } else {

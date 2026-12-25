@@ -2812,8 +2812,9 @@ each reply offer. Both switches are off by default.
 #365 gives the Mac its reply records, in `CloudKitReplyRecords.swift`,
 the Mac's third file that imports CloudKit. Since #388 the Mac writes offers
 and statuses through it, behind the Replies switch, and deletes them (see
-"Replies: offers, statuses and deletion"). No reply record is read in this
-build, and nothing is armed.
+"Replies: offers, statuses and deletion"). Since #395 it also reads the
+replies to its own offers (see "Replies: how a reply reaches a session").
+Nothing is armed.
 
 - **Offers and statuses.** The Mac builds the offer and the status
   records (since #371 from the values the Mac signed, and nothing else)
@@ -2844,7 +2845,8 @@ build, and nothing is armed.
   its type or fields. Only CloudKit's "no record by that ID" reads as
   absent; any other error, or no result, never does. Since #367 the
   approvals record path reads it (see "Stop remote control, approvals").
-  Since #388 the offer flow's round reads it too.
+  Since #388 the offer flow's round reads it too. Since #395 each fetch
+  that asks for a reply reads it first.
 - **Known answer.** The signing vectors' reply, as its record carries it,
   reads into evidence the Mac's verifier accepts.
 - **Fail closed.** A record outside these rules is refused, never
@@ -2987,8 +2989,9 @@ switch, which is off by default. Nothing is armed.
 (`ReplyFrames.swift`). Since #379 the Mac's link host names it, at pinned
 lines, and so does the link's helper; no other app, seam, channel or
 phone source does. Since #382 the app builds the host behind the Replies
-switch alone, which is off by default. No app source starts the helper, and
-no reply from a phone is read or delivered by this build.
+switch alone, which is off by default. No app source starts the helper.
+Since #395 a reply's text goes to the link its offer was made for (see
+"Replies: how a reply reaches a session").
 
 - **One line, one spelling.** A frame is one line without its line
   break: exactly one JSON object, read by the approvals' one strict
@@ -3280,9 +3283,9 @@ this Mac turns Replies on.
   words and raise none, as on the Remote approvals row.
 - **Threads.** The main actor waits for the host in its start and its
   stop alone. The host never waits for the main actor. Since #388 offers,
-  statuses and deletions share one queue of their own; it waits on the host
-  at the mint door alone, and neither the host nor the main actor waits on
-  it.
+  statuses and deletions share one queue of their own, and since #395 the
+  fetches of replies run on it too; it waits on the host at the mint door
+  alone, and neither the host nor the main actor waits on it.
 - **Logs.** Closed codes in the category `replies`.
 - **Fail closed.** Anything that is not read as on, paired and free of a
   stop keeps Replies off or not listening. A stored off that does not
@@ -3298,7 +3301,9 @@ this Mac turns Replies on.
   app makes on the switch.
   Since #388 it also keeps the offer flow's one call of the mint door, the
   launch's one deletion pass, the one function that reads the signer's
-  refusals, and the two lines that tell the policy of a reading.
+  refusals, and the two lines that tell the policy of a reading. Since
+  #395 it keeps the one line that hands a reply to the host, and the one
+  that hands on a record that is not one.
 
 ## Replies: the plugin in Claude Code (#387)
 
@@ -3394,8 +3399,8 @@ Replies switch alone, which is off by default (see "The Replies switch").
 #388 gives the Mac its reply offers: one signed record for an idle session,
 one signed status for that offer, and the deletion of both. Offers are made
 behind the Replies switch alone, which is off by default; the deletion of
-what NapCat remembers runs whatever the switch says. No reply from a phone is
-read or delivered by this build, and nothing is armed.
+what NapCat remembers runs whatever the switch says. How a reply is read and
+delivered is in the next section. Nothing is armed.
 
 - **One offer for each idle report.** When a session reports that it is
   idle after finishing a turn, NapCat makes at most one offer for that
@@ -3434,12 +3439,13 @@ read or delivered by this build, and nothing is armed.
   listing. The offer's and the reply's names are deleted normally when the
   slot ends; all three of a slot's names once more ten minutes after the
   offer's end time. A deletion that is not confirmed is tried again after
-  10, 30 and 90 seconds, then at the next launch. A name is forgotten only
-  once that last deletion is confirmed. At launch, whatever the switch says
-  and before the host can start, NapCat deletes the records of every slot it
-  still remembers, and once more twenty minutes later; a run that ends
-  sooner leaves the name for the next launch. A stored entry that is not a
-  slot's one spelling names nothing.
+  10, 30 and 90 seconds, then every ten minutes and when the next offer is
+  made. What is still owed when NapCat ends is taken up at the next launch.
+  A name is forgotten only once that last deletion is confirmed. At launch,
+  whatever the switch says and before the host can start, NapCat deletes the
+  records of every slot it still remembers, and once more twenty minutes
+  later; a run that ends sooner leaves the name for the next launch. A
+  stored entry that is not a slot's one spelling names nothing.
 - **The live database** stands behind the same iCloud entitlement check as
   the approvals', and admits an offer's creation, a status's creation, a
   fetch of the stop alone or with reply names, and a deletion of one slot's
@@ -3451,12 +3457,66 @@ read or delivered by this build, and nothing is armed.
   digest, a key or a signature.
 - **Fail closed.** Anything above that is missing, late or not readable
   makes no offer. Nothing is repaired.
-- **Locks.** The flow, the statuses and the remembered names are three files
-  that hold no lock, wait on no queue by name, name no preferences and print
-  nothing. The host's three hand-overs to them are pinned whole. Each door,
-  each signature, each save, the stop's read and the deletion has one call
-  site. The remembered names are read on one line, from NapCat's own
-  preferences alone, and written on one.
+- **Locks.** The flow, the statuses, the remembered names and, since #395,
+  the hand-over of replies are four files that hold no lock, wait on no
+  queue by name, name no preferences and print nothing. The host's three
+  hand-overs to them are pinned whole. Each door, each signature, each save,
+  the stop's read and the deletion has one call site. The remembered names
+  are read on one line, from NapCat's own preferences alone, and written on
+  one.
+
+## Replies: how a reply reaches a session (#395)
+
+#395 lets the Mac read the reply to an offer it made and hand it to the
+link that offer was made for. All of it runs behind the Replies switch,
+which is off by default. Nothing is armed.
+
+- **What is asked for.** One fetch names the stop record and the reply of
+  each open offer whose save iCloud confirmed, by those offers' own names.
+  Nothing is listed, and no other name is asked for. One fetch is out at a
+  time: every 2.5 seconds while the newest offer is under two minutes old,
+  every ten seconds until ten minutes, every minute after that, and none
+  while no offer is open and no session waits for one.
+  When iCloud asks for a pause, no fetch begins before it is over; NapCat
+  holds it to a minute at most.
+- **The stop first.** No fetch begins while a stop is in force. The stop is
+  judged before any reply of the same fetch. Found: the one handler that
+  approvals use runs, and no reply of that fetch is handed on. Not read as
+  absent: no reply of it is handed on either. Nor is a reply of a fetch
+  that began before Replies were switched off or stopped on this Mac: none
+  of them is read.
+- **Each reply by itself.** Right before a reply is handed to the link's
+  host, NapCat reads again that no stop was asked since the fetch began,
+  and last that none is in force. It does so for each reply of a fetch. A
+  reply is read only once both hold.
+- **What is read.** A reply only from a record of its type, in the
+  approvals' zone, under the name asked for, with exactly the wire's
+  fields. A record outside that is handed on as no reply: the host gets the
+  slot it was asked for and nothing of the record.
+- **On the host.** It reads the switch, takes the open slot and hands both
+  to the verifier ("Replies: the wire core"). A reply that verifies is
+  taken by its open slot alone, and a slot takes one. The link first gets
+  the digest of the text. It gets the text once it has answered that it is
+  ready, within two seconds, for that slot, that idle report and that
+  session, and only while the switch still reads on. The text goes out in
+  one frame, unchanged, to that link and no other.
+- **Once an off is asked.** When Replies are switched off or stopped on
+  this Mac, NapCat starts no further write to a session. A slot whose text
+  went out before ends `unconfirmed`.
+- **Deletion.** Each reply record NapCat has read is deleted, by its own
+  name alone, whatever became of it, and its name is not asked for again
+  until that deletion is confirmed. The name is deleted again with the
+  offer's when the slot ends.
+- **Claims.** The label is the session's own statement. No reply is matched
+  by it: a reply belongs to its slot, and the slot to its link.
+- **Logs.** Closed codes and counts: never a label, a message, a text, a
+  digest, a key or a signature.
+- **Fail closed.** Anything above that is missing, late or not readable
+  delivers nothing. Nothing is repaired.
+- **Locks.** The fetch, the stop's answer, the hand-over of a reply and
+  that of a record that is not one each have one call site. The steps
+  before a fetch, when it returns and before a hand-over are pinned whole,
+  in their order.
 
 ## Replies: installing the plugin (#390)
 
