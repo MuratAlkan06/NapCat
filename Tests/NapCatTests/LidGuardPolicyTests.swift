@@ -2,6 +2,7 @@
 // Testing` triggers the _Testing_Foundation cross-import overlay, which the
 // CLT frameworks dir does not ship (see PLAN.md decision log 2026-07-09).
 import AppKit
+import NapCatWire
 import Testing
 @testable import NapCat
 
@@ -536,10 +537,15 @@ struct LidGuardPolicyTests {
     /// optionals and structs (`nil` carries nothing). A payload-free case has
     /// no leaves. F4 slice S2: the waiting buzz's prompt counts are a struct
     /// of Ints, so the walk descends into structs — a String hidden in one
-    /// is caught like any other.
+    /// is caught like any other. AMENDED (#420, deliberate): a project label
+    /// is one leaf, known by its type (was: a walk with no such type). It
+    /// reflects with no children, so a struct that shows nothing else is a
+    /// leaf too, and no leaf goes uncounted.
     static func payloadLeaves(_ kind: LidGuardMessageKind) -> [Any] {
         func leaves(_ value: Any) -> [Any] {
+            if value is AlertProjectLabel { return [value] }
             let mirror = Mirror(reflecting: value)
+            if mirror.displayStyle == .struct, mirror.children.isEmpty { return [value] }
             if mirror.displayStyle == .optional || mirror.displayStyle == .tuple || mirror.displayStyle == .struct {
                 return mirror.children.flatMap { leaves($0.value) }
             }
@@ -552,8 +558,11 @@ struct LidGuardPolicyTests {
     /// healing (issue #23) added the restore push — and carries no free text:
     /// every associated value in the whole enum is an Int (a count or
     /// minutes), walked down through tuples and optionals so a String hidden
-    /// inside a multi-value payload cannot slip past.
-    @Test func messageKindsCarryNoFreeText() {
+    /// inside a multi-value payload cannot slip past. AMENDED (#420,
+    /// deliberate): or, on the two session kinds alone and at most once, an
+    /// `AlertProjectLabel` (was: Ints alone).
+    @Test func messageKindsCarryNoFreeText() throws {
+        let label = try AlertProjectLabelTests.label("garden")
         let kinds: [(kind: LidGuardMessageKind, leafCount: Int)] = [
             (.test, 0),
             (.lidAlert(busySessionCount: 3), 1),
@@ -566,14 +575,18 @@ struct LidGuardPolicyTests {
             (.needsAttention(minutes: 3, stillWorking: 0, prompts: WaitingPromptCounts(bash: 1, write: 2)), 8),
             (.needsAttention(minutes: 3, stillWorking: 0, questions: 1), 8),
             (.connectionRestored(minutes: 14, deliveredLate: 2, dropped: 0, lidMissed: 1), 4),
+            (.sessionFinished(minutes: 42, folded: 2, stillWorking: 1, project: label), 4),
+            (.needsAttention(minutes: 12, stillWorking: 1, project: label), 9),
         ]
         for (kind, leafCount) in kinds {
             let leaves = Self.payloadLeaves(kind)
             #expect(leaves.count == leafCount, "\(kind): the payload walk must see every value (non-vacuous)")
             for leaf in leaves {
                 #expect(!(leaf is String), "a message kind must never carry a String payload")
-                #expect(leaf is Int, "\(kind): only Int counts / minutes may ride in a message kind")
+                #expect(leaf is Int || leaf is AlertProjectLabel,
+                        "\(kind): only Int counts / minutes and a project label may ride in a message kind")
             }
+            #expect(leaves.filter { $0 is AlertProjectLabel }.count == (kind.project == nil ? 0 : 1), "\(kind): one label at most")
         }
         // EXHAUSTIVE on purpose — a sixth kind will not compile here until it
         // is consciously added to this closed-set lock (and to the walk above).
@@ -590,6 +603,8 @@ struct LidGuardPolicyTests {
                 != .needsAttention(minutes: 12, stillWorking: 1))
         #expect(LidGuardMessageKind.needsAttention(minutes: 12, stillWorking: 0)
                 != .needsAttention(minutes: 12, stillWorking: 0, questions: 1))
+        #expect(LidGuardMessageKind.needsAttention(minutes: 12, stillWorking: 0)
+                != .needsAttention(minutes: 12, stillWorking: 0, project: label))
         #expect(LidGuardMessageKind.connectionRestored(minutes: 14, deliveredLate: 2, dropped: 0, lidMissed: 1)
                 != .connectionRestored(minutes: 14, deliveredLate: 1, dropped: 1, lidMissed: 1))
     }

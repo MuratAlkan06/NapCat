@@ -32,14 +32,27 @@ struct PhoneTransportSchemaTests {
         .connectionRestored(minutes: 14, deliveredLate: 2, dropped: 0, lidMissed: 1),
     ]
 
-    static let allowedFields: Set<String> = ["body", "lane", "firedAt"]
+    /// AMENDED (#420, deliberate): a named kind of each of the two that can
+    /// name a project (was: `everyKind` alone, none named).
+    static func namedKinds() throws -> [LidGuardMessageKind] {
+        let label = try AlertProjectLabelTests.label("garden")
+        return [.sessionFinished(minutes: 42, folded: 1, stillWorking: 1, project: label),
+                .needsAttention(minutes: 12, stillWorking: 0, project: label)]
+    }
 
-    /// Every way a record can break the schema.
-    static func schemaFailures(_ record: CKRecord) -> [String] {
+    static let allowedFields: Set<String> = ["body", "lane", "firedAt"]
+    /// AMENDED (#420, deliberate): the one field more of an alert that names
+    /// a project (was: no alert had a fourth field).
+    static let namedField = "project"
+
+    /// Every way a record can break the schema: of an alert that names no
+    /// project, or (`named`) of one that does.
+    static func schemaFailures(_ record: CKRecord, named: Bool = false) -> [String] {
         var failures: [String] = []
         let keys = Set(record.allKeys())
+        let allowedFields: Set<String> = named ? Self.allowedFields.union([namedField]) : Self.allowedFields
         for extra in keys.subtracting(allowedFields).sorted() {
-            failures.append("field '\(extra)' is outside the {body, lane, firedAt} schema")
+            failures.append("field '\(extra)' is outside the \(allowedFields.sorted()) schema")
         }
         for missing in allowedFields.subtracting(keys).sorted() {
             failures.append("field '\(missing)' is missing")
@@ -49,18 +62,26 @@ struct PhoneTransportSchemaTests {
         if !(record[AlertWire.Field.body.rawValue] is String) { failures.append("body is not a String") }
         if !(record[AlertWire.Field.lane.rawValue] is String) { failures.append("lane is not a String") }
         if !(record[AlertWire.Field.firedAt.rawValue] is Date) { failures.append("firedAt is not a Date") }
+        if named, !(record[AlertWire.Field.project.rawValue] is String) { failures.append("project is not a String") }
         return failures
     }
 
     // MARK: - Schema (runtime)
 
+    /// AMENDED (#420, deliberate): three fields on an alert that names no
+    /// project, and every wire field, four, on one that does (was: three, and
+    /// every wire field, on each).
     @Test func everyKindProducesExactlyTheWireSchema() throws {
-        for kind in Self.everyKind {
+        for kind in try Self.everyKind + Self.namedKinds() {
+            let named = kind.project != nil
             let payload = CloudKitMessageSender.makePayload(kind: kind, firedAt: Self.firedAt)
             let record = CloudKitMessageSender.makeRecord(payload)
-            #expect(Self.schemaFailures(record).isEmpty, "\(kind): \(Self.schemaFailures(record))")
-            #expect(record.allKeys().count == 3)
-            #expect(Set(record.allKeys()) == Set(AlertWire.Field.allCases.map(\.rawValue)))
+            #expect(Self.schemaFailures(record, named: named).isEmpty, "\(kind): \(Self.schemaFailures(record, named: named))")
+            #expect(!Self.schemaFailures(record, named: !named).isEmpty, "\(kind): the two schemas are apart")
+            #expect(record.allKeys().count == (named ? 4 : 3))
+            let wire = Set(AlertWire.Field.allCases.map(\.rawValue))
+            #expect(Set(record.allKeys()) == (named ? wire : wire.subtracting([Self.namedField])))
+            #expect(record[AlertWire.Field.project.rawValue] as? String == (named ? "garden" : nil))
             #expect(record[AlertWire.Field.body.rawValue] as? String == payload.body)
             #expect(record[AlertWire.Field.lane.rawValue] as? String == payload.lane.rawValue)
             #expect(record[AlertWire.Field.firedAt.rawValue] as? Date == Self.firedAt)
@@ -70,7 +91,7 @@ struct PhoneTransportSchemaTests {
 
     /// The schema check is not vacuous: an extra field, a missing one, a
     /// wrong type or a wrong zone each trip it.
-    @Test func theSchemaCheckCatchesMutants() {
+    @Test func theSchemaCheckCatchesMutants() throws {
         func fresh() -> CKRecord {
             CloudKitMessageSender.makeRecord(CloudKitMessageSender.makePayload(kind: .test, firedAt: Self.firedAt))
         }
@@ -86,6 +107,21 @@ struct PhoneTransportSchemaTests {
         for (name, record) in [("extra field", extra), ("missing field", missing),
                                ("wrong type", retyped), ("wrong zone", zoned)] {
             #expect(!Self.schemaFailures(record).isEmpty, "canary '\(name)' was NOT caught")
+        }
+        // And of a named alert: a fifth field, the name left out, or typed
+        // another way.
+        func named() throws -> CKRecord {
+            CloudKitMessageSender.makeRecord(CloudKitMessageSender.makePayload(kind: try Self.namedKinds()[0], firedAt: Self.firedAt))
+        }
+        let fifth = try named()
+        fifth["sessionId"] = "abc" as NSString
+        let nameless = try named()
+        nameless[Self.namedField] = nil
+        let retypedName = try named()
+        retypedName[Self.namedField] = 7 as NSNumber
+        #expect(Self.schemaFailures(try named(), named: true).isEmpty, "the canaries' baseline")
+        for (name, record) in [("fifth field", fifth), ("no name", nameless), ("a name of another type", retypedName)] {
+            #expect(!Self.schemaFailures(record, named: true).isEmpty, "canary '\(name)' must fail the check")
         }
     }
 
@@ -114,19 +150,22 @@ struct PhoneTransportSchemaTests {
             contentsOf: LidGuardStructureTests.sourcesDir().appendingPathComponent(file), encoding: .utf8))
     }
 
-    /// The record is written in ONE function with exactly three keyed writes,
+    /// The record is written in ONE function with exactly four keyed writes,
     /// each through an `AlertWire.Field` — no literal key, no bulk setter, no
-    /// encrypted side channel.
+    /// encrypted side channel. AMENDED (#420, deliberate): the fourth is the
+    /// project's, behind the payload's own label (was: three).
     static func recordWriteFailures(_ code: String) -> [String] {
         var failures: [String] = []
         let writes = code.components(separatedBy: "record[").count - 1
-        if writes != 3 { failures.append("\(writes) record[…] writes — the schema has exactly three fields") }
-        for field in ["body", "lane", "firedAt"] where !code.contains("record[AlertWire.Field.\(field).rawValue] = ") {
+        if writes != 4 { failures.append("\(writes) record[…] writes — the schema has exactly four fields") }
+        let named = "        if let project = payload.project {\n            record[AlertWire.Field.project.rawValue] = project.text as NSString\n        }\n"
+        if !code.contains(named) { failures.append("the project is written only from the payload's label, on a named alert") }
+        for field in ["body", "lane", "firedAt", "project"] where !code.contains("record[AlertWire.Field.\(field).rawValue] = ") {
             failures.append("the '\(field)' write must go through AlertWire.Field.\(field)")
         }
         for token in ["setObject(", "setValuesForKeys", "setValue(", "encryptedValues", "record[\"",
                       "CKAsset", "CKRecord.Reference"] where code.contains(token) {
-            failures.append("'\(token)' — the record is written only through the three AlertWire.Field keys")
+            failures.append("'\(token)' — the record is written only through the four AlertWire.Field keys")
         }
         if code.components(separatedBy: "CKRecord(recordType:").count - 1 != 1 {
             failures.append("a record must be constructed in exactly one place (makeRecord)")
@@ -134,13 +173,14 @@ struct PhoneTransportSchemaTests {
         return failures
     }
 
-    @Test func theRecordIsWrittenOnlyThroughTheThreeWireFields() throws {
+    @Test func theRecordIsWrittenOnlyThroughTheFourWireFields() throws {
         let code = try Self.code(Self.cloudKitFile)
         #expect(Self.recordWriteFailures(code).isEmpty, "\(Self.recordWriteFailures(code))")
         let anchor = "record[AlertWire.Field.firedAt.rawValue] = payload.firedAt as NSDate"
         #expect(code.contains(anchor), "vacuity: the firedAt write is the anchor")
         let mutants: [(String, String)] = [
-            ("a fourth field", anchor + "\n        record[\"sessionId\"] = \"x\" as NSString"),
+            ("a fifth field", anchor + "\n        record[\"sessionId\"] = \"x\" as NSString"),
+            ("the project on every alert", anchor + "\n        record[AlertWire.Field.project.rawValue] = \"\" as NSString"),
             ("a bulk setter", anchor + "\n        record.setValuesForKeys([:])"),
             ("an encrypted side channel", anchor + "\n        record.encryptedValues[\"x\"] = \"y\""),
             ("a literal key", "record[\"firedAt\"] = payload.firedAt as NSDate"),
@@ -203,7 +243,10 @@ struct PhoneTransportSchemaTests {
     /// The payload can never grow a field silently.
     @Test func thePayloadHasExactlyTheWireFieldsPlusItsName() {
         let payload = CloudKitMessageSender.makePayload(kind: .test, firedAt: Self.firedAt)
-        #expect(Mirror(reflecting: payload).children.map(\.label) == ["recordName", "body", "lane", "firedAt"])
+        // AMENDED (#420, deliberate): and the project's label, nil on an alert
+        // that names none (was: the first four).
+        #expect(Mirror(reflecting: payload).children.map(\.label) == ["recordName", "body", "lane", "firedAt", "project"])
+        #expect(payload.project == nil)
     }
 
     /// Source half of the no-free-text rule:

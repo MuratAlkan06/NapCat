@@ -532,6 +532,12 @@ struct SettingsWindowTests {
                              caption: String = shortRunsCaption) -> SettingsSection {
         SettingsSection(title: "Session alerts", rows: [
             .minimumRun(label: floorLabel, seconds: seconds, choices: choices, caption: caption),
+            // AMENDED (#420, deliberate): the switch for project names under
+            // the run floor (was: the run floor alone).
+            .projectNames(title: "Project names in alerts",
+                          hint: "When on, a session alert can also name its project: the last part of the session's folder name. "
+                              + "The name can be read wherever the alert is: on your iPhone's lock screen, in your iCloud alert records, "
+                              + "which Apple can read, and on your ntfy topic, which the ntfy server and anyone who knows the topic can read."),
         ])
     }
 
@@ -2471,6 +2477,9 @@ struct SettingsWindowTests {
     static let liveDefaultsKeys = [
         "stayAwakeIntent", "heatWarningAcknowledged", "limit", "limitEnabled", "debugBattery", "lidGuardEnabled",
         "lidGuardNtfyServer", "lidGuardPrimedAt", "claudeFinishAlertEnabled", "finishAlertMinimumRunSeconds",
+        // AMENDED (#420, deliberate): whether session alerts may name their
+        // project (was: without it).
+        "alertProjectNamesEnabled",
         "phoneTransportEnabled", "settingsSelectedPane", "updateCheckAutoEnabled", "updateCheckLastAttempt",
         "updateCheckLatestTag", "remoteApprovalsAnswersEnabled", "pairingRecordToDelete", "remoteApprovalsPromptLifetimeSeconds",
         "lidCloseLockEnabled", "remoteApprovalsRememberedPrompts", "remoteApprovalsUnpairOutstanding",

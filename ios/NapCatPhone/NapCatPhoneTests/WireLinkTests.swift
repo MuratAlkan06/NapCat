@@ -8,7 +8,9 @@ import Testing
         #expect(AlertWire.Lane.allCases.map(\.rawValue) == ["lid", "session"])
     }
 
-    @Test func aRecordCarriesExactlyBodyLaneAndFiredAt() {
-        #expect(AlertWire.Field.allCases.map(\.rawValue) == ["body", "lane", "firedAt"])
+    /// AMENDED (#420, deliberate): `project` joined, which the Mac writes only
+    /// on an alert that names one (was: the first three).
+    @Test func aRecordCarriesBodyLaneFiredAtAndTheProjectItNames() {
+        #expect(AlertWire.Field.allCases.map(\.rawValue) == ["body", "lane", "firedAt", "project"])
     }
 }

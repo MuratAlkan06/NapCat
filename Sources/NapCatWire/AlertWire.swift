@@ -10,10 +10,11 @@
 ///
 /// The Mac writes ONE record per alert into the PRIVATE database's default
 /// zone of `containerIdentifier`; the phone holds one query subscription
-/// (`subscriptionID`) that fires on record creation. A record carries exactly
-/// the three `Field`s and nothing else — no session id, no ntfy topic, no
-/// text from a Claude session: `body` is the app-generated message the Mac
-/// would otherwise have published to ntfy.
+/// (`subscriptionID`) that fires on record creation. A record carries `body`,
+/// `lane` and `firedAt` and, only when the alert names a project, `project`;
+/// nothing else: no session id, no ntfy topic, no other text from a Claude
+/// session. `body` is the app-generated message the Mac would otherwise have
+/// published to ntfy.
 public enum AlertWire {
     /// The owner's iCloud container (private database, default zone).
     public static let containerIdentifier = "iCloud.com.muratalkan.napcat"
@@ -35,6 +36,9 @@ public enum AlertWire {
         case lane
         /// When the event happened on the Mac (Date).
         case firedAt
+        /// The project the alert names (String), exactly as it stands in
+        /// `body`. Written only on an alert that names one.
+        case project
     }
 
     /// Values of the `lane` field. `lid` = the lid-close alert and the test

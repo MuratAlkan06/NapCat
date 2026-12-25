@@ -240,6 +240,8 @@ final class MenuStateModel: ObservableObject {
     /// feeds the "Session alerts" group of the ntfy settings editor and
     /// Settings › Alerts only — the panel never renders it.
     @Published private(set) var finishAlertMinimumRunSeconds = FinishAlertTuning.minimumRunSeconds
+    /// Project names in alerts: the stored switch, in Settings › Alerts only.
+    @Published private(set) var projectNamesEnabled = false
 
     // F3 stage 1 (phone transport) mirrors — the composite sender's toggle,
     // whether this build can use iCloud (probed only while the toggle is on),
@@ -462,6 +464,7 @@ final class MenuStateModel: ObservableObject {
         finishAlertLastKind = finishAlert?.lastSendKind
         sessionAlertsOffline = finishAlert?.connectivityOffline ?? false
         finishAlertMinimumRunSeconds = finishAlert?.minimumRunSeconds ?? FinishAlertTuning.minimumRunSeconds
+        projectNamesEnabled = finishAlert != nil && (lidGuard?.projectNamesEnabled ?? false)
         // F3 stage 1 mirrors. Stored state only — reading the snapshot never
         // checks the iCloud account and never sends.
         let phone = phoneTransport?.phoneSnapshot
@@ -557,6 +560,13 @@ final class MenuStateModel: ObservableObject {
 
     /// Slice W: the run floor picked in Settings › Alerts (issue #34's key).
     func setFinishAlertMinimumRunSeconds(_ seconds: Int) { requestSessionAlertsFloorChange?(seconds) }
+
+    /// Project names in alerts, switched in Settings › Alerts. A stored
+    /// switch: no AppKit flow, and nothing is sent, armed or disarmed.
+    func setProjectNamesEnabled(_ enabled: Bool) {
+        lidGuard?.setProjectNamesEnabled(enabled)
+        refresh()
+    }
 
     // MARK: F3 stage 1 action — a stored toggle; no AppKit flow, no send
 
@@ -1972,6 +1982,18 @@ final class MenuStateModel: ObservableObject {
         return "Every finish and wait alerts. One that's over within about "
             + "\(Int(FinishAlertTuning.debounceSeconds)) seconds can be missed."
     }
+
+    // MARK: - Project names in alerts (Settings › Alerts, "Session alerts")
+
+    /// The switch's title: also its VoiceOver name.
+    nonisolated static let projectNamesTitle = "Project names in alerts"
+
+    /// Under the switch: what a session alert then says, and who can read it.
+    /// Plain text, no severity: true whether or not the switch is on.
+    nonisolated static let projectNamesHint =
+        "When on, a session alert can also name its project: the last part of the session's folder name. "
+        + "The name can be read wherever the alert is: on your iPhone's lock screen, in your iCloud alert records, "
+        + "which Apple can read, and on your ntfy topic, which the ntfy server and anyone who knows the topic can read."
 
     /// The popup's preset floors in seconds, ascending: "Immediately" (0,
     /// issue #242), both clamp bounds and the 60 s default (pre-selected

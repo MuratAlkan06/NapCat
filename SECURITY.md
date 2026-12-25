@@ -80,7 +80,13 @@ details carry the question, its options and your answer, which the hook
 copies to the same temporary file and deletes with it. Of those details it
 reads the event name, the session id and `background_tasks`, as it does for
 every event, and the tool's name; it records in the busy marker only that a
-question is open. Every path through the hook ends in exit 0 and it prints
+question is open. Since hook version 11, and only while project names in
+alerts are switched on, it also reads the session's folder when you send a
+prompt and keeps the last part of the folder's name, not the path, in a file
+of its own beside the marker. It deletes that file when the session ends, on
+its first run after 12 hours without a prompt in the session and, once the
+switch is off, on its next run (not while detection is paused); the name is
+never logged. Every path through the hook ends in exit 0 and it prints
 nothing, so it does not block or change the question. It runs before the
 question is shown and normally takes well under a second; the registration's
 5-second timeout bounds it, and a hook that times out does not block the tool

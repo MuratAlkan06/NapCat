@@ -26,7 +26,8 @@ else
     echo "ok: $HOOK_DEST not present — nothing to remove"
 fi
 
-# 2. Remove the marker directory (markers, hook.log, DISABLED flag, temps).
+# 2. Remove the marker directory (markers, project files, hook.log, the
+#    DISABLED and PROJECT_NAMES flags, temps).
 if [ -d "$MARKER_DIR" ]; then
     if rm -rf "$MARKER_DIR"; then
         echo "removed: $MARKER_DIR"

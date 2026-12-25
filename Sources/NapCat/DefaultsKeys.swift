@@ -41,8 +41,9 @@ enum DefaultsKey {
     /// Whether the Claude session alerts (finish + waiting buzz) are switched
     /// on (Bool, default false). The finish alert reuses the lid-guard topic /
     /// server / primed-at — one ntfy destination, one priming test send — so
-    /// this toggle and the run floor below are the only keys it adds; every
-    /// other tunable is a code constant, not a setting.
+    /// this toggle, the run floor and the switch for project names below are
+    /// the only keys it adds; every other tunable is a code constant, not a
+    /// setting.
     static let claudeFinishAlertEnabled = "claudeFinishAlertEnabled"
     /// The session alerts' run floor in seconds (Int, issue #34): a run
     /// shorter than this never alerts — neither a finish nor a waiting buzz.
@@ -55,6 +56,11 @@ enum DefaultsKey {
     /// stored value. Read live at every marker diff, so a change applies
     /// without a restart.
     static let finishAlertMinimumRunSeconds = "finishAlertMinimumRunSeconds"
+    /// Project names in alerts (Bool, default false): whether a session alert
+    /// may name its project. Read live at each read of a name and at each
+    /// send; the busy hook is told by a flag file that follows this key
+    /// (`LidGuardController.syncProjectNamesFlag`) and decides nothing.
+    static let alertProjectNamesEnabled = "alertProjectNamesEnabled"
 
     // MARK: F3 stage 1 — phone transport
 

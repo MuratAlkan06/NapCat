@@ -18,10 +18,12 @@ struct WireContractTests {
         #expect(AlertWire.subscriptionID == "napcat-alert-created-v1")
     }
 
-    /// The record schema is EXACTLY these three fields, in this order — a
-    /// fourth case would widen what an alert record can carry.
-    @Test func theFieldSetIsExactlyBodyLaneFiredAt() {
-        #expect(AlertWire.Field.allCases.map(\.rawValue) == ["body", "lane", "firedAt"])
+    /// The record schema is EXACTLY these four fields, in this order — a
+    /// fifth case would widen what an alert record can carry. AMENDED (#420,
+    /// deliberate): `project` joined, for an alert that names one (was: the
+    /// first three).
+    @Test func theFieldSetIsExactlyBodyLaneFiredAtProject() {
+        #expect(AlertWire.Field.allCases.map(\.rawValue) == ["body", "lane", "firedAt", "project"])
     }
 
     @Test func theLaneValuesArePinned() {
@@ -161,7 +163,10 @@ struct WireContractTests {
     /// link's frames (`ReplyFrames.swift`, #377) joined under the same locks:
     /// a strict reader and a writer over the wire's own JSON reader, codec
     /// and decoder; ReplyFramesTests pins them against lines written by hand.
-    static let pureFiles = ["ApprovalChannel.swift", "ApprovalChannelPolicy.swift", "ApprovalClassification.swift",
+    /// AMENDED (#420, deliberate): the label a session alert may carry
+    /// (`AlertProjectLabel.swift`) joined under the same locks: the project
+    /// label rule and the topic's search over text it is handed.
+    static let pureFiles = ["AlertProjectLabel.swift", "ApprovalChannel.swift", "ApprovalChannelPolicy.swift", "ApprovalClassification.swift",
                             "ApprovalDecodedCommand.swift", "ApprovalFloor.swift",
                             "ApprovalForwardingPolicy.swift",
                             "ApprovalPreview.swift", "ApprovalProjectLabel.swift", "ApprovalRiskyNames.swift", "ApprovalSigning.swift",
@@ -234,7 +239,7 @@ struct WireContractTests {
                 #expect(Self.printerSites(copy).isEmpty, "\(file) names a printer: \(Self.printerSites(copy))")
             }
         }
-        #expect(files == 20, "vacuity: every wire file is read (\(files))")
+        #expect(files == 21, "vacuity: every wire file is read (\(files))")
         let fingerprint = try Self.wireCode("PairingFingerprint.swift")
         #expect(fingerprint.contains("PairingFingerprint("), "vacuity: a substring `print(` the whole-word rule passes")
         // The lock can fail: each printer, however it is spelled, is seen.

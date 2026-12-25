@@ -9,12 +9,12 @@ import Testing
 /// write lands: the kill switch exits before reading stdin, the capture's
 /// `head -c` stops at the cap, and on a loaded machine any child can exit
 /// first. A write to a pipe nobody reads raises SIGPIPE, whose default action
-/// killed the whole test runner (signal 13). So both suites below ignore
+/// killed the whole test runner (signal 13). So the suites below ignore
 /// SIGPIPE and write with the THROWING API, tolerating the EPIPE that follows:
 /// what the child did is what each test then checks.
 ///
 /// SIG_IGN is PROCESS-GLOBAL: once the first of these suites starts, every
-/// suite in this test runner sees SIGPIPE ignored, not just these two. That
+/// suite in this test runner sees SIGPIPE ignored, not just these. That
 /// is safe here: the runner is this one test target's own process; no test
 /// asserts the default disposition; and Foundation's `Process` restores the
 /// default dispositions in every child it spawns, so a hook's own pipelines
@@ -120,10 +120,13 @@ struct ClaudeBusyHookScriptTests {
         // 6. The DISABLED kill switch is checked before ANY write op — a
         //    deletion (`rm -f`) and the sweep call (which deletes stale
         //    markers AND stale temp files) count as writes too.
+        // AMENDED (#420, deliberate): a `touch` and the project file's write
+        // (`keep_project`) count as writes (was: neither was in the hook).
         let firstGuard = codeLines.firstIndex(where: { $0.contains("-e \"$DISABLED_FLAG\"") })
         let firstWrite = codeLines.firstIndex(where: {
             $0.contains("mkdir") || $0.hasPrefix("mv ") || $0.contains("printf 'v1")
                 || $0.contains("rm -f") || $0.contains("sweep_markers \"")
+                || $0.hasPrefix("touch ") || $0.contains("keep_project \"")
         })
         if let guardIdx = firstGuard, let writeIdx = firstWrite {
             if guardIdx >= writeIdx { failures.append("DISABLED checked after a write op") }
@@ -164,7 +167,8 @@ struct ClaudeBusyHookScriptTests {
         let original = try Self.read(Self.hookScriptURL)
         let guardLine = #"if [ -e "$DISABLED_FLAG" ]; then"#
         #expect(original.contains(guardLine), "canary setup: the kill-switch line must exist")
-        for hoisted in [#"sweep_markers "$(date +%s)""#, #"rm -f "$STATE_DIR/.payload.x""#] {
+        for hoisted in [#"sweep_markers "$(date +%s)""#, #"rm -f "$STATE_DIR/.payload.x""#,
+                        #"touch -c -h "$STATE_DIR/x.project""#, #"keep_project "$STATE_DIR/x.project" written x"#] {
             let mutant = original.replacingOccurrences(of: guardLine, with: hoisted + "\n" + guardLine)
             #expect(mutant != original)
             #expect(Self.hookLintFailures(mutant).contains(where: { $0.contains("DISABLED checked after a write op") }),
@@ -1672,7 +1676,10 @@ struct ClaudeBusyHookScriptTests {
         // question (`question`, `waiting-question`).
         // 9 → 10: the damaged-file guard allows blank lines after the final
         // `exit 0`, and a cut inside its two lines runs no command.
-        #expect(ClaudeBusyConstants.hookVersion == 10, "the contract value of this hook version")
+        // 10 → 11: while project names are on, a prompt keeps the last part of
+        // the session's folder name in a project file beside the marker.
+        // AMENDED (#420, deliberate): 11 (was: 10).
+        #expect(ClaudeBusyConstants.hookVersion == 11, "the contract value of this hook version")
         #expect(ClaudeBusyConstants.hookVersionStampPrefix == "# napcat-hook-version: ")
     }
 
@@ -2025,13 +2032,19 @@ struct ClaudeBusyHookScriptTests {
             let dir = markerDir(home)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             FileManager.default.createFile(atPath: dir.appendingPathComponent(ClaudeBusyConstants.disabledFlagName).path, contents: Data())
+            // AMENDED (#420, deliberate): project names on, with a folder in
+            // the payload (was: neither): no project file either.
+            FileManager.default.createFile(atPath: dir.appendingPathComponent(ClaudeBusyConstants.projectNamesFlagName).path, contents: Data())
 
             let session = "0000aaaa-0003-4abc-8def-000000000003"
-            let result = runHook(json: #"{"hook_event_name":"UserPromptSubmit","session_id":"\#(session)"}"#, home: home)
+            let result = runHook(json: #"{"hook_event_name":"UserPromptSubmit","session_id":"\#(session)","cwd":"/Users/someone/garden"}"#,
+                                 home: home)
             #expect(result.exitCode == 0)
             Thread.sleep(forTimeInterval: 0.15)
             #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(session).path),
                     "kill switch must prevent the marker write")
+            let project = dir.appendingPathComponent(session + ClaudeBusyConstants.projectFileSuffix)
+            #expect(!FileManager.default.fileExists(atPath: project.path), "and the project file's")
             // Layer 6 runs before logging too.
             #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(ClaudeBusyConstants.logFileName).path),
                     "paused hook does not even log")
@@ -2046,6 +2059,14 @@ struct ClaudeBusyHookScriptTests {
             let stale = dir.appendingPathComponent("11110000-0004-4abc-8def-000000000004")
             let fresh = dir.appendingPathComponent("22220000-0005-4abc-8def-000000000005")
             let foreign = dir.appendingPathComponent("keep-me.txt")
+            // AMENDED (#420, deliberate): with project names on, the project
+            // files of the two sessions are swept and kept like their markers
+            // (was: no project file).
+            FileManager.default.createFile(atPath: dir.appendingPathComponent(ClaudeBusyConstants.projectNamesFlagName).path, contents: Data())
+            let suffix = ClaudeBusyConstants.projectFileSuffix
+            let staleProject = plant(stale.lastPathComponent + suffix, in: dir,
+                                     age: Double(ClaudeBusyConstants.freshnessCapSeconds) + 3600)
+            let freshProject = plant(fresh.lastPathComponent + suffix, in: dir, age: 0)
             let now = Int(Date().timeIntervalSince1970)
             try? "v1 ts=1 event=UserPromptSubmit pid=1 src=unknown\n".write(to: stale, atomically: true, encoding: .utf8)
             try? "v1 ts=\(now) event=UserPromptSubmit pid=1 src=unknown\n".write(to: fresh, atomically: true, encoding: .utf8)
@@ -2061,6 +2082,8 @@ struct ClaudeBusyHookScriptTests {
             #expect(!FileManager.default.fileExists(atPath: stale.path), ">12h marker swept")
             #expect(FileManager.default.fileExists(atPath: fresh.path), "fresh marker kept")
             #expect(FileManager.default.fileExists(atPath: foreign.path), "non-marker file never deleted")
+            #expect(!FileManager.default.fileExists(atPath: staleProject.path), ">12h project file swept")
+            #expect(FileManager.default.fileExists(atPath: freshProject.path), "fresh project file kept")
         }
     }
 
@@ -2093,6 +2116,12 @@ struct ClaudeBusyHookScriptTests {
             let log = plant(ClaudeBusyConstants.logFileName, in: dir, age: twoMinutes, contents: "planted line\n")
             let youngMarker = plant("44440000-0007-4abc-8def-000000000007", in: dir, age: twoMinutes,
                                     contents: "v1 ts=1 event=UserPromptSubmit pid=1 src=unknown\n")
+            // AMENDED (#420, deliberate): with project names on, a project
+            // file is no temp file, whatever its age under the cap (was: no
+            // project file).
+            let flag = plant(ClaudeBusyConstants.projectNamesFlagName, in: dir, age: twoMinutes, contents: "")
+            let youngProject = plant("44440000-0007-4abc-8def-000000000007" + ClaudeBusyConstants.projectFileSuffix,
+                                     in: dir, age: twoMinutes)
 
             // Any invocation sweeps; an unrelated session leaves the others be.
             let result = runHook(json: #"{"hook_event_name":"Stop","session_id":"55550000-0008-4abc-8def-000000000008"}"#,
@@ -2105,6 +2134,8 @@ struct ClaudeBusyHookScriptTests {
             #expect(fm.fileExists(atPath: freshPayload.path), "a fresh temp file (a live run's) is kept")
             #expect(fm.fileExists(atPath: foreignDotfile.path), "only .payload.* / .marker.* are temp files")
             #expect(fm.fileExists(atPath: youngMarker.path), "a session marker inside the 12 h cap is kept")
+            #expect(fm.fileExists(atPath: youngProject.path), "a project file inside the 12 h cap is kept")
+            #expect(fm.fileExists(atPath: flag.path), "the app's flag is never swept")
             #expect(hookLog(home).hasPrefix("planted line\n"), "hook.log is appended to, never swept")
             #expect(fm.fileExists(atPath: log.path))
         }
@@ -2123,6 +2154,10 @@ struct ClaudeBusyHookScriptTests {
             let staleMarkerTemp = plant(".marker.def456", in: dir, age: 120)
             let staleMarker = plant("66660000-0009-4abc-8def-000000000009", in: dir, age: old,
                                     contents: "v1 ts=1 event=UserPromptSubmit pid=1 src=unknown\n")
+            // AMENDED (#420, deliberate): a project file, with project names
+            // off, survives a paused run too (was: no project file).
+            let staleProject = plant("66660000-0009-4abc-8def-000000000009" + ClaudeBusyConstants.projectFileSuffix,
+                                     in: dir, age: old)
 
             let result = runHook(json: #"{"hook_event_name":"Stop","session_id":"77770000-0010-4abc-8def-000000000010"}"#,
                                  home: home)
@@ -2130,7 +2165,7 @@ struct ClaudeBusyHookScriptTests {
             Thread.sleep(forTimeInterval: 0.1)
 
             let fm = FileManager.default
-            for url in [flag, stalePayload, staleMarkerTemp, staleMarker] {
+            for url in [flag, stalePayload, staleMarkerTemp, staleMarker, staleProject] {
                 #expect(fm.fileExists(atPath: url.path), "\(url.lastPathComponent) must survive a paused run")
             }
             #expect(!fm.fileExists(atPath: dir.appendingPathComponent(ClaudeBusyConstants.logFileName).path),
@@ -2160,6 +2195,10 @@ struct ClaudeBusyHookScriptTests {
         }
         // 12h cap.
         #expect(script.contains("CAP=\(ClaudeBusyConstants.freshnessCapSeconds)"))
+        // AMENDED (#420, deliberate): the project file's suffix and bound and
+        // the flag that asks for it (was: neither side had them).
+        let projectParity: [String] = ClaudeBusyHookProjectFileTests.parityFailures(script)
+        #expect(projectParity.isEmpty, "\(projectParity)")
     }
 
     /// Hook v7 parity (pure, reusable for canaries) for the SIXTH field: the
@@ -5046,6 +5085,572 @@ struct ClaudeBusyHookSignalWindowTests {
             #expect(run.sawPayload)
             #expect(run.signalled, "without a trap the TERM kills bash")
             #expect(!payloadTempFiles(in: markerDir(home)).isEmpty, "and the payload is stranded")
+        }
+    }
+}
+
+/// Hook v11: the project file, through the shipped script. While the app's
+/// flag is in the marker folder, a prompt keeps the last part of the
+/// session's folder name beside the marker, once; the session's end and the
+/// sweep remove it. Each test runs the script in a temporary HOME of its own,
+/// with events made here (`/Users/someone/…`), never against the real one.
+struct ClaudeBusyHookProjectFileTests {
+    /// SIGPIPE ignored before any test here writes a hook's stdin (#119;
+    /// process-global, see `HookChildStdin`).
+    init() { _ = HookChildStdin.ignoreSIGPIPE }
+
+    // MARK: Running the hook
+
+    private static func script() throws -> String {
+        try String(contentsOf: LidGuardStructureTests.repoRoot().appendingPathComponent("scripts/claude-busy-hook.sh"),
+                   encoding: .utf8)
+    }
+
+    /// One temporary HOME with its marker folder made.
+    private final class Home {
+        let root: URL
+        let dir: URL
+
+        init() throws {
+            root = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("napcat-hook-project-\(UUID().uuidString)")
+            dir = root.appendingPathComponent(ClaudeBusyConstants.markerDirRelativePath)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        deinit { try? FileManager.default.removeItem(at: root) }
+
+        func url(_ name: String) -> URL { dir.appendingPathComponent(name) }
+        func project(_ session: String) -> URL { url(session + ClaudeBusyConstants.projectFileSuffix) }
+        func turnNamesOn() { FileManager.default.createFile(atPath: url(ClaudeBusyConstants.projectNamesFlagName).path, contents: nil) }
+        func bytes(_ url: URL) -> [UInt8]? { FileManager.default.contents(atPath: url.path).map(Array.init) }
+        func isThere(_ url: URL) -> Bool { (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil }
+
+        /// Every name in the marker folder, hidden ones included, sorted.
+        var names: [String] { ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).sorted() }
+
+        /// `hook.log`'s lines, each without its time.
+        var log: [String] {
+            let text = (try? String(contentsOf: url(ClaudeBusyConstants.logFileName), encoding: .utf8)) ?? ""
+            return text.split(separator: "\n").map { $0.split(separator: " ", maxSplits: 1).last.map(String.init) ?? "" }
+        }
+
+        func plant(_ name: String, age: Double = 0, contents: String = "garden") {
+            FileManager.default.createFile(atPath: url(name).path, contents: Data(contents.utf8))
+            guard age > 0 else { return }
+            try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -age)],
+                                                   ofItemAtPath: url(name).path)
+        }
+    }
+
+    /// Runs the shipped hook, or `transform` of it, on one event. The hook
+    /// must exit 0 and print nothing, whatever the event.
+    private func run(_ json: String, _ home: Home, transform: ((String) -> String)? = nil) throws {
+        let shipped = try Self.script()
+        let text = transform.map { $0(shipped) } ?? shipped
+        if transform != nil { try #require(text != shipped, "setup: the changed line must exist") }
+        let url = home.root.appendingPathComponent("hook-under-test.sh")
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["-i", "HOME=\(home.root.path)", "/bin/bash", url.path]
+        let stdin = Pipe(), stdout = Pipe()
+        process.standardInput = stdin
+        process.standardOutput = stdout
+        process.standardError = stdout
+        try process.run()
+        try HookChildStdin.write(Data(json.utf8), to: stdin.fileHandleForWriting)
+        try? stdin.fileHandleForWriting.close()
+        let printed = stdout.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0, "every path exits 0")
+        #expect(printed.isEmpty, "every path prints nothing")
+        try FileManager.default.removeItem(at: url)
+    }
+
+    /// Polls until `condition` holds (the write is backgrounded), at most 30 s.
+    private func wait(_ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline {
+            if condition() { return true }
+            Thread.sleep(forTimeInterval: 0.03)
+        }
+        return condition()
+    }
+
+    private static let session = "b0110001-0001-4abc-8def-000000000001"
+    private static let other = "b0110002-0002-4abc-8def-000000000002"
+
+    /// An event for `session`; `cwd` is the JSON literal, nil for none.
+    private func event(_ name: String, _ session: String = session, cwd: String? = nil, more: String = "") -> String {
+        let folder = cwd.map { #","cwd":\#($0)"# } ?? ""
+        return #"{"hook_event_name":"\#(name)","session_id":"\#(session)"\#(folder)\#(more)}"#
+    }
+
+    private func codeLine(_ session: String, _ word: String) -> String { "project-file session=\(session) project=\(word)" }
+
+    /// A prompt, then its one closed word in the log.
+    private func prompt(_ home: Home, cwd: String?, session: String = session, word: String, times: Int = 1,
+                        transform: ((String) -> String)? = nil) throws {
+        try run(event("UserPromptSubmit", session, cwd: cwd), home, transform: transform)
+        let line = codeLine(session, word)
+        #expect(wait { home.log.filter { $0 == line }.count == times }, "'\(line)' × \(times), got \(home.log)")
+    }
+
+    // MARK: Without the flag
+
+    /// Without the flag the hook is what it was before: the folder in the
+    /// payload changes nothing, no project file is written, and each event
+    /// logs the line it always logged, whole.
+    @Test func withoutTheFlagTheFolderIsNotReadAndTheLogIsAsBefore() throws {
+        let home = try Home()
+        let folder = Self.quoted("/Users/someone/garden")
+        try run(event("UserPromptSubmit", cwd: folder), home)
+        #expect(wait { home.isThere(home.url(Self.session)) }, "the marker lands")
+        try run(event("Notification", cwd: folder, more: #","notification_type":"permission_prompt""#), home)
+        try run(event("Stop", cwd: folder), home)
+        Thread.sleep(forTimeInterval: 0.3)
+        let lines = home.log.map { $0.replacingOccurrences(of: "pid=[0-9]+", with: "pid=N", options: .regularExpression) }
+        #expect(lines == [
+            "set session=\(Self.session) pid=N src=unknown",
+            "keep session=\(Self.session) event=Notification type=permission_prompt phase=inflight "
+                + "reason=waiting-on-user pid=N src=unknown",
+            "clear session=\(Self.session) event=Stop",
+        ])
+        #expect(home.names.allSatisfy { !$0.hasSuffix(ClaudeBusyConstants.projectFileSuffix) }, "\(home.names)")
+    }
+
+    // MARK: What is kept
+
+    /// `text` as a JSON string literal.
+    private static func quoted(_ text: String) -> String { ClaudeBusyHookScriptTests.jsonString(text) }
+
+    struct FolderRow: CustomTestStringConvertible, Sendable {
+        let name: String
+        /// The payload's `cwd`, as JSON; nil for none.
+        let cwd: String?
+        /// The project file's bytes, or nil for no file.
+        let kept: String?
+        let word: String
+        var testDescription: String { name }
+    }
+
+    static let folderRows: [FolderRow] = {
+        func kept(_ name: String, _ path: String, _ part: String) -> FolderRow {
+            FolderRow(name: name, cwd: quoted(path), kept: part, word: "written")
+        }
+        func refused(_ name: String, _ path: String) -> FolderRow {
+            FolderRow(name: name, cwd: quoted(path), kept: nil, word: "refused")
+        }
+        func absent(_ name: String, _ json: String?) -> FolderRow {
+            FolderRow(name: name, cwd: json, kept: nil, word: "absent")
+        }
+        let longest = String(repeating: "a", count: 255)
+        let longestInTwoByteLetters = String(repeating: "é", count: 127) + "a"
+        return [
+            kept("the last part", "/Users/someone/garden", "garden"),
+            kept("one slash at the end", "/Users/someone/garden/", "garden"),
+            kept("several slashes at the end", "/Users/someone/garden///", "garden"),
+            kept("several slashes inside", "/srv//someone//garden", "garden"),
+            kept("no slash", "garden", "garden"),
+            kept("one byte", "/x/a", "a"),
+            kept("two dots", "/x/..", ".."),
+            kept("spaces, as they stand", "/x/ my  garden ", " my  garden "),
+            kept("quotes and a backslash", #"/x/my "garden"'s \shed"#, #"my "garden"'s \shed"#),
+            kept("a line break inside", "/x/gar\nden", "gar\nden"),
+            kept("a line break at the end", "/x/garden\n", "garden\n"),
+            kept("a line break, then a slash", "/x/garden\n/", "garden\n"),
+            kept("a carriage return at the end", "/x/garden\r", "garden\r"),
+            kept("letters of several bytes", "/x/jardín 庭", "jardín 庭"),
+            FolderRow(name: "an escaped NUL", cwd: #""/x/gar\u0000den""#, kept: "gar#den", word: "written"),
+            FolderRow(name: "a surrogate escape", cwd: #""/x/gar\ud83dden""#, kept: "gar\u{FFFD}den", word: "written"),
+            kept("255 bytes", "/x/" + longest, longest),
+            kept("255 bytes in fewer letters", "/x/" + longestInTwoByteLetters, longestInTwoByteLetters),
+            refused("256 bytes", "/x/" + longest + "a"),
+            refused("256 bytes in 128 letters", "/x/" + String(repeating: "é", count: 128)),
+            refused("a slash alone", "/"),
+            refused("slashes alone", "////"),
+            refused("an empty path", ""),
+            absent("no folder", nil),
+            absent("a null", "null"),
+            absent("a number", "7"),
+            absent("an object", #"{"garden":"garden"}"#),
+            absent("a list", #"["/x/garden"]"#),
+        ]
+    }()
+
+    /// The last part's own bytes, with no line ending added and none lost, in
+    /// a file of the marker's mode, and one closed word for it.
+    @Test(arguments: folderRows)
+    func theHookKeepsTheLastPartByteForByte(_ row: FolderRow) throws {
+        let home = try Home()
+        home.turnNamesOn()
+        try prompt(home, cwd: row.cwd, word: row.word)
+        #expect(home.isThere(home.url(Self.session)), "the marker is written whatever the folder")
+        #expect(home.bytes(home.project(Self.session)) == row.kept.map { Array($0.utf8) })
+        if row.kept != nil {
+            func mode(_ url: URL) throws -> Int? {
+                try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+            }
+            #expect(try mode(home.project(Self.session)) == 0o600)
+            #expect(try mode(home.url(Self.session)) == 0o600, "the marker's own mode")
+        }
+        #expect(home.log.count == 2, "the marker's line and the closed word: \(home.log)")
+        #expect(home.names.allSatisfy { !$0.hasPrefix(".") }, "no temp file is left: \(home.names)")
+    }
+
+    /// The first name stays: a later prompt from another folder changes no
+    /// byte of it and only makes its time fresh.
+    @Test func aLaterPromptOnlyRefreshesTheTime() throws {
+        let home = try Home()
+        home.turnNamesOn()
+        try prompt(home, cwd: Self.quoted("/Users/someone/garden"), word: "written")
+        let file = home.project(Self.session)
+        let hourAgo = Date(timeIntervalSinceNow: -3600)
+        try FileManager.default.setAttributes([.modificationDate: hourAgo], ofItemAtPath: file.path)
+        let before = Date(timeIntervalSinceNow: -2)
+        for (index, cwd) in ["/Users/someone/garden/shed", "/"].enumerated() {
+            try prompt(home, cwd: Self.quoted(cwd), word: "kept", times: index + 1)
+        }
+        #expect(home.bytes(file) == Array("garden".utf8), "the first name stands")
+        let time = try #require(FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date)
+        #expect(time > before, "its time is fresh")
+        #expect(home.log.filter { $0 == codeLine(Self.session, "written") }.count == 1)
+    }
+
+    /// A link at the file's name counts as a file that is there: it is not
+    /// replaced, and nothing it points at changes.
+    @Test func aLinkInTheFilesPlaceIsNeitherFollowedNorReplaced() throws {
+        let home = try Home()
+        home.turnNamesOn()
+        let target = home.root.appendingPathComponent("target")
+        try Data("outside".utf8).write(to: target)
+        let hourAgo = Date(timeIntervalSinceNow: -3600)
+        try FileManager.default.setAttributes([.modificationDate: hourAgo], ofItemAtPath: target.path)
+        try FileManager.default.createSymbolicLink(at: home.project(Self.session), withDestinationURL: target)
+        try FileManager.default.createSymbolicLink(at: home.project(Self.other),
+                                                   withDestinationURL: home.root.appendingPathComponent("nowhere"))
+        for session in [Self.session, Self.other] {
+            try prompt(home, cwd: Self.quoted("/Users/someone/garden"), session: session, word: "kept")
+        }
+        #expect(home.bytes(target) == Array("outside".utf8))
+        func time(_ url: URL) throws -> Date {
+            try #require(FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)
+        }
+        #expect(try time(target) < Date(timeIntervalSinceNow: -3000), "the target's time is its own")
+        #expect(!home.isThere(home.root.appendingPathComponent("nowhere")), "nothing is made behind a link")
+        // The link's own time is what a refresh changes (setAttributes would
+        // follow the link, so `touch` ages it here: an hour, inside the cap).
+        let link = home.project(Self.session)
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyyMMddHHmm.ss"
+        let ageing = Process()
+        ageing.executableURL = URL(fileURLWithPath: "/usr/bin/touch")
+        ageing.arguments = ["-h", "-t", stamp.string(from: hourAgo), link.path]
+        try ageing.run()
+        ageing.waitUntilExit()
+        #expect(try time(link) < Date(timeIntervalSinceNow: -3000), "setup: the link's own time is old")
+        try prompt(home, cwd: Self.quoted("/Users/someone/garden"), word: "kept", times: 2)
+        #expect(try time(link) > Date(timeIntervalSinceNow: -60), "the link's own time is fresh")
+        #expect(try time(target) < Date(timeIntervalSinceNow: -3000), "and the target's still its own")
+    }
+
+    /// A file that goes between the look and the refresh stays gone: the
+    /// refresh makes none in its place.
+    @Test func aRefreshMakesNoFileWhereTheNameHasGone() throws {
+        let home = try Home()
+        home.turnNamesOn()
+        home.plant(Self.session + ClaudeBusyConstants.projectFileSuffix)
+        let refresh = #"      touch -c -h "$1" 2>/dev/null"#
+        try prompt(home, cwd: Self.quoted("/Users/someone/garden"), word: "kept") {
+            $0.replacingOccurrences(of: refresh, with: #"      rm -f "$1""# + "\n" + refresh)
+        }
+        #expect(!home.isThere(home.project(Self.session)), "\(home.names)")
+    }
+
+    /// The line of `keep_project` that makes its temp file.
+    private static let tempLine = #"      if tmp=$(mktemp "$STATE_DIR/.marker.XXXXXX" 2>/dev/null); then"# + "\n"
+
+    /// A file that comes between the look and the placing stays. (Placed by
+    /// force instead, the same run replaces it: the row has teeth.)
+    @Test func aFileThatComesInBetweenIsNotReplaced() throws {
+        let between: (String) -> String = {
+            $0.replacingOccurrences(of: Self.tempLine, with: Self.tempLine + #"        printf first >"$1""# + "\n")
+        }
+        let home = try Home()
+        home.turnNamesOn()
+        try prompt(home, cwd: Self.quoted("/Users/someone/garden"), word: "kept", transform: between)
+        #expect(home.bytes(home.project(Self.session)) == Array("first".utf8))
+        #expect(home.names.allSatisfy { !$0.hasPrefix(".") }, "no temp file is left: \(home.names)")
+
+        let forced = try Home()
+        forced.turnNamesOn()
+        try prompt(forced, cwd: Self.quoted("/Users/someone/garden"), word: "written") {
+            between($0).replacingOccurrences(of: #"mv -n "$tmp" "$1""#, with: #"mv -f "$tmp" "$1""#)
+        }
+        #expect(forced.bytes(forced.project(Self.session)) == Array("garden".utf8))
+    }
+
+    /// A name that did not reach its temp file whole is not placed.
+    @Test func aNameWrittenInPartIsNotPlaced() throws {
+        let home = try Home()
+        home.turnNamesOn()
+        try prompt(home, cwd: Self.quoted("/Users/someone/garden"), word: "refused") {
+            $0.replacingOccurrences(of: #"printf '%s' "$3" >"$tmp""#, with: #"printf '%s' "${3%?}" >"$tmp""#)
+        }
+        #expect(!home.isThere(home.project(Self.session)))
+        #expect(home.names.allSatisfy { !$0.hasPrefix(".") }, "no temp file is left: \(home.names)")
+        #expect(home.isThere(home.url(Self.session)), "the marker is written all the same")
+    }
+
+    // MARK: Where it ends
+
+    /// The session's end removes its file and no other session's, whatever
+    /// becomes of the marker, and logs nothing for it.
+    @Test(arguments: [false, true])
+    func theSessionsEndRemovesItsFile(backgroundWork: Bool) throws {
+        let home = try Home()
+        home.turnNamesOn()
+        try prompt(home, cwd: Self.quoted("/Users/someone/garden"), word: "written")
+        home.plant(Self.other + ClaudeBusyConstants.projectFileSuffix)
+        let logged = home.log.count
+        let tasks = backgroundWork ? #","background_tasks":[{"id":"a","status":"running"}]"# : ""
+        try run(event("SessionEnd", cwd: Self.quoted("/Users/someone/garden"), more: tasks), home)
+        #expect(!home.isThere(home.project(Self.session)))
+        #expect(home.isThere(home.project(Self.other)), "another session's file stays")
+        #expect(home.isThere(home.url(Self.session)) == backgroundWork, "the marker follows its own rule")
+        let added = home.log.dropFirst(logged)
+        let word = backgroundWork ? "keep" : "clear"
+        #expect(added.count == 1 && added.first?.hasPrefix("\(word) session=\(Self.session) event=SessionEnd") == true, "\(added)")
+    }
+
+    /// Without the flag too, by itself: here the sweep's third pass is taken
+    /// out, so only the session's end can have removed the file.
+    @Test func theSessionsEndRemovesItsFileWithoutTheFlag() throws {
+        let home = try Home()
+        for session in [Self.session, Self.other] { home.plant(session + ClaudeBusyConstants.projectFileSuffix) }
+        try run(event("SessionEnd"), home) {
+            $0.replacingOccurrences(of: #"  for f in "$STATE_DIR"/*"$PROJECT_SUFFIX"; do"#, with: "  for f in; do")
+        }
+        #expect(!home.isThere(home.project(Self.session)))
+        #expect(home.isThere(home.project(Self.other)), "non-vacuity: the sweep's third pass did not run")
+    }
+
+    /// Names in the marker folder that end like a project file and are none:
+    /// what stands before the suffix is no session id.
+    private static let foreign = ["keep-me.project", "NOTES.project", ".project", "abc.project",
+                                  "b0110003.project.project", "PROJECT_NAMES.project"]
+
+    /// With the flag the sweep takes a project file past the cap and keeps a
+    /// fresh one; without it, it takes every one. Either way only a name that
+    /// is a session id with the suffix is its to take, and it logs nothing.
+    @Test(arguments: [true, false])
+    func theSweepTakesProjectFilesAlone(namesOn: Bool) throws {
+        let home = try Home()
+        if namesOn { home.turnNamesOn() }
+        let cap = Double(ClaudeBusyConstants.freshnessCapSeconds)
+        let suffix = ClaudeBusyConstants.projectFileSuffix
+        let fresh = "b0110004-0004-4abc-8def-000000000004", inside = "b0110005", past = "b0110006"
+        home.plant(fresh + suffix)
+        home.plant(inside + suffix, age: cap - 600)
+        home.plant(past + suffix, age: cap + 600)
+        for name in Self.foreign { home.plant(name, age: cap + 600) }
+        let outside = home.root.appendingPathComponent("outside")
+        try Data("outside".utf8).write(to: outside)
+        try FileManager.default.createSymbolicLink(at: home.project("b0110007"), withDestinationURL: outside)
+
+        try run(event("Stop", "b0110009"), home)
+        #expect(home.isThere(home.project(fresh)) == namesOn)
+        #expect(home.isThere(home.project(inside)) == namesOn)
+        #expect(!home.isThere(home.project(past)))
+        #expect(home.isThere(home.project("b0110007")) == namesOn)
+        #expect(home.isThere(outside), "a link is taken itself, never what it points at")
+        #expect(Self.foreign.allSatisfy { home.isThere(home.url($0)) }, "\(home.names)")
+        #expect(home.isThere(home.url(ClaudeBusyConstants.projectNamesFlagName)) == namesOn, "the flag is the app's alone")
+        #expect(home.log == ["clear session=b0110009 event=Stop"], "no removal is logged")
+    }
+
+    /// A session whose file the sweep took is named anew by the same prompt.
+    @Test func aSessionPastTheCapIsNamedAnew() throws {
+        let home = try Home()
+        home.turnNamesOn()
+        home.plant(Self.session + ClaudeBusyConstants.projectFileSuffix,
+                   age: Double(ClaudeBusyConstants.freshnessCapSeconds) + 600, contents: "orchard")
+        try prompt(home, cwd: Self.quoted("/Users/someone/garden"), word: "written")
+        #expect(home.bytes(home.project(Self.session)) == Array("garden".utf8))
+    }
+
+    // MARK: The hook stays the hook
+
+    /// A paused hook reads, writes and removes nothing.
+    @Test func aPausedHookTouchesNoProjectFile() throws {
+        let home = try Home()
+        home.turnNamesOn()
+        home.plant(ClaudeBusyConstants.disabledFlagName, contents: "")
+        let age = Double(ClaudeBusyConstants.freshnessCapSeconds) + 600
+        home.plant(Self.session + ClaudeBusyConstants.projectFileSuffix, age: age)
+        let before = home.names
+        let time = try FileManager.default.attributesOfItem(atPath: home.project(Self.session).path)[.modificationDate] as? Date
+        for name in ["UserPromptSubmit", "SessionEnd"] {
+            for session in [Self.session, Self.other] {
+                try run(event(name, session, cwd: Self.quoted("/Users/someone/garden")), home)
+            }
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+        #expect(home.names == before, "\(home.names)")
+        let after = try FileManager.default.attributesOfItem(atPath: home.project(Self.session).path)[.modificationDate] as? Date
+        #expect(time != nil && after == time)
+    }
+
+    /// No other event reads the folder: none writes a file or logs a word.
+    @Test func onlyAPromptIsNamed() throws {
+        let home = try Home()
+        home.turnNamesOn()
+        let events = ClaudeBusyConstants.allEvents.filter { $0 != ClaudeBusyConstants.setEvent } + ["SessionStart"]
+        #expect(events.count == 8)
+        for name in events {
+            try run(event(name, cwd: Self.quoted("/Users/someone/garden"),
+                          more: #","tool_name":"AskUserQuestion","notification_type":"permission_prompt""#), home)
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+        #expect(home.log.count == events.count, "non-vacuity: each event logged its own line")
+        #expect(home.log.allSatisfy { !$0.contains("project") }, "\(home.log)")
+        #expect(home.names.allSatisfy { !$0.hasSuffix(ClaudeBusyConstants.projectFileSuffix) }, "\(home.names)")
+    }
+
+    /// Only the last part of the folder is anywhere under the HOME after the
+    /// run, and only in the project file: no other part of the path, and no
+    /// part of a name that was refused, in a file or in a file's name.
+    @Test func thePathIsNeverWrittenAnywhere() throws {
+        let distinctive = ClaudeBusyHookScriptTests.distinctive
+        let (first, second, last) = (distinctive(24, 41), distinctive(24, 42), distinctive(24, 43))
+        let (later, tooLong) = (distinctive(24, 44), distinctive(300, 45))
+        let home = try Home()
+        home.turnNamesOn()
+        try prompt(home, cwd: Self.quoted("/\(first)/\(second)/\(last)"), word: "written")
+        try prompt(home, cwd: Self.quoted("/\(first)/\(later)"), word: "kept")
+        try prompt(home, cwd: Self.quoted("/\(first)/\(tooLong)"), session: Self.other, word: "refused")
+        try run(event("Stop", cwd: Self.quoted("/\(first)/\(later)")), home)
+
+        var files: [(name: String, data: Data)] = []
+        for name in FileManager.default.enumerator(atPath: home.root.path)?.compactMap({ $0 as? String }) ?? [] {
+            files.append((name, FileManager.default.contents(atPath: home.root.appendingPathComponent(name).path) ?? Data()))
+        }
+        func holders(_ text: String) -> [String] {
+            let letters = Array(text)
+            return files.filter { file in
+                (0...(letters.count - 8)).contains { start in
+                    let piece = Data(String(letters[start..<(start + 8)]).utf8)
+                    return file.data.range(of: piece) != nil || Data(file.name.utf8).range(of: piece) != nil
+                }
+            }.map(\.name)
+        }
+        #expect(files.contains { $0.name.hasSuffix(ClaudeBusyConstants.logFileName) }, "non-vacuity: the walk sees the log")
+        #expect(holders(last).count == 1 && holders(last)[0].hasSuffix(ClaudeBusyConstants.projectFileSuffix), "\(holders(last))")
+        for part in [first, second, later, tooLong] { #expect(holders(part).isEmpty, "\(holders(part))") }
+    }
+
+    // MARK: Structure
+
+    /// The complete set of payload fields the hook reads, each named once in
+    /// code but for the final message, which has its type probe beside it.
+    static let inputKeys = ["background_tasks", "notification_type", "tool_name", "cwd", "last_assistant_message",
+                            "last_assistant_message", "hook_event_name", "session_id"]
+
+    /// What reads the payload, whole lines of code, in order.
+    static let payloadReaders = [
+        #"event=$(plutil -extract hook_event_name raw -expect string -o - "$payload" 2>/dev/null) || event="""#,
+        #"session=$(plutil -extract session_id raw -expect string -o - "$payload" 2>/dev/null) || session="""#,
+        #"has_running_background_task "$payload" && bg_running=yes"#,
+        #"[ "$event" = Stop ] && [ "$bg_running" = yes ] && valid_session "$session" && asked=$(final_message_check "$payload")"#,
+        #"[ "$event" = Notification ] && ntype=$(notification_type "$payload")"#,
+        #"question_tool "$payload" && tool=$QUESTION_TOOL"#,
+        #"pname=$(project_name "$payload")"#,
+    ]
+
+    /// The set of input fields is closed, and the folder is read by one
+    /// function, called once, behind one guard: a prompt, with names on, of a
+    /// valid session.
+    static func inputFailures(_ script: String) -> [String] {
+        let code = script.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+        var failures: [String] = []
+        let keys = code.filter { $0.contains("-extract") }.map { line -> String in
+            let after = line.components(separatedBy: "-extract ")
+            return after.count == 2 ? String(after[1].prefix { $0 != " " }) : "?"
+        }
+        if keys != inputKeys { failures.append("the fields read are \(keys)") }
+        let handling = ["trap ", "rm -f \"$payload\"", "head -c \"$MAX_STDIN\"", "if ! plutil -convert json "]
+        let readers = code.filter { line in line.contains("$payload") && !handling.contains { line.hasPrefix($0) } }
+        if readers != payloadReaders { failures.append("the payload's readers are \(readers)") }
+        let main = ClaudeBusyHookScriptTests.functionBody("main", in: script)
+        let call = #"pname=$(project_name "$payload")"#
+        let guardLine = #"if [ "$event" = UserPromptSubmit ] && [ "$names" = yes ] && valid_session "$session"; then"#
+        let look = #"if [ -e "$STATE_DIR/$session$PROJECT_SUFFIX" ] || [ -L "$STATE_DIR/$session$PROJECT_SUFFIX" ]; then"#
+        let wanted = [guardLine, look, "project=kept", "else", call]
+        if let at = main.firstIndex(of: call), at >= 4 {
+            if Array(main[(at - 4)...at]) != wanted { failures.append("the folder's read is not behind its guard") }
+        } else {
+            failures.append("main does not read the folder")
+        }
+        let flag = main.filter { $0.contains("NAMES_FLAG") || $0.hasPrefix("names=") }
+        if flag != ["names=no", #"[ -e "$NAMES_FLAG" ] && names=yes"#] { failures.append("the flag is looked at as \(flag)") }
+        return failures
+    }
+
+    @Test func theInputFieldsAreAClosedSet() throws {
+        let script = try Self.script()
+        #expect(Self.inputFailures(script) == [])
+        let mutants: [(String, String, String)] = [
+            ("the folder read on Stop", #"  if [ "$event" = UserPromptSubmit ] && [ "$names" = yes ]"#,
+             #"  if [ "$event" = Stop ] && [ "$names" = yes ]"#),
+            ("the folder read on every event", #"  if [ "$event" = UserPromptSubmit ] && [ "$names" = yes ]"#,
+             #"  if [ "$names" = yes ]"#),
+            ("the flag's test left out", #"  if [ "$event" = UserPromptSubmit ] && [ "$names" = yes ]"#,
+             #"  if [ "$event" = UserPromptSubmit ]"#),
+            ("names always on", "  names=no\n", "  names=yes\n"),
+            ("one more field", #"  has_running_background_task "$payload" && bg_running=yes"#,
+             #"  has_running_background_task "$payload" && bg_running=yes"# + "\n"
+                + #"  plutil -extract permission_mode raw -o - "$payload""#),
+            ("the payload read whole", #"  has_running_background_task "$payload" && bg_running=yes"#,
+             #"  has_running_background_task "$payload" && bg_running=yes"# + "\n" + #"  tail -c 9 "$payload""#),
+        ]
+        for (name, target, replacement) in mutants {
+            let mutant = script.replacingOccurrences(of: target, with: replacement)
+            #expect(mutant != script, "canary setup '\(name)'")
+            #expect(!Self.inputFailures(mutant).isEmpty, "canary '\(name)' must fail the lock")
+        }
+    }
+
+    /// The shell's names and bound are the app's, and neither name can be
+    /// taken for a marker.
+    static func parityFailures(_ script: String, flag: String = ClaudeBusyConstants.projectNamesFlagName,
+                               suffix: String = ClaudeBusyConstants.projectFileSuffix,
+                               longest: Int = ClaudeBusyConstants.maxProjectFileBytes) -> [String] {
+        let code = script.split(separator: "\n").map(String.init)
+        return [#"NAMES_FLAG="$STATE_DIR/\#(flag)""#, "PROJECT_SUFFIX=\(suffix)", "PROJECT_MAX=\(longest)"]
+            .filter { line in code.filter { $0 == line }.count != 1 }
+            .map { "the shell must hold '\($0)' once" }
+    }
+
+    @Test func theFlagAndTheSuffixAreTheSameOnBothSides() throws {
+        let script = try Self.script()
+        #expect(Self.parityFailures(script) == [])
+        #expect(ClaudeBusyConstants.projectNamesFlagName == "PROJECT_NAMES")
+        #expect(ClaudeBusyConstants.projectFileSuffix == ".project")
+        #expect(ClaudeBusyConstants.maxProjectFileBytes == 255)
+        for name in [ClaudeBusyConstants.projectNamesFlagName, Self.session + ClaudeBusyConstants.projectFileSuffix] {
+            #expect(!ClaudeBusyConstants.isValidSessionID(name), "'\(name)' must never be read as a marker")
+        }
+        #expect(!Self.parityFailures(script, flag: "NAMES").isEmpty)
+        #expect(!Self.parityFailures(script, suffix: ".name").isEmpty)
+        #expect(!Self.parityFailures(script, longest: 256).isEmpty)
+        for (target, replacement) in [("/PROJECT_NAMES\"", "/NAMES\""), ("PROJECT_SUFFIX=.project", "PROJECT_SUFFIX=.name"),
+                                      ("PROJECT_MAX=255", "PROJECT_MAX=256")] {
+            let mutant = script.replacingOccurrences(of: target, with: replacement)
+            #expect(mutant != script)
+            #expect(!Self.parityFailures(mutant).isEmpty, "'\(replacement)' must fail the lock")
         }
     }
 }

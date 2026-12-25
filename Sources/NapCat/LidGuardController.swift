@@ -1,4 +1,5 @@
 import Foundation
+import NapCatWire
 import os
 
 /// One fresh Claude-busy reading, taken at the moment the system announces
@@ -49,6 +50,9 @@ final class LidGuardController: @unchecked Sendable {
     /// WALL CLOCK (unix epoch seconds). Injected for tests; it must advance
     /// across sleep — see `LidGuardPolicy.cooldownExpired`.
     private let now: @Sendable () -> Double
+    /// The busy hook's marker folder, where the flag for project names lives.
+    /// nil: this controller touches no flag (a test that names no folder).
+    private let markerDirURL: URL?
     /// Separate queue for the force-ack timer: the WillSleep handler may block
     /// its own queue for `ackHoldBudget`, so the backstop cannot live there.
     private let ackQueue = DispatchQueue(label: "com.muratalkan.napcat.lidguard.ack")
@@ -92,7 +96,8 @@ final class LidGuardController: @unchecked Sendable {
         sender: MessageSender,
         stayAwakeMirror: ObservedStayAwakeMirror,
         busyProvider: @escaping ClaudeBusyProvider,
-        now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }
+        now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
+        markerDirURL: URL? = nil
     ) {
         self.defaults = defaults
         self.domain = domain
@@ -102,6 +107,7 @@ final class LidGuardController: @unchecked Sendable {
         self.stayAwakeMirror = stayAwakeMirror
         self.busyProvider = busyProvider
         self.now = now
+        self.markerDirURL = markerDirURL
         let startup = Self.startupTopic(defaults: defaults, domain: domain, store: topicStore)
         topic = startup.topic
         topicUnreadable = startup.unreadable
@@ -189,7 +195,8 @@ final class LidGuardController: @unchecked Sendable {
             sleepSource: IOKitSystemSleepSource(),
             sender: sender,
             stayAwakeMirror: stayAwakeMirror,
-            busyProvider: busyProvider(detection: detection)
+            busyProvider: busyProvider(detection: detection),
+            markerDirURL: ClaudeBusyConstants.markerDirURL
         )
     }
 
@@ -400,6 +407,57 @@ final class LidGuardController: @unchecked Sendable {
     func setFinishAlertEnabled(_ enabled: Bool) {
         defaults.set(enabled, forKey: DefaultsKey.claudeFinishAlertEnabled)
         refreshArming()
+    }
+
+    // MARK: - Project names in alerts (own switch, default off)
+
+    /// Whether session alerts may name their project
+    /// (`alertProjectNamesEnabled`). THE KEY DECIDES, read live: the flag
+    /// file only tells the hook, and names nothing by itself.
+    var projectNamesEnabled: Bool { defaults.bool(forKey: DefaultsKey.alertProjectNamesEnabled) }
+
+    /// Stores the switch and makes the hook's flag follow. What the hook
+    /// kept is the hook's to remove: nothing else changes in its folder.
+    func setProjectNamesEnabled(_ enabled: Bool) {
+        defaults.set(enabled, forKey: DefaultsKey.alertProjectNamesEnabled)
+        syncProjectNamesFlag()
+    }
+
+    /// Makes the flag's presence equal the switch: when it changes, at launch
+    /// and at every reconcile of the session alerts. It writes only when the
+    /// two differ, and only into a marker folder that is there: it never
+    /// makes one. A write or a removal that fails changes no state and is
+    /// tried again at the next reconcile.
+    func syncProjectNamesFlag() {
+        guard let markerDirURL else { return }
+        let flag = markerDirURL.appendingPathComponent(ClaudeBusyConstants.projectNamesFlagName)
+        let wanted = projectNamesEnabled
+        guard FileManager.default.fileExists(atPath: flag.path) != wanted else { return }
+        do {
+            if wanted {
+                var isFolder: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: markerDirURL.path, isDirectory: &isFolder),
+                      isFolder.boolValue else { return }
+                try Data().write(to: flag, options: .withoutOverwriting)
+            } else {
+                try FileManager.default.removeItem(at: flag)
+            }
+        } catch {
+            Self.logger.error("lid guard: project names flag=unchanged")
+        }
+    }
+
+    /// `name` as a label for an alert to `destination`, tested now: the
+    /// switch is on, and the label's one maker takes the name with the topic
+    /// of that very destination. A topic this session could not read whole
+    /// (`topicUnreadable`) cannot be looked for, so there is no label. Only
+    /// the label leaves here, never the topic.
+    func alertProjectLabel(_ name: SessionProjectName, for destination: NtfyDestination) -> AlertProjectLabel? {
+        guard projectNamesEnabled else { return nil }
+        lock.lock()
+        let unreadable = topicUnreadable
+        lock.unlock()
+        return name.untested.label(topicBytes: unreadable ? nil : Array(destination.topic.utf8))
     }
 
     /// The finish alert reuses the lid-guard arming grammar with ITS OWN

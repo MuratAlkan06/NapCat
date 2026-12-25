@@ -113,7 +113,7 @@ never taller than your screen has room for: a longer pane scrolls.
 | Pane | What lives there |
 |---|---|
 | **General** | Launch at Login · the charge limit (its switch, the 50–100% slider and its status) · whether Lock Screen is available on this macOS, and **Lock when the lid closes** · Updates: **Check for Updates…** and **Check for updates automatically** |
-| **Alerts** | the ntfy server and topic (the topic itself is never shown), **ntfy settings…** and **Send test message** · how long a Claude run must last before a session alert · History: the last lid alert, session alert and phone alert · Phone alerts (beta) |
+| **Alerts** | the ntfy server and topic (the topic itself is never shown), **ntfy settings…** and **Send test message** · how long a Claude run must last before a session alert, and **Project names in alerts** · History: the last lid alert, session alert and phone alert · Phone alerts (beta) |
 | **Claude** | the Claude status, when the busy hook last ran and whether its installed copy is current, whether Claude is holding the Mac awake · **Pause detection** · the command that installs the busy hook · Remote approvals: the **Preview: listed prompts to iPhone** switch and the iPhone pairing (**Pair iPhone…** while no iPhone is paired, then the paired phone's code, **Pair a New iPhone…** and **Unpair…**, and **Try Again** after an Unpair the keychain refused, which holds until the key is gone, across relaunches while NapCat's record of that Unpair names the key; a warning, with **Unpair…**, when the stored key cannot be read; a warning to pair again when the iPhone was paired by an earlier version, and one when this Mac could not make its pairing key in its Secure Enclave; pairing alone sends nothing, and the iPhone app shows the prompts it is sent and can answer them, each answer after Face ID or Touch ID; the Mac looks for the iPhone's reply in your iCloud, sent from the iPhone app's Settings › Pairing › **Pair with Mac**; the first live pairing waits on the pairing record type's deploy to NapCat's CloudKit schema in Production), then **Advanced**, collapsed: a switch for each riskier kind of prompt (admin commands; Claude settings and startup files; secrets) and whether the iPhone may turn them on, with what each one means and what is never sent in info-circle tooltips — shown only: every control there is disabled in this version and changes nothing · Replies: the **Preview: replies from your iPhone** switch, off by default |
 
 The Alerts and Claude panes are absent in the
@@ -315,7 +315,8 @@ CloudKit):
 - **ntfy** — only for the alerts you switched on (the lid alert, session
   alerts, and the catch-up summary after a dropped connection) and the test
   message you send: each is one HTTPS `POST` of one of NapCat's fixed
-  sentences to the server and topic you configured. See
+  sentences to the server and topic you configured; with **Project names in
+  alerts** on, a session alert's sentence also names its project. See
   [Notify me if the Mac sleeps mid-task](#notify-me-if-the-mac-sleeps-mid-task).
 - **iCloud** — only in a build signed with NapCat's iCloud entitlement, as
   the release build is (a plain `make` build is not, and cannot reach
@@ -613,8 +614,10 @@ final message, or the command lines of background tasks. The hook copies them to
 a private temporary file in the marker folder, takes the few fields it uses, and
 deletes the file before it exits (a run that was killed can leave its copy
 behind; the next run more than a minute later deletes it, but not while
-detection is paused). What stays is the marker and short status lines in the
-folder's `hook.log`, which hold no prompt or message text. Since hook version 8,
+detection is paused). What stays is the marker, short status lines in the
+folder's `hook.log`, which hold no prompt or message text, and, only while
+project names are on, the last part of the session's folder name (see below).
+Since hook version 8,
 one of those fields can be the final message: when a turn ends while background
 work is still running, the hook looks at the last 400 bytes of Claude's final
 message, on the Mac, to judge whether the turn ended with a question, and logs
@@ -627,6 +630,16 @@ answer, your answer. The hook copies them to the temporary file with the rest;
 of those two events it reads the event name, the session id and
 `background_tasks`, as it does for every event, and the tool's name. None of
 the question or the answer is kept, logged or sent.
+
+Since hook version 11, and only while **Project names in alerts** is on (see
+"Session alerts" below), the hook also reads the session's folder when you
+send a prompt. It keeps the last part of the folder's name, not the path, in
+a file of its own beside the marker. `hook.log` gets one word for it
+(`written`, `kept`, `absent` or `refused`), never the name. The hook deletes
+that file when the session ends, on its first run after 12 hours without a
+prompt in the session and, once the switch is off, on its next run; like
+everything the hook does, not while detection is paused. With the switch off
+the hook does not read the folder.
 
 ### Install and register — BY HAND
 
@@ -822,8 +835,8 @@ presence on the sleep path at all. The message is a plain-text HTTP POST to
 `<server>/<topic>` with fixed `Title`/`Priority`/`Tags` headers, and the body is
 built by NapCat from a fixed template plus the time and the number of busy
 sessions. **Nothing from your Claude conversation, prompts, or file paths can
-reach a message** — the sending API has no free-text parameter at all, not even
-a String. The URL is assembled only from a topic that already matched
+reach this message** — the sending API has no free-text parameter at all, not
+even a String. The URL is assembled only from a topic that already matched
 `^[A-Za-z0-9_-]{1,64}$` and an `https` origin with no path, and the finished URL
 must match those two pieces byte-for-byte or the send is refused. The origin is
 checked in its *un*-decoded form and its host must be a plain
@@ -879,11 +892,17 @@ silences both pushes, and the row says so.
   — none still working"), which also keeps the feed clear of ntfy's rate limit.
 - **One waiting push per turn**, unless the session stops or resumes in between,
   or you answer a direct question: a later wait in that turn pushes again.
-- **The message vocabulary is closed** — counts and minutes only; nothing from
-  your session ever leaves the Mac. For example: "A Claude session finished
-  after 42 min — 1 still working", "Claude is waiting for you — 12 min in",
-  "Claude is asking you a question — 3 min in". A question push never carries
-  the question itself.
+- **The message vocabulary is closed**: fixed words, counts and minutes. For
+  example: "A Claude session finished after 42 min — 1 still working",
+  "Claude is waiting for you — 12 min in", "Claude is asking you a question —
+  3 min in". A question push never carries the question itself. With
+  **Project names in alerts** switched on, a session alert also names its
+  project: the last part of the session's folder name. The name is used only
+  when it is 1 to 64 ASCII letters, digits, spaces and `. _ - ( ) & + ,` with
+  at least one letter or digit (spaces at its ends are dropped, and several
+  in a row count as one). Any other name is left out, and so is one that is
+  too long for its alert; a name is never shortened. No other text from your
+  session is in an alert.
   While the Remote approvals preview is switched on, a waiting push may add how
   many permission prompts wired sessions just opened, and their tool kind from
   a fixed list ("— 1 Bash permission prompt") — never a command, a path or any
@@ -897,6 +916,16 @@ silences both pushes, and the row says so.
   locations.
   Both publish at ntfy priority `high`, tagged `white_check_mark`
   (finished) or `raised_hand` (waiting).
+- **Project names in alerts** (Settings › Alerts, under "Session alerts").
+  Project names are off by default. When on, the name can be read wherever the
+  alert is: on your iPhone's lock screen, in your iCloud alert records, which
+  Apple can read, and on your ntfy topic, which the ntfy server and anyone who
+  knows the topic can read. For example: "A Claude session finished in “napcat”
+  after 42 min — 1 still working on this Mac". An alert names one project or
+  none: one that stands for sessions of several projects goes out without a
+  name. It needs busy hook version 11; refresh an older one (see "Install and
+  register"). A session that was already running when you switched it on is
+  named from the first prompt you send it after its work has finished.
 - **Settings › Alerts shows the outcome of the last session alert** under
   History; a refused, failed or unconfirmed one also shows in the menu, below
   the cards. A send that provably never
@@ -933,8 +962,9 @@ silences both pushes, and the row says so.
 The lid alert and session alerts can also reach your iPhone through iCloud.
 NapCat saves each alert as one small record in your own private iCloud
 database (CloudKit), and the companion iPhone app shows it as a notification.
-The record carries the same fixed sentence an ntfy message would, and nothing
-else: no topic, no server address, nothing from your Claude session. No server
+The record carries the same sentence an ntfy message would and, with project
+names on, the project's name; nothing else: no topic, no server address,
+nothing more from your Claude session. No server
 besides Apple's iCloud is involved, so on this path there is no topic to guard.
 
 It is a **beta** and it is **off by default**:

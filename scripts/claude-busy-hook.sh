@@ -1,5 +1,5 @@
 #!/bin/bash
-# napcat-hook-version: 10
+# napcat-hook-version: 11
 'trap' exit\ 0 0
 { GUARD_RE=$'\nexit 0[\t\n ]*$'; [[ $(/usr/bin/tail -c 256 -- "$0" 2>/dev/null) =~ $GUARD_RE ]]; } || { exit 0; }; trap - EXIT
 # NapCat "Claude is busy" companion hook (Track B, slices B1 + B3; Track C, C1;
@@ -18,8 +18,10 @@
 #   $HOME/Library/Application Support/NapCat/claude-busy/<session_id>
 # NapCat only READS these markers (it never writes one). The pushes the app
 # sends (the lid alert, session alerts) are built from the app's own state in
-# a closed vocabulary — no marker content ever reaches a message. This script
-# sends nothing and only writes its own state directory.
+# a closed vocabulary: the marker's content never reaches a message, and the
+# project file's content (hook v11, below) reaches one only through the app's
+# label rule. This script sends nothing and only writes its own state
+# directory.
 #
 # UserPromptSubmit SETS the marker. The turn-ending / idle events
 # (Stop, StopFailure, SessionEnd, Notification and — B3 — SubagentStop)
@@ -137,6 +139,17 @@
 # inside its two lines runs no command cut short. Events, the marker and
 # the eight registrations are exactly as in v9.
 #
+# Hook v11 — the PROJECT FILE, only while the app's flag PROJECT_NAMES is in
+# the state directory (the app keeps it there while project names in alerts
+# are switched on). On UserPromptSubmit the hook reads the payload's `cwd` and
+# keeps the bytes after its last slash, 1 to 255 of them, as
+# <session_id>.project. The first one stays: a later prompt only refreshes
+# its time. SessionEnd removes it, and the sweep once it is past the 12h cap.
+# hook.log gets project=written|kept|absent|refused, never the name or the
+# path. The hook judges nothing: the app's label rule does. Without the flag
+# this script reads, writes and logs what v10 did; SessionEnd still removes
+# the file, and the sweep then removes every such file, whatever its age.
+#
 # HARD UX-SAFETY LAYERS (a buggy hook must never be able to break the user's
 # Claude Code experience — lint-enforced by ClaudeBusyHookScriptTests):
 #   * FORCED EXIT 0 on every path. All work happens in main(); the file ends
@@ -201,7 +214,7 @@
 # `src` is DEBUG-ONLY and never a policy input.
 #
 # Stock macOS only: bash 3.2, plutil, date, stat, mktemp, head, tail, grep,
-# tr, sed. No jq, no sudo.
+# tr, sed, touch. No jq, no sudo.
 
 umask 077
 
@@ -216,6 +229,12 @@ exec >/dev/null 2>&1
 
 STATE_DIR="$HOME/Library/Application Support/NapCat/claude-busy"
 DISABLED_FLAG="$STATE_DIR/DISABLED"
+# Hook v11 — the app's flag for project names, and the project file's name
+# (after the session id) and longest content, in bytes. No session id holds a
+# capital letter or a dot, so neither name can be taken for a marker.
+NAMES_FLAG="$STATE_DIR/PROJECT_NAMES"
+PROJECT_SUFFIX=.project
+PROJECT_MAX=255
 LOG_FILE="$STATE_DIR/hook.log"
 CAP=43200
 TMP_CAP=60
@@ -227,6 +246,9 @@ TOKEN_RE='^[A-Za-z-]{1,32}$'
 MARKER_RE='^v1 ts=[0-9]+ event=([^ ]+)( |$)'
 EP_MARKER_RE='^v1 ts=[0-9]+ event=[^ ]+ pid=[0-9]+ src=[^ ]+ ep=([^ ]+)$'
 EP_RE='^[1-9][0-9]{0,9}$'
+# Hook v11 — a path's last part: what follows its last slash, once every slash
+# at its end is left out.
+LAST_PART_RE='([^/]*)/*$'
 WAITING_EVENT=waiting
 WAITING_AFTER_STOP_EVENT=waiting-after-stop
 # Hook v9 — the two question tokens, and the one tool name they are about.
@@ -310,16 +332,60 @@ write_marker() {
   mv -f "$tmp" "$1" 2>/dev/null || rm -f "$tmp" 2>/dev/null
 }
 
+# Hook v11 — the write half of the project file, called in the backgrounded
+# step, before the marker's write: a marker NapCat sees for the first time has
+# its project file beside it. Prints one closed word for hook.log.
+#   * $2 `kept` (a file is there): only its time is refreshed. `touch -c`
+#     makes no file where the name has gone in between, and `-h` changes a
+#     link's own time, never that of what the link points to.
+#   * $2 `written`: the name goes to a temp file of the marker's own kind (so
+#     the temp sweep reclaims it, and the mode is the marker's), is checked to
+#     be whole, and is placed with `mv -n`, which does not replace a file
+#     that is there: one that came in between stays, and the word is `kept`.
+#     A name that could not be placed whole is `refused`.
+#   * Any other $2 (`absent`, `refused`) is printed as it came; no write.
+#   $1 dest  $2 word  $3 name
+keep_project() {
+  local LC_ALL=C
+  local tmp word=$2
+  case "$word" in
+    kept)
+      touch -c -h "$1" 2>/dev/null
+      ;;
+    written)
+      word=refused
+      if tmp=$(mktemp "$STATE_DIR/.marker.XXXXXX" 2>/dev/null); then
+        printf '%s' "$3" >"$tmp" 2>/dev/null
+        if [ "$(stat -f %z "$tmp" 2>/dev/null)" = "${#3}" ]; then
+          mv -n "$tmp" "$1" 2>/dev/null
+          if [ ! -e "$tmp" ]; then
+            word=written
+          elif [ -e "$1" ] || [ -L "$1" ]; then
+            word=kept
+          fi
+        fi
+        rm -f "$tmp" 2>/dev/null
+      fi
+      ;;
+  esac
+  printf '%s' "$word"
+  return 0
+}
+
 # Every invocation sweeps siblings older than the 12h cap. Only session-id-
-# shaped names are ever considered, so hook.log, DISABLED and the dot-prefixed
-# temp files are never touched by that pass.
+# shaped names are ever considered, so hook.log, DISABLED, PROJECT_NAMES, the
+# project files and the dot-prefixed temp files are never touched by that pass.
 # A second pass removes this hook's own temp files (`.payload.*`, `.marker.*`)
 # once they are older than TMP_CAP seconds: a run killed at Claude's 5 s hook
 # timeout leaves its temp file behind, and nothing else would ever reclaim it.
 # A live temp file normally exists for milliseconds (well inside that 5 s
 # timeout), so the 60 s floor leaves a concurrent run's files alone. No other
 # name is matched (never hook.log, never DISABLED).
-#   $1 now (unix epoch)
+# A third pass (hook v11) removes project files, and only a name that is a
+# session id followed by PROJECT_SUFFIX: while project names are on, one older
+# than the 12h cap (the first prompt of a session past it names it anew);
+# while they are off, every one, whatever its age. It logs nothing.
+#   $1 now (unix epoch)  $2 yes while project names are on
 sweep_markers() {
   local f base mtime age
   for f in "$STATE_DIR"/*; do
@@ -337,6 +403,18 @@ sweep_markers() {
     case "$mtime" in ''|*[!0-9]*) continue ;; esac
     age=$(( $1 - mtime ))
     [ "$age" -gt "$TMP_CAP" ] && rm -f "$f" 2>/dev/null
+  done
+  for f in "$STATE_DIR"/*"$PROJECT_SUFFIX"; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    base=${f##*/}
+    valid_session "${base%"$PROJECT_SUFFIX"}" || continue
+    if [ "${2:-}" = yes ]; then
+      mtime=$(stat -f %m "$f" 2>/dev/null) || continue
+      case "$mtime" in ''|*[!0-9]*) continue ;; esac
+      age=$(( $1 - mtime ))
+      [ "$age" -gt "$CAP" ] || continue
+    fi
+    rm -f "$f" 2>/dev/null
   done
 }
 
@@ -480,6 +558,32 @@ question_tool() {
   [ "$t" = "$QUESTION_TOOL${NL}x" ]
 }
 
+# Hook v11 — read-only probe of the session's folder, the payload's `cwd`.
+# Called from ONE place in main(): a UserPromptSubmit while project names are
+# on, for a session that has no project file yet. Prints the bytes after the
+# path's last slash (slashes at its end left out), then one `x`, so that $(…)
+# in the caller cannot drop a line break the name ends in. Fails with 1 when
+# there is no `cwd` string, and with 2 when those bytes are none or more than
+# PROJECT_MAX. Nothing is cut, trimmed or judged here.
+# The read is question_tool's: `-expect string` refuses every non-string,
+# plutil's own newline is taken off behind an `x` sentinel, and NULs are
+# mapped to `#` first. The match and the length count BYTES: LC_ALL is C from
+# there to the end of this function (bash puts the caller's locale back on
+# return). The value never reaches hook.log.
+#   $1 payload file
+project_name() {
+  local t
+  t=$( (set -o pipefail; plutil -extract cwd raw -expect string -o - "$1" 2>/dev/null | LC_ALL=C /usr/bin/tr '\000' '#') && printf x ) || return 1
+  t=${t%x}
+  t=${t%"$NL"}
+  local LC_ALL=C
+  [[ $t =~ $LAST_PART_RE ]] || return 2
+  t=${BASH_REMATCH[1]}
+  [ "${#t}" -ge 1 ] && [ "${#t}" -le "$PROJECT_MAX" ] || return 2
+  printf '%sx' "$t"
+  return 0
+}
+
 # Hook v8 — the PURE judgement: no file, no other process, and no output but
 # one word. $1 is the end of Claude's final message, at most its last
 # ASK_TAIL_BYTES bytes (the caller cuts it). Walking up from the last line,
@@ -588,11 +692,16 @@ main() {
   chmod 700 "$STATE_DIR" 2>/dev/null
 
   local now src payload event logevent session marker bg_running ntype tclass tinfo phase pinfo token asked tool
+  local names project pname
   now=$(date +%s)
   src=unknown
   [ -n "${SUPERCONDUCTOR_MANAGED_AGENT:-}" ] && src=sc
 
-  sweep_markers "$now"
+  # Hook v11 — whether project names are on, looked at once for the whole run.
+  names=no
+  [ -e "$NAMES_FLAG" ] && names=yes
+
+  sweep_markers "$now" "$names"
 
   # Size-cap stdin before parsing (an oversized payload is truncated, never
   # read in full).
@@ -660,6 +769,25 @@ main() {
   if [ "$event" = PreToolUse ] || [ "$event" = PostToolUse ]; then
     question_tool "$payload" && tool=$QUESTION_TOOL
   fi
+  # Hook v11 — only a UserPromptSubmit reads the session's folder, only while
+  # project names are on, and only for a session with no project file yet: the
+  # first name stays. It is read here, while the payload exists; the write
+  # waits for the backgrounded step below. `project` is the closed word that
+  # step starts from, and stays empty while names are off.
+  project=""
+  pname=""
+  if [ "$event" = UserPromptSubmit ] && [ "$names" = yes ] && valid_session "$session"; then
+    if [ -e "$STATE_DIR/$session$PROJECT_SUFFIX" ] || [ -L "$STATE_DIR/$session$PROJECT_SUFFIX" ]; then
+      project=kept
+    else
+      pname=$(project_name "$payload")
+      case $? in
+        0) project=written; pname=${pname%x} ;;
+        1) project=absent ;;
+        *) project=refused ;;
+      esac
+    fi
+  fi
   rm -f "$payload" 2>/dev/null
   trap - EXIT TERM INT
 
@@ -669,9 +797,20 @@ main() {
   fi
 
   marker="$STATE_DIR/$session"
+  # Hook v11 — the session's end removes its project file, whether or not
+  # project names are on and whatever becomes of the marker below.
+  [ "$event" = SessionEnd ] && rm -f "$marker$PROJECT_SUFFIX" 2>/dev/null
   case "${event:-}" in
     UserPromptSubmit)
-      ( write_marker "$marker" "$now" "$event" "$src" ) &
+      # Hook v11 — the project file is placed before the marker, and its one
+      # closed word is logged after it.
+      (
+        [ -n "$project" ] && project=$(keep_project "$marker$PROJECT_SUFFIX" "$project" "$pname")
+        write_marker "$marker" "$now" "$event" "$src"
+        case "$project" in
+          written|kept|absent|refused) log "project-file session=$session project=$project" ;;
+        esac
+      ) &
       log "set session=$session pid=$PPID src=$src"
       ;;
     Stop|StopFailure|SessionEnd|Notification|SubagentStop)

@@ -17,7 +17,10 @@ import Foundation
 //
 // Session ids are INTERNAL DIFF KEYS: they key the tracked map and nothing
 // else. Every value that leaves this file toward a message is an Int count or
-// minutes (`FinishAlertEvent`, `FinishAlertDigest`, `LidGuardMessageKind`).
+// minutes (`FinishAlertEvent`, `FinishAlertDigest`, `LidGuardMessageKind`) or,
+// while project names are on, one session's untested project name
+// (`SessionProjectName`): this file holds it, compares it and hands it on,
+// and cannot read its text. Only the send tests it.
 
 /// Track C tunables. CODE CONSTANTS, not UserDefaults keys — Track C persists
 /// only the `claudeFinishAlertEnabled` toggle and the run floor
@@ -76,16 +79,49 @@ struct TrackedSession: Equatable, Sendable {
     var lastEvent: String
     /// Once-per-episode dedupe for the waiting buzz.
     var waitingBuzzed: Bool
+    /// The session's project name, read once as its tracking started (only
+    /// while project names were on), and never again: nil stays nil until
+    /// the id disappears and comes back.
+    var project: SessionProjectName? = nil
 }
 
-/// An alert-worthy transition. Minutes and counts only — never a session id.
+/// An alert-worthy transition: minutes, counts and the session's untested
+/// project name — never a session id.
 enum FinishAlertEvent: Equatable, Sendable {
     /// A session's marker disappeared after a run of at least the floor.
-    case finished(minutes: Int?)
+    case finished(minutes: Int?, project: SessionProjectName? = nil)
     /// A session's marker transitioned to a waiting token at least the floor
     /// into its run. `questions` is 1 when the token it entered is
     /// `waitingQuestionEventToken` (the wait is a direct question), else 0.
-    case waiting(minutes: Int?, questions: Int = 0)
+    case waiting(minutes: Int?, questions: Int = 0, project: SessionProjectName? = nil)
+}
+
+/// The project of the events one alert stands for: one name or none. An
+/// alert may name a project only when every event in it has that name.
+enum FinishAlertProject: Equatable, Sendable {
+    /// No event yet.
+    case noneYet
+    /// Every event so far has this one name; nil: every event so far has
+    /// none.
+    case one(SessionProjectName?)
+    /// Two names, or a name beside an event without one.
+    case mixed
+
+    /// This state after one more event, or after an absorbed message's
+    /// state: the same name stays, anything else is mixed.
+    func joined(with other: FinishAlertProject) -> FinishAlertProject {
+        switch (self, other) {
+        case (.noneYet, _): return other
+        case (_, .noneYet): return self
+        default: return self == other ? self : .mixed
+        }
+    }
+
+    /// The one name, when there is one.
+    var name: SessionProjectName? {
+        if case .one(let name) = self { return name }
+        return nil
+    }
 }
 
 /// Why a transition produced no event (log-safe reason, never an id).
@@ -178,6 +214,10 @@ struct FinishAlertDigest: Equatable, Sendable {
     /// How many of the folded waiting buzzes are direct questions (used only
     /// when exactly one buzz is folded).
     var waitingQuestions = 0
+    /// The project of the folded finishes, and apart from it that of the
+    /// folded waiting buzzes: a finish keeps its name beside a mixed wait.
+    var finishedProject = FinishAlertProject.noneYet
+    var waitingProject = FinishAlertProject.noneYet
     /// The LATEST observation's `stillWorking` (fresh tracked count).
     var stillWorking = 0
     /// F4 slice S2: the prompt counts of the LATEST folded waiting event (the
@@ -197,19 +237,22 @@ struct FinishAlertDigest: Equatable, Sendable {
     /// Fold one event observed at `now`. Keeps the FIRST minutes per kind and
     /// the first event's time; `stillWorking` is always the latest, and so
     /// are a waiting event's `prompts` (F4 slice S2). A waiting event with
-    /// `questions` above 0 counts as one question wait.
+    /// `questions` above 0 counts as one question wait. Each kind's project
+    /// takes the event's name in (`FinishAlertProject.joined`).
     mutating func fold(_ event: FinishAlertEvent, stillWorking: Int, prompts: WaitingPromptCounts = .none,
                        at now: Double) {
         if isEmpty { originatedAt = now }
         switch event {
-        case .finished(let minutes):
+        case .finished(let minutes, let project):
             if finishedCount == 0 { firstFinishMinutes = minutes }
             finishedCount += 1
-        case .waiting(let minutes, let questions):
+            finishedProject = finishedProject.joined(with: .one(project))
+        case .waiting(let minutes, let questions, let project):
             if waitingCount == 0 { firstWaitingMinutes = minutes }
             waitingCount += 1
             if questions > 0 { waitingQuestions += 1 }
             self.prompts = prompts
+            waitingProject = waitingProject.joined(with: .one(project))
         }
         self.stillWorking = stillWorking
     }
@@ -221,7 +264,10 @@ struct FinishAlertDigest: Equatable, Sendable {
     /// re-enters as `folded` finished events (at least one), its minutes kept
     /// only when it stood for exactly one finish; `.needsAttention(minutes,
     /// …)` as one waiting event with its minutes, a question wait when its
-    /// `questions` is above 0. Same first-minutes rule as
+    /// `questions` is above 0. `project` is the state the message left the
+    /// digest with, and joins its kind's by `fold`'s rule (a queued message
+    /// carries no name of its own: it gets one at the send alone). Same
+    /// first-minutes rule as
     /// `fold`; `stillWorking` is the caller's latest observation (as in
     /// `fold`); `originatedAt` keeps the EARLIEST event (the absorbed message
     /// may predate what the digest already holds). The lid kinds (`.lidAlert`,
@@ -229,14 +275,16 @@ struct FinishAlertDigest: Equatable, Sendable {
     /// left exactly as it was. So is the healing restore push
     /// (`.connectionRestored`): it is recomposed from the outage's counts at
     /// the next flush, never folded.
-    mutating func absorb(_ kind: LidGuardMessageKind, stillWorking: Int, at originated: Double) {
+    mutating func absorb(_ kind: LidGuardMessageKind, project: FinishAlertProject = .one(nil), stillWorking: Int,
+                         at originated: Double) {
         let wasEmpty = isEmpty
         switch kind {
-        case .sessionFinished(let minutes, let folded, _):
+        case .sessionFinished(let minutes, let folded, _, _):
             let count = max(1, folded)
             if finishedCount == 0 { firstFinishMinutes = count == 1 ? minutes : nil }
             finishedCount += count
-        case .needsAttention(let minutes, _, let prompts, let questions):
+            finishedProject = finishedProject.joined(with: project)
+        case .needsAttention(let minutes, _, let prompts, let questions, _):
             // A newer fold's prompt counts win over the absorbed message's.
             if waitingCount == 0 {
                 firstWaitingMinutes = minutes
@@ -244,6 +292,7 @@ struct FinishAlertDigest: Equatable, Sendable {
             }
             waitingCount += 1
             if questions > 0 { waitingQuestions += 1 }
+            waitingProject = waitingProject.joined(with: project)
         case .lidAlert, .test, .connectionRestored:
             return
         }
@@ -252,13 +301,14 @@ struct FinishAlertDigest: Equatable, Sendable {
     }
 
     /// `messages()`, each paired with how many folded events it stands for —
-    /// what a healing flush counts as delivered late once ntfy accepts it.
-    func messagesWithEventCounts() -> [(kind: LidGuardMessageKind, events: Int)] {
+    /// what a healing flush counts as delivered late once ntfy accepts it —
+    /// and with their project, which rides beside the message until its send.
+    func messagesWithEventCounts() -> [(kind: LidGuardMessageKind, events: Int, project: FinishAlertProject)] {
         messages().map { kind in
             switch kind {
-            case .needsAttention: return (kind, waitingCount)
-            case .sessionFinished: return (kind, finishedCount)
-            case .lidAlert, .test, .connectionRestored: return (kind, 0)
+            case .needsAttention: return (kind, waitingCount, waitingProject)
+            case .sessionFinished: return (kind, finishedCount, finishedProject)
+            case .lidAlert, .test, .connectionRestored: return (kind, 0, .noneYet)
             }
         }
     }
@@ -269,6 +319,7 @@ struct FinishAlertDigest: Equatable, Sendable {
     /// count: a buzz names a question only when it stands for exactly one
     /// wait and that wait is a question. `.needsAttention` counts
     /// OTHER sessions: the waiting session itself is subtracted (clamped at 0).
+    /// None names a project here: only the send attaches one.
     func messages() -> [LidGuardMessageKind] {
         var out: [LidGuardMessageKind] = []
         if waitingCount > 0 {
@@ -353,9 +404,15 @@ enum FinishAlertPolicy {
     /// restart or a disarm/re-arm; `now` judges only that `ep` (a stale
     /// baseline marker stays tracked so its later sweep is classified
     /// `.stale`). Rejected `ep` values are counted by
-    /// `invalidEpisodeStartCount`, for the controller's log line.
-    static func baseline(current: [IdentifiedBusyMarker], now: Int) -> [String: TrackedSession] {
-        uniqueMarkers(current).mapValues { newTrackedSession($0, now: now) }
+    /// `invalidEpisodeStartCount`, for the controller's log line. `projects`
+    /// is rule 1's, as in `observe`.
+    static func baseline(current: [IdentifiedBusyMarker], now: Int,
+                         projects: [String: SessionProjectName] = [:]) -> [String: TrackedSession] {
+        var baseline: [String: TrackedSession] = [:]
+        for (id, marker) in uniqueMarkers(current) {
+            baseline[id] = newTrackedSession(marker, now: now, project: projects[id])
+        }
+        return baseline
     }
 
     /// Diff `current` against `previous` (PLAN.md Track C slice C3, rules 1–4
@@ -399,11 +456,15 @@ enum FinishAlertPolicy {
     /// 0 (issue #242) nothing is `underMinimumRun`.
     /// The diff's waiting writes are counted beside rule 4
     /// (`FinishAlertObservation.waitingWrites`); counting changes no event.
+    /// `projects`: the project names read for this diff, by id. A NEW id
+    /// takes its own (rule 1); an EXISTING one keeps what it started with,
+    /// whatever `projects` holds. Each event carries its session's.
     static func observe(
         previous: [String: TrackedSession],
         current: [IdentifiedBusyMarker],
         now: Int,
-        minimumRunSeconds: Int = FinishAlertTuning.minimumRunSeconds
+        minimumRunSeconds: Int = FinishAlertTuning.minimumRunSeconds,
+        projects: [String: SessionProjectName] = [:]
     ) -> FinishAlertObservation {
         let present = uniqueMarkers(current)
         // Not named `tracked`: outside FinishAlertController no Sources file
@@ -430,7 +491,7 @@ enum FinishAlertPolicy {
                 session.lastEvent = marker.event
                 isTransitionToWaiting = isWaiting && !wasWaiting
             } else {
-                session = newTrackedSession(marker, now: now)
+                session = newTrackedSession(marker, now: now, project: projects[id])
                 if episodeStart(marker.ep, now: now) == .invalid { invalidEpisodeStarts += 1 }
                 isTransitionToWaiting = isWaiting
             }
@@ -442,7 +503,8 @@ enum FinishAlertPolicy {
                     suppressed.append(reason)
                 } else {
                     events.append(.waiting(minutes: minutes(duration: duration, exact: session.exactStart),
-                                           questions: isQuestionWait(marker.event) ? 1 : 0))
+                                           questions: isQuestionWait(marker.event) ? 1 : 0,
+                                           project: session.project))
                     session.waitingBuzzed = true
                 }
             }
@@ -459,7 +521,8 @@ enum FinishAlertPolicy {
             if let reason = runSuppression(duration: duration, minimumRunSeconds: minimumRunSeconds) {
                 suppressed.append(reason)
             } else {
-                events.append(.finished(minutes: minutes(duration: duration, exact: gone.exactStart)))
+                events.append(.finished(minutes: minutes(duration: duration, exact: gone.exactStart),
+                                        project: gone.project))
             }
         }
 
@@ -533,8 +596,9 @@ enum FinishAlertPolicy {
 
     /// Rule 1's anchor for an id seen for the first time: a valid hook v7
     /// `ep`, exact; else the marker's own ts, exact only for a
-    /// UserPromptSubmit marker (the pre-v7 rule, unchanged).
-    private static func newTrackedSession(_ marker: BusyMarker, now: Int) -> TrackedSession {
+    /// UserPromptSubmit marker (the pre-v7 rule, unchanged). `project`: the
+    /// name read for it, if one was.
+    private static func newTrackedSession(_ marker: BusyMarker, now: Int, project: SessionProjectName?) -> TrackedSession {
         var firstSeen = marker.ts
         var exactStart = marker.event == ClaudeBusyConstants.setEvent
         if case .valid(let start) = episodeStart(marker.ep, now: now) {
@@ -545,7 +609,8 @@ enum FinishAlertPolicy {
                               exactStart: exactStart,
                               lastTs: marker.ts,
                               lastEvent: marker.event,
-                              waitingBuzzed: false)
+                              waitingBuzzed: false,
+                              project: project)
     }
 
     /// A directory cannot hold two files of one name, but the API takes an
@@ -620,6 +685,17 @@ enum FinishAlertPolicy {
         }
         let kept: [FinishAlertEvent] = events.filter { if case .waiting = $0 { return false }; return true }
         return (kept, events.count - kept.count, prompts)
+    }
+
+    // MARK: The project's name at the send
+
+    /// The one closed word a session alert's log line gets for its project:
+    /// `one` when the message as sent names it, `mixed` when its events have
+    /// not one name, else `none` — a name left out at the send included,
+    /// whatever the reason.
+    static func nameWord(_ sent: LidGuardMessageKind, _ project: FinishAlertProject) -> String {
+        if sent.project != nil { return "one" }
+        return project == .mixed ? "mixed" : "none"
     }
 
     // MARK: Outbox + retry (normative tables)

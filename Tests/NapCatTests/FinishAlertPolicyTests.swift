@@ -674,7 +674,9 @@ struct FinishAlertPolicyTests {
         let rows: [(kind: LidGuardMessageKind, expected: String)] = s2Rows + trackCRows
         var checked = 0
         for row in rows {
-            guard case .needsAttention(let minutes, let stillWorking, let prompts, let questions) = row.kind else { continue }
+            // AMENDED (#420, deliberate): five values (was: four; the project,
+            // nil in every one of these rows, joined).
+            guard case .needsAttention(let minutes, let stillWorking, let prompts, let questions, nil) = row.kind else { continue }
             let left: WaitingPromptCounts = FinishAlertPolicy.promptsWithoutEvidence(prompts, withEvidence: .none)
             #expect(left == prompts, "\(row.expected)")
             let rebuilt: LidGuardMessageKind = .needsAttention(minutes: minutes, stillWorking: stillWorking, prompts: left,
