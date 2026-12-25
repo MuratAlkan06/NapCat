@@ -14,18 +14,22 @@ import Testing
     static let body = "A Claude session finished after 23 min — none still working"
 
     /// A record exactly as the Mac's `CloudKitMessageSender.makeRecord`
-    /// writes it (type, default zone, three fields), with overrides.
+    /// writes it (type, default zone, fields), with overrides. AMENDED (#426,
+    /// deliberate): three fields, and the project where one is given, as on
+    /// an alert that names one (was: three fields).
     static func macRecord(
         name: String = "session-1790000000123",
         type: String = AlertWire.recordType,
         body: NSObject? = body as NSString,
         lane: NSObject? = "session" as NSString,
-        firedAt: NSObject? = firedAt as NSDate
+        firedAt: NSObject? = firedAt as NSDate,
+        project: NSObject? = nil
     ) -> CKRecord {
         let record = CKRecord(recordType: type, recordID: CKRecord.ID(recordName: name, zoneID: CKRecordZone.ID.default))
         record.setObject(body as? CKRecordValue, forKey: AlertWire.Field.body.rawValue)
         record.setObject(lane as? CKRecordValue, forKey: AlertWire.Field.lane.rawValue)
         record.setObject(firedAt as? CKRecordValue, forKey: AlertWire.Field.firedAt.rawValue)
+        record.setObject(project as? CKRecordValue, forKey: AlertWire.Field.project.rawValue)
         return record
     }
 
@@ -197,14 +201,17 @@ import Testing
 
     // MARK: Record → alert
 
-    /// The Mac's record becomes exactly its three fields, keeping the
-    /// record's OWN name (the dedupe key), not one derived on the phone.
+    /// The Mac's record becomes exactly its fields, keeping the record's OWN
+    /// name (the dedupe key), not one derived on the phone. AMENDED (#426,
+    /// deliberate): one without a project is an alert without a project (was:
+    /// exactly its three fields). `AlertProjectTests` has the ones with one.
     @Test func theMacsRecordBecomesAnAlert() throws {
         let alert = try #require(CloudKitAlertSource.alert(from: Self.macRecord(name: "session-1790000000122")))
         #expect(alert.id == "session-1790000000122")
         #expect(alert.body == Self.body)
         #expect(alert.lane == .session)
         #expect(alert.firedAt == Self.firedAt)
+        #expect(alert.project == nil)
         let lid = try #require(CloudKitAlertSource.alert(from: Self.macRecord(name: "lid-1", lane: "lid" as NSString)))
         #expect(lid.lane == .lid)
     }

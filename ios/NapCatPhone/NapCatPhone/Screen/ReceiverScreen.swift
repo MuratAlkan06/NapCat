@@ -297,8 +297,19 @@ struct WaitingCard: View {
 
     private var age: String { ReceiverScreen.age(of: request, at: now, style: .short) }
 
+    /// The project's name with the places a line may break it. Only the
+    /// drawing has it.
+    private var drawnProject: String { AlertSentence.breakable(request.projectLabel) }
+
     @ViewBuilder private var project: some View {
-        if !request.projectLabel.isEmpty { whole(request.projectLabel, theme.projectFont) }
+        if !request.projectLabel.isEmpty {
+            WholeWords(text: drawnProject, font: theme.projectFont, smallest: .smallestWithAName) {
+                Text(verbatim: drawnProject)
+                    .unhyphenated()
+                    .font(theme.projectFont)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private func whole(_ text: String, _ font: Font) -> some View {

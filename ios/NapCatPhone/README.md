@@ -84,11 +84,20 @@ just now. A row has a glyph, the Mac's sentence, the kind of alert and when
 it came: an age today, the time of day under an earlier day. At the
 accessibility text sizes these stand under each other over the row's whole
 width. No word of the Mac's sentences or of a day's name is broken: where
-one would not fit, that text is drawn one or more text sizes smaller. A word
-too long for a line at the smallest size wraps there. A number stays on one
-line with the word it counts ("12 min in" in one piece), and no line begins
-with a dash. A date's month and day stay on one line too, with the year
-where it fits. VoiceOver reads the sentence as it came.
+one would not fit, that text is drawn one or more text sizes smaller. A name
+can also break after a hyphen or an underscore. One still too long for a line
+wraps, at your text size or, where that is larger, at the third of the five
+accessibility sizes, and no hyphen is drawn that is not in it. A number stays
+on one line with the word it counts ("12 min in" in one piece), and no line
+begins with a dash, unless a name fills the line before it. A date's month
+and day stay on one line too, with the year where it fits. VoiceOver reads
+the sentence as it came.
+
+While project names are switched on at the Mac, an alert's sentence names its
+project between quotation marks, and the record carries the name in a field
+of its own. The app takes the project from that field alone, and only when it
+is a project label and the sentence holds it between those marks; otherwise
+the alert has no project. Nothing on the screen is sorted by it yet.
 
 A session alert's glyph is read from how the Mac's sentence begins, because
 the record has no field for it: a flag (finished), a bubble with dots
@@ -99,8 +108,11 @@ alert has a bell, and so has the Mac's test message, which it sends as one.
 The glyph's color is the lane's.
 
 A **prompt that waits** stands above the alerts on a card in the accent
-color, with the tool, the project and its age. A name too long for a line at
-the smallest text size wraps, and the page stays as wide as the iPhone.
+color, with the tool, the project and its age. A long project name breaks and
+wraps as in an alert, but below the accessibility text sizes it is drawn
+smaller where that keeps each of its parts on one line. A tool's name too long
+for a line at the smallest text size wraps there, and the page stays as wide
+as the iPhone.
 
 The **cat** is the one in the Mac's menu bar, solid, in one tint. On an
 empty list he sits large on a floor line, with the message under him. On a
@@ -194,8 +206,8 @@ value and alpha for light and for dark mode) and nothing else. The views
 read only the `theme` environment value, so a color change is an edit to
 `Palette.swift`.
 
-The fixtures are synthetic. Each alert carries exactly the wire record's
-three fields (body, lane, firedAt), and each body is written word for word as
+The fixtures are synthetic. Each alert carries the wire record's body, lane
+and firedAt and names no project, and each body is written word for word as
 the Mac generates it. No topic, server, host or user name appears anywhere.
 
 ## Settings
@@ -302,7 +314,9 @@ A live launch:
    because the query's index can lag a record created moments ago. A push
    that names no usable record relies on the query alone. Rows are keyed
    by the record name the Mac wrote, so a record seen twice is one row.
-   Records with a missing or unknown field are skipped. A fetch that fails
+   Records with a missing or unknown field are skipped, but for `project`,
+   which is optional: a record without it, or with one that is not a project
+   label, is an alert without a project. A fetch that fails
    keeps the list and says so: with rows listed, one line under the header
    reads "Stale — couldn't check for new alerts just now"; with none,
    the empty state reads "Couldn't check for alerts just now. Pull down to

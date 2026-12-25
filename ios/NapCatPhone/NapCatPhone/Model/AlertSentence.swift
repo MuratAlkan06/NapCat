@@ -52,6 +52,17 @@ enum AlertSentence {
         }
     }
 
+    /// The marks the Mac puts around a project's name, U+201C and U+201D
+    /// (`AlertSentenceTests` holds them to its source text).
+    private static let nameMarks = (opening: "\u{201C}", closing: "\u{201D}")
+
+    /// Whether the sentence holds `name` between those marks, byte for byte.
+    /// This is all a sentence is ever asked about a project: no name is
+    /// taken out of it.
+    static func names(_ name: String, in body: String) -> Bool {
+        body.utf8.contains((nameMarks.opening + name + nameMarks.closing).utf8)
+    }
+
     /// The sentence with the spaces that may not end a line made unbreakable:
     /// a number stays with the word it counts, "min in" together, and a dash
     /// with the word before it, so no line begins with one. A clock time
@@ -66,6 +77,27 @@ enum AlertSentence {
             }
             line += word
             before = word
+        }
+        return line
+    }
+
+    /// The unseen character a drawn line may break at: a zero-width space.
+    static let breakPoint: Character = "\u{200B}"
+
+    /// `text` with a `breakPoint` directly after each underscore that an
+    /// ASCII letter or digit follows, so a long name breaks there as it does
+    /// after a hyphen. Nothing else in it changes: without the break points
+    /// it is `text` again. It is for drawing alone, in the view that draws
+    /// it: VoiceOver, and whatever reads or files an alert, has the text as
+    /// it came.
+    static func breakable(_ text: String) -> String {
+        var line = ""
+        var afterUnderscore = false
+        for scalar in text.unicodeScalars {
+            let character = Character(scalar)
+            if afterUnderscore && character.isASCII && (character.isLetter || character.isNumber) { line.append(breakPoint) }
+            line.unicodeScalars.append(scalar)
+            afterUnderscore = scalar == "_"
         }
         return line
     }
