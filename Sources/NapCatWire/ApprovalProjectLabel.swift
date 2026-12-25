@@ -1,6 +1,7 @@
-// NapCatWire — F4 remote approvals: the project label a forwarded prompt
-// carries (the prompt record's `projectLabel` field). Design:
-// design/remote-approvals.md.
+// NapCatWire — the project label rule: of the label a forwarded prompt
+// carries (F4 remote approvals, the prompt record's `projectLabel` field;
+// design: design/remote-approvals.md) and of the one a session alert names
+// while project names are on (`AlertProjectLabel`, which tests more).
 //
 // PURE — no imports, no I/O: the caller reads the project folder's path and
 // hands it in. The label is that path's last component, normalized (spaces
@@ -11,7 +12,8 @@
 // so a folder name the rule refuses shows nothing.
 //
 // Why so narrow: the label is untrusted text, and the phone shows it on the
-// request card. The alphabet leaves out quotes, the backslash and every
+// request card and in an alert's sentence, between quotation marks. The
+// alphabet leaves out quotes, the backslash and every
 // invisible or direction character (nothing outside ASCII gets in), so a
 // label cannot pose as another field or reorder what is shown around it;
 // collapsing spaces keeps it from padding text out of view.

@@ -1455,9 +1455,16 @@ struct ApprovalFloorTests {
     /// line (`nameScanReadings`) for two dots in a row and the every-kind
     /// names in a command of the shell kind, and hands the risky-name
     /// matcher strings in the floor's form (#297); and the
-    /// intake, which maps the lid guard's answer to a topic. No phone source
-    /// names it.
+    /// intake, which maps the lid guard's answer to a topic. AMENDED (#420,
+    /// deliberate): and the alert label's file, whose one maker asks the
+    /// floor whether the label holds the topic, and whose untested name hands
+    /// the maker that topic (was: no such file). No phone source names it.
     static let callSites: [String: [String: Int]] = [
+        "AlertProjectLabel.swift": [
+            "AlertProjectLabel.make(text, topic: topicBytes.map(ApprovalFloorTopic.value) ?? .unreadable)": 1,
+            "static func make(_ text: String, topic: ApprovalFloorTopic) -> AlertProjectLabel? {": 1,
+            "guard ApprovalFloor.isClear(ofTopic: topic, label: text) else { return nil }": 1,
+        ],
         "ApprovalClassification.swift": [
             "case floor(ApprovalFloorGroup)": 1,
             "case floorUnreadable(ApprovalFloorUnreadable)": 1,
@@ -1492,7 +1499,8 @@ struct ApprovalFloorTests {
 
     static func callerFailures(_ sources: ApprovalChannelStructureTests.Sources) -> [String] {
         PairingStructureTests.appSiteFailures(floorPattern, in: sources.filter { $0.name != floorFile }, allowed: callSites,
-                                              rule: "the gate alone calls the floor, at its four passes, and the intake maps the topic")
+                                              rule: "the gate calls the floor, at its four passes, the alert label's maker asks it for the topic alone, "
+                                                + "and the intake maps the topic")
     }
 
     @Test func theGateAloneCallsTheFloor() throws {
@@ -1532,6 +1540,10 @@ struct ApprovalFloorTests {
             ("the second pass dropped", ApprovalChannelStructureTests.mutate(sources, "ApprovalClassification.swift") {
                 $0.replacingOccurrences(of: "if let floor = floorRefusal(ApprovalFloor.outcome(of: strings.map { .freeText($0) }, topic: topic)) {",
                                         with: "if let floor = floorRefusal(.noMatch) {") }),
+            ("a table read for an alert's label", ApprovalChannelStructureTests.mutate(sources, "AlertProjectLabel.swift") {
+                $0 + "\nlet zz = ApprovalFloor.matchedGroups([], topic: .absent)" }),
+            ("a second question about an alert's label", ApprovalChannelStructureTests.mutate(sources, "AlertProjectLabel.swift") {
+                $0 + "\nlet zz = ApprovalFloor.isClear(ofTopic: .absent, label: text)" }),
             ("a topic built in the toggle", ApprovalChannelStructureTests.mutate(sources, ApprovalChannelStructureTests.toggleFile) {
                 $0 + "\nlet zzTopic: ApprovalFloorTopic = .absent" }),
         ]

@@ -20,9 +20,11 @@ import Security
 ///     body         <the app-generated message>     String
 ///     lane         lid | session                   String
 ///     firedAt      <event time>                    Date
+///     project      <the project the body names>    String
+///                  (only on an alert that names one)
 ///
-/// Nothing else: no session id, no ntfy topic, no ntfy server, no text from a
-/// Claude session. `body` is built here by `LidGuardPolicy.messageBody` — the
+/// Nothing else: no session id, no ntfy topic, no ntfy server, no other text
+/// from a Claude session. `body` is built here by `LidGuardPolicy.messageBody` — the
 /// very path NtfyMessageSender uses — from the closed `LidGuardMessageKind`,
 /// so the phone receives byte-for-byte the text ntfy would have carried.
 ///
@@ -192,25 +194,31 @@ final class CloudKitMessageSender: MessageSender, @unchecked Sendable {
 
     /// The ONLY constructor of a `CloudKitAlertPayload`. The body comes from
     /// the same template NtfyMessageSender publishes — the closed kind plus
-    /// the event clock time — so no caller text can reach a record.
+    /// the event clock time — so no caller text can reach a record. The
+    /// project is the kind's own label, the one its body names.
     static func makePayload(kind: LidGuardMessageKind, firedAt: Date) -> CloudKitAlertPayload {
         let lane = wireLane(LidGuardPolicy.lane(for: kind))
         return CloudKitAlertPayload(
             recordName: recordName(lane: lane, firedAt: firedAt),
             body: LidGuardPolicy.messageBody(kind: kind, clockTime: LidGuardPolicy.clockTime(firedAt)),
             lane: lane,
-            firedAt: firedAt
+            firedAt: firedAt,
+            project: kind.project
         )
     }
 
     /// The record for one payload: type `Alert`, the private database's
-    /// DEFAULT zone, and exactly the three `AlertWire.Field`s.
+    /// DEFAULT zone, and exactly `body`, `lane` and `firedAt`, with `project`
+    /// beside them only when the alert names one.
     static func makeRecord(_ payload: CloudKitAlertPayload) -> CKRecord {
         let recordID = CKRecord.ID(recordName: payload.recordName, zoneID: CKRecordZone.ID.default)
         let record = CKRecord(recordType: AlertWire.recordType, recordID: recordID)
         record[AlertWire.Field.body.rawValue] = payload.body as NSString
         record[AlertWire.Field.lane.rawValue] = payload.lane.rawValue as NSString
         record[AlertWire.Field.firedAt.rawValue] = payload.firedAt as NSDate
+        if let project = payload.project {
+            record[AlertWire.Field.project.rawValue] = project.text as NSString
+        }
         return record
     }
 
@@ -516,12 +524,14 @@ struct CloudKitSaveUnconfirmed: Error {}
 
 /// One alert on its way to iCloud. Built ONLY by
 /// `CloudKitMessageSender.makePayload(kind:firedAt:)`; its fields map 1:1 onto
-/// the three `AlertWire.Field`s (plus the record name), and nothing else.
+/// the `AlertWire.Field`s (plus the record name), and nothing else. `project`
+/// is nil on an alert that names none.
 struct CloudKitAlertPayload: Equatable, Sendable {
     let recordName: String
     let body: String
     let lane: AlertWire.Lane
     let firedAt: Date
+    let project: AlertProjectLabel?
 }
 
 /// THE seam over CloudKit I/O: the account check and the one-record save.

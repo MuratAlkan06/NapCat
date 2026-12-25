@@ -1397,6 +1397,13 @@ struct PairingStructureTests {
     /// declaration.
     static let floorFile = "ApprovalFloor.swift"
     static let topicMirror = "public " + enumMirror
+    /// #420: a session alert's project name, untested and as a label: two
+    /// public types of the wire, each redacted like the topic.
+    static let alertLabelFile = "AlertProjectLabel.swift"
+    static let alertLabelMirror = "public " + structMirror
+    static func alertLabelMembers(_ text: String) -> String {
+        "public var description: String { \"" + text + "\" } public var debugDescription: String { description } " + alertLabelMirror
+    }
     /// #316: the paired key's read deadline, which holds the slot's item.
     static let deadlineFile = "KeychainReadDeadline.swift"
     /// Each line holds two matches (the type and its construction).
@@ -1422,6 +1429,9 @@ struct PairingStructureTests {
         storeFile: [structMirror: 2],
         floorFile: [topicMirror: 2],
         deadlineFile: [classMirror: 2],
+        // AMENDED (#420, deliberate): the alert name's two redaction lines
+        // (was: no such file).
+        alertLabelFile: [alertLabelMirror: 4],
     ]
     /// R1: `customMirror` is named once on each of those lines — its
     /// declaration — and nowhere else. AMENDED (#355): a line's text may
@@ -1472,6 +1482,12 @@ struct PairingStructureTests {
             + topicMirror),
         (deadlineFile, deadlineDeclaration),
         (deadlineFile, members("keychain read deadline (redacted)", classMirror)),
+        // AMENDED (#420, deliberate): an alert's project name, untested and as
+        // a label, each its declaration and its members (was: without them).
+        (alertLabelFile, "public struct UntestedProjectName: Equatable, Sendable, " + redactionConformances + " {"),
+        (alertLabelFile, alertLabelMembers("project name (redacted)")),
+        (alertLabelFile, "public struct AlertProjectLabel: Equatable, Sendable, " + redactionConformances + " {"),
+        (alertLabelFile, alertLabelMembers("project label (redacted)")),
         // #355: the Mac key block, the signer's read that holds it, and a key
         // restored from it.
         (signerFile, redaction("MacKeyBlock", "mac key block (redacted)", structMirror)),
@@ -1506,6 +1522,8 @@ struct PairingStructureTests {
     /// AMENDED (#395, deliberate): two in the reply records' file, a round's
     /// answer the second (was: one).
     static let redactingTypes = [ceremonyFile: 2, sheetFile: 2, controllerFile: 1, slotFile: 1, storeFile: 1, floorFile: 1,
+                                 // AMENDED (#420, deliberate): and the alert name's two (was: no such file).
+                                 alertLabelFile: 2,
                                  deadlineFile: 1, signerFile: 8, replyGateFile: 1, ApprovalRecordPathStructureTests.replyRecordsFile: 2]
     static let redactionMembers = [#"\bvar\s+description\b"#, #"\bvar\s+debugDescription\b"#, #"\bvar\s+customMirror\b"#]
     static let qrViewSites: [String: [String: Int]] = [
@@ -1745,10 +1763,11 @@ struct PairingStructureTests {
     @Test func nothingReflectsAndTheCodeNeverPrints() throws {
         let sources = try ApprovalChannelStructureTests.sources()
         #expect(Self.reflectionFailures(sources).isEmpty, "\(Self.reflectionFailures(sources))")
-        // Every redaction row is read: the 16 pinned, then two for each of
+        // Every redaction row is read: the 20 pinned, then two for each of
         // the seven reply values. AMENDED (#395, deliberate): 30, with a
-        // round's answer (was: 28, for six).
-        #expect(Self.redactions.count == 30, "\(Self.redactions.count) redaction rows")
+        // round's answer (was: 28, for six). AMENDED (#420, deliberate): 34,
+        // with the alert name's four rows (was: 30, with 16 pinned).
+        #expect(Self.redactions.count == 34, "\(Self.redactions.count) redaction rows")
         let model = "MenuStateModel.swift"
         let hintAnchor = "                    .accessibilityFocused($titleFocused)\n"
         // The delta check's MN1, as planted (both halves, each alone too).

@@ -75,6 +75,9 @@ enum SettingsRow: Equatable, Sendable {
     /// rows it offers ("Immediately" among them, issue #242), and the
     /// caption under it, which follows the floor.
     case minimumRun(label: String, seconds: Int, choices: [Int], caption: String)
+    /// Project names in alerts: the switch's title and who can read a name.
+    /// Its state is the model's published mirror, `projectNamesEnabled`.
+    case projectNames(title: String, hint: String)
     /// The phone transport checkbox (F3 stage 1) and its hint.
     case phoneAlerts(title: String, isOn: Bool, hint: String)
     /// #309: "Lock when the lid closes" — the switch (drawn disabled while
@@ -251,7 +254,7 @@ extension MenuStateModel {
 
     /// Destination (the server and topic lines — the topic NEVER echoed —
     /// then the existing ntfy editor and the test send), the session alerts'
-    /// run floor, History (the last message per lane, then the phone line's
+    /// run floor and the switch for project names, History (the last message per lane, then the phone line's
     /// hint when it has one, #142), the Phone alerts (beta) checkbox, and the
     /// topic-secrecy note as the pane's one footnote. The session and phone
     /// parts exist only while their controllers do (nil in debugBattery mode,
@@ -271,6 +274,7 @@ extension MenuStateModel {
                 .minimumRun(label: sessionAlertsFloorLabel, seconds: floor,
                             choices: sessionAlertsFloorChoices(seconds: floor),
                             caption: sessionAlertsFloorCaption(seconds: floor)),
+                .projectNames(title: projectNamesTitle, hint: projectNamesHint),
             ]))
         }
         var history: [SettingsRow] = [.line(lidLastSend)]

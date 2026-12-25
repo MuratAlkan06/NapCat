@@ -28,6 +28,9 @@ struct PersistenceTests {
         #expect(DefaultsKey.claudeFinishAlertEnabled == "claudeFinishAlertEnabled")
         // Issue #34 — the session alerts' run floor (finish + waiting).
         #expect(DefaultsKey.finishAlertMinimumRunSeconds == "finishAlertMinimumRunSeconds")
+        // AMENDED (#420, deliberate): whether session alerts may name their
+        // project (default off) joined the set (was: without it).
+        #expect(DefaultsKey.alertProjectNamesEnabled == "alertProjectNamesEnabled")
         // F3 stage 1 — the phone transport toggle (default off).
         #expect(DefaultsKey.phoneTransportEnabled == "phoneTransportEnabled")
         // Slice W (issue #78) — the Settings window's last pane (UI state).
@@ -1488,6 +1491,7 @@ struct PersistenceTests {
                     DefaultsKey.lidGuardEnabled,
                     DefaultsKey.lidGuardNtfyServer, DefaultsKey.lidGuardPrimedAt,
                     DefaultsKey.claudeFinishAlertEnabled, DefaultsKey.finishAlertMinimumRunSeconds,
+                    DefaultsKey.alertProjectNamesEnabled,   // AMENDED (#420, deliberate): joined (was: without it)
                     DefaultsKey.phoneTransportEnabled, DefaultsKey.settingsSelectedPane,
                     DefaultsKey.remoteApprovalsAnswersEnabled]
         for key in RetiredDefaultsKey.all + [RetiredDefaultsKey.lidGuardNtfyTopic] {

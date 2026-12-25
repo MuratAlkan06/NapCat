@@ -1,4 +1,5 @@
 import Foundation
+import NapCatWire
 
 /// Tunables for the Track B lid guard (slice B2, ntfy delivery since B4).
 /// These are CODE CONSTANTS, not UserDefaults keys — PLAN.md §11 gains exactly
@@ -205,9 +206,11 @@ struct LidGuardGateInputs: Equatable, Sendable {
 /// The messages NapCat can ever send: exactly five closed kinds. There is
 /// deliberately no free-text case: every body is built by
 /// `LidGuardPolicy.messageBody` from a fixed template plus, at most, the event
-/// clock time and Int COUNTS / MINUTES, so nothing from a Claude session,
-/// transcript, prompt, or working directory is reachable. Every associated
-/// value is an `Int` (or `Int?`) — `LidGuardPolicyTests` locks that.
+/// clock time, Int COUNTS / MINUTES and, on the two session kinds, one project
+/// label, so nothing else from a Claude session, transcript, prompt, or
+/// working directory is reachable. Every associated value is an `Int`, an
+/// `Int?`, the prompt counts or an optional `AlertProjectLabel`, which has one
+/// failing maker; none is a `String`. `LidGuardPolicyTests` locks that.
 enum LidGuardMessageKind: Equatable, Sendable {
     /// Track B: the Mac started sleeping mid-task (lid lane).
     case lidAlert(busySessionCount: Int)
@@ -216,8 +219,10 @@ enum LidGuardMessageKind: Equatable, Sendable {
     /// Track C: `folded` sessions' work fully ended (main turn AND background
     /// subagents) inside one batch window; `minutes` is the run length when
     /// exactly one finished and it is known, `stillWorking` the sessions
-    /// still busy (session lane).
-    case sessionFinished(minutes: Int?, folded: Int, stillWorking: Int)
+    /// still busy (session lane). `project`: the project every one of them
+    /// is of, only while project names are on; attached at the send alone
+    /// (`LidGuardPolicy.naming`), on this kind and the next.
+    case sessionFinished(minutes: Int?, folded: Int, stillWorking: Int, project: AlertProjectLabel? = nil)
     /// Track C waiting buzz: a session stopped to ask for approval/input
     /// `minutes` into its run (session lane). F4 slice S2: while remote
     /// approvals are on, `prompts` counts the permission prompts wired
@@ -225,13 +230,23 @@ enum LidGuardMessageKind: Equatable, Sendable {
     /// `questions` is how many direct questions the buzz names: 1 when it
     /// stands for exactly one wait and that wait is a question
     /// (`FinishAlertDigest.messages`), else 0.
-    case needsAttention(minutes: Int?, stillWorking: Int, prompts: WaitingPromptCounts = .none, questions: Int = 0)
+    case needsAttention(minutes: Int?, stillWorking: Int, prompts: WaitingPromptCounts = .none, questions: Int = 0,
+                        project: AlertProjectLabel? = nil)
     /// Alert healing (issue #23): the ONE push after a connectivity outage
     /// healed — how many `minutes` the connection was down (rounded up, at
     /// least 1), how many held session alerts were `deliveredLate` or
     /// `dropped` (past the held digest's max age), and how many lid alerts
     /// were `lidMissed` while offline (session lane).
     case connectionRestored(minutes: Int, deliveredLate: Int, dropped: Int, lidMissed: Int)
+
+    /// The project this message names, if it names one: what stands between
+    /// its body's quotation marks, and in the iCloud record's `project`.
+    var project: AlertProjectLabel? {
+        switch self {
+        case .sessionFinished(_, _, _, let project), .needsAttention(_, _, _, _, let project): return project
+        case .lidAlert, .test, .connectionRestored: return nil
+        }
+    }
 }
 
 /// F4 slice S2: what a waiting buzz may say about the permission prompts that
@@ -543,8 +558,9 @@ enum LidGuardPolicy {
     }
 
     /// The ONLY place a message body is produced. Inputs are a fixed template,
-    /// the event clock time, and Int COUNTS / MINUTES — never any text from a
-    /// session. The Track C kinds carry counts + minutes only (no clock time):
+    /// the event clock time, Int COUNTS / MINUTES and, on the two session
+    /// kinds, one project label — never any other text from a session. The
+    /// Track C kinds carry no clock time:
     /// - `sessionFinished`, one session: "A Claude session finished after
     ///   42 min — 1 still working" (the "after N min" part only when known);
     /// - `sessionFinished`, folded ≥ 2: "3 Claude sessions finished — none
@@ -558,6 +574,12 @@ enum LidGuardPolicy {
     ///   with `questions` exactly 1 (one wait, a direct question) the opening
     ///   reads "Claude is asking you a question" instead, and the parts after
     ///   it are the same;
+    /// - either of the two with a project: its opening names it between
+    ///   quotation marks, and its "still working" part ends " on this Mac",
+    ///   because it counts every session: "A Claude session finished in
+    ///   “napcat” after 42 min — 1 still working on this Mac", "Claude is
+    ///   waiting for you in “napcat” — 12 min in — 1 other still working on
+    ///   this Mac". Without one, each sentence is the one above;
     /// - `connectionRestored` (alert healing): "Connection was down 14 min."
     ///   plus one segment per non-zero count, singular or plural — "1 session
     ///   alert delivered late." / "K session alerts delivered late.", the same
@@ -571,23 +593,27 @@ enum LidGuardPolicy {
         case .test:
             return "Test message (\(clockTime)). ntfy push works — "
                 + "this is how the lid-close and session alerts will reach you."
-        case .sessionFinished(let minutes, let folded, let stillWorking):
+        case .sessionFinished(let minutes, let folded, let stillWorking, let project):
+            let place = placePhrase(project)
+            let ending = project == nil ? "" : onThisMac
             if folded >= 2 {
-                return "\(folded) Claude sessions finished — " + stillWorkingPhrase(stillWorking)
+                return "\(folded) Claude sessions finished" + place + " — " + stillWorkingPhrase(stillWorking) + ending
             }
             let after = knownMinutes(minutes).map { " after \($0) min" } ?? ""
-            return "A Claude session finished" + after + " — " + stillWorkingPhrase(stillWorking)
-        case .needsAttention(let minutes, let stillWorking, let prompts, let questions):
+            return "A Claude session finished" + place + after + " — " + stillWorkingPhrase(stillWorking) + ending
+        case .needsAttention(let minutes, let stillWorking, let prompts, let questions, let project):
             let opening = questions == 1 ? "Claude is asking you a question" : "Claude is waiting for you"
+            let place = placePhrase(project)
+            let ending = project == nil ? "" : onThisMac
             let elapsed = knownMinutes(minutes).map { " — \($0) min in" } ?? ""
             let context = promptsPhrase(prompts).map { " — " + $0 } ?? ""
             let others: String
             switch stillWorking {
             case ..<1: others = ""
-            case 1: others = " — 1 other still working"
-            default: others = " — \(stillWorking) others still working"
+            case 1: others = " — 1 other still working" + ending
+            default: others = " — \(stillWorking) others still working" + ending
             }
-            return opening + elapsed + context + others
+            return opening + place + elapsed + context + others
         case .connectionRestored(let minutes, let deliveredLate, let dropped, let lidMissed):
             // A count below 1 adds no segment; 1 is singular.
             func segment(_ count: Int, _ one: String, _ many: String) -> String? {
@@ -600,6 +626,55 @@ enum LidGuardPolicy {
             ].compactMap { $0 }
             return (["Connection was down \(max(1, minutes)) min."] + segments).joined(separator: " ")
         }
+    }
+
+    // MARK: The project's name in a session alert
+
+    /// The marks a name stands between, U+201C and U+201D. The project label
+    /// rule holds neither, so each stands once in a named sentence.
+    static let nameOpeningMark = "\u{201C}"
+    static let nameClosingMark = "\u{201D}"
+
+    /// A named alert's count is of every session on this Mac, whatever their
+    /// projects: the words say so.
+    private static let onThisMac = " on this Mac"
+
+    /// The most UTF-8 bytes a named sentence may take from its first byte
+    /// through its closing mark. The iPhone's notification draws the body as
+    /// an argument of the alert subscription, and Apple's page on those
+    /// arguments says that CloudKit may shorten a string longer than 100
+    /// characters; counted in UTF-8 bytes here, the stricter reading.
+    static let namedSentenceMaxBytes = 100
+
+    /// Where a sentence names its project, right after its opening words;
+    /// nothing without one.
+    private static func placePhrase(_ project: AlertProjectLabel?) -> String {
+        guard let project else { return "" }
+        return " in " + nameOpeningMark + project.text + nameClosingMark
+    }
+
+    /// `kind` with `project` as its name, for the send about to happen — or
+    /// `kind` as it is, for no project, for a kind that never names one, and
+    /// where the sentence through the closing mark would be longer than
+    /// `namedSentenceMaxBytes`. A name is never cut. The one place a message
+    /// gets a name: the sentence and the record's field both follow from the
+    /// kind it returns.
+    static func naming(_ kind: LidGuardMessageKind, _ project: AlertProjectLabel?) -> LidGuardMessageKind {
+        guard let project else { return kind }
+        let named: LidGuardMessageKind
+        switch kind {
+        case .sessionFinished(let minutes, let folded, let stillWorking, _):
+            named = .sessionFinished(minutes: minutes, folded: folded, stillWorking: stillWorking, project: project)
+        case .needsAttention(let minutes, let stillWorking, let prompts, let questions, _):
+            named = .needsAttention(minutes: minutes, stillWorking: stillWorking, prompts: prompts,
+                                    questions: questions, project: project)
+        case .lidAlert, .test, .connectionRestored:
+            return kind
+        }
+        let sentence = messageBody(kind: named, clockTime: "")
+        guard let end = sentence.range(of: nameClosingMark)?.upperBound,
+              sentence[..<end].utf8.count <= namedSentenceMaxBytes else { return kind }
+        return named
     }
 
     /// Minutes worth printing. Non-positive minutes render exactly like

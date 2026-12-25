@@ -1,4 +1,5 @@
 import Foundation
+import NapCatWire
 import os
 
 // Track C slice C3 — the Claude finish alert and the waiting buzz. A THIN
@@ -13,6 +14,13 @@ import os
 // or run anything periodically. Session ids are in-memory dictionary keys
 // only; log lines carry counts and fixed reason words.
 //
+// Project names in alerts, only while their switch is on: a session's project
+// file is read once, as its tracking starts, and the name stays untested
+// while it waits here. `sendNext` is the one door: there the config source,
+// which knows the switch and the topic, gives the tested label or none, and
+// an alert without one goes out unnamed. No alert is held, dropped or sent
+// again because of its name.
+//
 // Alert-channel healing (issue #23) lives here too, as the SESSION lane's
 // offline hold: the pure `AlertHealingState` decides, this shell observes the
 // injected `ConnectivityInterface` only while healing is armed, holds the
@@ -23,13 +31,22 @@ import os
 /// The slice of the lid-guard configuration the finish alert reads: its OWN
 /// toggle folded into the shared arming grammar, plus the SHARED validated
 /// destination — and, for alert healing, the LID alert's own arming and its
-/// pre-connect miss counter. Adopted by `LidGuardController`; never exposes
+/// pre-connect miss counter — and, for project names, their switch, the tested
+/// label and the hook's flag. Adopted by `LidGuardController`; never exposes
 /// the raw topic.
 protocol FinishAlertConfigSource: AnyObject {
     var finishAlertArmingState: LidGuardArmingState { get }
     var storedDestination: NtfyDestination? { get }
     var lidAlertArmingState: LidGuardArmingState { get }
     var lidAlertMissCount: Int { get }
+    /// Whether project names in alerts are switched on, read live.
+    var projectNamesEnabled: Bool { get }
+    /// `name` as a label the alert about to go to `destination` may carry,
+    /// tested now; nil while project names are off, and for a name the
+    /// label's maker refuses.
+    func alertProjectLabel(_ name: SessionProjectName, for destination: NtfyDestination) -> AlertProjectLabel?
+    /// Makes the hook's flag file say what the switch says.
+    func syncProjectNamesFlag()
 }
 
 extension LidGuardController: FinishAlertConfigSource {
@@ -86,7 +103,10 @@ final class FinishAlertController {
 
     /// One message waiting for the sender.
     private struct Outgoing {
+        /// Unnamed: only the send attaches a name.
         let kind: LidGuardMessageKind
+        /// The project of the events it stands for, untested.
+        let project: FinishAlertProject
         let attempt: SendAttempt
         let originatedAt: Double
         /// Alert healing: how many alert events it stands for, and whether it
@@ -105,6 +125,7 @@ final class FinishAlertController {
     private struct PendingRetry {
         let work: FinishAlertScheduledWork
         let kind: LidGuardMessageKind
+        let project: FinishAlertProject
         let originatedAt: Double
     }
 
@@ -135,6 +156,10 @@ final class FinishAlertController {
     /// push covers them. Read once for each diff with a waiting write, and
     /// once as the lane arms.
     private let waitingPrompts: () -> WaitingPromptContext
+    /// The project name in one session's project file
+    /// (`MarkerDirectoryStore.projectName`), opened once per tracking and
+    /// only while project names are on (`projectNames(in:known:)`).
+    private let readProjectName: (String) -> SessionProjectName?
 
     // MARK: State (main actor only)
 
@@ -217,6 +242,7 @@ final class FinishAlertController {
         connectivity: ConnectivityInterface? = nil,
         stayAwakeOn: @escaping () -> Bool = { false },
         minimumRunSeconds: @escaping () -> Int = { FinishAlertTuning.minimumRunSeconds },
+        projectName: @escaping (String) -> SessionProjectName? = { _ in nil },
         waitingPrompts: @escaping () -> WaitingPromptContext = { .none }
     ) {
         self.store = store
@@ -231,6 +257,7 @@ final class FinishAlertController {
         self.stayAwakeOn = stayAwakeOn
         self.readMinimumRunSeconds = minimumRunSeconds
         self.waitingPrompts = waitingPrompts
+        self.readProjectName = projectName
     }
 
     /// The single construction site, gated by the debug-sim wiring predicate
@@ -255,8 +282,9 @@ final class FinishAlertController {
         guard FinishAlertPolicy.finishAlertMayBeConstructed(debugBattery: debugBattery) else { return nil }
         guard let lidGuard, let sender else { return nil }
         let markerDirURL = ClaudeBusyConstants.markerDirURL
+        let store = MarkerDirectoryStore(root: markerDirURL)
         return FinishAlertController(
-            store: MarkerDirectoryStore(root: markerDirURL),
+            store: store,
             markerDirURL: markerDirURL,
             config: lidGuard,
             sender: sender,
@@ -268,6 +296,7 @@ final class FinishAlertController {
             minimumRunSeconds: {
                 FinishAlertPolicy.minimumRunSeconds(stored: defaults.object(forKey: DefaultsKey.finishAlertMinimumRunSeconds))
             },
+            projectName: { store.projectName(sessionID: $0) },
             waitingPrompts: waitingPrompts
         )
     }
@@ -286,8 +315,10 @@ final class FinishAlertController {
     /// Arms or disarms to match the current config, pause flag and marker
     /// dir. Called at launch, on every menu open, after every lid-guard
     /// arming refresh (toggle / topic / server / priming), and after a pause
-    /// toggle. Idempotent.
+    /// toggle. Idempotent. Each one first makes the hook's flag file say what
+    /// the switch for project names says.
     func reconcile() {
+        config.syncProjectNamesFlag()
         let gate = armingGate()
         if gate.mayArm && !isWatching {
             arm()
@@ -335,7 +366,7 @@ final class FinishAlertController {
         // alerted.
         let markers = store.identifiedMarkers()
         let armedAt = Int(now())
-        tracked = FinishAlertPolicy.baseline(current: markers, now: armedAt)
+        tracked = FinishAlertPolicy.baseline(current: markers, now: armedAt, projects: projectNames(in: markers, known: [:]))
         // F4: no prompt relayed before this arm is new to a diff of it: one
         // read, after the baseline, moves the mark the toggle keeps past them
         // all (it reaches the seam only while remote approvals listen).
@@ -403,11 +434,13 @@ final class FinishAlertController {
             return
         }
         let observedAt = now()
+        let markers = store.identifiedMarkers()
         let observation = FinishAlertPolicy.observe(
             previous: tracked,
-            current: store.identifiedMarkers(),
+            current: markers,
             now: Int(observedAt),
-            minimumRunSeconds: readMinimumRunSeconds()
+            minimumRunSeconds: readMinimumRunSeconds(),
+            projects: projectNames(in: markers, known: tracked)
         )
         tracked = observation.tracked
         latestStillWorking = observation.stillWorking
@@ -445,6 +478,19 @@ final class FinishAlertController {
         } else {
             pump()
         }
+    }
+
+    /// The project names of the sessions whose tracking starts with this
+    /// read: a session in `known` is not looked at again, whatever its file
+    /// holds by then. While project names are off no file is opened.
+    private func projectNames(in markers: [IdentifiedBusyMarker],
+                              known: [String: TrackedSession]) -> [String: SessionProjectName] {
+        guard config.projectNamesEnabled else { return [:] }
+        var names: [String: SessionProjectName] = [:]
+        for marker in markers where known[marker.sessionID] == nil {
+            names[marker.sessionID] = readProjectName(marker.sessionID)
+        }
+        return names
     }
 
     private func logSuppressed(_ suppressed: [FinishAlertSuppression]) {
@@ -492,8 +538,8 @@ final class FinishAlertController {
             let inFlush = healing.phase == .flushing
             let originatedAt = digest.originatedAt
             let batch = digest.messagesWithEventCounts()
-            for (kind, events) in batch {
-                queue.append(Outgoing(kind: kind, attempt: .first, originatedAt: originatedAt,
+            for (kind, events, project) in batch {
+                queue.append(Outgoing(kind: kind, project: project, attempt: .first, originatedAt: originatedAt,
                                       events: events, inFlush: inFlush))
             }
             digest = FinishAlertDigest()
@@ -553,7 +599,7 @@ final class FinishAlertController {
         let absorbed = queue
         queue = []
         for item in absorbed {
-            digest.absorb(item.kind, stillWorking: latestStillWorking, at: item.originatedAt)
+            digest.absorb(item.kind, project: item.project, stillWorking: latestStillWorking, at: item.originatedAt)
         }
         Self.logger.notice("finish alert: \(absorbed.count, privacy: .public) queued message(s) folded back into the held digest")
     }
@@ -569,12 +615,17 @@ final class FinishAlertController {
             return
         }
         sendInFlight = true
-        Self.logger.notice("finish alert: publishing \(Self.kindWord(item.kind), privacy: .public)")
+        // The send door: the switch, the label's maker and the length are
+        // asked now, for this send, however long the message waited. What
+        // waits (`item`) stays unnamed, so a retry or a fold back asks again.
+        let label = item.project.name.flatMap { config.alertProjectLabel($0, for: destination) }
+        let kind = LidGuardPolicy.naming(item.kind, label)
+        Self.logger.notice("finish alert: publishing \(Self.kindWord(item.kind), privacy: .public) named=\(FinishAlertPolicy.nameWord(kind, item.project), privacy: .public)")
         let generation = armGeneration
         // The completion ALWAYS hops: the sender may refuse INLINE (a lane
         // already busy, an unusable address), and state must never be
         // mutated re-entrantly inside `send`.
-        sender.send(item.kind, to: destination, at: Date(timeIntervalSince1970: now())) { [weak self] outcome in
+        sender.send(kind, to: destination, at: Date(timeIntervalSince1970: now())) { [weak self] outcome in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self?.sendCompleted(item, generation: generation, outcome: outcome)
@@ -604,12 +655,12 @@ final class FinishAlertController {
                 // flight + a validated destination make an inline refusal
                 // unreachable here) holds the lane — the alert folds back
                 // into the digest and leaves with the flush. Never a retry.
-                digest.absorb(item.kind, stillWorking: latestStillWorking, at: item.originatedAt)
+                digest.absorb(item.kind, project: item.project, stillWorking: latestStillWorking, at: item.originatedAt)
                 applyHealing(.sessionSendFailed)
             } else {
                 if case .retryAfter(let delay) = FinishAlertPolicy.retryDecision(outcome: outcome,
                                                                                 attempt: item.attempt) {
-                    scheduleRetry(item.kind, originatedAt: item.originatedAt, after: delay)
+                    scheduleRetry(item.kind, project: item.project, originatedAt: item.originatedAt, after: delay)
                 }
                 if let hold = FinishAlertPolicy.windowExtension(after: outcome) {
                     holdForRateLimit(hold)
@@ -632,17 +683,18 @@ final class FinishAlertController {
 
     // MARK: - Retry (FA-7)
 
-    private func scheduleRetry(_ kind: LidGuardMessageKind, originatedAt: Double, after delay: TimeInterval) {
+    private func scheduleRetry(_ kind: LidGuardMessageKind, project: FinishAlertProject, originatedAt: Double,
+                               after delay: TimeInterval) {
         nextRetryToken += 1
         let token = nextRetryToken
         let work = scheduler.schedule(after: delay) { [weak self] in
-            self?.retryFired(token: token, kind: kind, originatedAt: originatedAt)
+            self?.retryFired(token: token, kind: kind, project: project, originatedAt: originatedAt)
         }
-        retries[token] = PendingRetry(work: work, kind: kind, originatedAt: originatedAt)
+        retries[token] = PendingRetry(work: work, kind: kind, project: project, originatedAt: originatedAt)
         Self.logger.notice("finish alert: send failed before leaving the Mac — one retry in \(Int(delay), privacy: .public) s")
     }
 
-    private func retryFired(token: Int, kind: LidGuardMessageKind, originatedAt: Double) {
+    private func retryFired(token: Int, kind: LidGuardMessageKind, project: FinishAlertProject, originatedAt: Double) {
         retries[token] = nil
         // Re-gated at fire time against the live state.
         guard FinishAlertPolicy.retryMayFire(
@@ -655,7 +707,7 @@ final class FinishAlertController {
             Self.logger.notice("finish alert: retry dropped")
             return
         }
-        queue.insert(Outgoing(kind: kind, attempt: .retry, originatedAt: originatedAt), at: 0)
+        queue.insert(Outgoing(kind: kind, project: project, attempt: .retry, originatedAt: originatedAt), at: 0)
         sendNext()
     }
 
@@ -738,7 +790,7 @@ final class FinishAlertController {
         retries = [:]
         for retry in pending {
             retry.work.cancel()
-            digest.absorb(retry.kind, stillWorking: latestStillWorking, at: retry.originatedAt)
+            digest.absorb(retry.kind, project: retry.project, stillWorking: latestStillWorking, at: retry.originatedAt)
         }
         let count = pending.count + queue.count
         foldQueueBackIntoDigest()
@@ -762,7 +814,7 @@ final class FinishAlertController {
            let restore = FinishAlertPolicy.restoreMessage(for: outage, lidMisses: config.lidAlertMissCount) {
             restoreQueued = true
             flushOutstanding = 1
-            queue.append(Outgoing(kind: restore, attempt: .first, originatedAt: now(), inFlush: true))
+            queue.append(Outgoing(kind: restore, project: .noneYet, attempt: .first, originatedAt: now(), inFlush: true))
             return
         }
         restoreQueued = false

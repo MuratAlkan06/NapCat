@@ -2,6 +2,7 @@
 // Testing` triggers the _Testing_Foundation cross-import overlay, which the
 // CLT frameworks dir does not ship (see PLAN.md decision log 2026-07-09).
 import AppKit
+import NapCatWire
 import Testing
 @testable import NapCat
 
@@ -134,6 +135,14 @@ final class FakeFinishConfig: FinishAlertConfigSource {
     /// Alert healing: the LID alert's own arming, and its pre-connect misses.
     var lidAlertArmingState: LidGuardArmingState = .off
     var lidAlertMissCount = 0
+    /// Project names in alerts: off unless a test switches them on. The
+    /// label's maker is the real one, with the topic of the send.
+    var projectNamesEnabled = false
+    private(set) var flagSyncs = 0
+    func alertProjectLabel(_ name: SessionProjectName, for destination: NtfyDestination) -> AlertProjectLabel? {
+        projectNamesEnabled ? name.untested.label(topicBytes: Array(destination.topic.utf8)) : nil
+    }
+    func syncProjectNamesFlag() { flagSyncs += 1 }
 }
 
 @MainActor

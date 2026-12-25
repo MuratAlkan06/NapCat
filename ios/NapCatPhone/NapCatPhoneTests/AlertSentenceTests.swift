@@ -97,11 +97,13 @@ import UIKit
 
     /// The Mac's five kinds and how each begins, with the subject the phone
     /// reads there. A kind added, or an opening changed, fails this: then
-    /// change `AlertSentence.Subject` with it.
+    /// change `AlertSentence.Subject` with it. AMENDED (#420, deliberate):
+    /// the folded finish's literal ends with its opening words, where a
+    /// project may follow (was: with the dash after them).
     static let mac: [String: [String: Subject]] = [
         "lidAlert": ["This Mac started going to sleep at \\(clockTime) while ": .message],
         "test": ["Test message (\\(clockTime)). ntfy push works — ": .message],
-        "sessionFinished": ["A Claude session finished": .finished, "\\(folded) Claude sessions finished — ": .finished],
+        "sessionFinished": ["A Claude session finished": .finished, "\\(folded) Claude sessions finished": .finished],
         "needsAttention": ["Claude is asking you a question": .asking, "Claude is waiting for you": .waiting],
         "connectionRestored": ["Connection was down \\(max(1, minutes)) min.": .reconnected],
     ]

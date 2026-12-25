@@ -200,6 +200,18 @@ struct SettingsRowView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        case let .projectNames(title, hint):
+            VStack(alignment: .leading, spacing: PanelMetrics.tight) {
+                Toggle(title, isOn: Binding(
+                    get: { model.projectNamesEnabled },
+                    set: { model.setProjectNamesEnabled($0) }
+                ))
+                .toggleStyle(.switch)
+                Text(hint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         case let .phoneAlerts(title, isOn, hint):
             VStack(alignment: .leading, spacing: PanelMetrics.tight) {
                 Toggle(title, isOn: Binding(

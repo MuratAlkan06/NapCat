@@ -155,6 +155,9 @@ struct FinishAlertStructureTests {
     /// id-bearing names are caught by `logSecretTokens` first).
     static let publicLogExpressions: Set<String> = [
         "fields.publicCategory", "reason.rawValue", "Self.kindWord(item.kind)", "Int(delay)", "count", "dropped",
+        // AMENDED (#420, deliberate): and whether the alert names a project,
+        // one of three fixed words (was: the six above).
+        "FinishAlertPolicy.nameWord(kind, item.project)",
     ]
 
     static func isPublicLogExpression(_ expression: String) -> Bool {

@@ -1,20 +1,34 @@
 import Foundation
+import NapCatWire
 
 /// One parsed marker together with the session id it was read under (the
 /// marker FILE NAME). The id is an internal diff key only (Track C finish
-/// alert): it never reaches a log line or a message body — message kinds carry
-/// Int counts/minutes exclusively.
+/// alert): it never reaches a log line or a message body — message kinds
+/// carry Int counts and minutes and, while project names are on, one tested
+/// project label.
 struct IdentifiedBusyMarker: Equatable, Sendable {
     let sessionID: String
     let marker: BusyMarker
 }
 
+/// The project name one session's project file gave, as the session alerts
+/// carry it from here to the send: untested, held in memory only, and
+/// without a way to read its text (`UntestedProjectName`, which prints as a
+/// fixed word). The app's own type, so the alert policy, which imports
+/// Foundation alone, can hold one.
+struct SessionProjectName: Equatable, Sendable {
+    let untested: UntestedProjectName
+}
+
 /// Reads the companion hook's marker directory. Subprocess-free: plain
 /// FileManager calls plus one descriptor-checked read per marker
 /// (`open`/`fstat`/`read`). INJECTABLE root (tests point it at a temp dir). Only
-/// files whose name matches the session-id regex are ever parsed; anything
-/// unparseable, foreign, not a regular file, or larger than
+/// files whose name matches the session-id regex are ever parsed as markers;
+/// anything unparseable, foreign, not a regular file, or larger than
 /// `ClaudeBusyConstants.maxMarkerBytes` is ignored (never counted busy).
+/// A session's project file (hook v11) is no marker: it is read by the same
+/// bounded read, and only when `MarkerDirectoryStore.projectName(sessionID:)`
+/// is asked for it.
 @MainActor
 protocol BusyMarkerStore: AnyObject {
     /// All parseable `v1` markers found (no freshness filtering here — the
@@ -131,7 +145,24 @@ final class MarkerDirectoryStore: BusyMarkerStore {
         return String(bytes: result.bytes, encoding: .utf8)
     }
 
-    /// The ONE descriptor-checked read (markers and the installed hook).
+    /// Hook v11: the project name in one session's project file, by the
+    /// project label rule. The marker's own bounded read (a regular file, no
+    /// link followed, never blocking), at most `maxProjectFileBytes` bytes;
+    /// one byte more is asked for, so a file that grows after the `fstat`
+    /// gives no name rather than a cut one. nil for no file, for anything
+    /// that read refuses, and for a name the rule refuses. The finish alert
+    /// asks only while project names are on, as a session's tracking starts.
+    func projectName(sessionID: String) -> SessionProjectName? {
+        guard ClaudeBusyConstants.isValidSessionID(sessionID) else { return nil }
+        let cap = ClaudeBusyConstants.maxProjectFileBytes
+        let url = root.appendingPathComponent(sessionID + ClaudeBusyConstants.projectFileSuffix)
+        guard let result = Self.readRegularFilePrefix(path: url.path, limit: cap + 1, maxSize: cap),
+              result.bytes.count <= cap else { return nil }
+        return UntestedProjectName(fileBytes: result.bytes).map(SessionProjectName.init(untested:))
+    }
+
+    /// The ONE descriptor-checked read (markers, project files and the
+    /// installed hook).
     ///
     /// The checks run on the OPENED DESCRIPTOR, never on the path first: an
     /// attribute check followed by a separate open could be raced by a swap to

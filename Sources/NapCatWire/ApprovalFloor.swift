@@ -143,6 +143,19 @@ public enum ApprovalFloor {
         return .noMatch
     }
 
+    /// Whether an alert may carry `label` as far as the topic goes: none is
+    /// set, or its bytes are known, not empty, and not in the label by the
+    /// gate's own byte search. A topic that could not be read, or is empty,
+    /// cannot be looked for: the answer is no. For the alert label's one
+    /// maker (`AlertProjectLabel`); no table is read.
+    static func isClear(ofTopic topic: ApprovalFloorTopic, label: String) -> Bool {
+        switch topic {
+        case .absent: return true
+        case .value(let bytes): return !bytes.isEmpty && !holdsTopic(.freeText(label), bytes)
+        case .unreadable: return false
+        }
+    }
+
     // MARK: - Tables
 
     /// One group's names, lowercase ASCII (the scans lowercase the text
