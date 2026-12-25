@@ -147,6 +147,10 @@ struct BusyMarkerStoreTests {
             "abcd/1234",         // slash
             "hook.log",          // dot — the hook's own log is never marker-shaped
             "DISABLED",          // the kill-switch flag is never marker-shaped
+            // AMENDED (#420, deliberate): nor the flag for project names, nor
+            // a project file's name (was: the two names above alone).
+            ClaudeBusyConstants.projectNamesFlagName,
+            "deadbeef-0001-4abc-8def-000000000001" + ClaudeBusyConstants.projectFileSuffix,
             "",                  // empty
         ]
         for name in bad {
@@ -181,6 +185,12 @@ struct BusyMarkerStoreTests {
             write("README.txt", "v1 ts=\(now) event=UserPromptSubmit pid=11 src=sc\n")
             // The hook's own log — ignored.
             write("hook.log", "some log line\n")
+            // AMENDED (#420, deliberate): the flag for project names and a
+            // project file, each holding a marker's text — ignored (was:
+            // neither was there).
+            write(ClaudeBusyConstants.projectNamesFlagName, "v1 ts=\(now) event=UserPromptSubmit pid=12 src=sc\n")
+            write("aaaa1111-0002-4abc-8def-000000000002" + ClaudeBusyConstants.projectFileSuffix,
+                  "v1 ts=\(now) event=UserPromptSubmit pid=13 src=sc\n")
 
             let markers = store.markers()
             #expect(markers.count == 1, "only the one valid session-shaped marker is counted")
@@ -242,6 +252,12 @@ struct BusyMarkerStoreTests {
             Self.write(root, Self.idA, "v1 ts=100 event=UserPromptSubmit pid=10 src=unknown\n")
             Self.write(root, "README.txt", "v1 ts=300 event=UserPromptSubmit pid=30 src=sc\n")    // foreign name
             Self.write(root, "eeee5555-0006-4abc-8def-000000000006", "not a marker\n")         // malformed
+            // AMENDED (#420, deliberate): project names on, a project file
+            // beside each marker (was: none).
+            Self.write(root, ClaudeBusyConstants.projectNamesFlagName, "")
+            for id in [Self.idA, Self.idB] {
+                Self.write(root, id + ClaudeBusyConstants.projectFileSuffix, "v1 ts=400 event=waiting pid=40 src=sc\n")
+            }
 
             let identified = store.identifiedMarkers()
             #expect(identified == [
@@ -413,18 +429,22 @@ struct BusyMarkerStoreTests {
     /// checkout's hook with that version's stamp) reads as 9, and the
     /// existing presentation mapping calls it out of date, so the menu asks
     /// for the reinstall that brings the new damaged-file guard.
-    @Test func aVersion9InstalledCopyReadsAsOutOfDate() throws {
+    /// AMENDED (#420, deliberate): and so does a copy of hook version 10,
+    /// which keeps no project names (was: version 9 alone).
+    @Test(arguments: [9, 10])
+    func anOlderInstalledCopyReadsAsOutOfDate(version: Int) throws {
         let shipped = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("scripts/claude-busy-hook.sh")
         let current = try String(contentsOf: shipped, encoding: .utf8)
         let stamp = Self.stampLine("\(ClaudeBusyConstants.hookVersion)") + "\n"
-        let v9 = current.replacingOccurrences(of: stamp, with: Self.stampLine("9") + "\n")
-        try #require(v9 != current, "setup: the shipped hook carries the current stamp")
-        #expect(ClaudeBusyConstants.hookVersion == 10)
+        let older = current.replacingOccurrences(of: stamp, with: Self.stampLine("\(version)") + "\n")
+        try #require(older != current, "setup: the shipped hook carries the current stamp")
+        // AMENDED (#420, deliberate): 11 (was: 10).
+        #expect(ClaudeBusyConstants.hookVersion == 11)
         try withTempDir { root in
-            let installed = try installedVersion(root, v9)
-            #expect(installed == 9)
+            let installed = try installedVersion(root, older)
+            #expect(installed == version)
             let line = MenuStateModel.claudeHookVersionStatus(installedVersion: installed,
                                                               expectedVersion: ClaudeBusyConstants.hookVersion,
                                                               markerDirExists: true)

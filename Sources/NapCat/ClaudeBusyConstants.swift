@@ -8,18 +8,22 @@ import Foundation
 /// event names, (Track C, C1) the Notification-type classes plus the synthetic
 /// `waiting` event token, (B-2) the synthetic `waiting-after-stop` token
 /// and the two marker-phase token lists, (hook v9) the two question tokens,
-/// the question tool's events and its name, and (S7) the hook version stamp
-/// between this file and the shell script — the watchdog byte-match precedent
-/// (WatchdogControllerTests) applied to Track B.
+/// the question tool's events and its name, (hook v11) the project file's
+/// suffix, its byte bound and the flag that asks for it, and (S7) the hook
+/// version stamp between this file and the shell script — the watchdog
+/// byte-match precedent (WatchdogControllerTests) applied to Track B.
 ///
 /// The marker side is Claude-scoped and one-way: NapCat only READS the markers
-/// this hook writes (and MAY write its own kill-switch flag inside the marker
-/// dir); it never writes a marker and never writes under ~/.claude — its one
-/// read there is the first KiB of the installed hook copy, for the version
-/// stamp (S7, `MarkerDirectoryStore.installedHookVersion`). The app DOES
+/// and the project files this hook writes (and MAY write its own two flags
+/// inside the marker dir: the kill switch and, hook v11, the one that turns
+/// project names on); it never writes a marker and never writes under
+/// ~/.claude — its one read there is the first KiB of the installed hook
+/// copy, for the version stamp
+/// (S7, `MarkerDirectoryStore.installedHookVersion`). The app DOES
 /// send ntfy pushes (the B2 lid alert, the Track C session alerts), but from
-/// its own state in a closed vocabulary — nothing in this file sends, and no
-/// marker content ever reaches a message.
+/// its own state in a closed vocabulary — nothing in this file sends. The
+/// marker's content never reaches a message; the project file's content (hook
+/// v11) reaches one only through the app's label rule.
 enum ClaudeBusyConstants {
     /// Marker directory, relative to the user's home. MUST byte-match the
     /// `$HOME/…` path the shell hook uses (parity lint).
@@ -29,6 +33,22 @@ enum ClaudeBusyConstants {
     /// shows "detection paused". NapCat writes its OWN state dir here — never
     /// ~/.claude/settings.json.
     static let disabledFlagName = "DISABLED"
+
+    /// Hook v11 — the flag file that asks the hook for project names: only
+    /// while it is there does the hook read a session's folder and keep its
+    /// last part. It holds nothing. Its name is not session-id shaped, so it
+    /// is never read as a marker or swept. MUST byte-match the shell
+    /// `NAMES_FLAG` (parity lint).
+    static let projectNamesFlagName = "PROJECT_NAMES"
+
+    /// Hook v11 — a session's project file is its session id followed by
+    /// this. The hook alone writes and removes such a file. MUST byte-match
+    /// the shell `PROJECT_SUFFIX` (parity lint).
+    static let projectFileSuffix = ".project"
+
+    /// Hook v11 — the most bytes a project file holds (the longest name a
+    /// folder can have). MUST match the shell `PROJECT_MAX` (parity lint).
+    static let maxProjectFileBytes = 255
 
     /// The hook's private diagnostics log; its presence is NapCat's
     /// "has the hook ever run" liveness signal. Its name is not session-id
@@ -195,7 +215,7 @@ enum ClaudeBusyConstants {
     /// shell script's `# napcat-hook-version: N` stamp (parity lint); bump
     /// both whenever the hook's behavior changes, so an installed copy left
     /// behind by an earlier install reads as out of date in the menu.
-    static let hookVersion = 10
+    static let hookVersion = 11
 
     /// The stamp line's fixed prefix; the rest of the line is the decimal
     /// version. It must sit within the first `installedHookReadBytes` bytes.
