@@ -246,7 +246,11 @@ struct RepliesStructureTests {
     // no tail beside a label and a tail's bytes (was: these two alone).
     static let tailSinkHead = "nonisolated static func tailSink(_ flow: ReplyOfferFlow?, on queue: DispatchQueue) -> (ReplyLinkID, Int, ReplyNoTail?, String, [UInt8]) -> Void {"
     static let statusSinkHead = "nonisolated static func statusSink(_ flow: ReplyOfferFlow?, on queue: DispatchQueue) -> (ReplySlotID, ReplyStatusCode, [UInt8]) -> Void {"
-    static let idleSinkWhole = idleSinkHead + " { link, episode in queue.async { flow?.reported(link, episode) } } }"
+    // AMENDED (#429, deliberate): the flow's clock is read once, right before
+    // the one hand-over, and that reading goes with the report (was: the
+    // hand-over alone).
+    static let idleSinkWhole = idleSinkHead + " { link, episode in guard let flow else { return } let reading: ReplyClockReading = flow.clock()"
+        + " queue.async { flow.reported(link, episode, at: reading) } } }"
     static let tailSinkWhole = tailSinkHead + " { link, episode, why, label, tail in queue.async { flow?.tailed(link, episode, why, label: label, tail: tail) } } }"
     static let statusSinkWhole = statusSinkHead + " { slot, code, reply in queue.async { flow?.ended(slot, code, reply: reply) } } }"
     static let endedWhole = "private func hostEnded(_ halt: ReplyLinkHost.Halt) { run(.halted(halt)) }"
@@ -353,16 +357,17 @@ struct RepliesStructureTests {
         + " case .noPairing: true case .unpairOutstanding: true case .notLive: true case .unreadable: false case .messageRefused: false"
         + " case .restoreRefused: false case .keyMismatch: false case .signatureRefused: false } }"
     /// #425: the one closure that tells the policy what became of an offer,
-    /// and the reading of the flow's codes that runs it: fifteen arms, no
+    /// and the reading of the flow's codes that runs it: eighteen arms, no
     /// `default`.
-    // AMENDED (#429, deliberate): one arm, nil, for the flow's new code (was:
-    // fourteen arms).
+    // AMENDED (#429, deliberate): one arm, nil, for each of the flow's four
+    // new codes (was: fourteen arms).
     static let offeredWhole = "nonisolated static func offeredSink(controller: RepliesController) -> @Sendable (RepliesOfferReport) -> Void {"
         + " { [weak controller] report in Task { @MainActor in controller?.run(.offered(report)) } } }"
     static let reportWhole = "nonisolated static func offerReport(_ line: ReplyOfferLine) -> RepliesOfferReport? { switch line {"
         + " case .published: .published case .replaced: nil case .overtaken: nil case .stopInForce: nil case .stopThere: nil"
         + " case .stopUnread: .unanswered case .noTail: nil case .notAsked: nil case .nothingShown: nil case .notMinted: nil case .endedFirst: nil"
-        + " case .notSigned: nil case .notConfirmed: .unanswered case .notSaved: .notSaved case .nameTaken: nil } }"
+        + " case .notSigned: nil case .notConfirmed: .unanswered case .notSaved: .notSaved case .nameTaken: nil"
+        + " case .timeOver: nil case .slept: nil case .lookUnread: nil } }"
     /// #425: and the reading of the signer's refusals for the same closure:
     /// eight arms, no `default`.
     static let refusalReportWhole = "nonisolated static func refusalReport(_ refusal: MacSignerRefusal) -> RepliesOfferReport? { switch refusal {"
@@ -445,7 +450,11 @@ struct RepliesStructureTests {
                                                                         "        writeSwitch(true)\n        guard !stopInForce() else { return run(.switchedOnUnderStop) }\n")),
             ("the armed file made through a link", Self.swapped(sources, " | O_EXCL | O_NOFOLLOW", "")),
             // #388: the host's sinks, each one hand-over that waits for nothing.
-            ("an idle sink that waits", Self.swapped(sources, "queue.async { flow?.reported(link, episode) }", "queue.sync { flow?.reported(link, episode) }")),
+            ("an idle sink that waits", Self.swapped(sources, "queue.async { flow.reported(link, episode, at: reading) }",
+                                                     "queue.sync { flow.reported(link, episode, at: reading) }")),
+            // #429: the clock read in the flow's turn, and after the hand-over.
+            ("a report's time read as the flow takes it in", Self.swapped(sources, "flow.reported(link, episode, at: reading)", "flow.reported(link, episode, at: flow.clock())")),
+            ("a report's time read by another clock", Self.swapped(sources, "ReplyClockReading = flow.clock()", "ReplyClockReading = zzNow()")),
             ("a second statement in the tail sink", Self.swapped(sources, "in queue.async { flow?.tailed(", "in zz(tail); queue.async { flow?.tailed(")),
             // #429: a hand-over that waits, for a refusal alone.
             ("a tail sink that waits for a refusal", Self.swapped(sources, "in queue.async { flow?.tailed(link, episode, why, label: label, tail: tail) }",

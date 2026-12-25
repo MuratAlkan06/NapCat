@@ -3634,9 +3634,11 @@ struct DecisionSinkStructureTests {
     /// and the switch's, as its own.
     // AMENDED (#388, deliberate): and the reply records', as their own (was:
     // the pins of the five lists before it).
+    // AMENDED (#429, deliberate): and the reading of a try's end, as the offer
+    // flow's own (was: the lists before it).
     static let replyPins: [WholePin] = ReplyVerifierTests.pins + ReplySlotTableTests.pins + ReplySlotTableTests.roadPins
         + ReplyLinkHostStructureTests.pins + RepliesStructureTests.pins + CloudKitReplyRecordStructureTests.pins
-        + ReplyRoundsStructureTests.pins
+        + ReplyRoundsStructureTests.pins + ReplyOfferFlowStructureTests.pins
     /// Every pin of this suite that reads the four targets' sources, by
     /// name (the raw-text scalar lock among them: it reads any text).
     static var sourcePins: [(name: String, failures: (Sources) -> [String])] {
@@ -4811,8 +4813,8 @@ struct DecisionSinkStructureTests {
     // offer, and why the line shows. One hundred and sixty-three (was: one
     // hundred and sixty).
     // AMENDED (#429, deliberate): and the one the tail sink's pin names: why
-    // there is no tail. One hundred and sixty-four (was: one hundred and
-    // sixty-three).
+    // there is no tail; and the one the offer flow's own pin names, a try's
+    // end. One hundred and sixty-five (was: one hundred and sixty-three).
     static let homeDeclarations: [String: [String: Int]] = [
         // #388: and the reply database's seam and the records' writer.
         CloudKitReplyRecordStructureTests.file: [
@@ -4827,7 +4829,7 @@ struct DecisionSinkStructureTests {
         "MacEnclaveSigner.swift": ["struct MacEnclaveSigner": 1],
         "ReplyOfferFlow.swift": ["class ReplyOfferDoors": 1, "class ReplyOfferFlow": 1, "struct Attempt": 1, "struct Round": 1,
                                  // #425: its codes.
-                                 "enum ReplyOfferLine": 1],
+                                 "enum ReplyOfferLine": 1, "enum ReplyTryEnd": 1],
         "ReplyRecordNames.swift": ["class ReplyRecordNames": 1],
         "ReplyStatusDesk.swift": ["class ReplyStatusDesk": 1],
         "ReplyVerifier.swift": [
@@ -4992,10 +4994,11 @@ struct DecisionSinkStructureTests {
         // the round's pins name (was: one hundred and fifty-one).
         // AMENDED (#425, deliberate): one hundred and sixty-three, with the
         // three the pins of the offers' line name (was: one hundred and sixty).
-        // AMENDED (#429, deliberate): one hundred and sixty-four, with the one
-        // the tail sink's pin names (was: one hundred and sixty-three).
+        // AMENDED (#429, deliberate): one hundred and sixty-five, with the one
+        // the tail sink's pin names and the one the offer flow's names (was:
+        // one hundred and sixty-three).
         let homes: [String] = Self.homeDeclarations.values.flatMap { $0.keys }
-        #expect(homes.count == 164 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
+        #expect(homes.count == 165 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
         let imported: Set<String> = modules.union(["DispatchSource", "DispatchQueue", "P256", "SHA256", "Int32", "Sendable", "Equatable"])
         #expect(homes.allSatisfy { !imported.contains(Self.asciiWords($0).last ?? "") }, "a home borrows an imported name: \(homes.sorted())")
         let intake: String = ApprovalChannelStructureTests.intakeFile
@@ -5095,13 +5098,17 @@ struct DecisionSinkStructureTests {
         let hostPins: Int = ReplyLinkHostStructureTests.pins.count
         let switchPins: Int = RepliesStructureTests.pins.count
         let recordPins: Int = CloudKitReplyRecordStructureTests.pins.count
+        // AMENDED (#429, deliberate): one of the offer flow's, the reading of
+        // a try's end (was: none).
         let roundPins: Int = ReplyRoundsStructureTests.pins.count
-        let road: Int = 12 + hostPins + switchPins + recordPins + roundPins
+        let flowPins: Int = ReplyOfferFlowStructureTests.pins.count
+        let road: Int = 12 + hostPins + switchPins + recordPins + roundPins + flowPins
         #expect(Self.replyPins.count == road, "the reply road's pins: \(Self.replyPins.count)")
         #expect(hostPins == 32, "the reply road's pins, the link host's: \(hostPins)")
         #expect(switchPins == 28, "the reply road's pins, the Replies switch's: \(switchPins)")
         #expect(recordPins == 4, "the reply road's pins, the reply records': \(recordPins)")
         #expect(roundPins == 3, "the reply road's pins, the reply rounds': \(roundPins)")
+        #expect(flowPins == 1, "the reply road's pins, the offer flow's: \(flowPins)")
         for pin in Self.replyPins {
             #expect(Self.allWholePins.contains { $0.file == pin.file && $0.declared == pin.declared && $0.whole == pin.whole },
                     "'\(pin.declared)' in \(pin.file) is read with every whole pin")

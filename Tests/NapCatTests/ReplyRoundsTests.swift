@@ -507,7 +507,10 @@ extension ReplyOfferWorld {
         }
         #expect(world.roundLines.all == [.paused])
         world.advance(.seconds(30) - Self.instant)
-        #expect(world.rounds == 2 && world.lines.all == [.published], "it waits: \(world.lines.all)")
+        // AMENDED (#429, deliberate): a look that did not read the stop has its
+        // line; the second report came after it began (was: no line).
+        let told: [ReplyOfferLine] = returned == .unreached ? [.published, .lookUnread] : [.published]
+        #expect(world.rounds == 2 && world.lines.all == told, "it waits: \(world.lines.all)")
         world.advance(Self.instant)
         #expect(world.rounds == 3, "\(returned)")
         world.answerRound()
@@ -678,6 +681,103 @@ extension ReplyOfferWorld {
         world.advance(Self.instant)
         #expect(world.rounds == 3 && world.asked.last == Self.asking(slot))
         world.expectKept(way.rawValue)
+    }
+
+    /// The stop's answer and the batch's, for each way of a stop not read.
+    static func unread(_ way: Unreached) -> (stop: DecisionFetchScript.StopAnswer, batch: DecisionFetchScript.Step) {
+        switch way {
+        case .itsOwnError: (.failed(ck(.networkFailure)), .batchSucceeded)
+        case .itsOwnRefusal: (.failed(ck(.permissionFailure)), .batchSucceeded)
+        case .noResult: (.silent, .batchSucceeded)
+        case .noResultAndTheBatchFailed: (.silent, .batchFailed(ck(.partialFailure)))
+        case .theFetchRefused: (.silent, .batchFailed(ck(.invalidArguments)))
+        }
+    }
+
+    /// A look that did not read the stop, with no try waiting for it, is told
+    /// once, by one code. The line changes nothing: no reply is handed on,
+    /// what a found stop runs is not run, and no try begins. The next look
+    /// begins by the cadence, and one that again does not read the stop is
+    /// told again; one that reads it is not told.
+    @Test(arguments: Unreached.allCases)
+    func aLookThatDoesNotReadTheStopIsOneLine(_ way: Unreached) throws {
+        let world = try World()
+        let (_, _, slot) = try world.published()
+        let found: [ReplySlotID: CKRecord] = way == .theFetchRefused ? [:] : [slot: try World.reply(slot)]
+        let (stop, batch) = Self.unread(way)
+        var lines: [ReplyOfferLine] = [.published]
+        for look in 2...4 {
+            world.advance(Self.step - Self.instant)
+            #expect(world.rounds == look - 1, "\(way): not sooner")
+            world.advance(Self.instant)
+            #expect(world.rounds == look && world.asked.last == Self.asking(slot), "\(way): look \(look)")
+            world.answerRound(stop, found: found, batch: batch)
+            lines.append(.lookUnread)
+            #expect(world.lines.all == lines, "\(way): \(world.lines.all)")
+            #expect(world.reportsKept == 0 && world.founds.all.isEmpty && world.publishedSlots == [slot], "\(way)")
+        }
+        try world.expectNothingHandedOver(way.rawValue)
+        #expect(world.roundLines.all.isEmpty && world.doorCalls == 1 && world.ends.isEmpty, "\(way): \(world.roundLines.all)")
+        world.advance(Self.step)
+        world.answerRound()
+        #expect(world.rounds == 5 && world.lines.all == lines, "a look that reads it: \(world.lines.all)")
+        world.expectKept(way.rawValue)
+    }
+
+    /// Whom a look that did not read the stop served: a try that waited for it
+    /// ends with its own code and the look has none. One on the ladder, in its
+    /// spacing or begun after the look began is not served: the look has its
+    /// line, and that try goes on. Under a count of stops that moved the
+    /// answer is not looked at. With iCloud's pause both lines are told.
+    @Test func aLookThatServedATryHasNoLineOfItsOwn() throws {
+        // A try waits for the look.
+        let served = try World()
+        _ = try served.published("zz-claim-one")
+        _ = try served.joined("zz-claim-two")
+        served.advance(Self.step)
+        served.answerRound(World.unread)
+        #expect(served.rounds == 2 && served.lines.all == [.published, .stopUnread], "\(served.lines.all)")
+        // It is on the ladder now.
+        served.advance(Self.step)
+        served.answerRound(World.unread)
+        let ladder: [ReplyOfferLine] = [.published, .stopUnread, .lookUnread]
+        #expect(served.rounds == 3 && served.lines.all == ladder && served.reportsKept == 1, "\(served.lines.all)")
+        // Its next try begins at its own time, 30 s after the last ended.
+        served.advance(.milliseconds(27_499))
+        let out: Int = served.rounds
+        if served.isRoundOut { served.answerRound() }
+        #expect(out == 4 && served.lines.all == ladder && served.sessions.all[1].lines.all.isEmpty, "\(out) \(served.lines.all)")
+
+        // One in its spacing, and one begun after the look began.
+        let other = try World()
+        _ = try other.published("zz-claim-one")
+        let (spaced, _, _) = try other.alsoPublished("zz-claim-two")
+        #expect(spaced.say(.turnEnd(session: Link.claim(spaced.claim))))
+        #expect(other.link.idles.next() != nil)
+        other.advance(Self.step)
+        let looks = other.rounds
+        #expect(other.isRoundOut && other.reportsKept == 1)
+        _ = try other.joined("zz-claim-three")
+        let pause: DecisionFetchScript.Step = .batchFailed(Self.ck(.requestRateLimited, retryAfter: 5))
+        other.answerRound(.silent, batch: pause)
+        let told: [ReplyOfferLine] = [.published, .published, .lookUnread]
+        #expect(other.lines.all == told && other.roundLines.all == [.paused], "\(other.lines.all)")
+        #expect(other.reportsKept == 2 && other.rounds == looks, "both go on")
+        other.advance(.seconds(5))
+        #expect(other.rounds == looks + 1)
+
+        // A stop asked while the look was out, and a stop found.
+        let moved = try World()
+        _ = try moved.published()
+        moved.advance(Self.step)
+        moved.stop(.repliesOff)
+        moved.answerRound(World.unread)
+        #expect(moved.rounds == 2 && moved.lines.all == [.published], "\(moved.lines.all)")
+        let there = try World()
+        _ = try there.published()
+        there.advance(Self.step)
+        there.answerRound(.stopped)
+        #expect(there.founds.all.count == 1 && there.lines.all == [.published], "\(there.lines.all)")
     }
 
     /// One round's answer to `slots`' replies, made apart from the flow's own
@@ -1250,13 +1350,15 @@ struct ReplyRoundsStructureTests {
     /// The round's return: the answer let go on every path; the pause taken
     /// in; the count of every stop; the stop's presence; under `absent` alone
     /// the reports, the hand-over and the count's mark once more.
+    // AMENDED (#429, deliberate): a look that did not read the stop, with no
+    // try waiting for it, is one line (was: no line).
     static let returnWhole: String = [
         ReplyOfferFlowStructureTests.presenceLine, "dispatchPrecondition(condition: .onQueue(queue))", "defer { answer.letGo() }",
         "guard let began = round else { return }", "round = nil", "rounds.pause(for: pause)",
         "let served: [Attempt] = waiting.filter { $0.number <= began.reports }",
         "if hasMoved(from: began.stops) {", "served.forEach { end($0.link, .overtaken) }", "} else {", "switch stop {",
         "case .stopped:", "stopIsThere()", "served.forEach { end($0.link, .stopThere) }",
-        "case .unreached:", "served.forEach { end($0.link, .stopUnread) }",
+        "case .unreached:", "served.forEach { end($0.link, .stopUnread) }", "if served.isEmpty { audit(.lookUnread) }",
         "case .absent:", "served.forEach { askTail($0) }", ReplyOfferFlowStructureTests.handOverLine, "markOthers(than: doors.stops?.all)",
         "}", "}", "beginRound()", "}",
     ].joined(separator: " ")
