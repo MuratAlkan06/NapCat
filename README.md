@@ -342,8 +342,10 @@ CloudKit):
   to delete that prompt's two records, by their names.
   While **Replies** is on and an iPhone is paired: when a Claude Code
   session reports that it is idle, a look for the stop record, by its name,
-  and then at most one record for the reply NapCat offers; one record for
-  that offer's outcome; and deletions of both and of any reply to it, by
+  and then at most one record for the reply NapCat offers; while that offer
+  is open, a look for the stop record and for the reply to that offer, by
+  their names, every few seconds at first and then less often; one record
+  for that offer's outcome; and deletions of both and of any reply to it, by
   their names (see
   [Remote approvals](#remote-approvals-register-the-channel-server-preview)).
   Switching Replies off does not stop a deletion or an outcome still owed.
@@ -1014,17 +1016,17 @@ force until you switch Remote approvals or Replies back on at the Mac; the
 Mac then removes the stop and confirms it is gone, and both stay off if it
 cannot. Each of the two switches comes back only when you switch that one on.
 
-**Replies.** No reply from a phone is read or delivered by this build. The
-Replies switch in **Settings › Claude** is off by default, and only that
-switch, on this Mac, turns Replies on. While the switch is on, an iPhone is
-paired and this build can reach iCloud, NapCat listens on this Mac for
-Claude Code sessions that take replies from the paired iPhone. It listens at
-a socket only your user can reach. Switching it off, **Unpair…**, a new
-pairing, a stop found from the iPhone and quitting NapCat each end every
-open reply. When a session reports a reply it could not confirm, reports one
-as a command, or sends no word after one, NapCat turns Replies off until you
-turn them on here. The menu and **Settings › Claude** then say so, also
-after NapCat quits and opens again.
+**Replies.** The Replies switch in **Settings › Claude** is off by default,
+and only that switch, on this Mac, turns Replies on. While the switch is on,
+an iPhone is paired and this build can reach iCloud, NapCat listens on this
+Mac for Claude Code sessions that take replies from the paired iPhone. It
+listens at a socket only your user can reach.
+
+Switching it off, **Unpair…**, a new pairing, a stop found from the iPhone
+and quitting NapCat each end every open reply. When a session reports a
+reply it could not confirm, reports one as a command, or sends no word after
+one, NapCat turns Replies off until you turn them on here. The menu and
+**Settings › Claude** then say so, also after NapCat quits and opens again.
 
 While Replies are on, NapCat gives you at most one chance to reply from the
 iPhone each time a session reports that it is idle after finishing a turn.
@@ -1036,9 +1038,19 @@ if NapCat cannot check iCloud for it, NapCat makes no offer. When an offer
 ends, NapCat writes its outcome as at most one signed record. It starts no
 such write after **Unpair…** or a new pairing.
 
+While an offer is open, NapCat looks for the reply to it, by that offer's
+own name. Every look reads the stop record first: while it is there, or
+while the look does not find it gone, no reply is handed on. A reply counts
+only when the paired iPhone's key signed exactly its text, its time and what
+that offer showed, and when its text passes the reply rules. NapCat then
+hands the text, unchanged and once, to the link that offer was made for and
+to no other, and only while Replies are on. An offer takes one reply. NapCat
+deletes each reply it has read. Anything else delivers nothing.
+
 The iPhone app has a Replies switch of its own in its Settings, off by
 default: it decides whether that iPhone looks for offers, shows them and is
-notified of them, and it never turns Replies on at the Mac.
+notified of them, and it never turns Replies on at the Mac. With it off, the
+Mac still stores its offers in your iCloud while Replies are on there.
 
 While a reply offer is open, the end of Claude's last message, as it was
 written, and your reply are stored in your private iCloud database until
