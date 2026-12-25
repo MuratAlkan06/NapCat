@@ -290,13 +290,19 @@ final class RepliesController {
     /// The host's three sinks into the offer flow (each pinned whole): one
     /// hand-over to the flow's queue, which the link queue never waits for.
     /// With no flow each does nothing. They keep the flow to the end of the
-    /// run, so a start after an off uses the same one.
+    /// run, so a start after an off uses the same one. The idle sink reads
+    /// the flow's clock once, right before its hand-over, and hands that
+    /// reading over with the report.
     nonisolated static func idleSink(_ flow: ReplyOfferFlow?, on queue: DispatchQueue) -> (ReplyLinkID, Int) -> Void {
-        { link, episode in queue.async { flow?.reported(link, episode) } }
+        { link, episode in
+            guard let flow else { return }
+            let reading: ReplyClockReading = flow.clock()
+            queue.async { flow.reported(link, episode, at: reading) }
+        }
     }
 
-    nonisolated static func tailSink(_ flow: ReplyOfferFlow?, on queue: DispatchQueue) -> (ReplyLinkID, Int, String, [UInt8]) -> Void {
-        { link, episode, label, tail in queue.async { flow?.tailed(link, episode, label: label, tail: tail) } }
+    nonisolated static func tailSink(_ flow: ReplyOfferFlow?, on queue: DispatchQueue) -> (ReplyLinkID, Int, ReplyNoTail?, String, [UInt8]) -> Void {
+        { link, episode, why, label, tail in queue.async { flow?.tailed(link, episode, why, label: label, tail: tail) } }
     }
 
     nonisolated static func statusSink(_ flow: ReplyOfferFlow?, on queue: DispatchQueue) -> (ReplySlotID, ReplyStatusCode, [UInt8]) -> Void {
@@ -338,6 +344,7 @@ final class RepliesController {
         case .stopThere: nil
         case .stopUnread: .unanswered
         case .noTail: nil
+        case .notAsked: nil
         case .nothingShown: nil
         case .notMinted: nil
         case .endedFirst: nil
@@ -345,6 +352,9 @@ final class RepliesController {
         case .notConfirmed: .unanswered
         case .notSaved: .notSaved
         case .nameTaken: nil
+        case .timeOver: nil
+        case .slept: nil
+        case .lookUnread: nil
         }
     }
 

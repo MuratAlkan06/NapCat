@@ -31,6 +31,19 @@ final class OfferFlowDatabase: ReplyRecordDatabase, @unchecked Sendable {
     }
 }
 
+extension ReplyOfferFlow {
+    /// A report handed over by a row itself, with the clocks as they read now.
+    func reported(_ link: ReplyLinkID, _ episode: Int) { reported(link, episode, at: clock()) }
+
+    /// A tail handed over by a row itself.
+    func tailed(_ link: ReplyLinkID, _ episode: Int, label: String, tail: [UInt8]) {
+        tailed(link, episode, nil, label: label, tail: tail)
+    }
+
+    /// Why no tail was asked for, told by a row itself.
+    func tailed(_ link: ReplyLinkID, _ episode: Int, _ why: ReplyNoTail) { tailed(link, episode, why, label: "", tail: []) }
+}
+
 /// The offer flow over a real host on a socket under its own temporary root,
 /// a paired slot in memory, the software enclave, a held database and clocks
 /// the rows move: the three sinks, the names' store and the status desk are
@@ -204,7 +217,7 @@ final class ReplyOfferWorld: @unchecked Sendable {
                                       if let report = RepliesController.offerReport($0) { offered(report) }
                                   })
         self.flow = flow
-        let (idles, tails, statuses, halts, audits) = (link.idles, link.tails, link.statuses, link.halts, link.audits)
+        let (idles, tails, noTails, statuses, halts, audits) = (link.idles, link.tails, link.noTails, link.statuses, link.halts, link.audits)
         let idle = RepliesController.idleSink(flow, on: queue)
         let tail = RepliesController.tailSink(flow, on: queue)
         let status = RepliesController.statusSink(flow, on: queue)
@@ -215,9 +228,9 @@ final class ReplyOfferWorld: @unchecked Sendable {
                 if !isDeaf.value { idle(id, episode) }
                 idles.put(id, episode)
             },
-            tail: { id, episode, label, text in
-                tail(id, episode, label, text)
-                tails.put(Link.Tail(link: id, episode: episode, label: label, text: text))
+            tail: { id, episode, why, label, text in
+                tail(id, episode, why, label, text)
+                Link.sort(Link.Tail(link: id, episode: episode, label: label, text: text), why, tails, noTails)
             },
             status: { slot, code, reply in
                 status(slot, code, reply)
@@ -431,6 +444,49 @@ final class ReplyOfferWorld: @unchecked Sendable {
         expectNoClaim(note)
     }
 
+    /// How many reports the flow keeps, between two tries or in one.
+    var reportsKept: Int {
+        queue.sync { Mirror(reflecting: flow!).children.first { $0.label == "attempts" }.map { Mirror(reflecting: $0.value).children.count } ?? -1 }
+    }
+
+    /// Whether a try waits for a tail.
+    var waitsForATail: Bool {
+        queue.sync { Mirror(reflecting: flow!).children.first { $0.label == "attempts" }.map { String(reflecting: $0.value).contains("forTail") } ?? false }
+    }
+
+    /// A stop record that was not read.
+    static let unread: DecisionFetchScript.StopAnswer = .failed(ModifyOperationScript.ck(.networkFailure))
+
+    /// The report's next try, 30 s after `codes` were told and no sooner: the
+    /// stop is read again, and an offer of its own is made and published.
+    @discardableResult
+    func expectAnotherTry(_ codes: [ReplyOfferLine], _ session: ReplyLinkSession, _ note: String) throws -> ReplySlotID {
+        let (asked, calls, made) = (rounds, doorCalls, offers.count)
+        #expect(lines.all == codes && reportsKept == 1, "\(note): \(lines.all)")
+        advance(.milliseconds(29_999))
+        #expect(rounds == asked && doorCalls == calls, "\(note): sooner")
+        advance(.milliseconds(1))
+        #expect(rounds == asked + 1, "\(note): the stop is read again")
+        answerRound()
+        try sendTail(session)
+        #expect(doorCalls == calls + 1 && offers.count == made + 1, "\(note): \(link.audits.all.suffix(4))")
+        answerSave(.saved, made)
+        let all: [ReplyOfferLine] = codes + [.published]
+        #expect(lines.all == all && reportsKept == 0, "\(note): \(lines.all)")
+        expectNoClaim(note)
+        return try #require(minted.all.last)
+    }
+
+    /// No try follows in an hour: no read of the stop, no line and no slot,
+    /// and the flow keeps no report.
+    func expectNoTry(_ note: String) {
+        #expect(reportsKept == 0, "\(note): a report is kept")
+        let (asked, told, made) = (rounds, lines.all, minted.all.count)
+        advance(.seconds(3_600))
+        #expect(rounds == asked && lines.all == told && minted.all.count == made, "\(note): \(lines.all)")
+        expectNoClaim(note)
+    }
+
     /// No label and no byte of a tail in a line, a record name, a stored
     /// value or a file.
     func expectNoClaim(_ note: String) {
@@ -449,7 +505,9 @@ final class ReplyOfferWorld: @unchecked Sendable {
 /// joined to: each condition of a mint, what comes between the mint and the
 /// signature, one value from the gate to the record, each refusal and each
 /// save's outcome, a stop asked at each step, the round's rhythm, the two
-/// waits across a sleep, and that one report leads to at most one offer.
+/// waits across a sleep, and that one try leads to at most one offer.
+// AMENDED (#429, deliberate): an end for a passing reason is followed by the
+// report's next try (was: one report led to at most one offer).
 @Suite struct ReplyOfferFlowTests {
     typealias World = ReplyOfferWorld
     typealias Link = ReplyLinkWorld
@@ -460,11 +518,21 @@ final class ReplyOfferWorld: @unchecked Sendable {
 
     enum Missing: String, CaseIterable {
         case stopThere, stopUnread, roundBefore, noTail, tailLate, tailOfAnotherReport, nothingShown, stopInForce
+
+        /// Whether the report's next try follows.
+        var isPassing: Bool {
+            switch self {
+            case .stopUnread, .roundBefore, .noTail, .tailLate, .tailOfAnotherReport: true
+            case .stopThere, .nothingShown, .stopInForce: false
+            }
+        }
     }
 
     /// Each condition of a mint, missing by itself: the door is not called,
     /// nothing is minted, signed, remembered or submitted, and one closed
-    /// code says why.
+    /// code says why. Then nothing follows, or, for a stop not read and a tail
+    /// not in time, the report's next try.
+    // AMENDED (#429, deliberate): the next try (was: nothing after any).
     @Test(arguments: Missing.allCases)
     func eachMissingConditionEndsTheReportBeforeTheDoor(_ missing: Missing) throws {
         let world = try World()
@@ -491,10 +559,6 @@ final class ReplyOfferWorld: @unchecked Sendable {
             world.advance(.seconds(2))
             #expect(world.rounds == 2)
             world.answerRound(.silent)
-            world.advance(.seconds(3_600))
-            #expect(world.lines.all == [.replaced, line], "\(world.lines.all)")
-            #expect(world.doorCalls == 0 && world.signatures == 0 && world.database.held.submitted.isEmpty)
-            return
         case .noTail:
             world.answerRound()
             #expect(session.lines.next() == Link.tailRequest)
@@ -520,7 +584,104 @@ final class ReplyOfferWorld: @unchecked Sendable {
             world.stopped.value = true
             try world.sendTail(session)
         }
-        world.expectNothingOffered(line, missing.rawValue)
+        guard missing.isPassing else { return world.expectNothingOffered(line, missing.rawValue) }
+        #expect(world.doorCalls == 0 && world.signatures == 0, "\(missing)")
+        #expect(world.kept.all.isEmpty && world.database.held.submitted.isEmpty, "\(missing)")
+        // The tail asked for comes, too late for the try that asked for it.
+        if missing == .noTail || missing == .tailOfAnotherReport { try world.sendTail(session) }
+        let codes: [ReplyOfferLine] = missing == .roundBefore ? [.replaced, line] : [line]
+        try world.expectAnotherTry(codes, session, missing.rawValue)
+    }
+
+    enum NotAsked: String, CaseIterable { case notIdle, noLink, notRunning, noHello }
+
+    /// A request for the tail that the host refuses because the report no
+    /// longer stands, its link is gone or had no `hello`, or the host does not
+    /// run ends the report at once, before the tail's time is over, with one
+    /// closed code: the door is not called, the stop is not read again, and
+    /// nothing follows in an hour.
+    @Test(arguments: NotAsked.allCases)
+    func aRequestTheHostRefusesEndsTheReportAtOnce(_ why: NotAsked) throws {
+        let world = try World()
+        switch why {
+        case .notIdle:
+            let (session, _) = try world.joined()
+            #expect(session.say(.busy))
+            #expect(session.say(.notReady(slot: Link.slot(Fixtures.otherSlotID))))
+            #expect(world.link.audits.next(where: { $0 == "reply.slot.ignored.noSlot" }) != nil, "the frame was handled")
+        case .noLink:
+            let (session, _) = try world.joined()
+            session.line("not a frame")
+            #expect(session.closed())
+        case .notRunning:
+            // The stop is counted before the flow takes the report in.
+            let session = try world.link.admitted()
+            world.queue.suspend()
+            #expect(session.say(.turnEnd(session: Link.claim(session.claim))))
+            let isIn = world.link.idles.next()
+            world.host.kill(.repliesOff)
+            world.queue.resume()
+            #expect(isIn != nil)
+        case .noHello:
+            // A link the host holds and that said nothing yet; its report is
+            // handed over by the row itself.
+            world.isDeaf.value = true
+            let (_, id) = try world.joined()
+            world.isDeaf.value = false
+            let calls = world.link.readerCalls.count
+            let quiet = world.link.session()
+            #expect(quiet.connection != nil)
+            world.sessions.put(quiet)
+            for _ in 0..<600 where world.link.readerCalls.count == calls { Thread.sleep(forTimeInterval: 0.05) }
+            world.settle()
+            world.on { $0.reported(ReplyLinkID(value: id.value + 1), 0) }
+        }
+        world.settle()
+        #expect(world.lines.all.isEmpty && world.rounds == 1)
+        world.answerRound()
+        #expect(world.lines.all == [.notAsked], "at once: \(world.lines.all)")
+        #expect(world.link.audits.all.last == "reply.tail.door." + why.rawValue, "\(world.link.audits.all.suffix(3))")
+        let told: ReplyNoTail = why == .notIdle ? .movedOn : .linkGone
+        #expect(world.link.noTails.all.map(\.why) == [told], "\(world.link.noTails.all)")
+        world.expectNothingOffered(.notAsked, why.rawValue)
+        #expect(world.rounds == 1 && world.time.waiting == 0, "\(why)")
+    }
+
+    static let everyNoTail: [ReplyNoTail] = [.movedOn, .linkGone, .requestOut]
+
+    /// What the host tells of a request it did not write changes nothing for
+    /// another episode, for an older report, or with no report there; and a
+    /// tail no report waits for is dropped.
+    @Test func whatIsToldForAnotherReportChangesNothing() throws {
+        let world = try World()
+        let nobody = ReplyLinkID(value: 7)
+        func tell(_ link: ReplyLinkID, _ episode: Int, _ note: String) {
+            for why in Self.everyNoTail { world.on { $0.tailed(link, episode, why) } }
+            world.on { $0.tailed(link, episode, label: World.label, tail: Array(World.tail.utf8)) }
+            #expect(world.lines.all.allSatisfy { $0 == .replaced } && world.doorCalls == 0, "\(note): \(world.lines.all)")
+        }
+        tell(nobody, 1, "no report")
+        let (session, id) = try world.joined()
+        world.answerRound()
+        #expect(session.lines.next() == Link.tailRequest)
+        tell(nobody, 1, "another link")
+        for episode in [0, 2] { tell(id, episode, "another episode") }
+        // A newer report: the older one's request is answered first.
+        #expect(session.say(.busy))
+        try world.report(session)
+        #expect(session.say(Link.tail(Array(World.tail.utf8))))
+        #expect(world.link.audits.next(where: { $0 == "reply.tail.dropped" }) != nil)
+        world.advance(.milliseconds(2_500))
+        world.answerRound()
+        #expect(session.lines.next() == Link.tailRequest)
+        tell(id, 1, "the older report")
+        try world.sendTail(session)
+        #expect(world.minted.next() != nil && world.doorCalls == 1)
+        world.answerSave(.saved)
+        #expect(world.lines.all == [.replaced, .published], "\(world.lines.all)")
+        for why in Self.everyNoTail { world.on { $0.tailed(id, 2, why) } }
+        #expect(world.lines.all == [.replaced, .published] && world.publishedSlots.count == 1, "a report with its offer published")
+        world.expectNoClaim("told for another")
     }
 
     enum Refusal: String, CaseIterable {
@@ -528,7 +689,11 @@ final class ReplyOfferWorld: @unchecked Sendable {
     }
 
     /// The door's nil, and each refusal of the table a report can meet: one
-    /// closed code, and nothing is signed, remembered or submitted.
+    /// closed code, and nothing is signed, remembered or submitted. After a
+    /// refusal of the table that has passed 30 s later, the report's next try
+    /// is published; after the door's nil nothing follows.
+    // AMENDED (#429, deliberate): the next try (was: nothing after any). The
+    // hour's mints are used up just under an hour before the report.
     @Test(arguments: Refusal.allCases)
     func aDoorThatMintsNothingEndsTheReport(_ refusal: Refusal) throws {
         let world = try World()
@@ -546,6 +711,7 @@ final class ReplyOfferWorld: @unchecked Sendable {
             world.isDeaf.value = false
             return session
         }
+        var open: ReplySlotID?
         var others: [ReplyLinkSession] = []
         let session: ReplyLinkSession
         var code = "reply.mint.refused." + refusal.rawValue
@@ -556,7 +722,7 @@ final class ReplyOfferWorld: @unchecked Sendable {
         case .linkHasSlot:
             world.isDeaf.value = true
             session = try world.link.admitted()
-            _ = try #require(world.link.door(try world.report(session)))
+            open = try world.link.mint(try world.report(session))
             world.isDeaf.value = false
             try world.report(session)
         case .tableFull:
@@ -569,9 +735,11 @@ final class ReplyOfferWorld: @unchecked Sendable {
             session = try world.joined().0
         case .linkHourly:
             session = try useUp(ReplySlotTable.linkMintsPerHour, "zz-claim-one")
+            world.time.sleep(.seconds(3_585 - 30 * ReplySlotTable.linkMintsPerHour))
             try world.report(session)
         case .hourly:
             for index in 0..<3 { _ = try useUp(20, "zz-claim-\(index)") }
+            world.time.sleep(.seconds(3_585 - 30 * 60))
             session = try world.joined().0
         }
         world.answerRound()
@@ -595,6 +763,16 @@ final class ReplyOfferWorld: @unchecked Sendable {
         #expect(world.doorCalls == calls + 1, "\(refusal)")
         #expect(world.lines.all.first == .notMinted && world.signatures == 0, "\(refusal): \(world.lines.all)")
         #expect(world.kept.all.isEmpty && world.offers.isEmpty, "\(refusal)")
+        switch refusal {
+        // The report that ended the older one's standing goes on by itself.
+        case .notIdle: return
+        case .notRunning, .noLink: return world.expectNoTry(refusal.rawValue)
+        case .linkHasSlot: world.host.offerEnded(try #require(open), .notSaved)
+        case .tableFull: #expect(others[0].say(.busy) && world.link.statuses.next() != nil)
+        case .linkHourly, .hourly: break
+        }
+        world.settle()
+        try world.expectAnotherTry([.notMinted], session, refusal.rawValue)
     }
 
     // MARK: Between the door and the signature
@@ -696,7 +874,9 @@ final class ReplyOfferWorld: @unchecked Sendable {
     /// Each of the signer's refusals: the slot ends with no status, one
     /// closed code, the same for each; nothing is remembered or submitted;
     /// and the refusal's value goes to the one sink, once, on the flow's
-    /// queue.
+    /// queue. After a key that could not be read the report's next try
+    /// follows; after the seven others nothing.
+    // AMENDED (#429, deliberate): the next try (was: nothing after any).
     @Test(arguments: MacSignerRefusal.allCases)
     func eachRefusedSignatureEndsTheSlotWithNoStatus(_ refusal: MacSignerRefusal) throws {
         let world = try World(paired: refusal != .noPairing)
@@ -708,6 +888,12 @@ final class ReplyOfferWorld: @unchecked Sendable {
         #expect(world.ends == [Link.ended(slot, .withdrawn, "offer.notSaved")], "\(world.ends)")
         #expect(world.link.statuses.all.isEmpty && world.deskLines.all.isEmpty, "no status")
         #expect(world.refusals.all.map(\.0) == [refusal] && world.refusals.all.allSatisfy(\.1), "\(world.refusals.all)")
+        if refusal == .unreadable {
+            #expect(world.kept.all.isEmpty && world.database.held.submitted.isEmpty && world.rounds == 1)
+            world.pairing.items.setReadAnswer(nil)
+            let second = try world.expectAnotherTry([.notSigned], session, refusal.rawValue)
+            return #expect(second != slot && world.refusals.all.count == 1 && world.kept.all == [[second.hex]], "\(world.kept.all)")
+        }
         world.advance(.seconds(3_600))
         #expect(world.refusals.all.count == 1 && world.lines.all == [.notSigned], "\(world.lines.all)")
         #expect(world.kept.all.isEmpty && world.database.held.submitted.isEmpty && world.rounds == 1)
@@ -768,6 +954,9 @@ final class ReplyOfferWorld: @unchecked Sendable {
     // AMENDED (#395, deliberate): a deletion that is out is answered before
     // the next one goes: the end mark's before the one at the save's return,
     // and that one before the last (was: each at its own time).
+    // AMENDED (#429, deliberate): a save that was not confirmed or that failed
+    // is followed by a second try, unless the slot had ended by itself (was:
+    // by nothing).
     @Test(arguments: Outcome.all)
     func eachSaveOutcomeEndsAsItsOwn(_ outcome: Outcome) throws {
         let world = try World()
@@ -814,7 +1003,8 @@ final class ReplyOfferWorld: @unchecked Sendable {
         // 600 s after the slot's end its three names are deleted once more.
         world.confirmLastDeletion()
         world.advance(.seconds(World.life + 600))
-        #expect(world.deletions.last == Names.allThree(slot) && world.offers.count == 1 && world.rounds == 1)
+        let isTriedAgain: Bool = !isPublished && !outcome.endedFirst
+        #expect(world.deletions.last == Names.allThree(slot) && world.offers.count == 1 && world.rounds == (isTriedAgain ? 2 : 1))
         world.expectNoClaim(outcome.testDescription)
     }
 
@@ -858,8 +1048,9 @@ final class ReplyOfferWorld: @unchecked Sendable {
             #expect(isIn != nil)
             world.settle()
             world.answerRound()
-            world.advance(.seconds(2))
-            world.expectNothingOffered(.noTail, "the door is not called")
+            // AMENDED (#429, deliberate): the host does not run, which is told
+            // at once (was: no tail within 2 s).
+            world.expectNothingOffered(.notAsked, "the door is not called")
         case .inTheSpacing:
             let (session, _, _) = try world.published()
             #expect(session.say(.busy))
@@ -1074,7 +1265,7 @@ final class ReplyOfferWorld: @unchecked Sendable {
         #expect(world.deletions.count == 4 && world.deletions.last == Names.offerAndReply(second))
     }
 
-    // MARK: One report, one offer
+    // MARK: One try, one offer
 
     enum Older: String, CaseIterable { case inTheSpacing, inTheRhythm, inTheRound, inTheTail }
 
@@ -1122,7 +1313,9 @@ final class ReplyOfferWorld: @unchecked Sendable {
         #expect(world.lines.all.last == .published && world.publishedSlots.count == 1)
     }
 
-    /// A tail handed over twice for one report makes one offer.
+    /// A tail handed over twice for one report makes one offer; its save
+    /// failed, the next try makes one of its own.
+    // AMENDED (#429, deliberate): the next try (was: nothing).
     @Test func oneReportMakesOneOffer() throws {
         let world = try World()
         let (session, id) = try world.joined()
@@ -1135,9 +1328,10 @@ final class ReplyOfferWorld: @unchecked Sendable {
         }
         #expect(world.doorCalls == 1 && world.minted.all.count == 1 && world.offers.count == 1)
         world.answerSave(.failed)
-        world.advance(.seconds(3_600))
+        // The tail the host asked the session for.
+        try world.sendTail(session)
         #expect(world.doorCalls == 1 && world.rounds == 1 && world.offers.count == 1)
-        #expect(world.lines.all == [.notSaved], "\(world.lines.all)")
+        try world.expectAnotherTry([.notSaved], session, "one report")
     }
 
     // MARK: The two waits
@@ -1219,7 +1413,11 @@ final class ReplyOfferWorld: @unchecked Sendable {
     // MARK: What the Mac's own state ends
 
     /// A tail request the host refuses, while an earlier one is still out on
-    /// the link: no tail comes, and the report ends with its one code.
+    /// the link: the try ends at once with its one code, and the report's
+    /// next one, the earlier request answered by then, is published.
+    // AMENDED (#429, deliberate): the host tells the refusal, which ends the
+    // try at once, and another follows (was: 2 s later, as a tail that did
+    // not come, and none followed).
     @Test func aRefusedTailRequestEndsTheReport() throws {
         let world = try World()
         let (session, _) = try world.joined()
@@ -1229,10 +1427,12 @@ final class ReplyOfferWorld: @unchecked Sendable {
         try world.report(session)
         world.answerRound()
         #expect(world.link.audits.all.last == "reply.tail.door.requestOut", "\(world.link.audits.all)")
-        world.advance(.seconds(2))
-        #expect(world.lines.all == [.noTail, .noTail] && world.doorCalls == 0, "\(world.lines.all)")
+        #expect(world.lines.all == [.noTail, .notAsked] && world.doorCalls == 0, "\(world.lines.all)")
         #expect(session.lines.all == [Link.tailRequest])
         world.expectNoClaim("one request at a time")
+        #expect(session.say(Link.tail(Array(World.tail.utf8))))
+        #expect(world.link.audits.next(where: { $0 == "reply.tail.dropped" }) != nil, "the older report's")
+        try world.expectAnotherTry([.noTail, .notAsked], session, "one request at a time")
     }
 
     /// The Mac slept while an offer stood: the table ends the slot, its
@@ -1339,7 +1539,10 @@ final class ReplyOfferWorld: @unchecked Sendable {
     /// another part's.
     @Test func theFlowsCodesAreItsOwn() {
         let codes: [String] = ReplyOfferLine.allCases.map(\.code)
-        #expect(Set(codes).count == codes.count && codes.count == 14)
+        // AMENDED (#429, deliberate): eighteen, with a tail not asked for, the
+        // report's time over, a sleep since it, and a look that did not read
+        // the stop (was: fourteen).
+        #expect(Set(codes).count == codes.count && codes.count == 18)
         for code in codes {
             #expect(code.range(of: #"^reply\.flow\.[A-Za-z]+$"#, options: .regularExpression) != nil, "\(code)")
         }
@@ -1598,7 +1801,9 @@ struct ReplyOfferWiringTests {
     }
 
     /// An offer and a status that cannot be signed are not written; each
-    /// signature reads the slot anew.
+    /// signature reads the slot anew. The offer is tried again.
+    // AMENDED (#429, deliberate): the same report's second try publishes
+    // (was: another report's).
     @Test func whatCannotBeSignedIsNotWritten() async throws {
         let world = try World()
         await world.turnOn()
@@ -1608,9 +1813,7 @@ struct ReplyOfferWiringTests {
         _ = try world.offers.offer(session)
         #expect(world.offers.lines.all == [.notSigned] && world.offers.offers.isEmpty, "\(world.offers.lines.all)")
         items.setReadAnswer(nil)
-        #expect(session.say(.busy))
         world.offers.advance(.seconds(30))
-        try world.offers.report(session)
         let slot = try world.offers.offer(session)
         world.offers.answerSave(.saved)
         #expect(world.offers.publishedSlots == [slot])
@@ -1691,10 +1894,13 @@ struct ReplyOfferWiringTests {
         try world.offers.report(session)
     }
 
-    /// Two reports whose round does not read the stop show the line, at the
-    /// second; the next published offer takes it away. A failed save shows it
-    /// at the first. Replies stay on, nothing is told of the pairing, the
-    /// stored switch is not written, and each outcome has its one line.
+    /// Two tries of one report whose round does not read the stop show the
+    /// line, at the second; the next published offer takes it away. A failed
+    /// save shows it at the first. Replies stay on, nothing is told of the
+    /// pairing, the stored switch is not written, and each outcome has its
+    /// one line.
+    // AMENDED (#429, deliberate): the tries follow by themselves, 30 s and
+    // 60 s after the ones before (was: a report each).
     @Test func whatBecomesOfAnOfferShowsAndClearsTheLine() async throws {
         let world = try World()
         await world.turnOn()
@@ -1703,12 +1909,12 @@ struct ReplyOfferWiringTests {
         world.offers.answerRound(unread)
         await world.settle()
         #expect(world.reports.all == [.unanswered] && world.controller.trouble == nil, "\(world.reports.all)")
-        try Self.reportAgain(session, world)
+        world.offers.advance(.seconds(30))
         world.offers.answerRound(unread)
         await world.spin { world.controller.trouble != nil }
         #expect(world.controller.trouble == .iCloud && world.controller.phase == .on)
 
-        try Self.reportAgain(session, world)
+        world.offers.advance(.seconds(60))
         let slot: ReplySlotID = try world.offers.offer(session)
         world.offers.answerSave(.saved)
         await world.spin { world.controller.trouble == nil }
@@ -2045,13 +2251,16 @@ struct ReplyOfferWiringTests {
     // MARK: A held flow holds nobody
 
     /// Each of the three hand-overs returns while the flow's queue is held.
+    // AMENDED (#429, deliberate): the tail sink's, for a tail and for a
+    // refusal (was: for a tail alone).
     @Test func noSinkWaitsForTheFlowsQueue() throws {
         let offers = try ReplyOfferWorld()
         let (_, link) = try offers.joined()
         let (flow, queue) = (offers.flow, offers.queue)
         let hands: [(name: String, run: () -> Void)] = [
             ("the idle sink", { RepliesController.idleSink(flow, on: queue)(link, 99) }),
-            ("the tail sink", { RepliesController.tailSink(flow, on: queue)(link, 98, "zz", []) }),
+            ("the tail sink", { RepliesController.tailSink(flow, on: queue)(link, 98, nil, "zz", []) }),
+            ("the tail sink, with a refusal", { RepliesController.tailSink(flow, on: queue)(link, 98, .linkGone, "", []) }),
             ("the status sink", { RepliesController.statusSink(flow, on: queue)(Self.first, .expired, []) }),
         ]
         for hand in hands {
@@ -2157,6 +2366,917 @@ struct ReplyOfferWiringTests {
     }
 }
 
+/// F4 replies: the tries of one report (#429), over the offer flow's world:
+/// which ends are followed by another try, when it begins and until when,
+/// what each try makes anew, and what ends a report's tries: the session
+/// moving on, a stop asked or found, a newer report, the report's time and a
+/// sleep of the Mac.
+@Suite struct ReplyOfferTriesTests {
+    typealias World = ReplyOfferWorld
+    typealias Link = ReplyLinkWorld
+    typealias Names = ReplyRecordNamesTests
+    typealias Fixtures = ReplyFixtures
+
+    static let unread: DecisionFetchScript.StopAnswer = World.unread
+
+    /// A session whose report's first try did not read the stop.
+    static func failed(_ world: World, _ claim: String = Link.claimText) throws -> (ReplyLinkSession, ReplyLinkID) {
+        let made = try world.joined(claim)
+        world.answerRound(unread)
+        #expect(world.lines.all.last == .stopUnread && world.reportsKept == 1, "\(world.lines.all)")
+        return made
+    }
+
+    // MARK: The waits and the bound
+
+    struct Ladder: CustomTestStringConvertible, Sendable {
+        /// How long each try lasts, and when each one begins, in seconds
+        /// after the report.
+        let lasts: Int
+        let begins: [Int]
+        var testDescription: String { "each try lasts \(lasts) s" }
+        static let all: [Ladder] = [Ladder(lasts: 0, begins: [0, 30, 90, 210, 510]), Ladder(lasts: 10, begins: [0, 40, 110, 240, 550])]
+    }
+
+    /// A try begins 30, 60, 120 and 300 s after the one before it ended, and
+    /// not a millisecond sooner; none begins once the report's time is over,
+    /// which is one line of its own.
+    @Test(arguments: Ladder.all)
+    func eachTryBeginsItsWaitAfterTheOneBeforeEnded(_ ladder: Ladder) throws {
+        let world = try World()
+        _ = try world.joined()
+        var ended = 0
+        for (index, begin) in ladder.begins.enumerated() {
+            if index > 0 {
+                world.advance(.milliseconds((begin - ended) * 1_000 - 1))
+                #expect(world.rounds == index, "\(begin) s: a millisecond sooner")
+                world.advance(.milliseconds(1))
+            }
+            #expect(world.rounds == index + 1, "\(begin) s")
+            world.advance(.seconds(ladder.lasts))
+            world.answerRound(Self.unread)
+            ended = begin + ladder.lasts
+        }
+        let unread: [ReplyOfferLine] = [ReplyOfferLine](repeating: .stopUnread, count: 5)
+        #expect(world.lines.all == unread && world.time.waiting == 1, "\(world.lines.all)")
+        world.advance(.seconds(3_600))
+        #expect(world.rounds == 5 && world.lines.all == unread + [.timeOver], "\(world.lines.all)")
+        #expect(world.reportsKept == 0 && world.time.waiting == 0 && world.doorCalls == 0)
+        world.expectNoTry("after the last one")
+    }
+
+    /// A try due 599 s after the report begins; one due at 600 s or at 601 s
+    /// does not, and the report ends with its one code.
+    @Test(arguments: [599, 600, 601])
+    func noTryBeginsOnceTheReportsTimeIsOver(_ due: Int) throws {
+        let world = try World()
+        let (session, _) = try world.joined()
+        world.advance(.seconds(due - 30))
+        world.answerRound(Self.unread)
+        world.advance(.seconds(30))
+        guard due >= 600 else {
+            #expect(world.rounds == 2 && world.lines.all == [.stopUnread], "\(world.lines.all)")
+            _ = try world.offer(session)
+            world.answerSave(.saved)
+            return #expect(world.lines.all == [.stopUnread, .published], "599 s: an offer is made")
+        }
+        #expect(world.rounds == 1 && world.lines.all == [.stopUnread, .timeOver], "\(world.lines.all)")
+        world.expectNoTry("due at \(due) s")
+    }
+
+    /// A try that began in time and comes to the mint door once the report's
+    /// time is over calls no door: one code, and nothing follows. The first
+    /// try too.
+    @Test(arguments: [true, false])
+    func noOfferIsMadeOnceTheReportsTimeIsOver(_ isFirst: Bool) throws {
+        let world = try World()
+        let (session, _) = try world.joined()
+        if !isFirst {
+            world.advance(.seconds(569))
+            world.answerRound(Self.unread)
+            world.advance(.seconds(30))
+            #expect(world.rounds == 2, "it begins at 599 s")
+        }
+        world.advance(.seconds(isFirst ? 601 : 2))
+        world.answerRound()
+        try world.sendTail(session)
+        let codes: [ReplyOfferLine] = isFirst ? [.timeOver] : [.stopUnread, .timeOver]
+        #expect(world.lines.all == codes && world.doorCalls == 0 && world.signatures == 0, "\(world.lines.all)")
+        world.expectNoTry("601 s at the door")
+    }
+
+    /// The report's time counts a sleep too short to end the tries by itself,
+    /// by the clocks alone: the wall clock was set back since the report.
+    @Test func theReportsTimeCountsAShortSleep() throws {
+        let world = try World()
+        _ = try world.joined()
+        world.ahead.value = -100
+        world.sleep(.milliseconds(1_500))
+        world.advance(.milliseconds(568_600))
+        world.answerRound(Self.unread)
+        world.advance(.seconds(30))
+        #expect(world.rounds == 1 && world.lines.all == [.stopUnread, .timeOver], "\(world.lines.all)")
+        world.expectNoTry("598.6 s awake and 1.5 s asleep")
+    }
+
+    /// The report's time counts from the host's hand-over: with the flow's
+    /// queue held for 5 s after it, a try due 596 s after the flow took the
+    /// report in does not begin. With nothing held it does.
+    @Test(arguments: [true, false])
+    func theReportsTimeCountsFromTheHandOver(_ isHeld: Bool) throws {
+        let world = try World()
+        let session = try world.link.admitted()
+        world.sessions.put(session)
+        world.queue.suspend()
+        #expect(session.say(.turnEnd(session: Link.claim(session.claim))))
+        let isIn = world.link.idles.next()
+        if isHeld { world.time.sleep(.seconds(5)) }
+        world.queue.resume()
+        #expect(isIn != nil)
+        world.settle()
+        #expect(world.rounds == 1)
+        world.advance(.seconds(566))
+        world.answerRound(Self.unread)
+        world.advance(.seconds(30))
+        let codes: [ReplyOfferLine] = isHeld ? [.stopUnread, .timeOver] : [.stopUnread]
+        #expect(world.rounds == (isHeld ? 1 : 2) && world.lines.all == codes, "\(world.lines.all)")
+    }
+
+    enum Asleep: String, CaseIterable { case inAWait, inTheSpacing, beforeTheDoor }
+
+    /// A sleep of the Mac since the report ends its tries, wherever it came:
+    /// in a wait, in the first try's spacing, and between a try's begin and
+    /// its mint door. No stop is read, no door is called, and one code says
+    /// so. A sleep of 2 s ends nothing.
+    @Test(arguments: Asleep.allCases, [3, 2])
+    func aSleepSinceTheReportEndsItsTries(_ step: Asleep, _ seconds: Int) throws {
+        let world = try World()
+        var before: [ReplyOfferLine] = []
+        let session: ReplyLinkSession
+        switch step {
+        case .inAWait:
+            session = try Self.failed(world).0
+            before = [.stopUnread]
+        case .inTheSpacing:
+            session = try world.published().0
+            #expect(session.say(.busy))
+            _ = try #require(world.link.statuses.next())
+            try world.report(session)
+            before = [.published]
+        case .beforeTheDoor: session = try world.joined().0
+        }
+        let calls = world.doorCalls
+        world.advance(.seconds(10))
+        world.sleep(.seconds(seconds))
+        if step != .beforeTheDoor { world.advance(.seconds(20)) }
+        let isOver: Bool = seconds > 2
+        if step == .beforeTheDoor {
+            world.answerRound()
+            try world.sendTail(session)
+        } else {
+            #expect(world.rounds == (isOver ? 1 : 2), "\(step)")
+            if !isOver { _ = try world.offer(session) }
+        }
+        guard isOver else {
+            #expect(world.lines.all == before && world.doorCalls == calls + 1, "\(step): \(world.lines.all)")
+            return
+        }
+        #expect(world.lines.all == before + [.slept] && world.doorCalls == calls, "\(step): \(world.lines.all)")
+        world.expectNoTry(step.rawValue)
+    }
+
+    // MARK: Which ends are followed by a try
+
+    /// The reading of a try's end, over every value of the lists it is made
+    /// of: what is followed by another try, and nothing else.
+    @Test func onlyThePassingEndsAreFollowedByATry() {
+        let again: (ReplyTryEnd) -> Bool = { ReplyOfferFlow.isTriedAgain(after: $0) }
+        let lines: Set<ReplyOfferLine> = [.stopUnread, .noTail, .notConfirmed, .notSaved, .nameTaken]
+        #expect(Set(ReplyOfferLine.allCases.filter { again(.told($0)) }) == lines)
+        let noTails: [ReplyNoTail] = [.requestOut, .movedOn, .linkGone].filter { again(.notAsked($0)) }
+        #expect(noTails == [.requestOut])
+        #expect(ReplyMintRefusal.allCases.count == 9 && ReplyMintRefusal.allCases.allSatisfy { again(.notMinted($0)) })
+        let refusals: [MacSignerRefusal] = MacSignerRefusal.allCases.filter { again(.notSigned($0)) }
+        #expect(refusals == [.unreadable] && MacSignerRefusal.allCases.count == 8)
+        let raised: [ReplyOfferEnd?] = [nil, .notSaved, .notConfirmed]
+        for how in raised {
+            let codes: [ReplyStatusCode] = ReplyStatusCode.allCases.filter { again(.ended($0, raised: how)) }
+            let expected: [ReplyStatusCode] = how == .notConfirmed ? [.withdrawn] : []
+            #expect(codes == expected, "\(String(describing: how)): \(codes)")
+        }
+    }
+
+    /// A save that was not confirmed, that failed or whose name was taken is
+    /// followed by a second try, 30 s later and no sooner, which is published.
+    @Test(arguments: [ReplyRecordSave.unconfirmed, .failed, .taken])
+    func aSaveThatDidNotSucceedIsFollowedByASecondOffer(_ save: ReplyRecordSave) throws {
+        let world = try World()
+        let (session, _, slot) = try world.offered()
+        world.answerSave(save)
+        let line: ReplyOfferLine = save == .unconfirmed ? .notConfirmed : save == .failed ? .notSaved : .nameTaken
+        let second = try world.expectAnotherTry([line], session, save.rawValue)
+        #expect(second != slot && world.publishedSlots == [second])
+    }
+
+    enum Refused: String, CaseIterable { case notRunning, noLink, notIdle }
+
+    /// The mint door's nil, for each reason a report can meet at its last
+    /// step: nothing follows. (A link with no `hello` is met before it, at
+    /// the tail door.)
+    @Test(arguments: Refused.allCases)
+    func theDoorsNilIsFollowedByNothing(_ refused: Refused) throws {
+        let world = try World()
+        let (session, _) = try world.joined()
+        world.answerRound()
+        world.onFact.next { _ in
+            switch refused {
+            case .notRunning: world.host.kill(.quit)
+            case .noLink:
+                session.line("not a frame")
+                _ = world.link.audits.next(where: { $0.hasPrefix("reply.link.refused.") })
+                world.link.settle()
+            case .notIdle:
+                #expect(session.say(.busy) && session.say(.notReady(slot: Link.slot(Fixtures.otherSlotID))))
+                #expect(world.link.audits.next(where: { $0 == "reply.slot.ignored.noSlot" }) != nil)
+            }
+        }
+        try world.sendTail(session)
+        #expect(world.link.audits.all.contains("reply.mint.door." + refused.rawValue), "\(world.link.audits.all.suffix(4))")
+        #expect(world.lines.all == [.notMinted], "\(world.lines.all)")
+        world.expectNoTry(refused.rawValue)
+    }
+
+    // MARK: The host and the count are the guard
+
+    /// What ends a session's standing or Replies themselves.
+    enum MovedOn: CustomTestStringConvertible, Sendable, CaseIterable {
+        case frame(Int), linkEnds, stop(ReplyKillCause)
+
+        static var allCases: [MovedOn] {
+            ReplyLinkHostTests.mapped.indices.map { .frame($0) } + [.linkEnds] + ReplyKillCause.allCases.map { .stop($0) }
+        }
+        var testDescription: String {
+            switch self {
+            case .frame(let index): ReplyLinkHostTests.mapped[index].name
+            case .linkEnds: "the link ends"
+            case .stop(let cause): cause.rawValue
+            }
+        }
+    }
+
+    enum When: String, CaseIterable { case inAWait, afterItsOffer, inTheSave }
+
+    /// After a frame that says the session moved on, after its link's end and
+    /// after each cause Replies end for, nothing is minted for its report
+    /// again: in an hour in which every look finds the stop absent, every
+    /// tail asked for comes, and Replies are on again.
+    @Test(arguments: MovedOn.allCases, When.allCases)
+    func nothingIsMintedOnceTheSessionMovedOn(_ moved: MovedOn, _ when: When) throws {
+        let world = try World()
+        let session: ReplyLinkSession
+        switch when {
+        case .inAWait: session = try Self.failed(world).0
+        case .afterItsOffer: session = try world.published().0
+        case .inTheSave: session = try world.offered().0
+        }
+        let (minted, signed, made) = (world.minted.all.count, world.signatures, world.offers.count)
+        switch moved {
+        case .frame(let index):
+            #expect(session.say(ReplyLinkHostTests.mapped[index].frame))
+            #expect(session.say(.notReady(slot: Link.slot(Fixtures.otherSlotID))))
+            #expect(world.link.audits.next(where: { $0.hasPrefix("reply.slot.ignored.") }) != nil, "the frame was handled")
+        case .linkEnds:
+            session.line("not a frame")
+            #expect(session.closed())
+        case .stop(let cause):
+            world.stop(cause)
+            #expect(world.host.start())
+        }
+        world.settle()
+        if when == .inTheSave { world.answerSave(.unconfirmed) }
+        var tails = session.lines.all.filter { $0 == Link.tailRequest }.count
+        for _ in 0..<240 {
+            world.advance(.seconds(15))
+            if world.isRoundOut { world.answerRound() }
+            let asked = session.lines.all.filter { $0 == Link.tailRequest }.count
+            if asked > tails {
+                tails = asked
+                session.say(Link.tail(Array(World.tail.utf8)))
+                world.settle()
+            }
+        }
+        #expect(world.minted.all.count == minted && world.signatures <= signed + 1 && world.offers.count == made, "\(world.steps.all)")
+        // Vacuity: a try after the wait came to the tail door, which said no.
+        let refused: ReplyNoTail? = switch moved {
+        case .frame: .movedOn
+        case .linkEnds: .linkGone
+        case .stop: nil
+        }
+        if when == .inAWait, let refused { #expect(world.link.noTails.all.first?.why == refused && world.rounds > 1, "\(world.rounds)") }
+        world.expectNoClaim("\(moved.testDescription), \(when)")
+    }
+
+    // MARK: A stop
+
+    enum Off: CustomTestStringConvertible, Sendable, CaseIterable {
+        case off(ReplyKillCause), offAndOn
+
+        static var allCases: [Off] { ReplyKillCause.allCases.map { .off($0) } + [.offAndOn] }
+        var testDescription: String {
+            switch self {
+            case .off(let cause): cause.rawValue
+            case .offAndOn: "off and on again"
+            }
+        }
+    }
+
+    /// A stop asked in any of the waits, and an off with Replies on again:
+    /// the wait's end begins nothing for the old report, reads no stop and
+    /// has no line.
+    @Test(arguments: Off.allCases, 1...4)
+    func aStopInAWaitLetsTheReportGo(_ off: Off, _ wait: Int) throws {
+        let world = try World()
+        _ = try world.joined()
+        world.answerRound(Self.unread)
+        for length in [30, 60, 120].prefix(wait - 1) {
+            world.advance(.seconds(length))
+            world.answerRound(Self.unread)
+        }
+        #expect(world.rounds == wait && world.time.waiting == 1 && world.reportsKept == 1, "\(world.rounds)")
+        world.advance(.seconds(10))
+        switch off {
+        case .off(let cause): world.stop(cause)
+        case .offAndOn:
+            world.stop(.repliesOff)
+            #expect(world.host.start())
+        }
+        world.advance(.seconds(3_600))
+        let codes: [ReplyOfferLine] = [ReplyOfferLine](repeating: .stopUnread, count: wait)
+        #expect(world.rounds == wait && world.lines.all == codes, "\(world.lines.all)")
+        #expect(world.reportsKept == 0 && world.time.waiting == 0 && world.doorCalls == 0)
+    }
+
+    enum Out: String, CaseIterable { case inTheRound, inTheTail, inTheSave }
+
+    /// A stop asked while a try is out, which then ends for a passing reason:
+    /// no wait is set, also with Replies on again by then.
+    @Test(arguments: Out.allCases, [false, true])
+    func aStopAskedInATrySetsNoWait(_ out: Out, _ isOnAgain: Bool) throws {
+        let world = try World()
+        let (session, _) = try world.joined()
+        if out != .inTheRound { world.answerRound() }
+        if out == .inTheTail { #expect(session.lines.next() == Link.tailRequest) }
+        if out == .inTheSave { try world.sendTail(session) }
+        world.stop(.repliesOff)
+        if isOnAgain { #expect(world.host.start()) }
+        switch out {
+        case .inTheRound: world.answerRound(Self.unread)
+        case .inTheTail: world.advance(.seconds(2))
+        case .inTheSave: world.answerSave(.unconfirmed)
+        }
+        let line: ReplyOfferLine = out == .inTheTail ? .noTail : .overtaken
+        #expect(world.lines.all == [line], "\(world.lines.all)")
+        world.expectNoTry("\(out), on again: \(isOnAgain)")
+    }
+
+    // MARK: Each try is a new one
+
+    /// The second try's tail, shown value, slot, times, signature and names
+    /// are its own: nothing it mints, signs or saves is the first try's.
+    @Test func eachTryMakesItsOwnOffer() throws {
+        let world = try World()
+        let (session, _, first) = try world.offered(tail: "the first words")
+        world.answerSave(.failed)
+        world.advance(.seconds(30))
+        let wall = world.time.reading.wall
+        let second = try world.offer(session, tail: "the second words")
+        #expect(first != second && world.offers.count == 2)
+        let (old, new) = (world.offers[0], world.offers[1])
+        #expect(old.recordID.recordName == first.hex && new.recordID.recordName == second.hex)
+        #expect(World.text(old, .context) == Array("the first words".utf8) && World.text(new, .context) == Array("the second words".utf8))
+        let minted = try #require(new[ReplyWire.OfferField.minted.rawValue] as? Date)
+        let expires = try #require(new[ReplyWire.OfferField.expires.rawValue] as? Date)
+        #expect(minted == Date(timeIntervalSince1970: TimeInterval(wall)) && expires.timeIntervalSince(minted) == TimeInterval(World.life))
+        #expect(old[ReplyWire.OfferField.minted.rawValue] as? Date != minted && old[ReplyWire.OfferField.expires.rawValue] as? Date != expires)
+        let shown = try #require(ReplyOfferContext.shown(label: Array(World.label.utf8), tail: Array("the second words".utf8)))
+        let pairing: [UInt8] = Fixtures.pairingDigest(phone: Array(Fixtures.phone.publicKey.x963Representation), mac: PairingV2Fixture.macKey)
+        let message = try #require(ReplySigning.offerMessage(wireVersion: ReplyWire.wireVersion, pairing: pairing, slot: second.bytes, kind: .idle,
+                                                             minted: wall, expires: wall + World.life, shown: shown.digest))
+        #expect(ReplyOfferSigningTests.macSigned(message, try #require(World.text(new, .signature))), "signed over its own values")
+        #expect(World.text(old, .signature) != World.text(new, .signature) && world.signatures == 2)
+        let kept: [[String]] = [[first.hex], [first.hex, second.hex]]
+        #expect(world.kept.all == kept, "\(world.kept.all)")
+        // The slot holds its own digest: a reply to the second offer is taken.
+        world.answerSave(.saved, 1)
+        world.host.receive(try Fixtures.signed(slot: second, shown: shown.digest))
+        #expect(session.lines.next(where: { $0.contains(#""frame":"prepare""#) }) != nil)
+    }
+
+    /// A look begun before a try does not serve it, whether it began for
+    /// another session's report or for a published offer: the next one does.
+    @Test(arguments: [true, false])
+    func aLookBegunBeforeATryDoesNotServeIt(_ isForAReport: Bool) throws {
+        let world = try World()
+        let start = world.time.reading.wall
+        let (session, _) = try Self.failed(world, "zz-claim-one")
+        if isForAReport {
+            world.advance(.seconds(29))
+            _ = try world.joined("zz-claim-two")
+        } else {
+            _ = try world.alsoPublished("zz-claim-two")
+            // Every look is answered but the one that is out from 26 s on.
+            for _ in 0..<80 where !world.isRoundOut || world.time.reading.wall < start + 26 {
+                if world.isRoundOut { world.answerRound() }
+                world.advance(.milliseconds(500))
+            }
+        }
+        let looks = world.rounds
+        #expect(world.isRoundOut && world.reportsKept == (isForAReport ? 2 : 1))
+        #expect(world.time.reading.wall < start + 30, "vacuity: it began before the try")
+        for _ in 0..<20 where world.time.reading.wall < start + 30 { world.advance(.milliseconds(500)) }
+        #expect(world.rounds == looks && world.isRoundOut, "the try waits: one look is out")
+        world.answerRound()
+        #expect(world.link.audits.all.allSatisfy { !$0.hasPrefix("reply.tail.door") })
+        world.advance(.milliseconds(2_500))
+        #expect(world.rounds == looks + 1, "a look of its own")
+        world.answerRound()
+        #expect(session.lines.next() == Link.tailRequest)
+        world.settle()
+        #expect(session.lines.all == [Link.tailRequest], "asked once, on the later look")
+    }
+
+    /// One look serves every try that began before it.
+    @Test func oneLookServesTwoTriesBegunBeforeIt() throws {
+        let world = try World()
+        let (one, _) = try world.joined("zz-claim-one")
+        world.answerRound(Self.unread)
+        world.advance(.milliseconds(2_500))
+        let (two, _) = try world.joined("zz-claim-two")
+        world.answerRound(Self.unread)
+        #expect(world.rounds == 2 && world.reportsKept == 2)
+        world.advance(.seconds(26))
+        _ = try world.joined("zz-claim-three")
+        #expect(world.rounds == 3)
+        world.advance(.seconds(5))
+        #expect(world.rounds == 3, "both tries wait for the look that is out")
+        world.answerRound(Self.unread)
+        #expect(world.rounds == 4, "its time was up")
+        world.answerRound()
+        #expect(one.lines.next() == Link.tailRequest && two.lines.next() == Link.tailRequest)
+    }
+
+    // MARK: What a slot's end says
+
+    /// A published offer starts no try, whatever ends it.
+    @Test(arguments: ReplyStatusCode.allCases)
+    func aPublishedOfferIsFollowedByNoTry(_ code: ReplyStatusCode) throws {
+        let world = try World()
+        let (_, _, slot) = try world.published()
+        #expect(world.reportsKept == 0)
+        let takesNone: Bool = ReplyStatusDesk.wireCode(code).allowsReply(byteCount: 0)
+        RepliesController.statusSink(world.flow, on: world.queue)(slot, code, takesNone ? [] : [UInt8](repeating: 0x44, count: 32))
+        world.settle()
+        #expect(world.publishedSlots.isEmpty)
+        world.expectNoTry(code.rawValue)
+        #expect(world.lines.all == [.published] && world.rounds == 1)
+    }
+
+    enum Expired: String, CaseIterable { case bySleep, byTheWallClock }
+
+    /// An offer that expired starts no try: a published one, and one whose
+    /// save was not confirmed or failed, where the table finds it expired as
+    /// it hears of the save.
+    @Test(arguments: Expired.allCases, [ReplyRecordSave.saved, .unconfirmed, .failed])
+    func anExpiredOfferIsFollowedByNoTry(_ expired: Expired, _ save: ReplyRecordSave) throws {
+        let world = try World()
+        let (_, _, slot) = try world.offered()
+        if save == .saved { world.answerSave(.saved) }
+        switch expired {
+        case .bySleep: world.sleep(.seconds(31))
+        case .byTheWallClock: world.time.setWall(by: World.life + 30)
+        }
+        if save == .saved {
+            world.host.offerEnded(slot, .notSaved)
+            world.settle()
+        } else {
+            world.answerSave(save)
+        }
+        let cause: String = expired == .bySleep ? "slept" : "lifetime"
+        #expect(world.ends == [Link.ended(slot, .expired, cause)], "\(world.ends)")
+        world.expectNoTry("\(expired), \(save)")
+        #expect(world.rounds == 1)
+    }
+
+    /// An offer that ended by an off, and one whose slot the session's own
+    /// frame ended while its save was out, start no try, whatever the save
+    /// then comes to.
+    @Test(arguments: [ReplyRecordSave.saved, .unconfirmed, .failed, .taken])
+    func anOfferWithdrawnByItselfIsFollowedByNoTry(_ save: ReplyRecordSave) throws {
+        let off = try World()
+        _ = try off.published()
+        off.stop(.repliesOff)
+        #expect(off.ends.count == 1 && off.host.start())
+        off.expectNoTry("an off")
+
+        let world = try World()
+        let (session, _, slot) = try world.offered()
+        #expect(session.say(.busy))
+        _ = try #require(world.link.statuses.next())
+        world.settle()
+        #expect(world.ends == [Link.ended(slot, .withdrawn, "withdrawal.turnStarted")] && world.reportsKept == 0, "\(world.ends)")
+        world.answerSave(save)
+        world.expectNoTry("ended while its save was out, \(save)")
+        #expect(world.rounds == 1 && world.lines.all.count == 1, "\(world.lines.all)")
+    }
+
+    /// The save does not succeed and, before the table hears of it, the
+    /// session is answered at the Mac: that status ends the tries, though the
+    /// wait was set.
+    @Test(arguments: [ReplyRecordSave.unconfirmed, .failed])
+    func aStatusOfAnotherCodeEndsTheTries(_ save: ReplyRecordSave) throws {
+        let world = try World()
+        let (session, _, slot) = try world.offered()
+        let operation = try #require(world.database.held.submitted.first)
+        let kept = World.Held(-1)
+        // In the turn in which the host takes the session's frame: the save's
+        // answer reaches the flow, whose event waits behind that turn.
+        world.onClock.next {
+            let code: CKError.Code = save == .unconfirmed ? .operationCancelled : .notAuthenticated
+            ModifyOperationScript([.batchFailed(ModifyOperationScript.ck(code))]).run(on: operation)
+            world.queue.sync {}
+            kept.value = world.reportsKept
+        }
+        #expect(session.say(.local))
+        _ = try #require(world.link.statuses.next())
+        world.settle()
+        #expect(kept.value == 1 && world.reportsKept == 0, "vacuity: the wait was set, and is let go")
+        #expect(world.ends == [Link.ended(slot, .answeredAtMac, "local.prompt")], "\(world.ends)")
+        #expect(world.lines.all == [save == .unconfirmed ? .notConfirmed : .notSaved], "\(world.lines.all)")
+        world.expectNoTry(save.rawValue)
+        #expect(world.rounds == 1)
+    }
+
+    // MARK: The first offer's names
+
+    /// In the turn that takes a save's answer in, the deletion of that slot's
+    /// offer's and reply's names is owed and, with none out, submitted: before
+    /// the second try's door, and naming the first slot alone. Its status is
+    /// written only where the save was not confirmed.
+    @Test(arguments: [ReplyRecordSave.unconfirmed, .failed, .taken])
+    func theFirstOffersNamesAreDeletedAsItsSaveReturns(_ save: ReplyRecordSave) throws {
+        let world = try World()
+        let (session, _, first) = try world.offered()
+        world.answerSave(save)
+        #expect(world.deletions == [Names.offerAndReply(first)], "\(world.deletions)")
+        let statuses: [String] = save == .unconfirmed ? [first.hex + "-status"] : []
+        #expect(world.statuses.map(\.recordID.recordName) == statuses && world.doorCalls == 1)
+        world.confirmLastDeletion()
+        let line: ReplyOfferLine = save == .unconfirmed ? .notConfirmed : save == .failed ? .notSaved : .nameTaken
+        let second = try world.expectAnotherTry([line], session, save.rawValue)
+        #expect(world.offers.map(\.recordID.recordName) == [first.hex, second.hex])
+        #expect(world.deletions == [Names.offerAndReply(first)] && world.statuses.map(\.recordID.recordName) == statuses, "\(world.deletions)")
+    }
+
+    /// With another slot's deletion out and not answered, the second try's
+    /// door is called all the same; the first slot's deletion goes out once
+    /// that one has answered.
+    @Test func theSecondTryWaitsForNoDeletion() throws {
+        let world = try World()
+        let (other, _, slot) = try world.published("zz-claim-other")
+        let (session, _, first) = try Self.offeredBeside(world, "zz-claim-one")
+        #expect(other.say(.busy))
+        _ = try #require(world.link.statuses.next())
+        world.settle()
+        #expect(world.deletions == [Names.offerAndReply(slot)], "out, and not answered")
+        world.answerSave(.failed, 1)
+        #expect(world.deletions.count == 1, "one is out at a time")
+        world.advance(.seconds(30))
+        let calls = world.doorCalls
+        _ = try world.offer(session)
+        #expect(world.doorCalls == calls + 1 && world.offers.count == 3 && world.deletions.count == 1)
+        world.confirmLastDeletion()
+        #expect(world.deletions == [Names.offerAndReply(slot), Names.offerAndReply(first)], "\(world.deletions)")
+    }
+
+    /// A second session's offer, its save out, by a look of its own.
+    static func offeredBeside(_ world: World, _ claim: String) throws -> (ReplyLinkSession, ReplyLinkID, ReplySlotID) {
+        if world.isRoundOut { world.answerRound() }
+        let (session, id) = try world.joined(claim)
+        if !world.isRoundOut { world.advance(.milliseconds(2_500)) }
+        return (session, id, try world.offer(session))
+    }
+
+    /// The first try's save was not confirmed, or failed, and may have landed:
+    /// a reply under its name is asked for by no look, in its try's wait or
+    /// after its second try is published, and nothing of it is handed on. Its
+    /// three names are deleted once more 600 s after its offer's end, and it
+    /// is forgotten once that deletion is confirmed.
+    @Test(arguments: [ReplyRecordSave.unconfirmed, .failed])
+    func aReplyToTheFirstOfferIsNeverAskedFor(_ save: ReplyRecordSave) throws {
+        let world = try World()
+        let (_, _, other) = try world.published("zz-claim-other")
+        let (session, _, first) = try Self.offeredBeside(world, "zz-claim-one")
+        let end = world.time.reading.wall + World.life + 600
+        world.answerSave(save, 1)
+        world.confirmLastDeletion()
+        let reply: [ReplySlotID: CKRecord] = [first: try World.reply(first)]
+        func look(until wall: Int) {
+            while world.time.reading.wall < wall {
+                if world.isRoundOut { world.answerRound(found: reply) }
+                world.advance(.milliseconds(500))
+            }
+        }
+        look(until: world.time.reading.wall + 30)
+        #expect(world.asked.count > 5, "vacuity: looks ran in the wait")
+        for _ in 0..<40 where !world.waitsForATail {
+            if world.isRoundOut { world.answerRound(found: reply) } else { world.advance(.milliseconds(500)) }
+        }
+        try world.sendTail(session)
+        #expect(world.offers.count == 3)
+        let second = try #require(world.minted.all.last)
+        world.answerSave(.saved, 2)
+        let both: [ReplySlotID] = [other, second].sorted { $0.hex < $1.hex }
+        #expect(world.publishedSlots == both)
+        look(until: end - 1)
+        let asked: Set<String> = Set(world.asked.flatMap { $0 })
+        #expect(!asked.contains(first.hex + "-reply") && asked.contains(second.hex + "-reply"))
+        #expect(world.roundLines.all.isEmpty && !world.link.audits.all.contains { $0.hasPrefix("slot=" + first.hex + " reply.unverified") })
+        #expect(!world.deletions.contains(Names.allThree(first)), "not sooner")
+        // Each deletion that is out is answered before the next one goes.
+        for _ in 0..<12 where !world.deletions.contains(Names.allThree(first)) {
+            world.confirmLastDeletion()
+            world.advance(.milliseconds(250))
+        }
+        #expect(world.deletions.last == Names.allThree(first) && world.kept.all.last?.contains(first.hex) == true, "\(world.deletions)")
+        world.confirmLastDeletion()
+        #expect(world.kept.all.last?.contains(first.hex) == false, "forgotten once it is confirmed")
+        world.expectNoClaim(save.rawValue)
+    }
+
+    // MARK: An outcome
+
+    /// An outcome refused because the key could not be read is dropped once:
+    /// it is not signed again, and no try begins, also once the key reads.
+    @Test func anOutcomeThatWasNotSignedIsNotSignedAgain() throws {
+        let world = try World()
+        let (session, _, _) = try world.published()
+        world.pairing.items.setReadAnswer(.failed(status: -25308))
+        #expect(session.say(.busy))
+        _ = try #require(world.link.statuses.next())
+        world.settle()
+        world.pairing.items.setReadAnswer(nil)
+        let refusals: [MacSignerRefusal] = [.unreadable]
+        #expect(world.deskLines.all == [.refused], "\(world.deskLines.all)")
+        #expect(world.refusals.all.map(\.0) == refusals)
+        let signed = world.signatures
+        world.expectNoTry("an outcome not signed")
+        #expect(world.signatures == signed && world.statuses.isEmpty && world.deskLines.all == [.refused], "\(world.deskLines.all)")
+        #expect(world.host.start(), "Replies stay on")
+        #expect(world.rounds == 1)
+    }
+
+    // MARK: A newer report
+
+    enum Second: String, CaseIterable { case inAWait, inTheRound, inTheTail }
+
+    /// A newer report ends the older one's tries, in a wait and in each step
+    /// of its second try, and its own waits are its own: its first try failed,
+    /// its next one begins 30 s after that end.
+    @Test(arguments: Second.allCases)
+    func aNewerReportEndsTheOldersTries(_ second: Second) throws {
+        let world = try World()
+        let (session, _) = try Self.failed(world)
+        if second != .inAWait {
+            world.advance(.seconds(30))
+            #expect(world.rounds == 2)
+        }
+        if second == .inTheTail {
+            world.answerRound()
+            #expect(session.lines.next() == Link.tailRequest)
+        }
+        world.advance(.seconds(1))
+        #expect(session.say(.busy))
+        try world.report(session)
+        #expect(world.reportsKept == 1)
+        let told: [ReplyOfferLine] = second == .inAWait ? [.stopUnread] : [.stopUnread, .replaced]
+        #expect(world.lines.all == told, "\(world.lines.all)")
+        if second == .inTheRound { world.answerRound() }
+        world.advance(.milliseconds(2_500))
+        let asked = world.rounds
+        #expect(world.isRoundOut)
+        world.answerRound(Self.unread)
+        world.advance(.milliseconds(29_999))
+        #expect(world.rounds == asked && world.lines.all == told + [.stopUnread], "\(world.lines.all)")
+        world.advance(.milliseconds(1))
+        #expect(world.rounds == asked + 1 && world.reportsKept == 1)
+    }
+
+    /// The older report's save returns failed once a newer report is there:
+    /// the newer one's try begins as its spacing ends, and is published.
+    @Test(arguments: [ReplyRecordSave.unconfirmed, .failed])
+    func anOlderSavesReturnLeavesTheNewerReportAlone(_ save: ReplyRecordSave) throws {
+        let world = try World()
+        let (session, _, _) = try world.offered()
+        world.advance(.seconds(10))
+        // Its slot stays open: the newer report ends the older one's tries.
+        try world.report(session)
+        #expect(world.reportsKept == 1 && world.lines.all.isEmpty)
+        world.advance(.seconds(2))
+        world.answerSave(save)
+        let line: ReplyOfferLine = save == .unconfirmed ? .notConfirmed : .notSaved
+        #expect(world.lines.all == [line] && world.reportsKept == 1, "\(world.lines.all)")
+        world.advance(.milliseconds(17_999))
+        #expect(world.rounds == 1, "29.999 s after the older one's mint")
+        world.advance(.milliseconds(1))
+        #expect(world.rounds == 2)
+        _ = try world.offer(session)
+        world.answerSave(.saved, 1)
+        #expect(world.lines.all == [line, .published], "\(world.lines.all)")
+        world.expectNoClaim(save.rawValue)
+    }
+
+    // MARK: One end, one wait
+
+    /// A try told that a request is still out sets one wait, and its tail's
+    /// time passing sets none beside it.
+    @Test func oneEndSetsOneWait() throws {
+        let world = try World()
+        let (session, _) = try world.joined()
+        world.answerRound()
+        #expect(session.lines.next() == Link.tailRequest)
+        world.advance(.seconds(2))
+        #expect(world.lines.all == [.noTail] && world.time.waiting == 1)
+        // The second try asks while the first one's request is still out.
+        world.advance(.seconds(30))
+        world.answerRound()
+        #expect(world.lines.all == [.noTail, .notAsked], "\(world.lines.all)")
+        world.advance(.seconds(3))
+        #expect(world.lines.all == [.noTail, .notAsked] && world.time.waiting == 1 && world.reportsKept == 1, "\(world.time.waiting) waits")
+        world.advance(.milliseconds(56_999))
+        #expect(world.rounds == 2)
+        world.advance(.milliseconds(1))
+        #expect(world.rounds == 3, "60 s after the second one ended")
+    }
+
+    /// "No longer stands" and "gone", told once the try that asked has ended
+    /// as late, end the report's tries with no line of their own; "still
+    /// out", told late, changes nothing.
+    @Test(arguments: [ReplyNoTail.movedOn, .linkGone, .requestOut])
+    func aRefusalToldLateEndsTheTries(_ why: ReplyNoTail) throws {
+        let world = try World()
+        let (session, id) = try world.joined()
+        world.answerRound()
+        #expect(session.lines.next() == Link.tailRequest)
+        world.advance(.seconds(2))
+        #expect(world.lines.all == [.noTail] && world.reportsKept == 1)
+        world.on { $0.tailed(id, 1, why) }
+        #expect(world.lines.all == [.noTail], "\(world.lines.all)")
+        guard why == .requestOut else { return world.expectNoTry("\(why)") }
+        world.advance(.seconds(30))
+        #expect(world.rounds == 2 && world.reportsKept == 1)
+    }
+
+    enum Later: String, CaseIterable { case inTheRound, inTheTail, inTheSave }
+
+    /// A report whose first try's save did not succeed, with its second try
+    /// at the step `later`; and the first one's slot.
+    static func secondTry(_ world: World, _ later: Later, after save: ReplyRecordSave) throws -> (ReplyLinkSession, ReplyLinkID, ReplySlotID) {
+        let (session, id, first) = try world.offered()
+        world.answerSave(save)
+        world.advance(.seconds(30))
+        #expect(world.rounds == 2 && world.reportsKept == 1, "vacuity: the second try began")
+        if later != .inTheRound {
+            world.answerRound()
+            #expect(session.lines.next() == Link.tailRequest && session.lines.next() == Link.tailRequest)
+        }
+        if later == .inTheSave { try world.sendTail(session) }
+        return (session, id, first)
+    }
+
+    /// The second try goes on from `later`: it makes an offer of its own,
+    /// that one's save fails, and the third try begins 60 s after that end
+    /// and no sooner.
+    static func expectTheSecondTryGoesOn(_ world: World, _ later: Later, _ session: ReplyLinkSession, _ save: ReplyRecordSave, _ note: String) throws {
+        let told: ReplyOfferLine = save == .unconfirmed ? .notConfirmed : .notSaved
+        #expect(world.lines.all == [told] && world.reportsKept == 1, "\(note): \(world.lines.all)")
+        if later == .inTheRound { world.answerRound() }
+        if later != .inTheSave { try world.sendTail(session) }
+        #expect(world.offers.count == 2 && world.minted.all.count == 2, "\(note): \(world.offers.count) offers")
+        world.answerSave(.failed, 1)
+        #expect(world.lines.all == [told, .notSaved] && world.reportsKept == 1, "\(note): \(world.lines.all)")
+        world.advance(.milliseconds(59_999))
+        #expect(world.rounds == 2, "\(note): sooner")
+        world.advance(.milliseconds(1))
+        #expect(world.rounds == 3, "\(note): 60 s after the second one ended")
+    }
+
+    /// A status of the first try's slot, told once the second try has begun,
+    /// changes nothing for it, whatever its code: that slot is the report's
+    /// no longer.
+    @Test(arguments: Later.allCases, [ReplyStatusCode.withdrawn, .answeredAtMac, .expired])
+    func aStatusOfTheFirstSlotLeavesTheSecondTryAlone(_ later: Later, _ code: ReplyStatusCode) throws {
+        for save in [ReplyRecordSave.unconfirmed, .failed] {
+            let world = try World()
+            let (session, _, first) = try Self.secondTry(world, later, after: save)
+            world.on { $0.ended(first, code, reply: []) }
+            try Self.expectTheSecondTryGoesOn(world, later, session, save, "\(later), \(code), \(save)")
+        }
+    }
+
+    /// "Still out", told while the second try waits for no tail, before it
+    /// asks for one or once its slot is minted, changes nothing for it.
+    @Test(arguments: [Later.inTheRound, .inTheSave])
+    func aRequestStillOutToldOutsideTheTailsWaitChangesNothing(_ later: Later) throws {
+        let world = try World()
+        let (session, id, _) = try Self.secondTry(world, later, after: .failed)
+        world.on { $0.tailed(id, 1, .requestOut) }
+        try Self.expectTheSecondTryGoesOn(world, later, session, .failed, "\(later)")
+    }
+
+    // MARK: Nothing kept, nothing owed
+
+    /// In each of the waits the flow holds no byte of a label, a tail or a
+    /// context, fetches nothing and submits nothing for the report, and no
+    /// line carries one. Once the tries are over and every deletion is
+    /// confirmed no pass is asked for.
+    @Test func aWaitHoldsNothingAndAsksForNothing() throws {
+        let world = try World()
+        let (session, _) = try world.joined()
+        var answered = 0
+        /// Every deletion and every status that is out is answered, once.
+        func answerWhatIsOut() {
+            while answered < world.database.held.submitted.count {
+                let operation = world.database.held.submitted[answered]
+                answered += 1
+                if operation.recordsToSave?.first?.recordType == ReplyWire.RecordType.offer.rawValue { continue }
+                let deleted: [ModifyOperationScript.Step] = (operation.recordIDsToDelete ?? []).indices.map { .deleted($0) }
+                let saved: [ModifyOperationScript.Step] = operation.recordsToSave?.isEmpty == false ? [.saved(0)] : []
+                ModifyOperationScript(deleted + saved + [.batchSucceeded]).run(on: operation)
+                world.settle()
+            }
+        }
+        for (index, wait) in [30, 60, 120, 300, 300].enumerated() {
+            _ = try world.offer(session)
+            world.answerSave(index % 2 == 0 ? .failed : .unconfirmed, index)
+            answerWhatIsOut()
+            let held = world.queue.sync { ReplyOfferFlowTests.held(by: world.flow as Any) }
+            #expect(!held.texts.contains { $0.contains("zz") }, "wait \(index + 1): \(held.texts)")
+            #expect(held.classes.contains("ReplyRecordNames") && world.reportsKept == 1, "vacuity: \(held.classes)")
+            let (asked, made) = (world.rounds, world.offers.count)
+            world.advance(.milliseconds(wait * 1_000 - 1))
+            #expect(world.rounds == asked && world.offers.count == made, "wait \(index + 1)")
+            world.expectNoClaim("wait \(index + 1)")
+            world.advance(.milliseconds(1))
+        }
+        #expect(world.rounds == 5 && world.offers.count == 5 && world.lines.all.last == .timeOver, "\(world.lines.all)")
+        #expect(world.reportsKept == 0 && world.publishedSlots.isEmpty)
+        for _ in 0..<20 {
+            answerWhatIsOut()
+            world.advance(.seconds(600))
+        }
+        let forgotten: [String] = []
+        #expect(world.kept.all.last == forgotten, "\(world.kept.all)")
+        let submitted = world.database.held.submitted.count
+        world.advance(.seconds(100_000))
+        #expect(world.time.waiting == 0 && world.rounds == 5 && world.database.held.submitted.count == submitted)
+    }
+}
+
+/// F4 replies: a key that could not be read once (#429), behind the real
+/// Replies controller.
+@MainActor
+struct ReplyOfferTriesWiringTests {
+    /// The pairing key unreadable at an offer's signature and readable after
+    /// it: Replies stay on, the stored switch is not written, and the
+    /// report's second try is published 30 s later.
+    @Test func aKeyThatWasNotReadCostsOneTryAlone() async throws {
+        let world = try WiredOfferWorld()
+        await world.turnOn()
+        let items = world.offers.pairing.items
+        let (session, _) = try world.offers.joined()
+        items.setReadAnswer(.failed(status: -25308))
+        _ = try world.offers.offer(session)
+        items.setReadAnswer(nil)
+        let refusals: [MacSignerRefusal] = [.unreadable]
+        #expect(world.offers.lines.all == [.notSigned], "\(world.offers.lines.all)")
+        #expect(world.offers.refusals.all.map(\.0) == refusals)
+        await world.settle()
+        #expect(world.controller.phase == .on && world.told.all.isEmpty && world.controller.trouble == nil)
+        world.offers.advance(.milliseconds(29_999))
+        #expect(world.offers.rounds == 1)
+        world.offers.advance(.milliseconds(1))
+        let slot = try world.offers.offer(session)
+        world.offers.answerSave(.saved)
+        #expect(world.offers.lines.all == [.notSigned, .published], "\(world.offers.lines.all)")
+        #expect(world.offers.publishedSlots == [slot])
+        await world.settle()
+        #expect(world.controller.phase == .on && world.lines == [.listening], "\(world.lines)")
+        #expect(world.writes == [true] && world.stored as? Bool == true, "the stored switch stays")
+        #expect(world.reports.all == [.published] && world.controller.trouble == nil, "\(world.reports.all)")
+        world.controller.shutdown()
+    }
+}
+
 /// The locks over the offer flow's file (#388), beside the ones other suites
 /// hold over it: no lock, no log and no interpolation, no comparison of a
 /// label, a claim or a context (`ReplyLinkHostStructureTests`), the
@@ -2169,6 +3289,10 @@ struct ReplyOfferWiringTests {
 ///    offer's save, the round's fetch, the stop's presence and what a stop
 ///    record there runs. Outside the host's, the table's and this file no
 ///    source calls a door of the three.
+///    1b (#429): a try's end is read by one function, pinned whole, at one
+///    call site; a report's time is one deadline, made on one line and asked
+///    on two; and a wait's one timer carries the count it was set under and
+///    goes on for its own try alone.
 /// 2. No reply source names the screen lock's controller, a reading of the
 ///    lock, a presence or biometry check, or the lid.
 /// 3. No panel, Settings or iPhone source names a type of the flow's.
@@ -2204,8 +3328,9 @@ struct ReplyOfferFlowStructureTests {
 
     // MARK: - 1. One call site each
 
-    static let mintLine =
-        "guard case .minted(let slot, let minted, let expires)? = doors.host?.mint(on: link, episode: attempt.episode, shown: shown.digest) else {"
+    // AMENDED (#429, deliberate): the door's answer is read by its arms, so
+    // that a refusal of the table is told from the door's nil (was: a guard).
+    static let mintLine = "switch doors.host?.mint(on: link, episode: attempt.episode, shown: shown.digest) {"
     static let tailLine = "doors.host?.askTail(on: attempt.link, episode: attempt.episode)"
     static let offerEndLine = "doors.host?.offerEnded(slot, how)"
     static let gateLine = "offer(on: link, showing: ReplyOfferContext.shown(label: Array(label.utf8), tail: tail))"
@@ -2293,6 +3418,95 @@ struct ReplyOfferFlowStructureTests {
                 + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never host.mint(on:), never signOffer(t)"))),
         ]
         Host.expectCanaries(sources, Self.callFailures, canaries: canaries, controls: controls)
+    }
+
+    // MARK: - 1b. The tries
+
+    /// #429: what follows a try's end, whole: one arm for each end, and no
+    /// `default`.
+    static let decideWhole: String = [
+        "} static func isTriedAgain(after end: ReplyTryEnd) -> Bool {", "switch end {",
+        "case .told(.stopUnread), .told(.noTail): true", "case .told(.notConfirmed), .told(.notSaved), .told(.nameTaken): true",
+        "case .told(.published), .told(.replaced), .told(.overtaken), .told(.stopInForce), .told(.stopThere): false",
+        "case .told(.notAsked), .told(.nothingShown), .told(.notMinted), .told(.endedFirst), .told(.notSigned): false",
+        "case .told(.timeOver), .told(.slept), .told(.lookUnread): false",
+        "case .notAsked(.requestOut): true", "case .notAsked(.movedOn), .notAsked(.linkGone): false",
+        "case .notMinted(.shownDigest), .notMinted(.wallClock), .notMinted(.linkHasSlot), .notMinted(.tableFull): true",
+        "case .notMinted(.linkTooSoon), .notMinted(.linkHourly), .notMinted(.hourly), .notMinted(.lifetime), .notMinted(.slotID): true",
+        "case .notSigned(let refusal): refusal == .unreadable",
+        "case .ended(.withdrawn, raised: .notConfirmed?): true",
+        "case .ended(.withdrawn, raised: .notSaved?), .ended(.withdrawn, raised: nil): false",
+        "case .ended(.delivered, raised: _), .ended(.unconfirmed, raised: _), .ended(.notDelivered, raised: _): false",
+        "case .ended(.answeredAtMac, raised: _), .ended(.expired, raised: _), .ended(.refused, raised: _): false",
+        "}", "}",
+    ].joined(separator: " ")
+    /// Read with every whole pin (`DecisionSinkStructureTests`).
+    static let pins: [DecisionSinkStructureTests.WholePin] = [(file, #"\bfunc\s+isTriedAgain\b"#, decideWhole)]
+
+    static let deadlineLine = "deadline: ReplyDeadline(minted: reading, lifetimeSeconds: Self.reportSeconds))"
+    static let tryBeginLine = "if let over = attempt.deadline.end(at: clock()) { return end(link, over == .slept ? .slept : .timeOver) }"
+    static let tryTimerLine = "return after(rest) { [weak self] in self?.awaitTry(link, number, under: count) }"
+    static let tryGuardLine =
+        "guard let attempt = attempts[link], attempt.number == number, case .resting(let ended) = attempt.step else { return }"
+    static let trySites: [(pattern: String, lines: [String: Int], rule: String)] = [
+        (#"\bisTriedAgain\b"#, ["static func isTriedAgain(after end: ReplyTryEnd) -> Bool {": 1,
+                                "guard Self.isTriedAgain(after: end), !hasMoved(from: attempt.stops) else {": 1],
+         "a try's end is read in one place, beside the count its report was taken in under"),
+        (#"\btryWaits\b"#, ["static let tryWaits: [Duration] = [.seconds(30), .seconds(60), .seconds(120), .seconds(300)]": 1,
+                            "if let rest = rest(of: Self.tryWaits[min(attempt.ended, Self.tryWaits.count) - 1], since: ended) {": 2],
+         "the four waits are named once and used on one line"),
+        (#"\breportSeconds\b"#, ["static let reportSeconds = 600": 1, deadlineLine: 1], "a report's time is named once and used on one line"),
+        (#"\bReplyDeadline\b"#, ["let deadline: ReplyDeadline": 1, deadlineLine: 1], "a report's deadline is made on one line and held as a constant"),
+        (#"\bdeadline\b"#, ["let deadline: ReplyDeadline": 1, deadlineLine: 1, tryBeginLine: 2],
+         "a report's deadline is asked on two lines: as a try begins, and before the last reads and the mint door"),
+        (#"\bawaitTry\b"#, ["private func awaitTry(_ link: ReplyLinkID, _ number: Int, under count: Int) {": 1,
+                            "awaitTry(link, attempt.number, under: attempt.stops)": 1, tryTimerLine: 1],
+         "a wait's timer is asked for on one line, with the count of stops it was set under"),
+        (#"\.\s*resting\s*\(\s*let\b"#, [tryGuardLine: 1], "a wait's timer goes on for the try it was set for alone, and only while that try's wait lasts"),
+        (#"\bkind\b"#, [signLine: 1], "an offer has one kind, on one line"),
+    ]
+
+    /// `sources`: `uncutPathSources()`. The second deadline line stands right
+    /// before the last two reads, and those right before the door.
+    static func tryFailures(_ sources: Sources) -> [String] {
+        var found: [String] = failures(sources, trySites) + DecisionSinkStructureTests.wholeFailures(sources, pins)
+        let last: String = [tryBeginLine, "guard let stops = doors.stops else { return end(link, .overtaken) }",
+                            "guard !isStopped() else { return end(link, .stopInForce) }", mintLine].joined(separator: " ")
+        let first: String = ["guard doors.stops?.all == attempt.stops else { return end(link, .overtaken) }", tryBeginLine, "retract()",
+                             "attempts[link]?.step = .forRound", "beginRound()"].joined(separator: " ")
+        let text: String = MenuPanelStructureTests.flat(RecordPath.text(file, in: sources))
+        for block in [first, last] where ApprovalChannelStructureTests.count(block, in: text) != 1 {
+            found.append("a report's time is asked before the stop is read and before the mint door, in one block each: \(block)")
+        }
+        return found
+    }
+
+    @Test func aTrysEndIsReadOnceAndItsWaitCarriesTheCount() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let asked: String = "        \(Self.tryBeginLine)\n"
+        let canaries: [(String, Sources)] = [
+            ("a default arm in the reading of a try's end", Self.changed(sources, "        case .told(.timeOver), .told(.slept), .told(.lookUnread): false\n", "        default: false\n")),
+            ("an end read as another", Self.changed(sources, ".told(.stopUnread), .told(.noTail): true", ".told(.stopUnread), .told(.noTail), .told(.stopThere): true")),
+            ("a second reading of a try's end", Self.added(sources, "func zz(_ e: ReplyTryEnd) -> Bool { ReplyOfferFlow.isTriedAgain(after: e) }")),
+            ("the count not compared as a wait is set", Self.changed(sources, "guard Self.isTriedAgain(after: end), !hasMoved(from: attempt.stops) else {", "guard Self.isTriedAgain(after: end) else {")),
+            ("a wait of its own", Self.changed(sources, "Self.tryWaits[min(attempt.ended, Self.tryWaits.count) - 1]", ".seconds(1)")),
+            ("a longer list of waits", Self.changed(sources, ".seconds(120), .seconds(300)]", ".seconds(120), .seconds(300), .seconds(900)]")),
+            ("another bound", Self.changed(sources, "static let reportSeconds = 600", "static let reportSeconds = 1_200")),
+            ("a second deadline", Self.added(sources, "func zz(_ r: ReplyClockReading) -> ReplyDeadline { ReplyDeadline(minted: r, lifetimeSeconds: 600) }")),
+            ("a deadline that can change", Self.changed(sources, "        let deadline: ReplyDeadline\n", "        var deadline: ReplyDeadline\n")),
+            ("the time not asked before the stop is read", Self.changed(sources, asked + "        retract()\n", "        retract()\n")),
+            ("the time not asked before the door", Self.changed(sources, asked + "        guard let stops", "        guard let stops")),
+            ("the time asked after the last reads", Self.changed(sources, asked + "        guard let stops = doors.stops else { return end(link, .overtaken) }\n",
+                                                                 "        guard let stops = doors.stops else { return end(link, .overtaken) }\n" + asked)),
+            ("a second timer", Self.added(sources, "extension ReplyOfferFlow { func zz(_ l: ReplyLinkID) { awaitTry(l, 1, under: 0) } }")),
+            ("a timer without the count", Self.changed(sources, "self?.awaitTry(link, number, under: count)", "self?.awaitTry(link, number, under: self?.doors.stops?.all ?? 0)")),
+            ("a timer that goes on for another try", Self.changed(sources, "attempts[link], attempt.number == number, case .resting(let ended)", "attempts[link], case .resting(let ended)")),
+            ("another kind", Self.changed(sources, "kind: .idle", "kind: .zz")),
+        ]
+        let controls: [(String, Sources)] = [
+            ("names that only contain the words", Self.added(sources, "enum ZZ { static let tryWaitsSeen = 0, reportSecondsLeft = 1, deadlines = 2, kinds = 3 }")),
+        ]
+        Host.expectCanaries(sources, Self.tryFailures, canaries: canaries, controls: controls)
     }
 
     // MARK: - 2. No screen, no lid, no presence
@@ -2405,16 +3619,22 @@ struct ReplyOfferFlowStructureTests {
     // MARK: - 4. A closed list of codes
 
     static let codeLine = #"var code: String { "reply.flow." + rawValue }"#
+    // AMENDED (#429, deliberate): a look's own line, and a try's end that has
+    // had its line tells none (was: the mint's no beside them).
     static let auditSites: [String: Int] = [
         "private let audit: @Sendable (ReplyOfferLine) -> Void": 1,
         "refused: @escaping @Sendable (MacSignerRefusal) -> Void, audit: @escaping @Sendable (ReplyOfferLine) -> Void) {": 1,
-        "self.audit = audit": 2, "guard let stops = doors.stops else { return audit(.overtaken) }": 1, "return audit(.notMinted)": 1,
-        "audit(entry.isPublished ? .published : .stopInForce)": 1, "audit(line)": 3,
+        "self.audit = audit": 2, "guard let stops = doors.stops else { return audit(.overtaken) }": 1,
+        "if served.isEmpty { audit(.lookUnread) }": 1,
+        "audit(entry.isPublished ? .published : .stopInForce)": 1, "if hasALine { audit(line) }": 1, "audit(line)": 2,
     ]
+    // AMENDED (#429, deliberate): and the try's end that is told by a line
+    // (was: without it).
     static let lineSites: [String: Int] = [
         "enum ReplyOfferLine: String, CaseIterable, Sendable {": 1, "private let audit: @Sendable (ReplyOfferLine) -> Void": 1,
         "refused: @escaping @Sendable (MacSignerRefusal) -> Void, audit: @escaping @Sendable (ReplyOfferLine) -> Void) {": 1,
-        "private func end(_ link: ReplyLinkID, _ line: ReplyOfferLine) {": 1, "private func drop(_ slot: ReplySlotID, _ line: ReplyOfferLine) {": 1,
+        "case told(ReplyOfferLine)": 1, "private func end(_ link: ReplyLinkID, _ line: ReplyOfferLine, _ how: ReplyTryEnd? = nil) {": 1,
+        "private func drop(_ slot: ReplySlotID, _ line: ReplyOfferLine, _ how: ReplyTryEnd? = nil) {": 1,
         "private func delete(_ slot: ReplySlotID, _ line: ReplyOfferLine) {": 1,
     ]
 
@@ -2434,7 +3654,7 @@ struct ReplyOfferFlowStructureTests {
             ("a code built from a slot", Self.added(sources, "func zz(_ s: ReplySlotID) -> ReplyOfferLine? { ReplyOfferLine(rawValue: s.hex) }")),
             ("a code with a value", Self.changed(sources, Self.codeLine, "var code: String { \"reply.flow.\" + rawValue + zz }")),
             ("a second text", Self.added(sources, "let zz = \"zz\"")),
-            ("an audit of a value", Self.changed(sources, "return audit(.notMinted)", "return audit(zzLine(link))")),
+            ("an audit of a value", Self.changed(sources, "audit(.lookUnread)", "audit(zzLine(link))")),
             ("an audit handed on", Self.added(sources, "func zz(_ a: (ReplySlotID) -> Void, _ s: ReplySlotID) { let audit = a; audit(s) }")),
         ]
         let controls: [(String, Sources)] = [
@@ -2447,11 +3667,13 @@ struct ReplyOfferFlowStructureTests {
 
     /// Each line of the flow's file naming a type that can hold a label, a
     /// tail or a context: the codes' own two, and functions' parameters.
+    // AMENDED (#429, deliberate): the tail's function takes why there is none
+    // too (was: a label and a tail alone).
     static let shownSites: [(pattern: String, lines: [String: Int], rule: String)] = [
         (#"\b(?:String|Substring|Character|Data|NSData|NSString|Any|AnyObject)\b"#,
          ["enum ReplyOfferLine: String, CaseIterable, Sendable {": 1, codeLine: 1,
-          "func tailed(_ link: ReplyLinkID, _ episode: Int, label: String, tail: [UInt8]) {": 1], "no member of the flow's is a text"),
-        (#"\bUInt8\b"#, ["func tailed(_ link: ReplyLinkID, _ episode: Int, label: String, tail: [UInt8]) {": 1,
+          "func tailed(_ link: ReplyLinkID, _ episode: Int, _ why: ReplyNoTail?, label: String, tail: [UInt8]) {": 1], "no member of the flow's is a text"),
+        (#"\bUInt8\b"#, ["func tailed(_ link: ReplyLinkID, _ episode: Int, _ why: ReplyNoTail?, label: String, tail: [UInt8]) {": 1,
                          "func ended(_ slot: ReplySlotID, _ code: ReplyStatusCode, reply: [UInt8]) {": 1], "no member of the flow's is a run of bytes"),
         (#"\bReplyOffer(?:Shown|Terms)\b"#, ["func offer(on link: ReplyLinkID, showing shown: ReplyOfferShown?) {": 1,
                                              "func signInTurn(_ slot: ReplySlotID, minted: Int, expires: Int, _ shown: ReplyOfferShown) {": 1, signLine: 1],

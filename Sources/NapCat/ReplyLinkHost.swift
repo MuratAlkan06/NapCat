@@ -33,7 +33,9 @@ import os
 // The tail, the end of a session's last message, is asked for through a door
 // that never waits, for one idle report, and one request at a time is out on
 // a link. The link's `tail` is handed on with the label of the link's own
-// `hello` only while that report stands. Both are the link's claims.
+// `hello` only while that report stands. Both are the link's claims. When
+// the door writes no request, the same sink is told why, with one closed
+// value (`ReplyNoTail`).
 //
 // Replies stop from inside a turn, as for a `trip`, when a reply handed to
 // a link is not confirmed started in time or its link ends first: the stop
@@ -42,6 +44,17 @@ import os
 //
 // Fail closed: anything outside these rules closes the link; nothing is
 // repaired.
+
+/// Why the host wrote no request for a tail, as the tail sink is told: the
+/// case alone. The audit line says which of the door's refusals it was.
+enum ReplyNoTail: Equatable, Sendable {
+    /// The report it was asked for no longer stands.
+    case movedOn
+    /// The link is gone or had no `hello`, or the host does not run.
+    case linkGone
+    /// An earlier request is still out on the link.
+    case requestOut
+}
 
 final class ReplyLinkHost: @unchecked Sendable {
     /// The host's limits, each a starting value.
@@ -115,6 +128,15 @@ final class ReplyLinkHost: @unchecked Sendable {
     /// Why the tail door asked for nothing.
     enum TailRefusal: String, Equatable, Sendable {
         case notRunning, noLink, noHello, notIdle, requestOut
+
+        /// What the tail sink is told of it: one arm each and no default.
+        var told: ReplyNoTail {
+            switch self {
+            case .notIdle: .movedOn
+            case .notRunning, .noLink, .noHello: .linkGone
+            case .requestOut: .requestOut
+            }
+        }
     }
 
     /// One audit line: a closed code, the table's and the verifier's among
@@ -214,7 +236,7 @@ final class ReplyLinkHost: @unchecked Sendable {
     private let now: () -> ReplyClockReading
     private let peerReader: (Int32) -> SeamPeer?
     private let idle: (ReplyLinkID, Int) -> Void
-    private let tail: (ReplyLinkID, Int, String, [UInt8]) -> Void
+    private let tail: (ReplyLinkID, Int, ReplyNoTail?, String, [UInt8]) -> Void
     private let status: (ReplySlotID, ReplyStatusCode, [UInt8]) -> Void
     private let halted: (Halt) -> Void
     private let audit: (Audit) -> Void
@@ -248,12 +270,13 @@ final class ReplyLinkHost: @unchecked Sendable {
     /// The five sinks run on the host's queue, must return at once and must
     /// not call the host back. The idle sink gets a link's handle and the
     /// episode its report just raised; the tail sink a link's handle, the
-    /// episode the tail was asked for, the label of the link's `hello` and
-    /// the tail's bytes. `peerReader` is injectable so tests can present a
-    /// foreign peer.
+    /// episode the tail was asked for, and either nil, the label of the
+    /// link's `hello` and the tail's bytes, or why none was asked for, with an
+    /// empty label and no bytes. `peerReader` is injectable so tests can
+    /// present a foreign peer.
     init(socketPath: String, keys: PairedKeyStore, lifetime: @escaping () -> Int,
          idle: @escaping (ReplyLinkID, Int) -> Void = { _, _ in },
-         tail: @escaping (ReplyLinkID, Int, String, [UInt8]) -> Void = { _, _, _, _ in },
+         tail: @escaping (ReplyLinkID, Int, ReplyNoTail?, String, [UInt8]) -> Void = { _, _, _, _, _ in },
          status: @escaping (ReplySlotID, ReplyStatusCode, [UInt8]) -> Void = { _, _, _ in },
          halted: @escaping (Halt) -> Void = { _ in }, audit: @escaping (Audit) -> Void = ReplyLinkHost.log,
          now: @escaping () -> ReplyClockReading = ReplyClock.now,
@@ -339,7 +362,8 @@ final class ReplyLinkHost: @unchecked Sendable {
 
     /// The tail door, from any queue; never waits: asks a link for the end
     /// of its session's last message, for the idle report of `episode`. The
-    /// `tail` comes back through the tail sink; a refusal is one closed code.
+    /// `tail` comes back through the tail sink; a refusal is one closed code,
+    /// and the same sink is told why.
     func askTail(on id: ReplyLinkID, episode: Int) {
         queue.async { [weak self] in self?.requestTail(on: id, episode: episode) }
     }
@@ -482,7 +506,7 @@ final class ReplyLinkHost: @unchecked Sendable {
             }
             links[id]?.asked = nil
             guard link.idle, link.episode == asked else { return audit(.tailDropped) }
-            tail(id, asked, link.label, end.bytes)
+            tail(id, asked, nil, link.label, end.bytes)
         case .turnEnd(let session):
             links[id]?.episode += 1
             links[id]?.claim = session
@@ -534,13 +558,19 @@ final class ReplyLinkHost: @unchecked Sendable {
     /// whose `hello` was admitted and whose idle report of `episode` stands,
     /// while the switch is on and no request is out on the link.
     private func requestTail(on id: ReplyLinkID, episode: Int) {
-        guard isOn else { return audit(.tailRefused(.notRunning)) }
-        guard let link = links[id] else { return audit(.tailRefused(.noLink)) }
-        guard link.admitted else { return audit(.tailRefused(.noHello)) }
-        guard link.idle, link.episode == episode else { return audit(.tailRefused(.notIdle)) }
-        guard link.asked == nil else { return audit(.tailRefused(.requestOut)) }
+        guard isOn else { return refuseTail(.notRunning, on: id, episode: episode) }
+        guard let link = links[id] else { return refuseTail(.noLink, on: id, episode: episode) }
+        guard link.admitted else { return refuseTail(.noHello, on: id, episode: episode) }
+        guard link.idle, link.episode == episode else { return refuseTail(.notIdle, on: id, episode: episode) }
+        guard link.asked == nil else { return refuseTail(.requestOut, on: id, episode: episode) }
         links[id]?.asked = episode
         writable(id)?.send(ReplyFrames.line(.tailRequest, form: .link))
+    }
+
+    /// The tail door's refusal: its code, then the tail sink told why, once.
+    private func refuseTail(_ reason: TailRefusal, on id: ReplyLinkID, episode: Int) {
+        audit(.tailRefused(reason))
+        tail(id, episode, reason.told, "", [])
     }
 
     /// A link's answer for a slot: the table's event; one the table finds

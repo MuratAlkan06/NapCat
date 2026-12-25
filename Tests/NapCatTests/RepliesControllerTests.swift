@@ -923,7 +923,9 @@ struct RepliesControllerTests {
         for line in ReplyOfferLine.allCases {
             #expect(RepliesController.offerReport(line) == told[line], "\(line)")
         }
-        #expect(ReplyOfferLine.allCases.count == 14)
+        // AMENDED (#429, deliberate): eighteen, with a tail not asked for and
+        // the three of the tries and the looks (was: fourteen).
+        #expect(ReplyOfferLine.allCases.count == 18)
     }
 
     /// Which refusals of the signer tell the policy that this Mac's key did

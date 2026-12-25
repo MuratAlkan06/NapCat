@@ -342,12 +342,12 @@ CloudKit):
   remote-approval prompt whose records it may have saved, it asks iCloud
   to delete that prompt's two records, by their names.
   While **Replies** is on and an iPhone is paired: when a Claude Code
-  session reports that it is idle, a look for the stop record, by its name,
-  and then at most one record for the reply NapCat offers; while that offer
-  is open, a look for the stop record and for the reply to that offer, by
-  their names, every few seconds at first and then less often; one record
-  for that offer's outcome; and deletions of both and of any reply to it, by
-  their names (see
+  session reports that it is idle, at most five tries to offer a reply, each
+  with a look for the stop record, by its name, and then at most one record
+  for the reply NapCat offers; while that offer is open, a look for the stop
+  record and for the reply to that offer, by their names, every few seconds
+  at first and then less often; one record for that offer's outcome; and
+  deletions of both and of any reply to it, by their names (see
   [Remote approvals](#remote-approvals-register-the-channel-server-preview)).
   Switching Replies off does not stop a deletion or an outcome still owed.
   And at launch, whatever **Replies** is set to: if NapCat still remembers
@@ -1058,19 +1058,22 @@ reply it could not confirm, reports one as a command, or sends no word after
 one, NapCat turns Replies off until you turn them on here. The menu and
 **Settings › Claude** then say so, also after NapCat quits and opens again.
 
-While Replies are on, NapCat gives you at most one chance to reply from the
-iPhone each time a session reports that it is idle after finishing a turn.
-This offer is one record in your private iCloud database, signed by this
-Mac, and it ends within ten minutes. It carries the project label the
-session states and the end of Claude's last message, both as received.
-NapCat looks for the stop record before every offer: while it is there, or
-if NapCat cannot check iCloud for it, NapCat makes no offer. When an offer
-ends, NapCat writes its outcome as at most one signed record. It starts no
-such write after **Unpair…** or a new pairing. When an offer could not be
-saved in iCloud, when iCloud twice did not answer for an offer with none
-published in between, when this Mac's key did not sign one, or when NapCat
-could not make the file that tells sessions Replies are on, the menu and
-**Settings › Claude** say so in one line with what to do. The line goes
+While Replies are on, NapCat gives you a chance to reply from the iPhone
+each time a session reports that it is idle after finishing a turn. If an
+offer cannot be made or saved, NapCat tries again by itself while the
+session still waits and the Mac stays awake: after half a minute, then at
+longer intervals, for the first ten minutes. The iPhone may then alert you
+again. Each offer is one record in your private iCloud database,
+signed by this Mac, and it ends within ten minutes. It carries the project
+label the session states and the end of Claude's last message, both as
+received. NapCat looks for the stop record before every offer: while it is
+there, or if NapCat cannot check iCloud for it, NapCat makes no offer. When
+an offer ends, NapCat writes its outcome as at most one signed record. It
+starts no such write after **Unpair…** or a new pairing. When an offer could
+not be saved in iCloud, when iCloud twice did not answer for an offer with
+none published in between, when this Mac's key did not sign one, or when
+NapCat could not make the file that tells sessions Replies are on, the menu
+and **Settings › Claude** say so in one line with what to do. The line goes
 with the next published offer or when Replies end.
 
 While an offer is open, NapCat looks for the reply to it, by that offer's
