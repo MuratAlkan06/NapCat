@@ -2479,6 +2479,8 @@ struct SettingsWindowTests {
         "remoteControlStopped",
         // F4 replies: whether Replies are switched on.
         "remoteApprovalsRepliesEnabled",
+        // #394: which fixed line says that NapCat turned Replies off.
+        "remoteApprovalsRepliesOffNote",
         // #388: the slots whose reply records are to be deleted.
         "remoteApprovalsRememberedReplies",
     ]

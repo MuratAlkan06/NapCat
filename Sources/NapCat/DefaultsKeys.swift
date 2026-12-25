@@ -176,7 +176,7 @@ enum DefaultsKey {
     /// it, once the Mac has confirmed the stop record is gone.
     static let remoteControlStopped = "remoteControlStopped"
 
-    // MARK: F4 — Replies (the two keys they add)
+    // MARK: F4 — Replies (the three keys they add)
 
     /// Whether Replies are switched on (Bool, default false): written by the
     /// Replies switch in Settings › Claude, off by an Unpair and by what
@@ -184,6 +184,15 @@ enum DefaultsKey {
     /// app's own persistent domain and through the search list, on only when
     /// both hold a Bool true (`RepliesController.stored`).
     static let remoteApprovalsRepliesEnabled = "remoteApprovalsRepliesEnabled"
+
+    /// Which of the three fixed lines says that NapCat turned Replies off by
+    /// itself (String): one of three closed codes (`RepliesNote`), with
+    /// nothing of a session or a reply. Written with the stored off, and
+    /// removed by the owner's switch-on at this Mac once the store confirms
+    /// it, each read back. Read from the app's own persistent domain alone
+    /// (`RepliesController.storedNote`), never through the search list; a
+    /// value of any other spelling or shape names no line.
+    static let remoteApprovalsRepliesOffNote = "remoteApprovalsRepliesOffNote"
 
     /// The slots whose reply records are still to be deleted from iCloud
     /// (a list of slot IDs, oldest first): no time, no text, no code. A value

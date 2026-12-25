@@ -156,9 +156,13 @@ remove the socket. Unpair does so before the pairing's key is touched, and a
 new pairing before its key is stored. When a session reports a reply it
 could not confirm, reports one as a command, or sends no word after one,
 NapCat turns Replies off on this Mac until they are turned on here, and the
-menu and Settings › Claude say so. A pairing, a stop or a stored switch that
-cannot be read as it should be keeps Replies off or not listening. An offer
-or a status that NapCat cannot sign is not written.
+menu and Settings › Claude say so. To say so after it quits and opens again,
+NapCat keeps one of three fixed codes in its own preferences: which line to
+show, and nothing of a session or a reply. When NapCat opens and finds that
+code, Replies start off and stay off until they are turned on here. Turning
+Replies on here removes it. A pairing, a stop or a stored switch that cannot
+be read as it should be keeps Replies off or not listening. An offer or a
+status that NapCat cannot sign is not written.
 
 While Replies are on, NapCat gives you at most one chance to reply from the
 iPhone each time a session reports that it is idle after finishing a turn.

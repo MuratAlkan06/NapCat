@@ -8,8 +8,9 @@ import Testing
 /// The Replies switch's rules, as tables: off by default; on only by the
 /// owner's switch-on with every term true; each off with its own cause,
 /// first and with no reading of the pairing; a remote stop judged before
-/// anything else; the re-arm asked by one event alone; the note cleared by
-/// one event alone.
+/// anything else; the re-arm asked by one event alone; the note kept by the
+/// host's own off and cleared by the owner's confirmed on, each alone; and a
+/// run that finds a kept note starts as that off left the last one.
 struct RepliesPolicyTests {
     typealias Halt = ReplyLinkHost.Halt
 
@@ -62,7 +63,7 @@ struct RepliesPolicyTests {
         var state = RepliesState()
         #expect(state.phase == .off && !state.offKept && state.note == nil && !state.shutDown)
         #expect(state.apply(.stored(false), stopped: false, reachable: true) == [] && state == RepliesState())
-        #expect(state.apply(.switchedOn(true), stopped: false, reachable: true) == [.readSlot])
+        #expect(state.apply(.switchedOn(true), stopped: false, reachable: true) == [.clearNote, .readSlot])
         #expect(state.phase == .unavailable(.checking), "unavailable until the reading returns")
         #expect(state.apply(.slotRead(true), stopped: false, reachable: true) == [.start])
         #expect(state.phase == .unavailable(.checking), "and until the host answered")
@@ -77,7 +78,7 @@ struct RepliesPolicyTests {
     /// and is tried again by the next stored read.
     @Test func eachMissingTermHasItsReasonAndIsTriedAgain() {
         var state = RepliesState()
-        #expect(state.apply(.switchedOn(true), stopped: false, reachable: false) == [] && state.phase == .unavailable(.noICloud))
+        #expect(state.apply(.switchedOn(true), stopped: false, reachable: false) == [.clearNote] && state.phase == .unavailable(.noICloud))
         #expect(state.apply(.stored(true), stopped: false, reachable: false) == [] && state.phase == .unavailable(.noICloud))
         #expect(state.apply(.slotRead(true), stopped: false, reachable: false) == [], "nothing starts in a build that cannot reach iCloud")
         #expect(state.apply(.stored(true), stopped: false, reachable: true) == [.readSlot] && state.phase == .unavailable(.checking))
@@ -132,9 +133,14 @@ struct RepliesPolicyTests {
 
     // MARK: - Every off, by its cause
 
+    /// The effects of the host's own off, in order: the end, the note's code,
+    /// the stored off.
+    static func toldEffects(_ halt: Halt) -> [RepliesEffect] { [.end(.repliesOff), .storeNote(RepliesNote(halt)), .storeOff] }
+
     /// Each off path's effects from every state: the end first, with its
     /// own cause; the stored switch written off by the owner, Unpair and
-    /// the host's own off alone; no reading of the pairing asked.
+    /// the host's own off alone, the last after its note's code; no reading
+    /// of the pairing asked.
     @Test func eachOffPathHandsItsOwnCause() {
         for start in Start.allCases {
             let on = Self.state(start).enabled
@@ -147,7 +153,7 @@ struct RepliesPolicyTests {
                 (.stored(false), on ? [.end(.repliesOff)] : [], .off, Self.state(start).offKept),
                 (.switchedOn(false), on ? [.end(.repliesOff)] : [], .off, Self.state(start).offKept),
             ]
-            for halt in Self.halts { rows.append((.halted(halt), [.end(.repliesOff), .storeOff], .off, true)) }
+            for halt in Self.halts { rows.append((.halted(halt), Self.toldEffects(halt), .off, true)) }
             for (event, effects, phase, kept) in rows {
                 var state = Self.state(start)
                 #expect(state.apply(event, stopped: false, reachable: true) == effects, "\(start), \(event)")
@@ -195,7 +201,7 @@ struct RepliesPolicyTests {
                 _ = state.apply(event, stopped: false, reachable: true)
                 #expect(state.phase == .off && state.offKept, "\(off), then \(event)")
             }
-            #expect(state.apply(.switchedOn(true), stopped: false, reachable: true) == [.readSlot] && !state.offKept, "\(off)")
+            #expect(state.apply(.switchedOn(true), stopped: false, reachable: true) == [.clearNote, .readSlot] && !state.offKept, "\(off)")
         }
     }
 
@@ -206,8 +212,8 @@ struct RepliesPolicyTests {
             for event in Self.events {
                 var state = quit
                 let effects = state.apply(event, stopped: false, reachable: true)
-                if case .halted = event {
-                    #expect(effects == [.end(.repliesOff), .storeOff] && state.phase == .off, "\(event)")
+                if case .halted(let halt) = event {
+                    #expect(effects == Self.toldEffects(halt) && state.phase == .off, "\(event)")
                 } else {
                     #expect(effects == [] && state == quit, "\(event)")
                 }
@@ -281,5 +287,100 @@ struct RepliesPolicyTests {
                 }
             }
         }
+    }
+
+    // MARK: - The note outlives the run
+
+    /// Over every state, event and stop: the host's own off alone keeps a
+    /// note, its own, and the owner's confirmed on alone clears what is kept.
+    @Test func theNoteIsKeptByTheHostsOwnOffAndClearedByTheConfirmedOnAlone() {
+        for start in Start.allCases {
+            for event in Self.events {
+                for stopped in [false, true] {
+                    var state = Self.state(start)
+                    let effects = state.apply(event, stopped: stopped, reachable: true)
+                    let kept: [RepliesEffect] = effects.filter { if case .storeNote = $0 { true } else { false } }
+                    let expected: [RepliesEffect] = if case .halted(let halt) = event { [.storeNote(RepliesNote(halt))] } else { [] }
+                    let clears: Int = effects.filter { $0 == .clearNote }.count
+                    #expect(kept == expected, "\(start), \(event), stopped \(stopped)")
+                    #expect(clears == (event == .switchedOn(true) && !stopped ? 1 : 0), "\(start), \(event), stopped \(stopped)")
+                }
+            }
+        }
+    }
+
+    /// The owner's confirmed on clears what is kept on every such on, before
+    /// the pairing is read, and after an end where there is one.
+    @Test func aConfirmedOnClearsBeforeThePairingIsRead() {
+        for start in Start.allCases {
+            var near = Self.state(start)
+            let read: [RepliesEffect] = [.clearNote, .readSlot]
+            #expect(near.apply(.switchedOn(true), stopped: false, reachable: true) == read, "\(start)")
+            var far = Self.state(start)
+            let ends: [RepliesEffect] = start == .on ? [.end(.repliesOff)] : []
+            #expect(far.apply(.switchedOn(true), stopped: false, reachable: false) == ends + [.clearNote], "\(start), no iCloud")
+        }
+    }
+
+    /// A run that finds a kept note is in the very state the host's own off
+    /// left the last one in, whatever the stop and the build say; so every
+    /// row above from that state holds for it. It asks for nothing.
+    @Test func aKeptNoteStartsTheRunAsTheHostsOwnOffLeftTheLast() {
+        for halt in Self.halts {
+            var told = Self.state(.on)
+            _ = told.apply(.halted(halt), stopped: false, reachable: true)
+            for stopped in [false, true] {
+                for reachable in [false, true] {
+                    var run = RepliesState()
+                    #expect(run.apply(.noteKept(RepliesNote(halt)), stopped: stopped, reachable: reachable) == [], "\(halt)")
+                    #expect(run == told && run.phase == .off && run.offKept, "\(halt): \(run)")
+                    #expect(run.apply(.stored(true), stopped: stopped, reachable: reachable) == [] && run == told, "\(halt): a stored on turns nothing on")
+                }
+            }
+        }
+    }
+
+    /// It counts at launch alone: in a run in which anything has happened it
+    /// changes nothing, a second one included.
+    @Test func aKeptNoteCountsInANewRunAlone() {
+        for start in Start.allCases where start != .off {
+            for note in RepliesNote.allCases {
+                for stopped in [false, true] {
+                    var state = Self.state(start)
+                    let before = state
+                    #expect(state.apply(.noteKept(note), stopped: stopped, reachable: true) == [] && state == before, "\(start), \(note)")
+                }
+            }
+        }
+        var quit = RepliesState()
+        _ = quit.apply(.shutdown, stopped: false, reachable: true)
+        let ended = quit
+        #expect(quit.apply(.noteKept(.command), stopped: false, reachable: true) == [] && quit == ended, "after a quit")
+    }
+
+    /// The three codes, as they stand in the owner's preferences: a stored
+    /// format, so a spelling is never changed or reused. Each names its note,
+    /// and no other text and no other type names one.
+    @Test func theThreeCodesAreAStoredFormat() {
+        let codes: [String] = ["unconfirmed", "noWord", "command"]
+        #expect(RepliesNote.allCases.map(\.rawValue) == codes)
+        for (code, note) in zip(codes, RepliesNote.allCases) {
+            let stored = StoredRepliesNote(own: code)
+            #expect(stored.note == note && !stored.isGone, "\(code)")
+        }
+        #expect(StoredRepliesNote(own: nil).note == nil && StoredRepliesNote(own: nil).isGone)
+        for value in Self.noNotes {
+            let stored = StoredRepliesNote(own: value)
+            #expect(stored.note == nil && !stored.isGone, "\(value)")
+        }
+    }
+
+    /// Stored values that name no note: other texts, the host's own values
+    /// and near spellings among them, and other types.
+    static var noNotes: [Any] {
+        let texts: [Any] = ["", "Command", "COMMAND", "command ", " command", "noword", "NoWord", "no word", "unconfirmed\n", "kept", "late", "mismatch",
+                            "repliesOff"]
+        let others: [Any] = [1, 0, true, false, 1.5, Data("command".utf8), Date(timeIntervalSince1970: 0), ["command"], ["command": "command"]]
+        return texts + others
     }
 }

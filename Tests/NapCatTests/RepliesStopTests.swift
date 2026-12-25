@@ -18,9 +18,9 @@ struct RepliesStopTests {
 
     /// The approvals toggle's world and the Replies one, joined as the
     /// app's factory joins them.
-    static func joined(stopped: Bool = true) throws -> (ApprovalsWorld, RepliesWorld, RemoteStopGate) {
+    static func joined(stopped: Bool = true, stored: Any? = nil, kept: Any? = nil) throws -> (ApprovalsWorld, RepliesWorld, RemoteStopGate) {
         let (world, gate, _) = try Rearm.world(stopped: stopped)
-        let replies = try RepliesWorld()
+        let replies = try RepliesWorld(stored: stored, kept: kept)
         let controller: RemoteApprovalsController = world.controller
         replies.readStopped = { controller.stopInForce }
         replies.onAsk = { controller.rearmForReplies() }
@@ -126,6 +126,34 @@ struct RepliesStopTests {
         #expect(replies.controller.phase == .on && replies.values == [true])
         #expect(world.controller.phase != .off && world.writes == [true])
         #expect(Rearm.stopDeletions(world).count == 1 && world.database.stopReads.count == 1)
+        Self.finish(world, replies)
+    }
+
+    /// A launch that finds a kept note while a stop is in force: off, with
+    /// the note, whatever the stored switch reads. The re-arm Replies asked
+    /// for brings them on and removes the code; nothing is removed before
+    /// the stop is confirmed gone. A re-arm the approvals switch asked for
+    /// leaves Replies off, the note and its code.
+    @Test(arguments: [true, false])
+    func aKeptNoteWaitsForTheRearmRepliesAskFor(_ repliesAsk: Bool) async throws {
+        let (world, replies, _) = try Self.joined(stored: true, kept: "noWord")
+        replies.controller.reconcile()
+        #expect(replies.controller.phase == .off && replies.controller.note == .noWord)
+        #expect(replies.steps.isEmpty && replies.built == 0)
+        if repliesAsk { replies.controller.setReplies(true) } else { world.controller.setEnabled(true) }
+        #expect(replies.steps.isEmpty && replies.kept as? String == "noWord", "\(replies.steps)")
+        await Self.confirmGone(world)
+        if repliesAsk {
+            await replies.spin { replies.controller.phase == .on }
+            let road: [RepliesWorld.Step] = [.switched(true), .noteCleared, .reading]
+            #expect(replies.controller.phase == .on && replies.steps == road, "\(replies.steps)")
+            #expect(replies.controller.note == nil && replies.kept == nil)
+        } else {
+            await Rearm.spin { world.controller.phase != .off }
+            await replies.settle()
+            #expect(replies.controller.phase == .off && replies.steps == [.switched(false)], "\(replies.steps)")
+            #expect(replies.controller.note == .noWord && replies.kept as? String == "noWord")
+        }
         Self.finish(world, replies)
     }
 

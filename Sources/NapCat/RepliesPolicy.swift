@@ -13,6 +13,11 @@
 // Every way Replies end hands the host its own cause (`ReplyKillCause`)
 // through one effect, `.end`, which comes before any other effect of its
 // event. No event that ends them asks for a reading of the pairing.
+//
+// The line that says the host turned Replies off is kept as one closed code
+// (`RepliesNote`), so it is there again when NapCat has quit and opened: a
+// run that finds the code starts as the host's own off left the last one,
+// off and kept off, with that line. The code never turns Replies on.
 
 /// Why Replies are switched on and nothing listens. The first that holds.
 enum RepliesHold: Equatable, CaseIterable, Sendable {
@@ -39,14 +44,15 @@ enum RepliesPhase: Equatable, Sendable {
 
 /// What the owner is told after the host turned Replies off by itself: one
 /// of three, each shown as one fixed line until the owner turns Replies on
-/// again.
-enum RepliesNote: Equatable, CaseIterable, Sendable {
+/// again. Its raw value is the code the line is kept as in NapCat's own
+/// preferences: a stored format, so no spelling is ever changed or reused.
+enum RepliesNote: String, Equatable, CaseIterable, Sendable {
     /// A session reported a reply it could not confirm.
-    case unconfirmed
+    case unconfirmed = "unconfirmed"
     /// A session sent no word after a reply.
-    case noWord
+    case noWord = "noWord"
     /// A session reported a reply as a command.
-    case command
+    case command = "command"
 
     /// One case each for the host's five values, and no default.
     init(_ halt: ReplyLinkHost.Halt) {
@@ -73,11 +79,27 @@ struct StoredReplies {
     var readsOff: Bool { (own as? Bool) != true && (searched as? Bool) != true }
 }
 
+/// The kept line as stored: what the app's OWN persistent domain holds under
+/// its key (`own`), never what the search list reads.
+struct StoredRepliesNote {
+    let own: Any?
+
+    /// The line the stored value names: a text that is one of the three
+    /// codes, exactly. Anything else names none.
+    var note: RepliesNote? { (own as? String).flatMap { RepliesNote(rawValue: $0) } }
+    /// Nothing is stored.
+    var isGone: Bool { own == nil }
+}
+
 /// What one transition asks the controller to do, in order.
 enum RepliesEffect: Equatable, Sendable {
     /// End every open reply: the host's stop with this cause, then the armed
     /// file's removal.
     case end(ReplyKillCause)
+    /// Keep the line the host's own off left, as its code, and read it back.
+    case storeNote(RepliesNote)
+    /// Remove the kept line's code, and read it back as gone.
+    case clearNote
     /// Write the stored switch off, and read it back.
     case storeOff
     /// Read whether an iPhone is paired, off the main actor; reported back
@@ -95,6 +117,9 @@ enum RepliesEffect: Equatable, Sendable {
 
 /// What can happen to Replies.
 enum RepliesEvent: Equatable, Sendable {
+    /// A line a past run kept, found at launch: before the stored switch is
+    /// first applied, and in a run in which nothing has happened yet.
+    case noteKept(RepliesNote)
     /// The stored switch as read: at launch, whenever the menu or Settings
     /// opens, and once after a pairing was committed. A kept off stays off.
     case stored(Bool)
@@ -128,8 +153,8 @@ struct RepliesState: Equatable, Sendable {
     /// An off is kept: no read of the stored switch turns Replies on. Only
     /// an owner's switch-on the store confirms releases it.
     private(set) var offKept = false
-    /// What the host's own off left for the owner to read. Only an owner's
-    /// switch-on the store confirms clears it.
+    /// What the host's own off left for the owner to read, in this run or in
+    /// a past one. Only an owner's switch-on the store confirms clears it.
     private(set) var note: RepliesNote?
     /// After `.shutdown` nothing starts again.
     private(set) var shutDown = false
@@ -141,10 +166,19 @@ struct RepliesState: Equatable, Sendable {
     mutating func apply(_ event: RepliesEvent, stopped: Bool, reachable: Bool) -> [RepliesEffect] {
         switch event {
         case .halted(let halt):
-            // From any state, a quit's included.
-            note = RepliesNote(halt)
-            return [keepOff(.repliesOff), .storeOff]
+            // From any state, a quit's included. The line is kept before the
+            // off is stored.
+            let told = RepliesNote(halt)
+            note = told
+            return [keepOff(.repliesOff), .storeNote(told), .storeOff]
         case _ where shutDown:
+            return []
+        case .noteKept(let kept):
+            // As the host's own off left the run that kept it. Nothing is
+            // written, and nothing that has happened in this run is undone.
+            guard !enabled, !offKept else { return [] }
+            offKept = true
+            note = kept
             return []
         case .shutdown:
             shutDown = true
@@ -168,7 +202,10 @@ struct RepliesState: Equatable, Sendable {
         case .switchedOn(true):
             offKept = false
             note = nil
-            return turnOn(reachable: reachable)
+            // The kept line goes before the pairing is read; an end, where
+            // there is one, stays first.
+            let effects = turnOn(reachable: reachable)
+            return reachable ? [.clearNote] + effects : effects + [.clearNote]
         case .stored(false), .switchedOn(false):
             guard enabled else { return [] }
             phase = .off
