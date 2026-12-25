@@ -3239,11 +3239,15 @@ this Mac turns Replies on.
   switch is written off and read back. One of three fixed lines says so
   under the switch and at the panel's top level, with a warning icon, and
   says where to turn Replies on: here under the switch, Settings › Claude
-  in the panel. The owner's switch-on at this Mac alone clears it. For a
-  reply that was not confirmed, or that no word came for, the line says
-  its words may still be in that conversation: type nothing there, and
-  clear or close it. For one reported as a command it says to check that
-  session first.
+  in the panel. The owner's switch-on at this Mac alone clears it. Since
+  #394 which line to show is kept in NapCat's own preferences as one of
+  three closed codes, with nothing of a session or a reply, written in the
+  main actor's step and read at launch from NapCat's own preferences
+  alone. A launch that finds one starts with Replies off, and kept off,
+  and the line is there again. For a reply that was not confirmed, or that
+  no word came for, the line says its words may still be in that
+  conversation: type nothing there, and clear or close it. For one
+  reported as a command it says to check that session first.
 - **A stop found from the iPhone** writes both switches off and reads them
   back. While it is in force no launch, no stored value and no menu or
   Settings open turns Replies on. The owner's Replies switch-on at the
@@ -3282,7 +3286,8 @@ this Mac turns Replies on.
   file's name on one line of the app and on the link helper's one, its
   making on one and its removal on three;
   the host's file off the main queue; the lines that ask for the re-arm,
-  the stored switch's writers and every call the app makes on the switch.
+  the stored switch's writers, the kept code's one key and every call the
+  app makes on the switch.
   Since #388 it also keeps the offer flow's one call of the mint door, the
   launch's one deletion pass, the one function that reads the signer's
   refusals, and the two lines that tell the policy of a reading.

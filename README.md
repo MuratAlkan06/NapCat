@@ -1023,7 +1023,8 @@ a socket only your user can reach. Switching it off, **Unpair…**, a new
 pairing, a stop found from the iPhone and quitting NapCat each end every
 open reply. When a session reports a reply it could not confirm, reports one
 as a command, or sends no word after one, NapCat turns Replies off until you
-turn them on here. The menu and **Settings › Claude** then say so.
+turn them on here. The menu and **Settings › Claude** then say so, also
+after NapCat quits and opens again.
 
 While Replies are on, NapCat gives you at most one chance to reply from the
 iPhone each time a session reports that it is idle after finishing a turn.
