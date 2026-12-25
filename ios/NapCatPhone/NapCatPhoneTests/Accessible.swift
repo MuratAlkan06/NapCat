@@ -104,8 +104,8 @@ import UIKit
     /// the finger leaves.
     static func touch(_ button: NSObject, in window: UIWindow, began: TimeInterval, at point: CGPoint? = nil, during: () -> Void = {}) throws {
         let spot = try #require(place(of: button, in: window))
-        let place = try #require(spot.next as? PlaceReader.Controller)
-        let reader = TouchReader.Recognizer(gate: place.gate)
+        let controller = try #require(spot.next as? PlaceReader.Controller)
+        let reader = TouchReader.Recognizer(gate: controller.gate)
         let frame: CGRect = spot.convert(spot.bounds, to: nil)
         let finger = Finger(at: began, point ?? CGPoint(x: frame.midX, y: frame.midY))
         reader.touchesBegan([finger], with: UIEvent())
