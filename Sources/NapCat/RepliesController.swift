@@ -25,8 +25,14 @@ import os
 // reports one as a command, or sends no word, the host has stopped before it
 // tells. Its sink (`haltSink`, pinned whole) removes the armed file and
 // hands the value over without waiting; the main actor's step then writes
-// the stored switch off, reads it back and leaves the line for the owner.
-// Only the owner's switch-on here turns Replies on again.
+// the line's code and the stored switch off, reads each back and leaves the
+// line for the owner. Only the owner's switch-on here turns Replies on again.
+//
+// THE LINE OUTLIVES THE RUN: its code is one of three (`RepliesNote`), kept in
+// the app's own preferences and read once a run, as the controller is built.
+// A run that finds one starts off and kept off, with that line, and writes
+// neither the switch nor the code. The owner's switch-on here, once the store
+// confirms it, removes the code.
 //
 // The main actor waits on the link queue through the host's `start` and
 // `kill` alone; the link queue never waits on the main actor. The pairing is
@@ -47,6 +53,15 @@ enum RepliesAudit: Equatable, Sendable {
     /// The stored switch did not read back as off: this run stays off all
     /// the same.
     case offNotReadBack
+    /// The line's code did not read back as written: the line shows in this
+    /// run and Replies stay off all the same.
+    case noteNotReadBack
+    /// The line's code did not read back as gone: the owner's switch-on
+    /// stands for this run.
+    case noteNotCleared
+    /// What is stored under the line's key names no line: none is shown, and
+    /// the value is left where it is.
+    case noteUnknown
     /// A slot's reply records are confirmed deleted for the last time, and
     /// how many slots are still kept: that number alone.
     case recordsDeleted(stillKept: Int)
@@ -65,6 +80,9 @@ enum RepliesAudit: Equatable, Sendable {
         case .armedFileNotMade: "replies.armed.notMade"
         case .armedFileNotRemoved: "replies.armed.notRemoved"
         case .offNotReadBack: "replies.off.notReadBack"
+        case .noteNotReadBack: "replies.note.notReadBack"
+        case .noteNotCleared: "replies.note.notCleared"
+        case .noteUnknown: "replies.note.unknown"
         case .recordsDeleted(let stillKept): "replies.records.deleted.stillKept.\(stillKept)"
         case .offer(let line): line.code
         case .offerStatus(let line): line.code
@@ -124,6 +142,11 @@ final class RepliesController {
     private let reachable: Bool
     private let readSwitch: () -> StoredReplies
     private let writeSwitch: (Bool) -> Void
+    /// The kept line: read from the app's own domain alone, written as its
+    /// code, and removed.
+    private let readNote: () -> StoredRepliesNote
+    private let writeNote: (RepliesNote) -> Void
+    private let clearNote: () -> Void
     /// Reads whether an iPhone is paired, off the main actor, and answers
     /// from there.
     private let readSlot: (@escaping @Sendable (Bool) -> Void) -> Void
@@ -146,9 +169,12 @@ final class RepliesController {
     private var changeHandler: (() -> Void)?
 
     /// Construction removes an armed file a past run left, whatever the
-    /// switch reads, so none is there before a host can start.
+    /// switch reads, so none is there before a host can start. Then the line
+    /// a past run kept is read, once a run and before the stored switch is
+    /// first applied; a value that names no line is one closed code.
     init(armedFile: String, reachable: Bool, readSwitch: @escaping () -> StoredReplies,
-         writeSwitch: @escaping (Bool) -> Void,
+         writeSwitch: @escaping (Bool) -> Void, readNote: @escaping () -> StoredRepliesNote,
+         writeNote: @escaping (RepliesNote) -> Void, clearNote: @escaping () -> Void,
          readSlot: @escaping (@escaping @Sendable (Bool) -> Void) -> Void,
          stopInForce: @escaping () -> Bool, askRearm: @escaping () -> Void, dropRearm: @escaping () -> Void,
          sweepRecords: @escaping () -> Void,
@@ -157,6 +183,9 @@ final class RepliesController {
         self.reachable = reachable
         self.readSwitch = readSwitch
         self.writeSwitch = writeSwitch
+        self.readNote = readNote
+        self.writeNote = writeNote
+        self.clearNote = clearNote
         self.readSlot = readSlot
         self.stopInForce = stopInForce
         self.askRearm = askRearm
@@ -165,6 +194,8 @@ final class RepliesController {
         self.makeHost = makeHost
         self.audit = audit
         RepliesArmedFile.remove(at: armedFile)
+        let kept = readNote()
+        if let note = kept.note { run(.noteKept(note)) } else if !kept.isGone { audit(.noteUnknown) }
     }
 
     /// The single construction site, pinned whole: nil whenever the approvals
@@ -173,11 +204,12 @@ final class RepliesController {
     /// toggle's, reached through it alone; with it gone, a stop reads in
     /// force. `keys` is the app's one paired-key slot. The switch is read
     /// from the app's own domain and the search list (`stored`), and written
-    /// here and by the stop's own write alone. The remembered reply record
-    /// names are read here from the app's own domain alone and handed to
-    /// their one store, built here whatever the switch says over the reply
-    /// records' database, asked for here once. Nothing that offers or signs
-    /// is built here.
+    /// here and by the stop's own write alone. The kept line is read from the
+    /// app's own domain alone (`storedNote`), and written and removed here
+    /// alone. The remembered reply record names are read here from the app's
+    /// own domain alone and handed to their one store, built here whatever
+    /// the switch says over the reply records' database, asked for here once.
+    /// Nothing that offers or signs is built here.
     static func makeIfEnabled(remoteApprovals: RemoteApprovalsController?, keys: PairedKeyStore,
                               defaults: UserDefaults) -> RepliesController? {
         guard let remoteApprovals, let home = SeamPaths.homeDirectory() else { return nil }
@@ -196,6 +228,9 @@ final class RepliesController {
             reachable: remoteApprovals.recordPath,
             readSwitch: { Self.stored(defaults, domain: domain) },
             writeSwitch: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsRepliesEnabled) },
+            readNote: { Self.storedNote(defaults, domain: domain) },
+            writeNote: { defaults.set($0.rawValue, forKey: DefaultsKey.remoteApprovalsRepliesOffNote) },
+            clearNote: { defaults.removeObject(forKey: DefaultsKey.remoteApprovalsRepliesOffNote) },
             readSlot: Self.slotReader(keys),
             stopInForce: { [weak remoteApprovals] in remoteApprovals?.stopInForce ?? true },
             askRearm: { [weak remoteApprovals] in remoteApprovals?.rearmForReplies() },
@@ -304,6 +339,13 @@ final class RepliesController {
                       searched: defaults.object(forKey: DefaultsKey.remoteApprovalsRepliesEnabled))
     }
 
+    /// The kept line as NapCat reads it: what the app's OWN persistent domain
+    /// (`domain`: its name) holds under its key, never the search list. The
+    /// launch's reading and both read-backs go through it.
+    nonisolated static func storedNote(_ defaults: UserDefaults, domain: String) -> StoredRepliesNote {
+        StoredRepliesNote(own: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsRepliesOffNote])
+    }
+
     /// The remembered reply record names as they are stored: what the app's
     /// OWN persistent domain (`domain`: its name) holds under their key,
     /// never the search list, as it is (`ReplyRecordNames.reading`).
@@ -314,7 +356,8 @@ final class RepliesController {
     // MARK: - What Settings and the panel render
 
     var phase: RepliesPhase { state.phase }
-    /// What the host's own off left for the owner to read.
+    /// What the host's own off left for the owner to read, in this run or in
+    /// a past one.
     var note: RepliesNote? { state.note }
 
     /// Called (on the main actor) after every change they render.
@@ -408,6 +451,12 @@ final class RepliesController {
             readings += 1
             end(cause)
             audit(.ended(cause))
+        case .storeNote(let note):
+            writeNote(note)
+            if readNote().note != note { audit(.noteNotReadBack) }
+        case .clearNote:
+            clearNote()
+            if !readNote().isGone { audit(.noteNotCleared) }
         case .storeOff:
             storeOff()
         case .readSlot:

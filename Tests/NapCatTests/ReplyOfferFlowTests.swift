@@ -1266,6 +1266,8 @@ final class WiredOfferWorld {
     let offers: ReplyOfferWorld
     let armedFile: String
     var stored: Any?
+    /// The kept note's code, in memory like the switch.
+    var kept: Any?
     var paired = true
     /// The stopped fact of a row that joins another controller's.
     var readStopped: (() -> Bool)?
@@ -1293,6 +1295,9 @@ final class WiredOfferWorld {
                 writes.append(on)
                 self.stored = on
             },
+            readNote: { [unowned self] in StoredRepliesNote(own: self.kept) },
+            writeNote: { [unowned self] in self.kept = $0.rawValue },
+            clearNote: { [unowned self] in self.kept = nil },
             readSlot: { [unowned self] answer in
                 readings += 1
                 answer(paired)

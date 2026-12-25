@@ -55,6 +55,9 @@ struct PersistenceTests {
         #expect(DefaultsKey.remoteControlStopped == "remoteControlStopped")
         // F4 replies: whether Replies are switched on (default off).
         #expect(DefaultsKey.remoteApprovalsRepliesEnabled == "remoteApprovalsRepliesEnabled")
+        // #394: which fixed line says that NapCat turned Replies off (one of
+        // three closed codes).
+        #expect(DefaultsKey.remoteApprovalsRepliesOffNote == "remoteApprovalsRepliesOffNote")
         // #388: the slots whose reply records are to be deleted (IDs only).
         #expect(DefaultsKey.remoteApprovalsRememberedReplies == "remoteApprovalsRememberedReplies")
         // The 2026-10-18 redesign's `menuPanelStyle` scaffold is no longer a
@@ -473,6 +476,64 @@ struct PersistenceTests {
             defaults.set(false, forKey: DefaultsKey.remoteApprovalsAnswersEnabled)
             defaults.set(true, forKey: key)
             #expect(on() && !RemoteApprovalsController.storedToggle(defaults, domain: suite))
+        }
+    }
+
+    /// #394: the line that says NapCat turned Replies off is read from the
+    /// app's OWN persistent domain alone — the controller's one reader
+    /// (`storedNote`), on an isolated suite: each of the three codes names
+    /// its line there and is gone once removed; a code only in the argument
+    /// domain, only as a registered default, or only in another persistent
+    /// domain on the search list is nothing stored; and any other value
+    /// names no line and stays where it is.
+    @Test func theKeptRepliesLineIsReadFromTheAppsOwnDomainOnly() {
+        withSuite { defaults, suite in
+            let other: String = "com.muratalkan.napcat.tests.other.\(UUID().uuidString)"
+            let outside: UserDefaults = UserDefaults(suiteName: other)!
+            let key: String = DefaultsKey.remoteApprovalsRepliesOffNote
+            let arguments: String = UserDefaults.argumentDomain
+            let registration: String = UserDefaults.registrationDomain
+            func place(_ value: Any?, in domain: String) {
+                var contents: [String: Any] = defaults.volatileDomain(forName: domain)
+                contents[key] = value
+                defaults.setVolatileDomain(contents, forName: domain)
+            }
+            func kept() -> StoredRepliesNote { RepliesController.storedNote(defaults, domain: suite) }
+            func searched() -> String? { defaults.object(forKey: key) as? String }
+            defer {
+                place(nil, in: arguments)
+                place(nil, in: registration)
+                defaults.removeSuite(named: other)
+                outside.removePersistentDomain(forName: other)
+            }
+            #expect(kept().isGone && kept().note == nil, "unset")
+            for note in RepliesNote.allCases {
+                defaults.set(note.rawValue, forKey: key)
+                #expect(kept().note == note && !kept().isGone, "\(note), as stored")
+            }
+            #expect(RepliesController.storedNote(defaults, domain: "").isGone, "no domain name: nothing")
+            defaults.removeObject(forKey: key)
+            #expect(kept().isGone, "removed")
+
+            place("command", in: arguments)
+            #expect(searched() == "command", "vacuity: the search list sees the argument")
+            #expect(kept().isGone && kept().note == nil, "a launch argument is nothing stored")
+            place(nil, in: arguments)
+            place("command", in: registration)
+            #expect(searched() == "command", "vacuity: the search list sees the registered default")
+            #expect(kept().isGone && kept().note == nil, "a registered default is nothing stored")
+            place(nil, in: registration)
+            outside.set("command", forKey: key)
+            defaults.addSuite(named: other)
+            #expect(searched() == "command", "vacuity: the search list sees the other domain")
+            #expect(kept().isGone && kept().note == nil, "another persistent domain is nothing stored")
+            defaults.removeSuite(named: other)
+
+            for value in RepliesPolicyTests.noNotes {
+                defaults.set(value, forKey: key)
+                #expect(kept().note == nil && !kept().isGone, "\(value) names no line")
+                #expect(defaults.persistentDomain(forName: suite)?[key] != nil, "\(value) stays where it is")
+            }
         }
     }
 

@@ -1143,16 +1143,18 @@ struct PairingStructureTests {
         // record's second copy's one read — and (stop remote control) by the
         // stop flag's one reader and the stop handler's read-back — and (the
         // Replies switch) by its one reader. AMENDED (#388, deliberate): and
-        // by the remembered reply record names' one reader.
+        // by the remembered reply record names' one reader. AMENDED (#394,
+        // deliberate): and by the kept Replies note's one reader.
         (#"\bpersistentDomain\b"#, [controllerFile: [readRememberedLine: 1],
                                     ApprovalChannelStructureTests.toggleFile: [toggleReadLine: 1, lifetimeReadLine: 1,
                                                                                rememberedPromptsReadLine: 1],
                                     topicMoveFile: topicMoveReadLines, recordFile: [copyReadLine: 1],
                                     stopGateFile: [stopFlagReadLine: 1, stopFlagReadBackLine: 1],
-                                    ReplyLinkHostStructureTests.switchFile: [repliesReadLine: 1, RepliesStructureTests.namesReadLine: 1]],
+                                    ReplyLinkHostStructureTests.switchFile: [repliesReadLine: 1, RepliesStructureTests.namesReadLine: 1,
+                                                                             RepliesStructureTests.noteReadLine: 1]],
          "the app's own persistent domain is read by the remembered name's reader, the toggle's, the prompt lifetime's, "
             + "the remembered prompts', the old topic key's move and retire step, the Unpair record's copy, the stop flag's "
-            + "reader and read-back, the Replies switch's reader and the remembered reply names', nothing else"),
+            + "reader and read-back, the Replies switch's reader, the remembered reply names' and the kept Replies note's, nothing else"),
         (#"\brememberedName\b"#, [controllerFile: [readRememberedLine: 1,
                                                    "nonisolated static func rememberedName(in domain: [String: Any]?) -> String? {": 1]],
          "the remembered name has one reader, called by makeIfEnabled alone"),
@@ -1246,6 +1248,9 @@ struct PairingStructureTests {
                                         with: "domain?[DefaultsKey.pairingRecordToDelete].map { \"\\($0)\" }") }),
             ("a second reader of the persistent domain", Self.mutate(sources, controller) {
                 $0 + "\nextension PairingController { static func zz(_ d: UserDefaults) -> Any? { d.persistentDomain(forName: \"x\") } }" }),
+            ("a second reader of the kept Replies note", Self.mutate(sources, ReplyLinkHostStructureTests.switchFile) {
+                $0 + "\nextension RepliesController { static func zz(_ defaults: Store, domain: String) -> Bool {\n"
+                    + "    " + RepliesStructureTests.noteReadLine + ".isGone } }" }),
             ("a second controller in the app", Self.mutate(sources, "NapCatApp.swift") {
                 $0 + "\nlet zz = PairingController(source: s, keys: k, readRemembered: r, writeRemembered: w, killSwitch: {})" }),
             ("a second controller, init-spelled", Self.mutate(sources, "MenuStateModel.swift") {

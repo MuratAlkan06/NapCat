@@ -9,7 +9,8 @@ import Testing
 /// Claude, where it stands, and one of three fixed lines after the host
 /// turned Replies off by itself, shown under the switch and, in words that
 /// say where the switch is, at the panel's top level until the owner turns
-/// Replies on again. Through the real Replies controller and its real host.
+/// Replies on again, NapCat quit and opened again in between included.
+/// Through the real Replies controller and its real host.
 @MainActor
 struct RepliesPresentationTests {
     nonisolated static let unconfirmed = "Replies turned off — a session reported a reply it could not confirm. Its words may still be in "
@@ -241,6 +242,65 @@ struct RepliesPresentationTests {
             model.setRepliesEnabled(false)
             #expect(Self.row(model)?.isOn == false && !world.link.socketExists)
         }
+    }
+
+    /// NapCat quits and opens again: from the model's first refresh the same
+    /// line stands under the switch, which is off, and its twin in the panel,
+    /// with the gear's badge, whatever the stored switch reads. The owner's
+    /// switch-on takes all three away, for the next launch too.
+    @Test(arguments: [("kept", unconfirmed, unconfirmedPanel), ("no word", noWord, noWordPanel), ("command", command, commandPanel)])
+    func aFiringsLineIsThereAgainWhenNapCatOpensAgain(_ name: String, _ text: String, _ panelText: String) async throws {
+        let first = try RepliesWorld()
+        try await RepliesControllerTests.told(first, name)
+        first.controller.shutdown()
+        let line = PanelLine(text: text, severity: .warning)
+        let panelLine = PanelLine(text: panelText, severity: .warning)
+        for stored in [false, true] {
+            first.stored = stored
+            let next = try first.relaunched()
+            try await SettingsWindowTests.withClaudeModel(replies: next.controller) { model in
+                next.controller.setChangeHandler { model.refresh() }
+                model.refresh()
+                #expect(Self.row(model)?.lines == [line] && Self.row(model)?.isOn == false, "before the stored switch is read")
+                next.controller.reconcile()
+                await next.settle()
+                model.refresh()
+                #expect(Self.row(model)?.lines == [line] && Self.row(model)?.isOn == false && !model.repliesEnabled)
+                #expect(model.repliesNoteLine == line && model.repliesNotePanelLine == panelLine)
+                #expect(MenuStateModel.placement(ofSettingsLine: panelLine.severity) == .topLevel && model.settingsBadge == .warning)
+                model.setRepliesEnabled(true)
+                await next.spin { model.repliesPhase == .on }
+                #expect(model.repliesNoteLine == nil && model.repliesNotePanelLine == nil && model.settingsBadge == .nominal)
+                next.controller.shutdown()
+            }
+            let last = try next.relaunched()
+            try await SettingsWindowTests.withClaudeModel(replies: last.controller) { model in
+                model.refresh()
+                #expect(model.repliesNoteLine == nil && model.repliesNotePanelLine == nil && Self.row(model)?.lines.isEmpty == true)
+            }
+        }
+    }
+
+    /// Opened again with a stop in force too: both lines show, in both
+    /// places, and the re-arm Replies asked for takes both away.
+    @Test func aKeptLineShowsBesideAStopsLine() async throws {
+        let (approvals, world, _) = try RepliesStopTests.joined(stored: true, kept: "command")
+        try await SettingsWindowTests.withClaudeModel(replies: world.controller, approvals: approvals.controller) { model in
+            world.controller.reconcile()
+            model.refresh()
+            let stopped = try #require(MenuStateModel.remoteStopLine(stopped: true, rearming: false, rearmFailed: false))
+            let line = PanelLine(text: Self.command, severity: .warning)
+            #expect(Self.row(model)?.lines == [stopped, line] && Self.row(model)?.isOn == false)
+            #expect(model.repliesNotePanelLine == PanelLine(text: Self.commandPanel, severity: .warning))
+            #expect(model.remoteApprovalsPanelStatus == PanelLine(text: MenuStateModel.remoteStopPanelText, severity: .warning))
+            model.setRepliesEnabled(true)
+            await RepliesStopTests.confirmGone(approvals)
+            await world.spin { world.controller.phase == .on }
+            model.refresh()
+            #expect(model.repliesPhase == .on && model.repliesNoteLine == nil && model.repliesNotePanelLine == nil)
+            #expect(!model.remoteApprovalsStopped && world.kept == nil)
+        }
+        RepliesStopTests.finish(approvals, world)
     }
 
     /// With a stop in force the group shows the stop's own line, beside a

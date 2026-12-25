@@ -22,9 +22,12 @@ import Testing
 /// 6. the host's file names neither the main queue nor the main actor;
 /// 7. the controller logs closed codes on one line; one of them carries a
 ///    number, how many slots' reply records are still kept (#388);
-/// 8. the stop and the stored switch: the re-arm is asked for, dropped and
-///    answered at pinned lines, and the stored switch is written by its
-///    controller and by the stop's own write alone;
+/// 8. the stop, the stored switch and the kept note: the re-arm is asked
+///    for, dropped and answered at pinned lines; the stored switch is written
+///    by its controller and by the stop's own write alone; and the note's
+///    code is named on its declaration and on the controller's one read, one
+///    write and one removal, applied on the launch's one line, and read again
+///    by the two read-backs alone (#394);
 /// 9. every call the app makes on the controller is on its line: one
 ///    factory call, one owner's switch, one act each for an opening, a
 ///    commit, an Unpair, a stop and a quit, and a launch's two, in order:
@@ -186,9 +189,15 @@ struct RepliesStructureTests {
     static let onWhole = "private func switchOn() { writeSwitch(true) run(.switchedOn(readSwitch().readsOn)) if !state.enabled { storeOff() } }"
     static let offWhole = "private func storeOff() { writeSwitch(false) if !readSwitch().readsOff { audit(.offNotReadBack) } }"
     static let performWhole = "private func perform(_ effect: RepliesEffect) { switch effect { case .end(let cause): readings += 1 end(cause)"
-        + " audit(.ended(cause)) case .storeOff: storeOff() case .readSlot: readPairing() case .start: listen()"
+        // AMENDED (#394, deliberate): the note's code is written and read
+        // back, and removed and read back as gone (was: without the two).
+        + " audit(.ended(cause)) case .storeNote(let note): writeNote(note) " + noteReadBackLine
+        + " case .clearNote: clearNote() " + noteGoneLine
+        + " case .storeOff: storeOff() case .readSlot: readPairing() case .start: listen()"
         + " case .makeArmedFile: if !RepliesArmedFile.make(at: armedFile) { audit(.armedFileNotMade) }"
         + " case .askRearm: askRearm() case .dropRearm: dropRearm() } }"
+    static let noteReadBackLine = "if readNote().note != note { audit(.noteNotReadBack) }"
+    static let noteGoneLine = "if !readNote().isGone { audit(.noteNotCleared) }"
     static let makeWhole = "static func make(at path: String) -> Bool { unlink(path)"
         + " let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)"
         + " guard descriptor >= 0 else { return false } return close(descriptor) == 0 }"
@@ -207,7 +216,10 @@ struct RepliesStructureTests {
         // (was: the controller alone).
         queueLine, databaseLine, "let names = database.map {", namesLine, namesKeepLine, namesToldLine, "}",
         "let stop = remoteApprovals.stopForOffers", buildLine, armedPathLine, "reachable: remoteApprovals.recordPath,",
-        "readSwitch: { Self.stored(defaults, domain: domain) },", keyWriteLine, "readSlot: Self.slotReader(keys),",
+        "readSwitch: { Self.stored(defaults, domain: domain) },", keyWriteLine,
+        // AMENDED (#394, deliberate): the kept note's reader, its write and
+        // its removal join (was: the switch's two alone).
+        noteReaderLine, noteWriteLine, noteClearLine, "readSlot: Self.slotReader(keys),",
         "stopInForce: { [weak remoteApprovals] in remoteApprovals?.stopInForce ?? true },", askLine, dropLine, sweepLine,
         hostLine, joinLine, "return controller", "}",
     ].joined(separator: " ")
@@ -228,6 +240,16 @@ struct RepliesStructureTests {
     static let buildLine = "let controller = RepliesController("
     static let armedPathLine = "armedFile: RepliesArmedFile.path(home: home),"
     static let keyWriteLine = "writeSwitch: { defaults.set($0, forKey: DefaultsKey.remoteApprovalsRepliesEnabled) },"
+    /// #394: the kept note: its one reader, handed over on one line, its one
+    /// write, of a note's own code, and its one removal.
+    static let noteReadLine = "StoredRepliesNote(own: defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsRepliesOffNote])"
+    static let noteReaderHead = "nonisolated static func storedNote(_ defaults: User" + "Defaults, domain: String) -> StoredRepliesNote {"
+    static let noteReaderLine = "readNote: { Self.storedNote(defaults, domain: domain) },"
+    static let noteWriteLine = "writeNote: { defaults.set($0.rawValue, forKey: DefaultsKey.remoteApprovalsRepliesOffNote) },"
+    static let noteClearLine = "clearNote: { defaults.removeObject(forKey: DefaultsKey.remoteApprovalsRepliesOffNote) },"
+    /// The launch's one reading, and the one line that applies it.
+    static let noteLaunchLine = "let kept = readNote()"
+    static let noteAppliedLine = "if let note = kept.note { run(.noteKept(note)) } else if !kept.isGone { audit(.noteUnknown) }"
     static let askLine = "askRearm: { [weak remoteApprovals] in remoteApprovals?.rearmForReplies() },"
     static let dropLine = "dropRearm: { [weak remoteApprovals] in remoteApprovals?.dropRearm() },"
     static let joinLine = "remoteApprovals.join(controller)"
@@ -301,6 +323,12 @@ struct RepliesStructureTests {
                 $0.replacingOccurrences(of: "        case .command: .command\n", with: "        default: .command\n") }),
             ("a panel line given another note's words", Host.mutate(sources, "MenuStateModel.swift") {
                 $0.replacingOccurrences(of: "case .noWord: PanelLine(text: repliesNoWordPanelText", with: "case .noWord: PanelLine(text: repliesCommandPanelText") }),
+            // #394: the kept note's code.
+            ("the note's code not read back", Self.swapped(sources, "            " + Self.noteReadBackLine + "\n", "")),
+            ("the note's removal not read back", Self.swapped(sources, "            " + Self.noteGoneLine + "\n", "")),
+            ("the note's code with more beside it", Self.swapped(sources, "defaults.set($0.rawValue, forKey", "defaults.set($0.rawValue + zzClaim, forKey")),
+            ("the note's code written from elsewhere", Self.swapped(sources, Self.noteWriteLine, "writeNote: zzWrite,")),
+            ("the note's code left by its removal", Self.swapped(sources, Self.noteClearLine, "clearNote: {},")),
             ("the stored off not read back", Self.swapped(sources, "        if !readSwitch().readsOff { audit(.offNotReadBack) }\n", "")),
             ("the armed file made before the answer", Self.swapped(sources, "        let started = host.start()\n",
                                                                    "        _ = RepliesArmedFile.make(at: armedFile)\n        let started = host.start()\n")),
@@ -476,8 +504,8 @@ struct RepliesStructureTests {
     // MARK: - 8. The stop and the stored switch
 
     static let clearedCall = "replies?.stopCleared(asked: asked.contains(.replies))"
-    /// Every line that names what joins the two switches, and the stored
-    /// switch's key.
+    /// Every line that names what joins the two switches, the stored
+    /// switch's key, and the kept note's.
     static let stopSites: [(pattern: String, allowed: [String: [String: Int]], rule: String)] = [
         (#"\brearmForReplies\b"#, [toggleFile: ["func rearmForReplies() {": 1], switchFile: [askLine: 1]],
          "the Replies switch asks for the re-arm at one line"),
@@ -503,6 +531,29 @@ struct RepliesStructureTests {
             switchFile: [keyWriteLine: 1, PairingStructureTests.repliesReadLine: 1,
                          "searched: defaults.object(forKey: DefaultsKey.remoteApprovalsRepliesEnabled))": 1]],
          "the stored switch is written by its controller and the stop's own write, and read by its one reader"),
+        // #394: the kept note.
+        (#"\bremoteApprovalsRepliesOffNote\b"#, [
+            "DefaultsKeys.swift": [#"static let remoteApprovalsRepliesOffNote = "remoteApprovalsRepliesOffNote""#: 2],
+            switchFile: [noteReadLine: 1, noteWriteLine: 1, noteClearLine: 1]],
+         "the kept note's key is named on its declaration, its one read, its one write and its one removal alone"),
+        (#"\bstoredNote\b"#, [switchFile: [noteReaderHead: 1, noteReaderLine: 1]], "the kept note has one reader, handed over by the factory alone"),
+        (#"\breadNote\b"#, [switchFile: [
+            "private let readNote: () -> StoredRepliesNote": 1, "self.readNote = readNote": 2, noteReaderLine: 1,
+            "writeSwitch: @escaping (Bool) -> Void, readNote: @escaping () -> StoredRepliesNote,": 1,
+            noteLaunchLine: 1, noteReadBackLine: 1, noteGoneLine: 1]],
+         "the kept note is read at launch, once, and by the two read-backs"),
+        (#"\bnoteKept\b"#, [switchFile: [noteAppliedLine: 1], policyFile: ["case noteKept(RepliesNote)": 1, "case .noteKept(let kept):": 1]],
+         "the kept note reaches the state on the launch's one line"),
+        (#"\b(?:writeNote|clearNote|storeNote)\b"#, [
+            switchFile: [
+                "private let writeNote: (RepliesNote) -> Void": 1, "private let clearNote: () -> Void": 1,
+                "writeNote: @escaping (RepliesNote) -> Void, clearNote: @escaping () -> Void,": 2,
+                "self.writeNote = writeNote": 2, "self.clearNote = clearNote": 2, noteWriteLine: 1, noteClearLine: 1,
+                "case .storeNote(let note):": 1, "writeNote(note)": 1, "case .clearNote:": 1, "clearNote()": 1],
+            policyFile: [
+                "case storeNote(RepliesNote)": 1, "case clearNote": 1, "return [keepOff(.repliesOff), .storeNote(told), .storeOff]": 1,
+                "return reachable ? [.clearNote] + effects : effects + [.clearNote]": 2]],
+         "the note is kept by the host's own off and removed by the owner's confirmed on, each on one line of the policy"),
     ]
 
     /// `sources`: `uncutPathSources()`.
@@ -522,11 +573,25 @@ struct RepliesStructureTests {
                 $0.replacingOccurrences(of: "        askers.insert(.approvals)\n", with: "        askers = [.approvals, .replies]\n") }),
             ("the stored switch written elsewhere", Host.appended(sources, app, "\nfunc zz(d: User" + "Defaults) { d.set(true, forKey: DefaultsKey.remoteApprovalsRepliesEnabled) }")),
             ("the key by its text", Host.appended(sources, app, "\nlet zz = \"remoteApprovalsRepliesEnabled\"")),
+            ("the kept note written elsewhere", Host.appended(sources, app, "\nfunc zz(d: User" + "Defaults) { d.set(zz, forKey: DefaultsKey.remoteApprovalsRepliesOffNote) }")),
+            ("the kept note read elsewhere", Host.appended(sources, "MenuStateModel.swift",
+                                                           "\nfunc zz(d: User" + "Defaults) -> Any? { d.object(forKey: DefaultsKey.remoteApprovalsRepliesOffNote) }")),
+            ("the kept note's key by its text", Host.appended(sources, app, "\nlet zz = \"remoteApprovalsRepliesOffNote\"")),
+            ("the kept note read through the search list", Self.swapped(
+                sources, "defaults.persistentDomain(forName: domain)?[DefaultsKey.remoteApprovalsRepliesOffNote]",
+                "defaults.object(forKey: DefaultsKey.remoteApprovalsRepliesOffNote)")),
+            ("a second reader of the kept note", Host.appended(sources, app, "\nfunc zz(d: User" + "Defaults) -> Bool { RepliesController.storedNote(d, domain: n).isGone }")),
+            ("the kept note applied at every opening", Self.swapped(sources, "        run(.stored(readSwitch().readsOn))\n",
+                                                                     "        if let note = readNote().note { run(.noteKept(note)) }\n        run(.stored(readSwitch().readsOn))\n")),
+            ("a kept note told by the app", Host.appended(sources, app, "\nlet zz = RepliesEvent.noteKept(.command)")),
+            ("the kept note removed by every stored off", Self.swapped(sources, "        writeSwitch(false)\n", "        writeSwitch(false)\n        clearNote()\n")),
+            ("the kept note's declaration gone", Host.mutate(sources, "DefaultsKeys.swift") {
+                $0.replacingOccurrences(of: "static let remoteApprovalsRepliesOffNote = \"remoteApprovalsRepliesOffNote\"", with: "") }),
             ("the stop's write without the Replies switch", Host.mutate(sources, Self.gateFile) { $0.replacingOccurrences(of: Self.stopWriteLine, with: "") }),
         ]
         let controls: [(String, Sources)] = [
-            ("names that only contain the words", Host.appended(sources, Self.toggleFile, "\nenum ZZ { static let askersCount = 0, zzaskRearm = 1 }"
-                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never rearmForReplies(), never stopCleared(asked:)"))),
+            ("names that only contain the words", Host.appended(sources, Self.toggleFile, "\nenum ZZ { static let askersCount = 0, zzaskRearm = 1, readNotes = 2, zzstoredNote = 3 }"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never rearmForReplies(), never stopCleared(asked:), never readNote()"))),
         ]
         Host.expectCanaries(sources, Self.stopFailures, canaries: canaries, controls: controls)
     }
