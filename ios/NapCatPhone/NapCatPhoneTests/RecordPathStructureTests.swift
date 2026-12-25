@@ -678,6 +678,9 @@ import Testing
     /// that holds a text, a context or a label (the offer's claim, the
     /// verified offer, the signed reply, the draft, the card, the board's
     /// holding), and the board's own, a class's, on its exact line.
+    /// AMENDED (#416, deliberate): and the same childless mirror, on the same
+    /// exact line, for what an ended card keeps of its offer, its label: four
+    /// such lines in the board's file, 8 matches (was: three, 6).
     static let redactionLine = "var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }"
     static let boardRedactionLine = "nonisolated var customMirror: Mirror { Mirror(self, children: [], displayStyle: .class) }"
     static let redactionMirror = CloudKitStructureTests.appSites([
@@ -687,7 +690,7 @@ import Testing
         "Model/PhoneKeyring.swift": [redactionLine: 2],
         "Model/ReplyOffer.swift": [redactionLine: 4],
         "Model/ReplySigner.swift": [redactionLine: 2],
-        "Model/ReplyComposer.swift": [redactionLine: 6, boardRedactionLine: 2],
+        "Model/ReplyComposer.swift": [redactionLine: 8, boardRedactionLine: 2],
     ])
 
     static func confirmationFailures(_ app: [Source]) -> [String] {

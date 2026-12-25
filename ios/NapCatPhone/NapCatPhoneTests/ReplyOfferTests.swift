@@ -70,6 +70,18 @@ final class ReplyWorld {
     }
 }
 
+extension ReplyCard {
+    /// An open card's offer; nil on an ended one.
+    var openOffer: VerifiedOffer? {
+        if case .open(let offer) = kind { offer } else { nil }
+    }
+
+    /// What an ended card keeps of its offer; nil on an open one.
+    var endedOffer: Ended? {
+        if case .ended(let ended) = kind { ended } else { nil }
+    }
+}
+
 /// The phone's keyring over the reply vectors' keys: its committed item
 /// pins the vectors' Mac key, and its enclave seam restores the vectors'
 /// phone key, whose private half no suite keeps: the enclave answers the
@@ -431,16 +443,23 @@ final class VectorEnclave: SigningEnclave {
         let reply = try #require(SignedReply(slot: ReplyWorld.slot, decided: Date(timeIntervalSince1970: 1), text: Array("Reply words here".utf8),
                                              textDigest: ReplySigner.textDigest(Array("Reply words here".utf8)), signature: Data(count: 64)))
         let held = ReplyBoard.Held(claim: claim, offer: offer, composer: composer, sent: reply.textDigest)
-        let card = ReplyCard(id: "x", slot: ReplyWorld.slot, offer: offer, composer: composer, canSend: true, write: .none, status: nil)
+        let card = ReplyCard(id: "x", slot: ReplyWorld.slot, kind: .open(offer), composer: composer, canSend: true, write: .none, status: nil)
+        // #416: an ended card, and what it keeps of the offer.
+        let kept = ReplyCard.Ended(offer)
+        #expect(kept.label == label && kept.labelText == "labelword", "vacuity: it holds the label")
+        let ended = ReplyCard(id: "x", slot: ReplyWorld.slot, kind: .ended(kept), composer: nil, canSend: false, write: .none, status: .expired)
         let board = ReplyBoardTests.board(world)
         board.receive(ReplyClaims(offers: [claim], statuses: []))
         board.edit(ReplyWorld.slot, text: "Reply words here")
-        let values: [Any] = [claim, offer, composer, reply, held, card, board]
+        for text in [String(describing: kept), String(reflecting: kept), "\(ended.kind)"] {
+            #expect(!text.contains("labelword") && !text.contains("108, 97, 98"), "\(text)")
+        }
+        let values: [Any] = [claim, offer, composer, reply, held, card, ended, kept, board]
         for value in values {
             var dumped = ""
             dump(value, to: &dumped)
             for text in [String(describing: value), String(reflecting: value), "\(value)", dumped] {
-                for secret in ["Context", "labelword", "Reply words", "67, 111, 110", "6c6162656c"] {
+                for secret in ["Context", "labelword", "Reply words", "67, 111, 110", "6c6162656c", "108, 97, 98"] {
                     #expect(!text.contains(secret), "\(type(of: value)) printed '\(secret)': \(text)")
                 }
                 let hex = reply.textDigest.prefix(6).map { String(format: "%02x", $0) }.joined()

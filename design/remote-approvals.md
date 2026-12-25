@@ -2656,12 +2656,20 @@ switch, and the admit list takes in a reply's create-only save; see
   lines, each of U+000A to U+000D, U+0085, U+2028 and U+2029 ending a
   line, so CR LF is two; #369); and this phone's clock before the
   offer's end. The first failure shows nothing, offers no composer and
-  logs one closed code. A context the rule accepts is drawn exactly as
-  received.
+  logs one closed code; past the offer's end a verified status still
+  shows its card (see "An ended offer"). A context the rule accepts is
+  drawn exactly as received.
   The offer's age is read from its signed mint time. Label, context,
   preview and status words are drawn as plain text (`Text(verbatim:)`,
   or the request screen's whitespace marks): nothing is read as markup,
   a link or a data pattern.
+- **An ended offer.** From its end on the phone's clock an offer has no
+  message, no draft and no Send. Its card stays only while a verified
+  status says what became of it, and then shows that status's word with
+  the offer's label and the time it was offered, both from the verified
+  offer held in memory. Ten minutes past its end, on the phone's clock,
+  the card is no longer drawn. Without a verified status nothing of it
+  is drawn.
 - **When it checks.** As claims arrive, each time the app becomes active,
   and right before a signature; each run replaces what was held.
   Verified values are dropped when the app enters the background, and

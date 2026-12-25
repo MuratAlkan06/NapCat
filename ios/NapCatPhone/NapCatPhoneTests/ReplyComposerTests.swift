@@ -170,7 +170,8 @@ import Testing
         await board.refresh()
         let cards = board.cards(at: world.clock.now)
         #expect(cards.count == 1 && cards.first?.slot == ReplyWorld.slot)
-        #expect(cards.first?.offer == (try world.verified(good)) && cards.first?.composer != nil && cards.first?.status == nil)
+        let open: ReplyCard.Kind = .open(try world.verified(good))
+        #expect(cards.first?.kind == open && cards.first?.composer != nil && cards.first?.status == nil)
         #expect(board.held[ReplyWorld.otherSlot]?.offer == nil && board.held[ReplyWorld.otherSlot]?.status == nil)
     }
 
@@ -192,10 +193,201 @@ import Testing
         #expect(gate.requests.isEmpty && world.keys.enclave.signed.isEmpty && written.isEmpty)
     }
 
+    /// A reply that went out has its own line until the offer's end; from
+    /// then on, with no verified status, nothing is drawn.
+    @Test func aSentReplyWithNoStatusShowsNothingPastTheEnd() async throws {
+        let world = try ReplyWorld()
+        let board = Self.board(world, source: Source(ReplyClaims(offers: [try world.offer()], statuses: [])))
+        await board.refresh()
+        board.edit(ReplyWorld.slot, text: Self.text)
+        await board.send(ReplyWorld.slot)
+        #expect(board.cards(at: Self.end.addingTimeInterval(-1)).first?.write == .sent)
+        #expect(board.cards(at: Self.end).isEmpty)
+    }
+
     /// The age is read from the signed `minted`.
     @Test func theAgeComesFromMinted() throws {
         #expect(ReplyScreen.ageLine(minted: Date(timeIntervalSince1970: 1_000), now: Date(timeIntervalSince1970: 1_030)) == "Idle — offered just now")
         #expect(ReplyScreen.ageLine(minted: Date(timeIntervalSince1970: 1_000), now: Date(timeIntervalSince1970: 1_180)) == "Idle — offered 3 min ago")
+    }
+
+    // MARK: An ended offer's card (#416)
+
+    /// The test offer's end on the phone's clock, and the moment its card
+    /// leaves: ten minutes later.
+    static let end = Date(timeIntervalSince1970: TimeInterval(ReplyWorld.expires))
+    static let gone = end.addingTimeInterval(600)
+
+    /// From its `expires` on, an offer with a verified status has one card of
+    /// the ended kind: the verified offer's label and mint time, and the
+    /// status's word. No draft, no Send, no line of this phone's own write;
+    /// a send signs and writes nothing. Before its end the card is open, its
+    /// word beside its message.
+    @Test(arguments: [(ReplyWire.StatusCode.expired, ReplyStatusWord.expired), (.withdrawn, .withdrawn), (.answeredAtMac, .answeredAtMac),
+                      (.refused, .refused)])
+    func anEndedOfferKeepsItsLabelItsTimeAndItsWord(_ code: ReplyWire.StatusCode, _ word: ReplyStatusWord) async throws {
+        let world = try ReplyWorld()
+        let gate = ScriptedBiometricGate()
+        let writer = Writer()
+        let claim = try world.offer()
+        let offer = try world.verified(claim)
+        let source = Source(ReplyClaims(offers: [claim], statuses: []))
+        let board = Self.board(world, gate: gate, source: source, writer: writer)
+        await board.refresh()
+        board.edit(ReplyWorld.slot, text: Self.text)
+        #expect(board.cards(at: world.clock.now).first?.canSend == true, "vacuity: a draft that could go")
+        source.set(ReplyClaims(offers: [claim], statuses: [try world.status(code)]))
+        await board.refresh()
+        let before = try #require(board.cards(at: Self.end.addingTimeInterval(-1)).first)
+        #expect(before.kind == .open(offer) && before.status == word)
+        for late: TimeInterval in [0, 1, 300] {
+            let cards = board.cards(at: Self.end.addingTimeInterval(late))
+            #expect(cards.count == 1, "\(late) s past its end")
+            let card = try #require(cards.first)
+            let kept = try #require(card.endedOffer, "\(late) s past its end")
+            #expect(kept.label == offer.label && kept.minted == offer.minted && !kept.label.isEmpty)
+            #expect(card.id == before.id && card.slot == offer.slot && card.status == word)
+            #expect(card.composer == nil && !card.canSend && card.write == .none)
+        }
+        world.clock.set(Self.end)
+        await board.send(ReplyWorld.slot)
+        let written = await writer.written
+        #expect(gate.requests.isEmpty && world.keys.enclave.signed.isEmpty && written.isEmpty)
+    }
+
+    /// A reply that was sent and delivered keeps that word past the offer's
+    /// end; a status naming a reply this phone did not send still reads as
+    /// ended, never as Delivered.
+    @Test func aDeliveredReplyKeepsItsWordPastTheEnd() async throws {
+        let world = try ReplyWorld()
+        let source = Source(ReplyClaims(offers: [try world.offer()], statuses: []))
+        let board = Self.board(world, source: source)
+        await board.refresh()
+        board.edit(ReplyWorld.slot, text: Self.text)
+        await board.send(ReplyWorld.slot)
+        let sent = try #require(board.held[ReplyWorld.slot]?.sent)
+        source.set(ReplyClaims(offers: [], statuses: [try world.status(.delivered, reply: sent)]))
+        await board.refresh()
+        let card = try #require(board.cards(at: Self.end).first)
+        #expect(card.endedOffer != nil && card.status == .delivered && card.write == .none)
+        let other = try ReplyWorld()
+        let digest = [UInt8](repeating: 9, count: 32)
+        let otherBoard = Self.board(other)
+        otherBoard.receive(ReplyClaims(offers: [try other.offer()], statuses: [try other.status(.delivered, reply: digest)]))
+        #expect(otherBoard.cards(at: Self.end).first?.status == .ended)
+    }
+
+    /// Open and ended cards stand together newest first, by their mint
+    /// time, then by name.
+    @Test func openAndEndedCardsStandNewestFirst() throws {
+        let third: [UInt8] = Array(0x41...0x50)
+        let slots: [[UInt8]] = [ReplyWorld.slot, ReplyWorld.otherSlot, third]
+        let now = Date(timeIntervalSince1970: TimeInterval(ReplyWorld.minted + 200))
+        // Minted one after the other, then all at once: the second is open,
+        // the two others have ended.
+        for step in [10, 0] {
+            let world = try ReplyWorld()
+            let board = Self.board(world)
+            let offers: [ReplyOfferClaim] = try slots.enumerated().map { index, slot in
+                let minted: Int = ReplyWorld.minted + index * step
+                return try world.offer(slot: slot, minted: minted, expires: minted + (index == 1 ? 600 : 100))
+            }
+            board.receive(ReplyClaims(offers: offers, statuses: [try world.status(.withdrawn), try world.status(.expired, slot: third)]))
+            let cards = board.cards(at: now)
+            #expect(cards.map(\.slot) == [third, ReplyWorld.otherSlot, ReplyWorld.slot], "\(step) s apart")
+            #expect(cards.map { $0.endedOffer != nil } == [true, false, true], "\(step) s apart")
+        }
+    }
+
+    /// The card stays until ten minutes past the offer's end, on the moment
+    /// the cards are asked for: with no refresh in between, the board still
+    /// holds the entry.
+    @Test func anEndedCardLeavesTenMinutesPastTheEnd() async throws {
+        let world = try ReplyWorld()
+        let board = Self.board(world, source: Source(ReplyClaims(offers: [try world.offer()], statuses: [try world.status(.expired)])))
+        await board.refresh()
+        let last = try #require(board.cards(at: Self.end.addingTimeInterval(599)).first)
+        #expect(last.endedOffer != nil && last.status == .expired)
+        #expect(board.cards(at: Self.gone).isEmpty && board.cards(at: Self.gone.addingTimeInterval(1)).isEmpty)
+        #expect(board.held[ReplyWorld.slot]?.offer != nil && board.held[ReplyWorld.slot]?.status != nil, "the entry is still held")
+    }
+
+    /// Entering the background leaves no card; the next refresh checks the
+    /// held claims again, and the same card is back, whether that read finds
+    /// no record of the slot or fails. A refresh ten minutes past the
+    /// offer's end gives none.
+    @Test func anEndedCardComesBackOnceItsClaimsAreCheckedAgain() async throws {
+        let world = try ReplyWorld()
+        let claim = try world.offer()
+        let source = Source(ReplyClaims(offers: [claim], statuses: [try world.status(.answeredAtMac)]))
+        let board = Self.board(world, source: source)
+        await board.refresh()
+        let now = Self.end.addingTimeInterval(599)
+        world.clock.set(now)
+        let ended = board.cards(at: now)
+        #expect(ended.count == 1 && ended.first?.endedOffer?.label == claim.label && ended.first?.endedOffer?.minted == claim.minted)
+        #expect(ended.first?.status == .answeredAtMac)
+        let reads: [(String, ReplyClaims?)] = [("no record", ReplyClaims(offers: [], statuses: [])), ("a failed read", nil)]
+        for (name, read) in reads {
+            source.set(read)
+            board.enteredBackground()
+            #expect(board.cards(at: now).isEmpty, "\(name): none while away")
+            await board.refresh()
+            #expect(board.cards(at: now) == ended, "\(name): the same card")
+        }
+        #expect(source.reads == 3)
+        board.enteredBackground()
+        world.clock.set(Self.gone)
+        await board.refresh()
+        #expect(board.cards(at: Self.gone).isEmpty && board.cards(at: now).isEmpty && board.held.isEmpty)
+    }
+
+    /// The screens' clock runs from before the offer's end to its end, and
+    /// on, each minute, to the moment its card leaves; then it stops. So it
+    /// does without a status, which may come after the end.
+    @Test(arguments: [true, false]) func theClockRunsOnUntilTheCardLeaves(_ hasStatus: Bool) async throws {
+        let world = try ReplyWorld()
+        let board = Self.board(world)
+        board.receive(ReplyClaims(offers: [try world.offer()], statuses: hasStatus ? [try world.status(.expired)] : []))
+        for early: TimeInterval in [-600, -1] { #expect(board.nextClose(after: Self.end.addingTimeInterval(early)) == Self.end) }
+        for late: TimeInterval in [0, 1, 599] { #expect(board.nextClose(after: Self.end.addingTimeInterval(late)) == Self.gone) }
+        for over: TimeInterval in [0, 1] { #expect(board.nextClose(after: Self.gone.addingTimeInterval(over)) == nil) }
+
+        let start = Self.end.addingTimeInterval(-90)
+        world.clock.set(start)
+        let waits = Notes<Date>()
+        var drawn: [Date] = []
+        await PendingRequestSheet.follow(clock: PendingRequestScreenTests.sheetClock(world.clock, waits: waits),
+                                         closes: { board.nextClose(after: $0) }, redraw: { drawn.append($0) })
+        let toItsEnd: [Date] = PendingRequestSheet.schedule(now: start, until: Self.end)
+        let toItsLeaving: [Date] = PendingRequestSheet.schedule(now: PendingRequestSheet.justAfter(Self.end), until: Self.gone)
+        #expect(waits.all == Array(toItsEnd.dropFirst()) + Array(toItsLeaving.dropFirst()))
+        #expect(waits.all.count == 12, "a minute before its end, its end, and ten minutes on")
+        try #require(drawn.count == 13)
+        #expect(drawn[0] == start)
+        #expect(drawn[12] > Self.gone && drawn[12] < Self.gone.addingTimeInterval(0.001))
+        #expect(board.cards(at: drawn[12]).isEmpty, "the last redraw is without the card")
+        // Each redraw past the end moves the ended card's time line.
+        let lines: [String] = drawn.filter { $0 > Self.end }.flatMap { moment in
+            board.cards(at: moment).compactMap(\.endedOffer).map { ReplyScreen.endedAgeLine(minted: $0.mintedAt, now: moment) }
+        }
+        let expected: [String] = hasStatus ? (10...19).map { "Offered \($0) min ago" } : []
+        #expect(lines == expected)
+    }
+
+    /// With two offers the clock's next moment is the earliest of their
+    /// four, a status or not.
+    @Test func theNextMomentIsTheEarliestOfEveryOffers() throws {
+        let world = try ReplyWorld()
+        let board = Self.board(world)
+        board.receive(ReplyClaims(offers: [try world.offer(expires: ReplyWorld.minted + 300), try world.offer(slot: ReplyWorld.otherSlot)],
+                                  statuses: [try world.status(.withdrawn)]))
+        #expect(board.held.count == 2)
+        let moments: [Date] = [0, 300, 600, 900, 1_200].map { Date(timeIntervalSince1970: TimeInterval(ReplyWorld.minted + $0)) }
+        for (moment, next) in zip(moments, moments.dropFirst()) {
+            #expect(board.nextClose(after: moment) == next && board.nextClose(after: next.addingTimeInterval(-1)) == next)
+        }
+        #expect(board.nextClose(after: moments[4]) == nil)
     }
 
     // MARK: When the checks run
