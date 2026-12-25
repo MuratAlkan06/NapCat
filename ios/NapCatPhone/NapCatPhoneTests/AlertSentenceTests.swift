@@ -11,8 +11,43 @@ import UIKit
 @Suite struct AlertSentenceTests {
     typealias Subject = AlertSentence.Subject
 
+    /// The Mac's sentences that name a project, as its own tests spell them:
+    /// each kind with and without its minutes, prompts and counts.
+    static let named: [(body: String, subject: Subject)] = [
+        ("A Claude session finished in “garden” after 42 min — none still working on this Mac", .finished),
+        ("A Claude session finished in “garden” after 42 min — 1 still working on this Mac", .finished),
+        ("A Claude session finished in “garden” — none still working on this Mac", .finished),
+        ("A Claude session finished in “garden” — 3 still working on this Mac", .finished),
+        ("2 Claude sessions finished in “garden” — none still working on this Mac", .finished),
+        ("2 Claude sessions finished in “garden” — 1 still working on this Mac", .finished),
+        ("12 Claude sessions finished in “garden” — 3 still working on this Mac", .finished),
+        ("Claude is waiting for you in “garden”", .waiting),
+        ("Claude is waiting for you in “garden” — 12 min in", .waiting),
+        ("Claude is waiting for you in “garden” — 12 min in — 1 other still working on this Mac", .waiting),
+        ("Claude is waiting for you in “garden” — 3 others still working on this Mac", .waiting),
+        ("Claude is waiting for you in “garden” — 12 min in — 1 Bash permission prompt", .waiting),
+        ("Claude is waiting for you in “garden” — 12 min in — 3 permission prompts — 1 other still working on this Mac", .waiting),
+        ("Claude is asking you a question in “garden”", .asking),
+        ("Claude is asking you a question in “garden” — 3 min in", .asking),
+        ("Claude is asking you a question in “garden” — 3 min in — 1 Bash permission prompt — 1 other still working on this Mac", .asking),
+    ]
+
+    /// Names with a space, hyphens, underscores, a digit after a hyphen and
+    /// after an underscore, and one that reads like the sentence around it.
+    static let names = ["my garden", "ab-compatibility-system", "claude_code_helpers", "release-2026", "notes_2026 (old)", "2 min in"]
+
     /// Every shape of sentence the Mac sends, with short and long counts.
-    static let bodies: [(body: String, subject: Subject)] = [
+    /// AMENDED (#426, deliberate): the named ones join (was: the ones that
+    /// name no project alone).
+    static let bodies: [(body: String, subject: Subject)] = {
+        let kinds: [Int] = [1, 9, 15, 0, 12, 8]
+        let others: [(body: String, subject: Subject)] = zip(names, kinds).map { (name: String, kind: Int) in
+            (named[kind].body.replacingOccurrences(of: "garden", with: name), named[kind].subject)
+        }
+        return unnamed + named + others
+    }()
+
+    static let unnamed: [(body: String, subject: Subject)] = [
         ("A Claude session finished — none still working", .finished),
         ("A Claude session finished after 23 min — 1 still working", .finished),
         ("A Claude session finished after 1117 min — 12 still working", .finished),
@@ -133,6 +168,19 @@ import UIKit
         }
     }
 
+    /// The marks a name stands between are the ones the Mac writes, straight
+    /// after a named kind's opening words. A mark changed there fails this:
+    /// then change `AlertSentence.nameMarks` with it.
+    @Test func theMarksAreTheMacs() throws {
+        let policy = SettingsReachabilityTests.flat(
+            try String(contentsOf: CloudKitStructureTests.repoRoot.appendingPathComponent(Self.policyFile), encoding: .utf8))
+        let lines = [#"static let nameOpeningMark = "\u{201C}""#, #"static let nameClosingMark = "\u{201D}""#,
+                     #"return " in " + nameOpeningMark + project.text + nameClosingMark"#]
+        for line in lines { #expect(policy.contains(line), "the Mac's marks changed: change the phone's") }
+        #expect(AlertSentence.names("garden", in: "\u{201C}garden\u{201D}"))
+        for (body, _) in Self.named { #expect(AlertSentence.names("garden", in: body), "\(body)") }
+    }
+
     // MARK: Where a line may break
 
     /// Only spaces change, and only into spaces that hold: everything read
@@ -163,20 +211,25 @@ import UIKit
         for (body, _) in Self.bodies {
             let row = AlertRow(alert: PhoneAlert(body: body, lane: .session, firedAt: .now), time: AlertTime(drawn: "2 min. ago", spoken: "2 minutes ago"))
             #expect(row.spoken == "Session alert, 2 minutes ago. \(body)")
-            #expect(!row.spoken.contains("\u{A0}"))
+            #expect(!row.spoken.contains("\u{A0}") && !row.spoken.contains(AlertSentence.breakPoint))
         }
     }
 
     /// Drawn, at every text size, on a small and a large iPhone: no word is
     /// broken, a number is on its word's line, and no line begins with a dash.
+    /// AMENDED (#426, deliberate): read against the string as it is drawn,
+    /// break points and all, which draw nothing themselves (was: against the
+    /// sentence without them).
     @Test(arguments: DynamicTypeSize.allCases) @MainActor func theWordsAreWholeOnEveryLine(_ size: DynamicTypeSize) throws {
         for width in AlertRowTests.widths {
             for (body, _) in Self.bodies {
                 let texts = try AlertRowTests.read(body, width: width, size: size)
-                let drawn = Array(AlertSentence.drawn(body).utf16)
-                #expect(texts.sentence.broken(in: AlertSentence.drawn(body)).isEmpty, "\(width): \(texts.sentence.broken(in: AlertSentence.drawn(body)))")
+                let text = AlertSentence.breakable(AlertSentence.drawn(body))
+                let drawn = Array(text.utf16)
+                #expect(texts.sentence.broken(in: text).isEmpty, "\(width): \(texts.sentence.broken(in: text))")
                 let there: Set<Int> = Set(texts.sentence.lines.flatMap { $0 })
-                #expect(drawn.indices.allSatisfy { there.contains($0) || drawn[$0] == 0x20 }, "\(width): '\(body)' is cut")
+                let unseen: [UInt16] = [0x20] + AlertSentence.breakPoint.utf16
+                #expect(drawn.indices.allSatisfy { there.contains($0) || unseen.contains(drawn[$0]) }, "\(width): '\(body)' is cut")
                 for line in texts.sentence.lines {
                     #expect(drawn[try #require(line.first)] != 0x2014, "\(width): a line of '\(body)' begins with a dash")
                 }

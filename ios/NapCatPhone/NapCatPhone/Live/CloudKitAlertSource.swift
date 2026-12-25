@@ -12,8 +12,9 @@ import os
 ///
 /// It reads what the Mac's `CloudKitMessageSender` writes: one record per
 /// alert in the owner's PRIVATE database, default zone of
-/// `AlertWire.containerIdentifier`, record type `AlertWire.recordType`,
-/// exactly the three `AlertWire.Field`s, named `<lane>-<epoch milliseconds>`.
+/// `AlertWire.containerIdentifier`, record type `AlertWire.recordType`, the
+/// `AlertWire.Field`s (`project` only on an alert that names one), named
+/// `<lane>-<epoch milliseconds>`.
 ///
 /// The phone OWNS the alert push subscription (the frozen F3 ADR; the Mac
 /// refuses to create it in Production), and since #194 the prompt one
@@ -196,13 +197,16 @@ actor CloudKitAlertSource: AlertSource {
     /// another record type, a missing or mistyped field, an empty body, or a
     /// lane outside `AlertWire.Lane` (the F3 spike's own test records carry
     /// lane "spike"). The record name is kept verbatim: it is the dedupe key.
+    /// `project` is optional: a record without it, or with one the alert
+    /// does not take (`PhoneAlert.project`), is an alert without a project.
     static func alert(from record: CKRecord) -> PhoneAlert? {
         guard record.recordType == AlertWire.recordType,
               let body = record[AlertWire.Field.body.rawValue] as? String, !body.isEmpty,
               let rawLane = record[AlertWire.Field.lane.rawValue] as? String,
               let lane = AlertWire.Lane(rawValue: rawLane),
               let firedAt = record[AlertWire.Field.firedAt.rawValue] as? Date else { return nil }
-        return PhoneAlert(body: body, lane: lane, firedAt: firedAt, recordName: record.recordID.recordName)
+        return PhoneAlert(body: body, lane: lane, firedAt: firedAt, project: record[AlertWire.Field.project.rawValue] as? String,
+                          recordName: record.recordID.recordName)
     }
 
     // MARK: - F4 permission prompts (slice S3; pure, fixture-tested)

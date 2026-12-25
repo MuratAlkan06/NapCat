@@ -17,7 +17,7 @@ struct AlertRow: View {
     var body: some View {
         Group {
             if typeSize.isAccessibilitySize {
-                WholeWords(text: AlertSentence.drawn(alert.body), font: theme.bodyFont) {
+                WholeWords(text: drawnBody, font: theme.bodyFont, smallest: .smallestWithAName) {
                     VStack(alignment: .leading, spacing: theme.innerGap) {
                         HStack(alignment: .firstTextBaseline, spacing: theme.innerGap) {
                             glyph
@@ -61,8 +61,13 @@ struct AlertRow: View {
             .foregroundStyle(alert.lane.severity == .nominal ? theme.accent : theme.tint(for: alert.lane.severity))
     }
 
+    /// The Mac's words with the places a line may and may not break. Only
+    /// the drawing has it.
+    private var drawnBody: String { AlertSentence.breakable(AlertSentence.drawn(alert.body)) }
+
     private var sentence: some View {
-        Text(verbatim: AlertSentence.drawn(alert.body))
+        Text(verbatim: drawnBody)
+            .unhyphenated()
             .font(theme.bodyFont)
             .foregroundStyle(theme.ink)
             .fixedSize(horizontal: false, vertical: true)

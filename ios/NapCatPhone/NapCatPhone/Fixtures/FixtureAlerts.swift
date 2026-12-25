@@ -15,9 +15,10 @@ enum FixtureSet: String, CaseIterable, Sendable {
 }
 
 /// Synthetic alerts, newest first. Every body is written exactly as the Mac
-/// generates it (`LidGuardPolicy.messageBody`: counts, minutes and a clock
-/// time only). No topic, server, host or user name appears anywhere. There
-/// are more than eight rows, so the list scrolls on every iPhone.
+/// generates it for an alert that names no project
+/// (`LidGuardPolicy.messageBody`: counts, minutes and a clock time only). No
+/// topic, server, host or user name appears anywhere. There are more than
+/// eight rows, so the list scrolls on every iPhone.
 enum FixtureAlerts {
     static func recent(now: Date, calendar: Calendar = .current) -> [PhoneAlert] {
         func minutesAgo(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }

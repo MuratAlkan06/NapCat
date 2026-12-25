@@ -106,6 +106,8 @@ import UIKit
     /// 64 characters in one piece, the most a project's name or a tool's has.
     nonisolated static let project = "a_project_folder_named_in_one_piece_that_is_sixty_four_long_0123"
     nonisolated static let tool = "mcp__a_server_with_a_long_name__a_tool_named_in_one_piece_too_64"
+    /// And a project's of 64 with no place a line may break at.
+    nonisolated static let onePiece = "aprojectfoldernamedinonepiecewithnoplacetobreakthatissixtyfour64"
 
     static func unknown(_ word: String, _ lane: AlertWire.Lane) -> PhoneAlert {
         PhoneAlert(body: "Something new: \(word) is done", lane: lane, firedAt: .now)
@@ -114,8 +116,11 @@ import UIKit
     /// Everywhere a text gets smaller to keep its words whole, a word too
     /// long for the smallest size wraps there: what holds it is as wide as
     /// its place, at every text size, and all of the word is there.
+    /// AMENDED (#426, deliberate): a project's name with no place to break
+    /// wraps at the owner's text size, or at the third accessibility size
+    /// where that is larger (was: at the smallest size, whatever the owner's).
     @Test(arguments: DynamicTypeSize.allCases) func nothingIsWiderThanItsPlace(_ size: DynamicTypeSize) throws {
-        #expect(Self.project.count == 64 && Self.tool.count == 64)
+        #expect(Self.project.count == 64 && Self.tool.count == 64 && Self.onePiece.count == 64)
         let font: Font = Self.theme.headlineFont
         for long in [Self.project, Self.tool, String(repeating: "W", count: 64)] {
             let views: [(String, AnyView)] = [
@@ -139,12 +144,10 @@ import UIKit
                 }
             }
         }
-        func lineHeight(at size: DynamicTypeSize) throws -> CGFloat {
-            let texts = TextProbe.read(Self.card(project: Self.project), width: 343, size: size)
-            let project = try #require(texts.first { $0.lines.flatMap { $0 }.count >= 64 })
-            return project.frame.height / CGFloat(project.lines.count)
-        }
-        #expect(abs(try lineHeight(at: size) - lineHeight(at: .xSmall)) <= 1)
+        let texts = TextProbe.read(Self.card(project: Self.onePiece), width: 343, size: size)
+        let drawn: CGFloat = try #require(texts.first { $0.lines.flatMap { $0 }.count >= 64 }).letterHeight
+        let wanted: CGFloat = try LongNameTests.letterHeight(Self.theme.projectFont, min(size, .accessibility3))
+        #expect(abs(drawn - wanted) <= 0.5, "\(drawn), not \(wanted)")
     }
 
     /// The text is no smaller than its longest word needs: at the owner's
@@ -201,12 +204,16 @@ import UIKit
 
     /// What a line may not break: the text between its spaces, a hyphenated
     /// name's parts, each once. An unbreakable space and a hyphen before a
-    /// digit are no places to break.
+    /// digit are no places to break. AMENDED (#426, deliberate): a break point
+    /// after an underscore is one, and an underscore without one is not (was:
+    /// a hyphen alone).
     @Test func aHyphenIsAPlaceToBreak() {
         func words(_ text: String) -> [String] { WholeWords<EmptyView>.words(of: text) }
-        #expect(words("ml-observability-system") == ["ml-", "observability-", "system"])
+        #expect(words("ab-compatibility-system") == ["ab-", "compatibility-", "system"])
         #expect(words("release-2026 of my-app") == ["release-2026", "of", "my-", "app"])
         #expect(words("one two\none 12\u{A0}min") == ["one", "two", "12\u{A0}min"])
+        #expect(words(AlertSentence.breakable("claude_code_helpers of release_2026")) == ["claude_", "code_", "helpers", "of", "release_", "2026"])
+        #expect(words("claude_code_helpers of release_2026") == ["claude_code_helpers", "of", "release_2026"])
         #expect(words("").isEmpty)
     }
 
@@ -354,14 +361,16 @@ import UIKit
     }
 
     /// Its words, whole at every text size on either iPhone: the tool, the
-    /// project (broken at its hyphens only) and the age. None of them is
-    /// smaller than an alert's sentence.
+    /// project (broken at its hyphens and underscores only) and the age. None
+    /// of them is smaller than an alert's sentence. AMENDED (#426,
+    /// deliberate): the project is read as it is drawn (was: broken at its
+    /// hyphens only).
     @Test(arguments: DynamicTypeSize.allCases) func theWaitingCardsWordsAreWhole(_ size: DynamicTypeSize) throws {
         let age: String = ReceiverScreen.age(of: Self.card().request, at: ReceiverScreenTests.ageStart, style: .short)
         for width in Self.widths {
-            for (tool, project) in [("Bash", "napcat"), ("NotebookEdit", "weather-station"), ("Bash", "ml-observability-system"), ("Write", "a_long_name_in_one_piece")] {
+            for (tool, project) in [("Bash", "napcat"), ("NotebookEdit", "weather-station"), ("Bash", "ab-compatibility-system"), ("Write", "a_long_name_in_one_piece")] {
                 let texts = TextProbe.read(Self.card(tool, project: project), width: width, size: size)
-                for words in [tool, project, age] {
+                for words in [tool, AlertSentence.breakable(project), age] {
                     let drawn = texts.filter { $0.lines.flatMap { $0 }.count == words.utf16.count || $0.lines.flatMap { $0 }.max() == words.utf16.count - 1 }
                     #expect(!drawn.isEmpty, "\(width): '\(words)' is not whole on the card")
                     #expect(drawn.contains { $0.broken(in: words).isEmpty }, "\(width) \(words): \(drawn.map(\.lines))")

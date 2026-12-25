@@ -24,13 +24,20 @@ import UIKit
             }
         }
 
-        /// The words of `text` that stand on more than one line. A name may
-        /// break after its hyphen: its parts are words.
+        /// How tall its letters stand, line spacing left out: it tells the
+        /// text size, however many lines there are.
+        var letterHeight: CGFloat { places.flatMap(\.values).map(\.height).max() ?? 0 }
+
+        /// The words of `text`, the string as it is drawn, that stand on more
+        /// than one line. A name may break after its hyphen: its parts are
+        /// words. AMENDED (#426, deliberate): and at a break point, which
+        /// takes one place in the text as a space does (was: after a hyphen
+        /// alone).
         func broken(in text: String) -> [String] {
             let hyphen = try! Regex(#"-(?=\p{L})"#)
             var offset = 0
             var cut: [String] = []
-            for word in text.components(separatedBy: " ") {
+            for word in text.components(separatedBy: CharacterSet(charactersIn: " \(AlertSentence.breakPoint)")) {
                 for part in word.replacing(hyphen, with: "-\n").components(separatedBy: "\n") {
                     let held = offset..<(offset + part.utf16.count)
                     if lines.filter({ line in line.contains(where: held.contains) }).count != 1 { cut.append(part) }
