@@ -16,21 +16,24 @@ import UIKit
 struct ReplyRoot: View {
     let board: ReplyBoard
     let clock: SheetClock
+    let touchClock: TouchClock
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.theme) private var theme
     /// The moment the screen is drawn for, kept current by the clock.
     @State private var now: Date
 
-    init(board: ReplyBoard, clock: SheetClock = .system) {
+    init(board: ReplyBoard, clock: SheetClock = .system, touchClock: TouchClock = .system) {
         self.board = board
         self.clock = clock
+        self.touchClock = touchClock
         _now = State(initialValue: clock.now())
     }
 
     var body: some View {
         NavigationStack {
             ReplyScreen(cards: board.cards(at: now), now: now, biometry: board.biometry,
+                        waiting: 0, terms: TouchTerms(clock: touchClock, isActive: scenePhase == .active),
                         edit: { slot, text in board.edit(slot, text: text) },
                         send: { slot in Task { await board.send(slot) } })
                 .refreshable { await board.refresh() }
@@ -65,27 +68,35 @@ struct ReplyRoot: View {
 /// return to the foreground, on a pull, as the Replies switch changes, as
 /// Settings or the launch's pairing sheet closes, and as the pairing changes)
 /// and drops what it verified as the app enters the background; a pull here
-/// reads it too. It runs no check itself, as `ReplyRoot`.
+/// reads it too. It runs no check itself, as `ReplyRoot`. It says how many
+/// prompts wait on the main screen (#422), by their number alone.
 struct ReplySheet: View {
     nonisolated static let done = "Done"
 
     let board: ReplyBoard
+    /// How many prompts wait on the main screen (#422).
+    let waiting: Int
     let clock: SheetClock
+    let touchClock: TouchClock
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.theme) private var theme
     /// The moment the screen is drawn for, kept current by the clock.
     @State private var now: Date
 
-    init(board: ReplyBoard, clock: SheetClock = .system) {
+    init(board: ReplyBoard, waiting: Int, clock: SheetClock = .system, touchClock: TouchClock = .system) {
         self.board = board
+        self.waiting = waiting
         self.clock = clock
+        self.touchClock = touchClock
         _now = State(initialValue: clock.now())
     }
 
     var body: some View {
         NavigationStack {
             ReplyScreen(cards: board.cards(at: now), now: now, biometry: board.biometry,
+                        waiting: waiting, terms: TouchTerms(clock: touchClock, isActive: scenePhase == .active),
                         edit: { slot, text in board.edit(slot, text: text) },
                         send: { slot in Task { await board.send(slot) } })
                 .refreshable { await board.refresh() }
@@ -145,6 +156,13 @@ struct ReplyScreen: View {
     nonisolated static func endedAgeLine(minted: Date, now: Date) -> String {
         let minutes = Int(now.timeIntervalSince(minted) / 60)
         return minutes < 1 ? "Offered just now" : "Offered \(minutes) min ago"
+    }
+
+    /// How many prompts wait on the main screen (#422), by their number
+    /// alone; nil when none does.
+    nonisolated static func promptsWaiting(_ count: Int) -> PhoneLine? {
+        guard count > 0 else { return nil }
+        return PhoneLine(text: count == 1 ? "1 prompt is waiting" : "\(count) prompts are waiting", severity: .info)
     }
 
     /// What the rule says of the draft: a draft it refuses is a warning, since
@@ -267,6 +285,10 @@ struct ReplyScreen: View {
     let cards: [ReplyCard]
     let now: Date
     let biometry: BiometricAvailability
+    /// How many prompts wait on the main screen (#422).
+    let waiting: Int
+    /// What each Send takes a touch on (#422).
+    let terms: TouchTerms
     let edit: ([UInt8], String) -> Void
     let send: ([UInt8]) -> Void
 
@@ -284,7 +306,10 @@ struct ReplyScreen: View {
                     .modifier(HeroBox())
                 }
                 ForEach(cards) { card in
-                    ReplyCardView(card: card, now: now, biometry: biometry, edit: edit, send: send)
+                    ReplyCardView(card: card, now: now, biometry: biometry, terms: terms, edit: edit, send: send)
+                }
+                if let line = Self.promptsWaiting(waiting) {
+                    CaptionLine(line: line)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -305,6 +330,7 @@ private struct ReplyCardView: View {
     let card: ReplyCard
     let now: Date
     let biometry: BiometricAvailability
+    let terms: TouchTerms
     let edit: ([UInt8], String) -> Void
     let send: ([UInt8]) -> Void
 
@@ -360,7 +386,8 @@ private struct ReplyCardView: View {
     }
 
     /// The draft's field, its preview (the same bytes, marked), the rule's
-    /// verdict and Send, on only while the board says a reply can go.
+    /// verdict and Send, on only while the board says a reply can go, and
+    /// behind the gate for this card and this draft (#422).
     @ViewBuilder private func draft(_ composer: ReplyComposer) -> some View {
         header(ReplyScreen.draftHeader)
         ReplyTextInput(text: composer.text, editable: !composer.isFrozen, ink: theme.ink, changed: { edit(card.slot, $0) })
@@ -377,7 +404,7 @@ private struct ReplyCardView: View {
                 .outcomeLines()
         }
         if case .available(let kind) = biometry {
-            Button(action: { send(card.slot) }) {
+            GatedButton(target: card.slot, bytes: composer.bytes, terms: terms, action: { send(card.slot) }) {
                 Text(verbatim: ReplyScreen.sendTitle(kind, again: composer.isFrozen))
             }
             .buttonStyle(RequestButtonStyle(emphasis: .accent))

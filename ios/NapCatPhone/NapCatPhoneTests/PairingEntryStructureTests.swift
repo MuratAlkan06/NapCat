@@ -73,9 +73,13 @@ import Testing
         "Settings/SettingsScreen.swift": [pairAction: 1],
     ])
     /// AMENDED (#194 polish): the launch's pairing sheet reads the prompts
-    /// once as it closes, on its own line (`PushWiringTests`).
-    static let sheetFlagSites = CloudKitStructureTests.appSites([
-        "NapCatPhoneApp.swift": ["@State private var showsPairing: Bool": 1, PushWiringTests.pairingDismissSync: 1],
+    /// once as it closes (`PushWiringTests`).
+    /// AMENDED (#422, deliberate): the root's value for it is given by the
+    /// launch alone and drawn at one line (was: a flag of its own, set at the
+    /// launch alone).
+    static let sheetValueSites = CloudKitStructureTests.appSites([
+        "NapCatPhoneApp.swift": ["case .pairing:": 1],
+        "Model/RootSheet.swift": ["if pairs { return .pairing }": 1, "case .settings, .pairing: true": 1, "case .pairing, .prompt, .replies: false": 1],
     ])
     /// AMENDED (#178, a blank first sheet): Settings' sheet is presented BY
     /// its ceremony (`.sheet(item:)`), no longer by a flag raised beside it,
@@ -109,8 +113,8 @@ import Testing
                                                            rule: "the live pairing is named on its pinned lines alone")
         failures += CloudKitStructureTests.appSiteFailures(#"\bmakeCeremony\b"#, in: code, allowed: makeCeremonySites,
                                                            rule: "a live ceremony is made by Settings' Pair with Mac alone")
-        failures += CloudKitStructureTests.appSiteFailures(#"\bshowsPairing\b"#, in: code, allowed: sheetFlagSites,
-                                                           rule: "a pairing sheet opens on its pinned flags alone")
+        failures += CloudKitStructureTests.appSiteFailures(#"(?<![\w)\]?!.])\.\s*pairing\b|\bRootSheet\s*\.\s*pairing\b"#, in: code, allowed: sheetValueSites,
+                                                           rule: "a pairing sheet opens at the launch alone")
         failures += CloudKitStructureTests.appSiteFailures(#"\bceremony\b"#, in: code.filter { $0.path == settingsFile },
                                                            allowed: settingsCeremonySites,
                                                            rule: "Settings' sheet opens on its own ceremony, set by the tap alone")
@@ -143,6 +147,8 @@ import Testing
             ("the live pairing opened by the root at launch", Self.mutate(app, root) {
                 $0.replacingOccurrences(of: "        .task { await feed.start() }\n",
                                         with: "        .task { await feed.start() }\n        .task { _ = inbox.pairing?.makeCeremony() }\n") }),
+            ("the launch's pairing sheet opened by a tap", Self.mutate(app, root) {
+                $0.replacingOccurrences(of: "openReplies: { hear(.chosen(.replies)) }", with: "openReplies: { hear(.chosen(.pairing)) }") }),
             ("the action making no ceremony", Self.mutate(app, settings) {
                 $0.replacingOccurrences(of: "                " + Self.pairAction + "\n", with: "") }),
             ("Settings' sheet back on a flag beside its ceremony (#178)", Self.mutate(app, settings) {
@@ -173,7 +179,7 @@ import Testing
         }
         // Over-match control: a doc comment naming the shapes.
         #expect(Self.entryFailures(Self.mutate(app, settings) {
-            $0 + "\n/// never pairing.makeCeremony() on appear, never showsPairing = true but on the tap, never a LivePairing elsewhere,"
+            $0 + "\n/// never pairing.makeCeremony() on appear, never RootSheet.pairing but at the launch, never a LivePairing elsewhere,"
                 + "\n/// never ceremony = nil by hand"
         }).isEmpty)
     }

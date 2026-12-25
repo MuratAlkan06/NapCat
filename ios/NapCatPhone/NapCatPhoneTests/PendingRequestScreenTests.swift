@@ -30,6 +30,12 @@ import UIKit
         .sending(.allow, afterUnconfirmed: true), .sending(.deny, afterUnconfirmed: true),
     ]
 
+    /// Every note again, on a request with another end.
+    static let everyNoteToAnotherEnd: [RequestStatus] = everyStatus.compactMap { status in
+        guard case .pending(let until, let note?) = status else { return nil }
+        return .pending(until: until.addingTimeInterval(-60), note: note)
+    }
+
     // MARK: The words
 
     /// Every line the screen can show is in the caption register: one state
@@ -396,8 +402,8 @@ import UIKit
     /// usual footnote; once iCloud left it unconfirmed, the footnote says
     /// "if it is still open" and keeps saying so while the answer is sent
     /// again (its match asked for, its save under way) and after that
-    /// resend comes back unconfirmed too. VoiceOver hears the note once,
-    /// as it first appears, and nothing else on the way (#154).
+    /// resend comes back unconfirmed too. VoiceOver hears the note each time
+    /// it comes, and nothing else on the way (#154, #422).
     @Test(arguments: ApprovalWire.Verdict.allCases)
     func aResendUnderWayKeepsTheUnconfirmedFootnote(_ verdict: ApprovalWire.Verdict) async {
         let clock: TestClock = TestClock()
@@ -432,7 +438,35 @@ import UIKit
         #expect(footnotes == [usual, usual, usual, ifOpen, ifOpen, ifOpen, ifOpen])
         let spoken: [String?] = zip(seen, seen.dropFirst()).map { PendingRequestScreen.announcement(from: $0, to: $1, at: clock.now) }
         let note: String? = unconfirmed.note?.spoken
-        #expect(spoken == [nil, nil, note, nil, nil, nil])
+        // AMENDED (#422, deliberate): told again as the resend comes back to it
+        // (was: once, as it first appeared).
+        #expect(spoken == [nil, nil, note, nil, nil, note])
+    }
+
+    /// Over the inbox's own states: a match that was refused, a key that did
+    /// not sign and a save that failed are each told as they come, and told
+    /// again when the next try comes to the same (#422).
+    @Test(arguments: [RequestNote.notConfirmed, .unsigned, .unsent], ApprovalWire.Verdict.allCases)
+    func aNoteIsToldEachTimeItComes(_ note: RequestNote, _ verdict: ApprovalWire.Verdict) async {
+        let world = RequestAnsweringTests.World(confirms: note != .notConfirmed, outcome: .failed)
+        if note == .unsigned { world.keys.enclave.forced = .notAuthorized }
+        var seen: [RequestStatus] = []
+        let look: () -> Void = { if let status = world.inbox.status(of: world.request.id) { seen.append(status) } }
+        world.gate.during = look
+        look()
+        for _ in 0..<2 {
+            await world.answer(verdict)
+            look()
+        }
+        let until: Date = world.request.expiresAt
+        let noted: RequestStatus = .pending(until: until, note: note)
+        #expect(seen == [.pending(until: until, note: nil), .confirming(verdict), noted, .confirming(verdict), noted])
+        let changes: [(RequestStatus, RequestStatus)] = Array(zip(seen, seen.dropFirst()))
+        let spoken: [String?] = changes.map { PendingRequestScreen.announcement(from: $0, to: $1, at: world.clock.now) }
+        #expect(noted.note != nil && spoken == [nil, noted.note?.spoken, nil, noted.note?.spoken])
+        let felt: [OutcomeFeel?] = changes.map { PendingRequestScreen.feel(from: $0, to: $1, at: world.clock.now) }
+        let own: OutcomeFeel? = noted.note.flatMap { OutcomeFeel($0, isConfirmation: false) }
+        #expect(own != nil && felt == [nil, own, nil, own])
     }
 
     /// The glyphs exist in the system's set.
@@ -488,44 +522,49 @@ import UIKit
     }
 
     /// VoiceOver hears "Sent" once, as an answer goes out, Allow or Deny,
-    /// in the Sent line's own words; no other change is announced, and no
-    /// announcement claims the Mac acted. AMENDED (the #154 design review):
-    /// but for the unconfirmed note as it first appears, in its own words
-    /// (`theUnconfirmedNoteIsAnnouncedOnce`); a resend under way is a state
-    /// like any other here.
-    @Test func theSentStateIsAnnouncedOnce() {
+    /// in the Sent line's own words, and a note each time it comes, that is
+    /// when the request carries one it did not carry just before, in the
+    /// note's; no other change is announced, and no announcement claims the
+    /// Mac acted. AMENDED (#422, deliberate): any note that comes (was: the
+    /// unconfirmed note alone, as it first appeared, #154); a resend under way
+    /// is a state like any other here.
+    @Test func theSentStateIsAnnouncedOnceAndANoteAsItComes() {
         #expect(PendingRequestScreen.announcement(from: .sending(.allow), to: .sent(.allow), at: Self.now)
                 == "Sent — Allow is saved; your Mac hasn't confirmed it")
         #expect(PendingRequestScreen.announcement(from: .sending(.deny), to: .sent(.deny), at: Self.now)
                 == "Sent — Deny is saved; your Mac hasn't confirmed it")
-        let states: [RequestStatus] = Self.everyStatus + Self.everyResend
+        // The same notes with another end: a note that stands is not told again.
+        let states: [RequestStatus] = Self.everyStatus + Self.everyResend + Self.everyNoteToAnotherEnd
+        var told: [String: Int] = [:]
         for old in states {
             for new in states {
                 let spoken = PendingRequestScreen.announcement(from: old, to: new, at: Self.now)
                 if case .sent = new, old != new {
                     #expect(spoken?.hasPrefix("Sent — ") == true, "\(old) → \(new)")
-                    for claim in ["Allowed", "Approved", "Denied", "Done"] {
-                        #expect(spoken?.contains(claim) == false, "\(old) → \(new) claims the Mac acted")
-                    }
-                } else if case .pending(_, .unconfirmed?) = new, old != new, !old.afterUnconfirmed {
-                    #expect(spoken != nil && spoken == new.note?.spoken, "\(old) → \(new)")
-                    for claim in ["Allowed", "Approved", "Denied", "Done"] {
-                        #expect(spoken?.contains(claim) == false, "\(old) → \(new) claims the Mac acted")
-                    }
+                    #expect(spoken == new.line(at: Self.now).spoken, "\(old) → \(new)")
+                } else if let note = new.note, note != old.note {
+                    #expect(spoken == note.spoken, "\(old) → \(new)")
                 } else {
                     #expect(spoken == nil, "\(old) → \(new) is announced")
                 }
+                guard let spoken else { continue }
+                told[spoken, default: 0] += 1
+                for claim in ["Allowed", "Approved", "Denied", "Done"] {
+                    #expect(!spoken.contains(claim), "\(old) → \(new) claims the Mac acted")
+                }
             }
         }
+        #expect(told.count == 7, "both Sent lines and the five notes: \(told)")
     }
 
-    /// VoiceOver hears the unconfirmed note once, as it first appears (the
-    /// screen posts it at high priority, as it does Sent), so the owner
-    /// learns only one answer is left to send. Back from a resend under way
-    /// (its match not given, or its save unconfirmed again) it is not
-    /// announced again, nor is anything that keeps the note (#154).
+    /// VoiceOver hears the unconfirmed note as it comes (the screen posts it
+    /// at high priority, as it does Sent), so the owner learns only one
+    /// answer is left to send; and again as a resend comes back to it (its
+    /// match not given, or its save unconfirmed again). While the note stands
+    /// it is not told again. AMENDED (#422, deliberate): told again after a
+    /// resend (was: once, #154).
     @Test(arguments: ApprovalWire.Verdict.allCases)
-    func theUnconfirmedNoteIsAnnouncedOnce(_ verdict: ApprovalWire.Verdict) {
+    func theUnconfirmedNoteIsAnnouncedEachTimeItComes(_ verdict: ApprovalWire.Verdict) {
         let until: Date = Self.now.addingTimeInterval(540)
         let unconfirmed: RequestStatus = .pending(until: until, note: .unconfirmed(verdict))
         let name: String = RequestStatus.name(verdict)
@@ -535,10 +574,13 @@ import UIKit
         for first in firsts {
             #expect(PendingRequestScreen.announcement(from: first, to: unconfirmed, at: Self.now) == words, "\(first)")
         }
-        let backs: [RequestStatus] = [.sending(verdict, afterUnconfirmed: true), .confirming(verdict, afterUnconfirmed: true),
-                                      unconfirmed]
+        let backs: [RequestStatus] = [.sending(verdict, afterUnconfirmed: true), .confirming(verdict, afterUnconfirmed: true)]
         for back in backs {
-            #expect(PendingRequestScreen.announcement(from: back, to: unconfirmed, at: Self.now) == nil, "\(back)")
+            #expect(PendingRequestScreen.announcement(from: back, to: unconfirmed, at: Self.now) == words, "\(back)")
+        }
+        let later: RequestStatus = .pending(until: until.addingTimeInterval(-60), note: .unconfirmed(verdict))
+        for standing in [unconfirmed, later] {
+            #expect(PendingRequestScreen.announcement(from: standing, to: unconfirmed, at: Self.now) == nil, "\(standing)")
         }
         let nexts: [RequestStatus] = [.confirming(verdict, afterUnconfirmed: true), .sending(verdict, afterUnconfirmed: true),
                                       .answered, .expired, .withdrawn]
@@ -858,6 +900,7 @@ import UIKit
     /// AMENDED (#154): each answer is drawn only while the offer holds it
     /// (`offers(_:)`), so after iCloud left an answer unconfirmed the other
     /// is not drawn at all.
+    /// AMENDED (#422): the sheet tells VoiceOver nothing of its own.
     static func wiringFailures(screen: String, sheet: String) -> [String] {
         let screenCode = SettingsReachabilityTests.flat(screen)
         let sheetCode = SettingsReachabilityTests.flat(sheet)
@@ -866,11 +909,14 @@ import UIKit
         where screenCode.contains(token) {
             failures.append("'\(token)' in the screen — it only hands answers to its closures")
         }
-        let shapes: [String] = [allowOfferShape, denyOfferShape, readOnlyOfferShape]
+        let shapes: [String] = [offerShape, allowOfferShape, denyOfferShape, denyPlaceShape, readOnlyOfferShape, targetShape]
         for shape in shapes where !screenCode.contains(shape) {
             failures.append("the screen lost '\(shape)'")
         }
-        if CloudKitStructureTests.occurrences(of: "Button(action:", in: screenCode) != 2 {
+        // AMENDED (#422, deliberate): two gated buttons and no other (was: two
+        // plain ones and no other).
+        if CloudKitStructureTests.occurrences(of: "GatedButton(", in: screenCode) != 2
+            || CloudKitStructureTests.hits(#"(?<!Gated)Button\s*\("#, in: screenCode) {
             failures.append("the screen must hold exactly the two answers")
         }
         for shape in ["allow: { Task { await inbox.allow(id) } }", "deny: { Task { await inbox.deny(id) } }", readOnlySheetShape]
@@ -880,19 +926,36 @@ import UIKit
         for token in ["writer", "confirm(", "DecisionWriter"] where sheetCode.contains(token) {
             failures.append("'\(token)' in the sheet — answers go through the inbox only")
         }
+        if sheetCode.contains("AccessibilityNotification") {
+            failures.append("an announcement in the sheet — what VoiceOver is told of a prompt is the screen's one site")
+        }
         return failures
     }
 
     /// Each answer drawn only while the offer holds it (#154).
     /// AMENDED (#194 design review): the offer is told whether the inbox is
     /// read only, and says so before anything else is weighed.
-    static let allowOfferShape: String = "let offer = Self.offer(for: status, biometry: biometry, key: key, readOnly: readOnly) "
-        + "if let caption = offer.caption { CaptionLine(line: caption) } "
-        + "if let kind = offer.answers { if offer.offers(.allow) { Button(action: allow)"
-    static let denyOfferShape: String = ".accessibilityHint(Self.answerHint(kind)) } if offer.offers(.deny) { Button(action: deny)"
+    /// AMENDED (#422, deliberate): each answer stands behind the gate, for
+    /// this prompt and the command drawn, over its own place; the offer is
+    /// computed once, and the reason there are none stands under the state
+    /// (`compositionShapes`) (was: two plain buttons under that line).
+    static let offerShape: String = "private var offer: Offer { "
+        + "Self.offer(for: status, biometry: biometry, key: key, readOnly: readOnly) }"
+    static let gateHead: String = "GatedButton(target: target, bytes: Array(decoded.command.utf8), terms: terms, action: "
+    static let allowOfferShape: String = "@ViewBuilder private var offered: some View { let offer = offer "
+        + "if let kind = offer.answers { if offer.offers(.allow) { " + gateHead + "allow)"
+    static let denyOfferShape: String = ".accessibilityHint(Self.answerHint(kind)) .over(place: 0) } if offer.offers(.deny) { " + gateHead + "deny)"
+    static let denyPlaceShape: String = ".accessibilityHint(Self.answerHint(kind)) .over(place: 1) } } }"
+    /// What the gate knows an answer is for: this prompt's own ID (#422).
+    static let targetShape: String = "private var target: [UInt8] { Array(request.id.hex.utf8) }"
     static let readOnlyOfferShape: String = "guard status.isAnswerable else { return .none } "
         + "if readOnly { return Offer(answers: nil, caption: readOnlyLine) } if case .unpaired(let reason) = key {"
-    static let readOnlySheetShape: String = "key: inbox.keyHealth, readOnly: inbox.isReadOnly, allow:"
+    /// AMENDED (#422, deliberate): the sheet hands in how many others wait and
+    /// what an answer takes a touch on, between the two (was: the answers
+    /// right after the read-only fact).
+    static let readOnlySheetShape: String = "key: inbox.keyHealth, readOnly: inbox.isReadOnly, "
+        + "waiting: inbox.pendingRequests.filter { $0.id != id }.count, "
+        + "terms: TouchTerms(clock: touchClock, isActive: scenePhase == .active), allow:"
 
     @Test func theAnswersGoThroughTheInboxOnly() throws {
         let screen = try Self.code(Self.screenFile)
@@ -905,10 +968,19 @@ import UIKit
             ("answers offered always", screen.replacingOccurrences(of: "if let kind = offer.answers {",
                                                                    with: "if let kind = Optional(BiometryKind.faceID) {"), sheet),
             ("Deny outside the offer", screen.replacingOccurrences(
-                of: "            }\n            if offer.offers(.deny) {\n                Button(action: deny) {",
-                with: "            }\n        }\n        if true {\n            if offer.offers(.deny) {\n                Button(action: deny) {"),
+                of: "            }\n            if offer.offers(.deny) {\n                " + Self.gateHead + "deny) {",
+                with: "            }\n        }\n        if true {\n            if offer.offers(.deny) {\n                " + Self.gateHead + "deny) {"),
              sheet),
             ("a third button", screen + "\nlet b = Button(action: {}) { Text(\"x\") }", sheet),
+            // #422: the gate, the places, and what the sheet hands in.
+            ("an answer beside the gate", screen.replacingOccurrences(of: Self.gateHead + "deny) {", with: "Button(action: deny) {"), sheet),
+            ("Deny over Allow's place", screen.replacingOccurrences(of: ".over(place: 1)", with: ".over(place: 0)"), sheet),
+            ("the gate told of another command", screen.replacingOccurrences(of: "bytes: Array(decoded.command.utf8), terms: terms, action: allow",
+                                                                             with: "bytes: [], terms: terms, action: allow"), sheet),
+            ("the gate told of no prompt", screen.replacingOccurrences(of: "        Array(request.id.hex.utf8)\n", with: "        []\n"), sheet),
+            ("the app always active", screen, sheet.replacingOccurrences(of: "isActive: scenePhase == .active", with: "isActive: true")),
+            ("the open prompt counted", screen, sheet.replacingOccurrences(of: "inbox.pendingRequests.filter { $0.id != id }.count",
+                                                                           with: "inbox.pendingRequests.count")),
             // #154: each answer drawn only while the offer holds it.
             ("Deny drawn whatever the offer", screen.replacingOccurrences(of: "if offer.offers(.deny) {", with: "if true {"), sheet),
             ("Allow drawn whatever the offer", screen.replacingOccurrences(of: "if offer.offers(.allow) {", with: "if true {"), sheet),
@@ -926,6 +998,8 @@ import UIKit
                     + "        if readOnly { return Offer(answers: nil, caption: readOnlyLine) }\n"), sheet),
             ("the sheet never read only", screen, sheet.replacingOccurrences(
                 of: "readOnly: inbox.isReadOnly", with: "readOnly: false")),
+            ("an announcement of the sheet's own", screen, sheet.replacingOccurrences(
+                of: "NavigationStack {", with: "let _ = AccessibilityNotification.Announcement(\"Sent\").post()\nNavigationStack {")),
         ]
         for (name, mutantScreen, mutantSheet) in mutants {
             #expect(mutantScreen != screen || mutantSheet != sheet, "canary '\(name)' did not apply")
@@ -1037,8 +1111,8 @@ import UIKit
     ///   tone changes, never as bare text; VoiceOver still reads it verbatim
     ///   from the card's label;
     /// - it sits in its own scroll box, framed to `inputBoxHeight`, with the
-    ///   long-input line under it, and nothing else in the box: the state
-    ///   line and the answers follow the card in the screen's stack, so a
+    ///   long-input line under it, and nothing else in the box: the answers
+    ///   and the state line follow the card in the screen's stack, so a
     ///   long input never pushes them out of reach;
     /// - a finished card lies flat (no shadow) with its glyph in the
     ///   secondary ink;
@@ -1060,9 +1134,34 @@ import UIKit
     ///   the copy, never the copy; the card's label hands VoiceOver that
     ///   command; the lines that say its timeout and a run in the background
     ///   stand under the box, in the card, and never inside the box.
+    /// - AMENDED (#422, deliberate): the answers come right after the card,
+    ///   and the note, the state line, the reason there are none (or why one
+    ///   may fail) and the number of waiting prompts after them, so nothing
+    ///   that comes moves an answer (was: the note and the state line over
+    ///   the answers); the answers' places are kept, each measured with every
+    ///   title its answer can carry, from the one list the answer on offer is
+    ///   titled from; and the answers are on offer once the card has its
+    ///   height. The lines after the answers stand as one group, the last in
+    ///   the page's stack, and the room it keeps is on it alone, written at
+    ///   one site, in its own reading's action.
     static let compositionShapes = [
-        "VStack(alignment: .leading, spacing: theme.rowGap) { promptCard if let note = status.note { CaptionLine(line: note) } "
-            + "stateLine answers if Self.showsFootnote(status, readOnly: readOnly) {",
+        "VStack(alignment: .leading, spacing: theme.rowGap) { promptCard answers VStack(alignment: .leading, spacing: theme.rowGap) { "
+            + "if let note = status.note { CaptionLine(line: note) } "
+            + "stateLine if let caption = offer.caption { CaptionLine(line: caption) .outcomeLines(offer.answers == nil) } "
+            + "if let line = Self.moreWaiting(waiting) { CaptionLine(line: line) .outcomeLines(false) } "
+            + "if Self.showsFootnote(status, readOnly: readOnly) {",
+        ".fixedSize(horizontal: false, vertical: true) } } .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading) "
+            + ".onGeometryChange(for: LinesHeight.self) { [textSize, keeps = keptPlaces != nil] lines in "
+            + "LinesHeight(height: lines.size.height, width: lines.size.width, textSize: textSize, placesAreKept: keeps) } "
+            + "action: { linesRoom = Self.keptRoom(after: $0, before: linesRoom) } "
+            + ".frame(minHeight: keptPlaces != nil && linesRoom?.textSize == textSize ? linesRoom?.height : nil, alignment: .top) } "
+            + ".outcomeLines() .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading) .padding(.horizontal, theme.margin)",
+        "if let kind = keptPlaces { EvenHeights(spacing: theme.rowGap) { place(.allow, kind) place(.deny, kind) if cardStands { offered } } }",
+        "ZStack { ForEach(Wording.allCases, id: \\.self) { wording in "
+            + "RequestButtonFace(label: Label(Self.title(verdict, kind, wording), systemImage: kind.symbol), isPressed: false, emphasis: .ink) } } .hidden()",
+        "in offer: Offer) -> String { title(verdict, kind, offer.again == verdict ? .again : .usual) }",
+        "Self.places(for: status, biometry: biometry, key: key, readOnly: readOnly)",
+        "Self.cardStands(input: inputHeight, screen: screenHeight)",
         "ScrollView { InputDrawing(input: decoded.command, muted: muted) .equatable() "
             + ".onGeometryChange(for: CGFloat.self) { $0.size.height } action: { inputHeight = $0 } } "
             + ".frame(height: Self.inputBoxHeight(input: inputHeight, screen: screenHeight)) .scrollBounceBehavior(.basedOnSize) "
@@ -1089,11 +1188,14 @@ import UIKit
         ".onChange(of: status) { old, new in guard let text = Self.announcement(from: old, to: new, at: now) else { return } "
             + "var spoken = AttributedString(text) spoken.accessibilitySpeechAnnouncementPriority = .high "
             + "AccessibilityNotification.Announcement(spoken).post() }",
-        "Label(Self.title(.allow, kind, in: offer), systemImage: kind.symbol)",
+        "Label(Self.title(.allow, kind, in: offer), systemImage: kind.symbol) } .buttonStyle(RequestButtonStyle(emphasis: .accent))",
         "Label(Self.title(.deny, kind, in: offer), systemImage: kind.symbol) } .buttonStyle(RequestButtonStyle(emphasis: .ink))",
         "guard case .available(let kind) = biometry else { return Offer(answers: nil, caption: answersUnavailable(biometry.kind)) }",
         footnoteShape,
     ]
+
+    /// The room the lines after the answers keep, on their group.
+    static let roomFrame = "                .frame(minHeight: keptPlaces != nil && linesRoom?.textSize == textSize ? linesRoom?.height : nil, alignment: .top)\n"
 
     static func compositionFailures(screen: String, buttonStyle: String) -> [String] {
         let code = SettingsReachabilityTests.flat(screen)
@@ -1101,6 +1203,9 @@ import UIKit
         if code.contains("Text(verbatim: request.inputPreview)")
             || CloudKitStructureTests.occurrences(of: "VisibleWhitespace.attributed(", in: code) != 1 {
             failures.append("the input must be drawn once, with its whitespace marked")
+        }
+        if CloudKitStructureTests.matchCount(#"\$linesRoom\b|\blinesRoom\s*=(?!=)"#, in: code) != 1 {
+            failures.append("the room the lines keep must be written at one site")
         }
         if let box = CloudKitStructureTests.body(after: "@ViewBuilder private func inputBox(muted: Bool) -> some View {",
                                                  in: CloudKitStructureTests.codeOnly(screen)) {
@@ -1153,8 +1258,34 @@ import UIKit
             ("the answers in the box", screen.replacingOccurrences(
                 of: "        .scrollBounceBehavior(.basedOnSize)\n",
                 with: "        .scrollBounceBehavior(.basedOnSize)\n        answers\n"), style),
-            ("the answers before the state", screen.replacingOccurrences(
-                of: "                stateLine\n                answers\n", with: "                answers\n                stateLine\n"), style),
+            // AMENDED (#422, deliberate): the state before the answers fails
+            // now (was: the answers before the state).
+            ("the state before the answers", screen.replacingOccurrences(of: "                    stateLine\n", with: "")
+                .replacingOccurrences(of: "                promptCard\n                answers\n",
+                                      with: "                promptCard\n                stateLine\n                answers\n"), style),
+            ("the note before the answers", screen.replacingOccurrences(
+                of: "                    if let note = status.note {\n                        CaptionLine(line: note)\n                    }\n", with: "")
+                .replacingOccurrences(of: "                promptCard\n                answers\n",
+                                      with: "                promptCard\n                if let note = status.note { CaptionLine(line: note) }\n                answers\n"),
+             style),
+            ("the kept room on the page's stack", screen.replacingOccurrences(of: Self.roomFrame, with: "")
+                .replacingOccurrences(of: "            .padding(.horizontal, theme.margin)\n",
+                                      with: Self.roomFrame + "            .padding(.horizontal, theme.margin)\n"), style),
+            ("a second site that writes it", screen.replacingOccurrences(
+                of: "        .onChange(of: status) { old, new in\n",
+                with: "        .onChange(of: waiting) { linesRoom = nil }\n        .onChange(of: status) { old, new in\n"), style),
+            ("the places not kept", screen.replacingOccurrences(of: "        if let kind = keptPlaces {", with: "        if let kind = offer.answers {"),
+             style),
+            ("the answers before the card has its height", screen.replacingOccurrences(of: "if cardStands { offered }", with: "offered"), style),
+            ("the places read out", screen.replacingOccurrences(of: "        .hidden()\n", with: "        .opacity(0)\n"), style),
+            ("a place measured by its usual words alone", screen.replacingOccurrences(of: "ForEach(Wording.allCases, id: \\.self) { wording in",
+                                                                                      with: "ForEach([Wording.usual], id: \\.self) { wording in"), style),
+            ("a longer title held to fewer lines", screen.replacingOccurrences(
+                of: "Label(Self.title(.allow, kind, in: offer), systemImage: kind.symbol)\n",
+                with: "Label(Self.title(.allow, kind, in: offer), systemImage: kind.symbol).lineLimit(3)\n"), style),
+            ("a title the place does not measure", screen.replacingOccurrences(
+                of: "title(verdict, kind, offer.again == verdict ? .again : .usual)",
+                with: "offer.again == verdict ? \"\\(againTitle(verdict, kind)), once more\" : title(verdict, kind, .usual)"), style),
             ("the glyph off the name's baseline", screen.replacingOccurrences(
                 of: ".overlay(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline))",
                 with: ".overlay(alignment: .topLeading)"), style),
@@ -1195,13 +1326,17 @@ import UIKit
 
     /// The request sheet hangs off the main screen, before the palette is
     /// applied, so it is drawn in the owner's palette like Settings.
+    /// AMENDED (#422, deliberate): it is what the root's one sheet shows for a
+    /// prompt's value, and the launch's prompt comes through the root's one
+    /// function (was: a sheet and a first value of its own).
     @Test func theRequestSheetIsDrawnInThePalette() throws {
         let root = SettingsReachabilityTests.flat(try SettingsReachabilityTests.rootCode())
-        let sheet = ".sheet(item: $shownRequest) { request in PendingRequestSheet(inbox: inbox, id: request.id) }"
-        let sheetRange = try #require(root.range(of: sheet))
+        let sheetRange = try #require(root.range(of: SettingsReachabilityTests.sheet))
+        #expect(root[sheetRange].contains("case .prompt(let id): PendingRequestSheet(inbox: inbox, id: id)"))
+        #expect(CloudKitStructureTests.occurrences(of: "PendingRequestSheet(", in: root) == 1)
         let palette = try #require(root.range(of: SettingsReachabilityTests.palette))
         #expect(sheetRange.upperBound < palette.lowerBound)
-        #expect(root.contains("_shownRequest = State(initialValue: opensSettings ? nil : inbox.requests.first)"))
+        #expect(root.contains(SettingsReachabilityTests.launch))
     }
 }
 

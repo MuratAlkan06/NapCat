@@ -283,10 +283,12 @@ import UIKit
     /// AMENDED (#368): the screen is handed how many replies the live board
     /// shows and the way to open them, and the pull reads the board too,
     /// last, with the owner's Replies switch.
+    /// AMENDED (#422, deliberate): each way to open one is an event of the
+    /// root's one function (was: a flag of its own set by each).
     static let pull = "ReceiverScreen(alerts: feed.alerts, connection: feed.connection, fetch: feed.fetch, "
-        + "requests: inbox.pendingRequests, open: { shownRequest = $0 }, "
-        + "replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { showsReplies = true }, "
-        + "openSettings: { showsSettings = true }) .refreshable { await feed.pullToRefresh() await inbox.syncPrompts(switchedOn: approvals) "
+        + "requests: inbox.pendingRequests, open: { hear(.chosen(.prompt($0.id))) }, "
+        + "replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { hear(.chosen(.replies)) }, "
+        + "openSettings: { hear(.chosen(.settings)) }) .refreshable { await feed.pullToRefresh() await inbox.syncPrompts(switchedOn: approvals) "
         + "await inbox.replies?.sync(switchedOn: repliesOn) }"
 
     /// The list pulls down to refresh, through the feed's waiting pull (a

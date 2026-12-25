@@ -273,6 +273,20 @@ with one title style, and their section names are the main screen's.
   error, such as a reply that was not sent. A note (Expired, Withdrawn,
   Cancelled, Answered at the Mac, Ended) plays none. A sheet that opens on
   something finished plays none, and neither does a row or a press.
+- The main screen shows one sheet at a time. A tapped notification opens
+  its prompt, or the replies, only while no sheet is open, and otherwise
+  leaves the open one as it is. An open prompt, and the replies, say how
+  many other prompts wait, by their number alone.
+- On a prompt the notes and the state stand below Allow and Deny, so both
+  keep their place while the sheet is open, at every text size. An answer
+  takes a touch only if the touch began on it, and only once it has stood
+  still, on offer for that prompt, for a short time. Send on a reply card
+  does the same, for its own card and draft.
+- While an answer is under way the prompt sheet's title says Confirming or
+  Sending. While a line under the answers says why one did not go out, or
+  that it may have, the title says that line's first word with its glyph.
+  Whatever it says, the title keeps one frame, so nothing moves. VoiceOver
+  is told that line as it comes, with its haptic.
 
 ## Live alerts (device builds)
 
@@ -384,8 +398,8 @@ the iPhone is paired:
    read strictly, and any other record is dropped after its type is
    checked. A failed read changes nothing.
 3. Lists the prompts under **Waiting** (tool, project and age). A row, or a
-   tapped prompt push, opens the prompt: the tool, the project and the
-   command, with Allow and Deny.
+   prompt push tapped while no sheet is open, opens the prompt: the tool,
+   the project and the command, with Allow and Deny.
 4. Sends an answer only after Face ID or Touch ID asked for that one
    answer, only while the prompt is in its window and not withdrawn, and
    signed by the paired key. It is saved once, create-only, as the
@@ -432,10 +446,10 @@ reply board:
    against the Mac key this iPhone's pairing pins; at most 24 at once, each
    gone ten minutes after its end.
 4. Shows a **Replies** card on the main screen while it has something to
-   show. The card, or a tapped offer push, opens the replies: each
-   offer's project label, its age and the end of Claude's last message,
-   drawn as plain text, exactly as it arrived (nothing in it is a link or
-   can be opened), with a field for one reply.
+   show. The card, or an offer push tapped while no sheet is open, opens
+   the replies: each offer's project label, its age and the end of
+   Claude's last message, drawn as plain text, exactly as it arrived
+   (nothing in it is a link or can be opened), with a field for one reply.
 5. Sends a reply only after Face ID or Touch ID asked for that one reply,
    signed by the paired key, and saved once, create-only. A status the Mac
    signs says what became of the offer.

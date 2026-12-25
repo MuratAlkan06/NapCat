@@ -243,6 +243,8 @@ import UIKit
     /// (`ReplyStructureTests` lock 10), and writes the approvals switch at
     /// one more site, off, after a stop that saved or may have saved (its
     /// routine pinned whole there).
+    /// AMENDED (#422, deliberate): the root hands it in at one line as a sheet
+    /// closes (was: at one line on each of two sheets).
     static let approvalsSites: [String: Int] = CloudKitStructureTests.appSites([
         "Settings/SettingsScreen.swift": ["@Binding var approvals: Bool": 1, "Toggle(isOn: Self.shownSwitch($approvals, keyHealth: keyHealth)) {": 1,
                                           "approvals = false": 1,
@@ -251,7 +253,7 @@ import UIKit
         "NapCatPhoneApp.swift": ["@AppStorage(ApprovalsSwitch.storageKey) private var approvals = false": 1, "approvals: $approvals)": 2,
                                  "await inbox.syncPrompts(switchedOn: approvals)": 1, ".task { await inbox.syncPrompts(switchedOn: approvals) }": 1,
                                  "Task { await inbox.syncPrompts(switchedOn: approvals) }": 1, ".onChange(of: approvals) { _, on in": 1,
-                                 PushWiringTests.settingsDismissSync: 1, PushWiringTests.pairingDismissSync: 1],
+                                 PushWiringTests.closePromptsSync: 1],
     ])
 
     static func approvalsFailures(_ app: [Source]) -> [String] {
@@ -296,10 +298,12 @@ import UIKit
             ("the label in full ink while the switch is disabled", mutate(settings) {
                 $0.replacingOccurrences(of: ".foregroundStyle(ApprovalsSwitch.isCommitted(keyHealth) ? theme.ink : theme.inkSecondary)",
                                         with: ".foregroundStyle(theme.ink)") }),
-            // #194 polish: the root's two sheet-close hand-offs are pinned.
-            ("the switch handed in as a third sheet closes", mutate(root) {
-                $0.replacingOccurrences(of: ".sheet(item: $shownRequest) {",
-                                        with: ".sheet(item: $shownRequest, onDismiss: { Task { await inbox.syncPrompts(switchedOn: approvals) } }) {") }),
+            // #194 polish: the root's hand-off as a sheet closes is pinned.
+            // AMENDED (#422, deliberate): on the one sheet (was: on a third).
+            ("the switch handed in as every sheet closes", mutate(root) {
+                $0.replacingOccurrences(of: ".sheet(item: Binding(get: { sheet }, set: { if $0 == nil { hear(.closed) } })) {",
+                                        with: ".sheet(item: Binding(get: { sheet }, set: { if $0 == nil { hear(.closed) } }), "
+                                            + "onDismiss: { Task { await inbox.syncPrompts(switchedOn: approvals) } }) {") }),
             ("the footer fixed", mutate(settings) {
                 $0.replacingOccurrences(of: "footer(Self.approvalsFooter(for: keyHealth))", with: "footer(Self.approvalsPairedFooter)") }),
             ("the row told it is paired", mutate(settings) {

@@ -3,10 +3,16 @@ import SwiftUI
 
 /// One forwarded permission prompt, answered on the phone (F4, slice S3):
 /// the tool and project, the command decoded from the gate's copy in a
-/// field of its own (#334), the request's state in words and, only while it
-/// is answerable, Allow and Deny, each after a biometric match (CL-3, and
-/// the owner's uniform-signing ruling: every answer is signed); after
-/// iCloud left an answer unconfirmed, that answer alone, sent again (#154).
+/// field of its own (#334); under it, only while it is answerable, Allow and
+/// Deny, each after a biometric match (CL-3, and the owner's uniform-signing
+/// ruling: every answer is signed); after iCloud left an answer unconfirmed,
+/// that answer alone, sent again (#154); and then the request's state in
+/// words. The answers keep their place (#422): from the first moment they are
+/// on offer nothing above them comes, goes or changes height, what is said of
+/// the request stands under them, each has one frame whatever it says, and
+/// each is behind the gate (`GatedButton`). While an answer is under way, and
+/// while a note stands, the sheet's title says that line's first word too
+/// (`titleLine`): in the bar, over the page, which does not move for it.
 /// An expired or withdrawn request says why and offers no answer; so does a
 /// read-only inbox, whose answers would go nowhere (#194: a live inbox
 /// with no live approvals database, or with the answer switch off), and
@@ -59,12 +65,19 @@ struct PendingRequestScreen: View {
         }
     }
 
-    /// Over the answers while the pairing still stands but the enrolled
+    /// Under the state while the pairing still stands but the enrolled
     /// biometrics changed since it was made: the answers stay (the key
     /// decides), and the owner learns why one may fail.
     nonisolated static func enrollmentChanged(_ kind: BiometryKind) -> PhoneLine {
         PhoneLine(text: "Changed — \(kind.name) changed since pairing; if answering fails, pair again with your Mac",
                   severity: .warning)
+    }
+
+    /// How many prompts wait besides the open one (#422), by their number
+    /// alone; nil when none does.
+    nonisolated static func moreWaiting(_ count: Int) -> PhoneLine? {
+        guard count > 0 else { return nil }
+        return PhoneLine(text: count == 1 ? "1 more prompt is waiting" : "\(count) more prompts are waiting", severity: .info)
     }
 
     /// What the answers say and show. Both name the biometric they ask for,
@@ -78,14 +91,27 @@ struct PendingRequestScreen: View {
         "Send \(RequestStatus.name(verdict)) again with \(kind.name)"
     }
 
+    /// How an answer is worded: THE list of what one can say. The answer on
+    /// offer is titled from it, and an answer's place is measured with all of
+    /// it (`place(_:_:)`, #422).
+    enum Wording: CaseIterable, Sendable {
+        case usual
+        /// The one answer on offer again (#154).
+        case again
+    }
+
+    nonisolated static func title(_ verdict: ApprovalWire.Verdict, _ kind: BiometryKind, _ wording: Wording) -> String {
+        switch (wording, verdict) {
+        case (.usual, .allow): return allowTitle(kind)
+        case (.usual, .deny): return denyTitle(kind)
+        case (.again, _): return againTitle(verdict, kind)
+        }
+    }
+
     /// What `verdict`'s answer says in `offer`: sent again when it is the
     /// one answer offered again, otherwise its own title.
     nonisolated static func title(_ verdict: ApprovalWire.Verdict, _ kind: BiometryKind, in offer: Offer) -> String {
-        if offer.again == verdict { return againTitle(verdict, kind) }
-        switch verdict {
-        case .allow: return allowTitle(kind)
-        case .deny: return denyTitle(kind)
-        }
+        title(verdict, kind, offer.again == verdict ? .again : .usual)
     }
 
     /// The tool's glyph: one per tool the Mac's gate has a row for (only
@@ -105,8 +131,8 @@ struct PendingRequestScreen: View {
     }
 
     /// The input's box takes at most this share of the screen's height;
-    /// past it the input scrolls inside the box, so the state line and the
-    /// answers stay in reach below it.
+    /// past it the input scrolls inside the box, so the answers and the state
+    /// line stay in reach below it.
     nonisolated static let inputShare: CGFloat = 1.0 / 3.0
 
     /// The box's height: the input's own, up to the share. nil until the
@@ -141,21 +167,32 @@ struct PendingRequestScreen: View {
         return nil
     }
 
+    /// The line the sheet's title stands for (#422): the note while the
+    /// request carries one, the state line while an answer is under way; nil
+    /// otherwise, when the title is the sheet's own. The title says its first
+    /// word, and VoiceOver reads all of it (`PromptTitle`).
+    nonisolated static func titleLine(_ status: RequestStatus, at now: Date, biometric: BiometryKind? = nil) -> PhoneLine? {
+        if let note = status.note { return note }
+        switch status {
+        case .confirming, .sending: return status.line(at: now, biometric: biometric)
+        case .pending, .sent, .answered, .expired, .withdrawn: return nil
+        }
+    }
+
     /// What VoiceOver announces as the state changes: the Sent line, once,
-    /// as an answer goes out; the unconfirmed note, once, as it first
-    /// appears, so the owner learns only one answer is left to send (#154;
-    /// back from a resend under way it is not announced again); nothing
-    /// otherwise.
+    /// as an answer goes out; and a note each time it comes, that is when the
+    /// request carries one it did not carry just before, so the owner learns
+    /// why the answer did not go out, or that it may have and only that one
+    /// can be sent again (#154, #422); nothing otherwise.
     nonisolated static func announcement(from old: RequestStatus, to new: RequestStatus, at now: Date) -> String? {
         guard old != new else { return nil }
         if case .sent = new { return new.line(at: now).spoken }
-        guard case .pending(_, .unconfirmed?) = new, !old.afterUnconfirmed else { return nil }
-        return new.note?.spoken
+        guard let note = new.note, note != old.note else { return nil }
+        return note.spoken
     }
 
     /// The haptic of what is announced (`announcement`), and of nothing else:
-    /// a success for Sent alone, the note's own severity for an answer iCloud
-    /// did not confirm.
+    /// a success for Sent alone, and for a note its own severity's.
     nonisolated static func feel(from old: RequestStatus, to new: RequestStatus, at now: Date) -> OutcomeFeel? {
         guard announcement(from: old, to: new, at: now) != nil else { return nil }
         return OutcomeFeel(new.note ?? new.line(at: now), isConfirmation: confirmationSymbol(new) != nil)
@@ -171,7 +208,7 @@ struct PendingRequestScreen: View {
         /// The one answer on offer, to send again, after iCloud left it
         /// unconfirmed; nil when both are on offer, or neither.
         let again: ApprovalWire.Verdict?
-        /// Said where the answers go: why there are none.
+        /// Said under the state: why there are none, or why one may fail.
         let caption: PhoneLine?
 
         init(answers: BiometryKind?, again: ApprovalWire.Verdict? = nil, caption: PhoneLine?) {
@@ -193,7 +230,7 @@ struct PendingRequestScreen: View {
     /// or on an unpaired phone (no key signs); the answers on offer (both,
     /// or the one sent again) where a biometric match is possible, and
     /// otherwise the reason there are none. A changed enrollment keeps the
-    /// answers and says so over them.
+    /// answers and says so under the state.
     nonisolated static func offer(for status: RequestStatus, biometry: BiometricAvailability,
                                   key: PhoneKeyring.Health, readOnly: Bool = false) -> Offer {
         guard status.isAnswerable else { return .none }
@@ -201,6 +238,43 @@ struct PendingRequestScreen: View {
         if case .unpaired(let reason) = key { return Offer(answers: nil, caption: unpaired(reason, biometry.kind)) }
         guard case .available(let kind) = biometry else { return Offer(answers: nil, caption: answersUnavailable(biometry.kind)) }
         return Offer(answers: kind, again: status.resend, caption: key == .enrollmentChanged ? enrollmentChanged(kind) : nil)
+    }
+
+    /// The biometric the answers' places are kept for (#422): while an answer
+    /// from here can go out, also while one is under way and none is on
+    /// offer, so each comes back where it was. nil once the request is over,
+    /// and where no answer can be on offer.
+    nonisolated static func places(for status: RequestStatus, biometry: BiometricAvailability, key: PhoneKeyring.Health,
+                                   readOnly: Bool) -> BiometryKind? {
+        guard !mutesCard(status), !readOnly, case .available(let kind) = biometry else { return nil }
+        if case .unpaired = key { return nil }
+        return kind
+    }
+
+    /// Whether the card over the answers has its height: its input and the
+    /// screen have been laid out. No answer is on offer before.
+    nonisolated static func cardStands(input: CGFloat?, screen: CGFloat?) -> Bool {
+        guard input != nil, let screen else { return false }
+        return screen > 0
+    }
+
+    /// How tall the lines under the answers are, and what they were laid out
+    /// with: the page's width, the text size, and whether the answers' places
+    /// were kept.
+    struct LinesHeight: Equatable, Sendable {
+        let height: CGFloat
+        let width: CGFloat
+        let textSize: DynamicTypeSize
+        let placesAreKept: Bool
+    }
+
+    /// The room kept after a reading of the lines' height: none where the
+    /// answers' places are not kept; the reading's own at another width or
+    /// text size; otherwise never less than before.
+    nonisolated static func keptRoom(after reading: LinesHeight, before kept: LinesHeight?) -> LinesHeight? {
+        guard reading.placesAreKept else { return nil }
+        guard let kept, kept.width == reading.width, kept.textSize == reading.textSize, kept.height > reading.height else { return reading }
+        return kept
     }
 
     /// The footnote is true only while an answer from here can still go
@@ -254,6 +328,10 @@ struct PendingRequestScreen: View {
     let key: PhoneKeyring.Health
     /// Whether answers from here go nowhere (`RequestInbox.isReadOnly`).
     let readOnly: Bool
+    /// How many prompts wait besides this one (#422).
+    let waiting: Int
+    /// What the answers take a touch on (#422).
+    let terms: TouchTerms
     let allow: () -> Void
     let deny: () -> Void
 
@@ -262,24 +340,48 @@ struct PendingRequestScreen: View {
     /// The input's full height and the screen's, as last laid out.
     @State private var inputHeight: CGFloat?
     @State private var screenHeight: CGFloat?
+    @Environment(\.dynamicTypeSize) private var textSize
+    /// The room the lines under the answers keep: the most height they have
+    /// had, at this width and text size, since the answers' places were kept.
+    /// A line that goes leaves its room, so it never moves a page scrolled to
+    /// its end.
+    @State private var linesRoom: LinesHeight?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: theme.rowGap) {
                 promptCard
-                if let note = status.note {
-                    CaptionLine(line: note)
-                }
-                stateLine
                 answers
-                if Self.showsFootnote(status, readOnly: readOnly) {
-                    Text(Self.footnoteText(status))
-                        .font(theme.detailFont)
-                        .foregroundStyle(theme.inkSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: theme.rowGap) {
+                    if let note = status.note {
+                        CaptionLine(line: note)
+                    }
+                    stateLine
+                    if let caption = offer.caption {
+                        CaptionLine(line: caption)
+                            .outcomeLines(offer.answers == nil)
+                    }
+                    if let line = Self.moreWaiting(waiting) {
+                        CaptionLine(line: line)
+                            .outcomeLines(false)
+                    }
+                    if Self.showsFootnote(status, readOnly: readOnly) {
+                        Text(Self.footnoteText(status))
+                            .font(theme.detailFont)
+                            .foregroundStyle(theme.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: LinesHeight.self) { [textSize, keeps = keptPlaces != nil] lines in
+                    LinesHeight(height: lines.size.height, width: lines.size.width, textSize: textSize, placesAreKept: keeps)
+                } action: { linesRoom = Self.keptRoom(after: $0, before: linesRoom) }
+                .frame(minHeight: keptPlaces != nil && linesRoom?.textSize == textSize ? linesRoom?.height : nil, alignment: .top)
             }
             .outcomeLines()
+            // As wide as the page, also where a line's words ask for more: a
+            // line that comes never widens the answers.
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, theme.margin)
             // Half the space over the card: the command starts no lower for
             // the larger name over it.
@@ -386,38 +488,74 @@ struct PendingRequestScreen: View {
         }
     }
 
-    /// What is offered, as it is drawn: the answers of one height; or the
-    /// reason there are none, as the state over it.
-    private var answers: some View {
-        let offer = Self.offer(for: status, biometry: biometry, key: key, readOnly: readOnly)
-        return EvenHeights(spacing: theme.rowGap) { offered }.outcomeLines(offer.answers == nil)
+    private var offer: Offer {
+        Self.offer(for: status, biometry: biometry, key: key, readOnly: readOnly)
+    }
+
+    private var keptPlaces: BiometryKind? {
+        Self.places(for: status, biometry: biometry, key: key, readOnly: readOnly)
+    }
+
+    private var cardStands: Bool {
+        Self.cardStands(input: inputHeight, screen: screenHeight)
+    }
+
+    /// Allow's place and Deny's under it, both as tall as the tallest title an
+    /// answer can carry, kept as long as an answer can come back to it; and
+    /// over each its answer while that is on offer, in the place's own frame,
+    /// so the one sent again stands exactly where it stood. Nothing where no
+    /// answer can be on offer.
+    @ViewBuilder private var answers: some View {
+        if let kind = keptPlaces {
+            EvenHeights(spacing: theme.rowGap) {
+                place(.allow, kind)
+                place(.deny, kind)
+                if cardStands { offered }
+            }
+        }
+    }
+
+    /// An answer's place: the button with each title its answer can carry, one
+    /// over the other, so it is as tall as the tallest needs; not drawn, not
+    /// touched and not read out.
+    private func place(_ verdict: ApprovalWire.Verdict, _ kind: BiometryKind) -> some View {
+        ZStack {
+            ForEach(Wording.allCases, id: \.self) { wording in
+                RequestButtonFace(label: Label(Self.title(verdict, kind, wording), systemImage: kind.symbol), isPressed: false, emphasis: .ink)
+            }
+        }
+        .hidden()
     }
 
     /// Allow in the accent, Deny in the ink, each with the biometric's
     /// glyph and words, each only while on offer (after iCloud left an
-    /// answer unconfirmed, that one alone, sent again); or the reason there
-    /// are none.
+    /// answer unconfirmed, that one alone, sent again), each behind the gate
+    /// for this prompt and the command drawn.
     @ViewBuilder private var offered: some View {
-        let offer = Self.offer(for: status, biometry: biometry, key: key, readOnly: readOnly)
-        if let caption = offer.caption {
-            CaptionLine(line: caption)
-        }
+        let offer = offer
         if let kind = offer.answers {
             if offer.offers(.allow) {
-                Button(action: allow) {
+                GatedButton(target: target, bytes: Array(decoded.command.utf8), terms: terms, action: allow) {
                     Label(Self.title(.allow, kind, in: offer), systemImage: kind.symbol)
                 }
                 .buttonStyle(RequestButtonStyle(emphasis: .accent))
                 .accessibilityHint(Self.answerHint(kind))
+                .over(place: 0)
             }
             if offer.offers(.deny) {
-                Button(action: deny) {
+                GatedButton(target: target, bytes: Array(decoded.command.utf8), terms: terms, action: deny) {
                     Label(Self.title(.deny, kind, in: offer), systemImage: kind.symbol)
                 }
                 .buttonStyle(RequestButtonStyle(emphasis: .ink))
                 .accessibilityHint(Self.answerHint(kind))
+                .over(place: 1)
             }
         }
+    }
+
+    /// The prompt's ID, as the gate knows what an answer is for.
+    private var target: [UInt8] {
+        Array(request.id.hex.utf8)
     }
 }
 
@@ -452,19 +590,22 @@ struct InputDrawing: View, Equatable {
     }
 }
 
+private let previewTerms = TouchTerms(clock: .system, isActive: true)
+
 #Preview("Pending") {
     let now = Date.now
     PendingRequestScreen(request: FixtureRequests.request(createdAt: now.addingTimeInterval(-60)),
                          decoded: FixtureRequests.decoded,
                          status: .pending(until: now.addingTimeInterval(540), note: nil), now: now,
-                         biometry: .available(.faceID), key: .paired, readOnly: false, allow: {}, deny: {})
+                         biometry: .available(.faceID), key: .paired, readOnly: false, waiting: 0, terms: previewTerms,
+                         allow: {}, deny: {})
 }
 
 #Preview("Expired") {
     let now = Date.now
     PendingRequestScreen(request: FixtureRequests.request(createdAt: now.addingTimeInterval(-660)),
                          decoded: FixtureRequests.decoded,
-                         status: .expired, now: now, biometry: .available(.faceID), key: .paired, readOnly: false,
+                         status: .expired, now: now, biometry: .available(.faceID), key: .paired, readOnly: false, waiting: 0, terms: previewTerms,
                          allow: {}, deny: {})
 }
 
@@ -472,7 +613,7 @@ struct InputDrawing: View, Equatable {
     let now = Date.now
     PendingRequestScreen(request: FixtureRequests.request(createdAt: now.addingTimeInterval(-120)),
                          decoded: FixtureRequests.decoded,
-                         status: .withdrawn, now: now, biometry: .available(.faceID), key: .paired, readOnly: false,
+                         status: .withdrawn, now: now, biometry: .available(.faceID), key: .paired, readOnly: false, waiting: 0, terms: previewTerms,
                          allow: {}, deny: {})
 }
 
@@ -481,7 +622,8 @@ struct InputDrawing: View, Equatable {
     PendingRequestScreen(request: FixtureRequests.request(createdAt: now.addingTimeInterval(-60)),
                          decoded: FixtureRequests.decoded,
                          status: .pending(until: now.addingTimeInterval(540), note: .unconfirmed(.allow)), now: now,
-                         biometry: .available(.faceID), key: .paired, readOnly: false, allow: {}, deny: {})
+                         biometry: .available(.faceID), key: .paired, readOnly: false, waiting: 0, terms: previewTerms,
+                         allow: {}, deny: {})
 }
 
 #Preview("Unpaired") {
@@ -489,8 +631,8 @@ struct InputDrawing: View, Equatable {
     PendingRequestScreen(request: FixtureRequests.request(createdAt: now.addingTimeInterval(-60)),
                          decoded: FixtureRequests.decoded,
                          status: .pending(until: now.addingTimeInterval(540), note: nil), now: now,
-                         biometry: .available(.faceID), key: .unpaired(.enrollmentChanged), readOnly: false, allow: {},
-                         deny: {})
+                         biometry: .available(.faceID), key: .unpaired(.enrollmentChanged), readOnly: false, waiting: 0, terms: previewTerms,
+                         allow: {}, deny: {})
 }
 
 /// A read-only inbox (#194; a live launch with no live approvals database):
@@ -500,5 +642,6 @@ struct InputDrawing: View, Equatable {
     PendingRequestScreen(request: FixtureRequests.request(createdAt: now.addingTimeInterval(-60)),
                          decoded: FixtureRequests.decoded,
                          status: .pending(until: now.addingTimeInterval(540), note: nil), now: now,
-                         biometry: .available(.faceID), key: .paired, readOnly: true, allow: {}, deny: {})
+                         biometry: .available(.faceID), key: .paired, readOnly: true, waiting: 0, terms: previewTerms,
+                         allow: {}, deny: {})
 }

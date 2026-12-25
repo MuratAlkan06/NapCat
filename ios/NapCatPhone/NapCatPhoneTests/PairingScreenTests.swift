@@ -426,15 +426,16 @@ import UIKit
         let rootFlat = SettingsReachabilityTests.flat(root)
         // AMENDED (#194 polish): the sheet reads the prompts once as it
         // closes (`PushWiringTests`).
-        let sheet: String = PushWiringTests.pairingDismissSync
-            + " if let pairing { PairingSheet(ceremony: pairing.ceremony, camera: pairing.camera) } }"
+        // AMENDED (#422, deliberate): it is what the root's one sheet shows
+        // for its value (was: a sheet of its own).
+        let sheet: String = SettingsReachabilityTests.sheet
         if let sheetRange = rootFlat.range(of: sheet), let palette = rootFlat.range(of: SettingsReachabilityTests.palette) {
             if palette.lowerBound < sheetRange.upperBound { failures.append("the pairing sheet must be drawn in the palette") }
         } else {
             failures.append("the root lost the pairing sheet, or the palette")
         }
         for shape in ["private let pairing = FixturePairing.make(options: LaunchOptions.fromLaunchArguments())",
-                      "_showsPairing = State(initialValue: pairing != nil && !opensSettings)"]
+                      SettingsReachabilityTests.launch]
         where !rootFlat.contains(shape) {
             failures.append("the root lost '\(shape)'")
         }
@@ -479,10 +480,9 @@ import UIKit
                                                            with: ""), root),
             ("the pairing sheet outside the palette", screen, root.replacingOccurrences(
                 of: "        .environment(\\.theme, ThemeID.fallback.theme(palette: palette))\n", with: "")
-                .replacingOccurrences(of: "        .sheet(isPresented: $showsPairing,",
-                                      with: "        .environment(\\.theme, ThemeID.fallback.theme(palette: palette))\n        .sheet(isPresented: $showsPairing,")),
-            ("a pairing for every launch", screen, root.replacingOccurrences(of: "_showsPairing = State(initialValue: pairing != nil && !opensSettings)",
-                                                                            with: "_showsPairing = State(initialValue: true)")),
+                .replacingOccurrences(of: "        .sheet(item:",
+                                      with: "        .environment(\\.theme, ThemeID.fallback.theme(palette: palette))\n        .sheet(item:")),
+            ("a pairing for every launch", screen, root.replacingOccurrences(of: "pairs: pairing != nil,", with: "pairs: true,")),
         ]
         for (name, mutantScreen, mutantRoot) in mutants {
             #expect(mutantScreen != screen || mutantRoot != root, "canary '\(name)' did not apply")

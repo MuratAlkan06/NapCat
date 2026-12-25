@@ -4,6 +4,9 @@ import SwiftUI
 /// are each as tall as the tallest of them, so two answers look alike also
 /// where the words of one take a line more; anything else keeps its own
 /// height.
+///
+/// A view laid over one of them (`over(place:)`, #422) has that one's frame,
+/// and moves none of them.
 struct EvenHeights<Content: View>: View {
     let spacing: CGFloat
     @ViewBuilder let content: Content
@@ -19,12 +22,41 @@ extension EnvironmentValues {
     @Entry var fillsHeight = false
 }
 
+extension View {
+    /// Lays the view over the `place`th view of an `EvenHeights`, counted from
+    /// nought, instead of under the others.
+    func over(place: Int) -> some View {
+        layoutValue(key: PlaceUnder.self, value: place)
+    }
+}
+
+/// Which of the views under each other a view is laid over; nil for one of
+/// them.
+private struct PlaceUnder: LayoutValueKey {
+    static let defaultValue: Int? = nil
+}
+
 /// The layout of `EvenHeights`: what grows to the height it is given gets the
 /// tallest one's.
 private struct EvenStack: Layout {
     let spacing: CGFloat
 
-    private func sizes(_ subviews: Subviews, width: CGFloat?) -> [CGSize] {
+    /// Where each view stands, in the order they come in.
+    private func frames(_ subviews: Subviews, width: CGFloat?) -> [CGRect] {
+        let stacked: [LayoutSubview] = subviews.filter { $0[PlaceUnder.self] == nil }
+        var top: CGFloat = 0
+        let places: [CGRect] = sizes(stacked, width: width).map { size in
+            defer { top += size.height + spacing }
+            return CGRect(origin: CGPoint(x: 0, y: top), size: size)
+        }
+        var next = places.makeIterator()
+        return subviews.map { view in
+            guard let place = view[PlaceUnder.self] else { return next.next() ?? .zero }
+            return places.indices.contains(place) ? places[place] : .zero
+        }
+    }
+
+    private func sizes(_ subviews: [LayoutSubview], width: CGFloat?) -> [CGSize] {
         let own: [CGSize] = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
         let grows: [Bool] = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: .infinity)).height == .infinity }
         let tallest: CGFloat = zip(own, grows).filter(\.1).map(\.0.height).max() ?? 0
@@ -32,16 +64,14 @@ private struct EvenStack: Layout {
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let sizes = sizes(subviews, width: proposal.width)
-        let between: CGFloat = spacing * CGFloat(max(0, sizes.count - 1))
-        return CGSize(width: sizes.map(\.width).max() ?? 0, height: sizes.map(\.height).reduce(between, +))
+        let frames = frames(subviews, width: proposal.width)
+        return CGSize(width: frames.map(\.width).max() ?? 0, height: frames.map(\.maxY).max() ?? 0)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var top: CGFloat = bounds.minY
-        for (view, size) in zip(subviews, sizes(subviews, width: bounds.width)) {
-            view.place(at: CGPoint(x: bounds.minX, y: top), proposal: ProposedViewSize(width: bounds.width, height: size.height))
-            top += size.height + spacing
+        for (view, frame) in zip(subviews, frames(subviews, width: bounds.width)) {
+            view.place(at: CGPoint(x: bounds.minX, y: bounds.minY + frame.minY),
+                       proposal: ProposedViewSize(width: bounds.width, height: frame.height))
         }
     }
 }

@@ -26,10 +26,12 @@ import UIKit
     /// way to open them.
     /// AMENDED (#409): and the way to open Settings, which its header's gear
     /// takes; the navigation bar, which held the gear, is not shown.
+    /// AMENDED (#422, deliberate): each way is an event of the root's one
+    /// function (was: a flag of its own set by each).
     static let stack = "NavigationStack { ReceiverScreen(alerts: feed.alerts, connection: feed.connection, fetch: feed.fetch, "
-        + "requests: inbox.pendingRequests, open: { shownRequest = $0 }, "
-        + "replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { showsReplies = true }, "
-        + "openSettings: { showsSettings = true })"
+        + "requests: inbox.pendingRequests, open: { hear(.chosen(.prompt($0.id))) }, "
+        + "replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { hear(.chosen(.replies)) }, "
+        + "openSettings: { hear(.chosen(.settings)) })"
     static let noBar = ".toolbar(.hidden, for: .navigationBar) }"
     /// The gear's way through the screen: its header is there whatever the
     /// list says, above what scrolls, and hands the tap on.
@@ -45,9 +47,19 @@ import UIKit
     /// and the prompts are read once as it closes (`PushWiringTests`).
     /// AMENDED (#368): and the root's Replies switch, bound, and the live
     /// stop, for their rows.
-    static let sheet: String = PushWiringTests.settingsDismissSync + " "
+    /// AMENDED (#422, deliberate): one sheet over the root's one value, whole:
+    /// what it shows for each, and the close, an event like the others (was:
+    /// Settings' own sheet, one of four).
+    static let sheetLine: String = ".sheet(item: Binding(get: { sheet }, set: { if $0 == nil { hear(.closed) } })) { shown in"
+    static let sheet: String = sheetLine + " switch shown { case .settings: "
         + "SettingsScreen(palette: $palette, notifications: feed.notificationPermission, pairing: inbox.pairing, "
-        + "replies: $repliesOn, stop: inbox.stop, approvals: $approvals) }"
+        + "replies: $repliesOn, stop: inbox.stop, approvals: $approvals) "
+        + "case .pairing: if let pairing { PairingSheet(ceremony: pairing.ceremony, camera: pairing.camera) } "
+        + "case .prompt(let id): PendingRequestSheet(inbox: inbox, id: id) "
+        + "case .replies: if let board = inbox.replies { ReplySheet(board: board, waiting: inbox.pendingRequests.count) } } }"
+    /// What a launch opens on, through the same function (#422).
+    static let launch: String = "let first = RootSheet.atLaunch(opensSettings: opensSettings, pairs: pairing != nil, "
+        + "prompt: inbox.requests.first?.id) _sheet = State(initialValue: RootSheet.next(nil, after: .launched(first)))"
     static let palette = ".environment(\\.theme, ThemeID.fallback.theme(palette: palette))"
 
     /// The main screen sits in a navigation stack and is handed the way to
@@ -81,9 +93,9 @@ import UIKit
         let code = try Self.rootCode()
         let mutants = [
             code.replacingOccurrences(of: "                .toolbar(.hidden, for: .navigationBar)\n", with: ""),
-            code.replacingOccurrences(of: "openSettings: { showsSettings = true }", with: "openSettings: { }"),
-            code.replacingOccurrences(of: ",\n                           openSettings: { showsSettings = true })", with: ")"),
-            code.replacingOccurrences(of: ".sheet(isPresented:", with: ".fullScreenCover(isPresented:"),
+            code.replacingOccurrences(of: "openSettings: { hear(.chosen(.settings)) }", with: "openSettings: { }"),
+            code.replacingOccurrences(of: ",\n                           openSettings: { hear(.chosen(.settings)) })", with: ")"),
+            code.replacingOccurrences(of: ".sheet(item:", with: ".fullScreenCover(item:"),
             code.replacingOccurrences(of: "notifications: feed.notificationPermission", with: "notifications: .on"),
             code.replacingOccurrences(of: "pairing: inbox.pairing", with: "pairing: nil"),
             code.replacingOccurrences(of: "approvals: $approvals)", with: "approvals: .constant(true))"),
@@ -107,8 +119,8 @@ import UIKit
         // The palette applied before (inside) the sheet modifier.
         let early = code
             .replacingOccurrences(of: "        .environment(\\.theme, ThemeID.fallback.theme(palette: palette))\n", with: "")
-            .replacingOccurrences(of: "        .sheet(isPresented:",
-                                  with: "        .environment(\\.theme, ThemeID.fallback.theme(palette: palette))\n        .sheet(isPresented:")
+            .replacingOccurrences(of: "        .sheet(item:",
+                                  with: "        .environment(\\.theme, ThemeID.fallback.theme(palette: palette))\n        .sheet(item:")
         #expect(early != code)
         #expect(Self.compositionFailures(early) == ["the palette must be applied outside the sheet"])
     }
@@ -149,13 +161,16 @@ import UIKit
 
     /// Settings has one way in: only the root builds it (besides its own
     /// previews), and only the gear (or the screenshot launch argument)
-    /// raises the flag.
+    /// asks for it.
+    /// AMENDED (#422, deliberate): the gear's event is the one line that
+    /// chooses Settings (was: the one that raised its flag).
     @Test func theRootIsTheOnlyWayIn() throws {
         let app = try CloudKitStructureTests.swiftFiles(under: CloudKitStructureTests.appDir)
         let builders = app.filter { Self.flat($0.text).contains("SettingsScreen(palette:") }.map(\.path)
         #expect(builders == [Self.rootFile, "\(CloudKitStructureTests.appDir)/Settings/SettingsScreen.swift"])
         let root = Self.flat(try Self.rootCode())
-        #expect(CloudKitStructureTests.occurrences(of: "showsSettings = true", in: root) == 1)
+        #expect(CloudKitStructureTests.occurrences(of: ".settings", in: root) == 3, "the gear, the sheet and the launch argument")
+        #expect(CloudKitStructureTests.occurrences(of: "hear(.chosen(.settings))", in: root) == 1)
         #expect(root.contains("init(feed: AlertFeed, inbox: RequestInbox, pairing: FixturePairing? = nil, opensSettings: Bool = false)"))
         #expect(root.contains("private let opensSettings = LaunchOptions.fromLaunchArguments().screen == .settings"))
     }
