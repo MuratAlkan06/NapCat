@@ -36,7 +36,9 @@ struct RequestButtonStyle: ButtonStyle {
     }
 }
 
-private struct RequestButtonFace<Content: View>: View {
+/// The button as it is drawn. The places of a prompt's answers are measured
+/// with it (#422), hidden.
+struct RequestButtonFace<Content: View>: View {
     let label: Content
     let isPressed: Bool
     let emphasis: RequestButtonStyle.Emphasis

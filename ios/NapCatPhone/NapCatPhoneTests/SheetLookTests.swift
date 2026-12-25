@@ -168,14 +168,16 @@ import UIKit
     // MARK: The state's line
 
     static func request(_ status: RequestStatus, _ biometry: BiometricAvailability = OutcomeFeelTests.faceID, _ key: PhoneKeyring.Health = .paired,
-                        readOnly: Bool = false) -> some View {
+                        readOnly: Bool = false, waiting: Int = 0, terms: TouchTerms = Accessible.terms, allow: @escaping () -> Void = {},
+                        deny: @escaping () -> Void = {}) -> some View {
         let decoded = ApprovalDecodedCommand.decode(toolName: "Bash", inputPreview: #"{"command":"git status"}"#, projectLabel: "napcat")!
         return PendingRequestScreen(request: ReceiverScreenTests.waiting("Bash", project: "napcat", minutesAgo: 1), decoded: decoded, status: status,
-                                    now: OutcomeFeelTests.now, biometry: biometry, key: key, readOnly: readOnly, allow: {}, deny: {})
+                                    now: OutcomeFeelTests.now, biometry: biometry, key: key, readOnly: readOnly, waiting: waiting,
+                                    terms: terms, allow: allow, deny: deny)
     }
 
     /// Why no answer is offered is drawn as the state over it, in the ink at
-    /// the body's size with the larger glyph; what is said over answers on
+    /// the body's size with the larger glyph; what is said of answers on
     /// offer stays the quiet line it was.
     @Test func whyThereAreNoAnswersIsDrawnAsTheState() async throws {
         let pending = RequestStatus.pending(until: OutcomeFeelTests.now.addingTimeInterval(400), note: nil)
@@ -304,6 +306,9 @@ import UIKit
 
     /// What is drawn as a section's name on each screen, in the main
     /// screen's font, as written; and each sheet's title, in one style.
+    /// AMENDED (#422, deliberate): the middle of the prompt sheet's bar is
+    /// `PromptTitle`, which draws the title through `SheetTitle` (was:
+    /// `SheetTitle` itself); `PromptTitleTests` pins the rest of it.
     static func nameFailures(_ app: [Source]) -> [String] {
         func code(_ file: String) -> String { SettingsReachabilityTests.flat(CloudKitStructureTests.codeOnly(app.first { $0.path == "\(appDir)/\(file)" }?.text ?? "")) }
         var failures: [String] = app.filter { CloudKitStructureTests.hits(#"\.uppercase\b"#, in: CloudKitStructureTests.codeOnly($0.text)) }
@@ -317,7 +322,8 @@ import UIKit
             ("Screen/SheetTitle.swift", "Text(verbatim: title) .font(theme.sheetTitleFont) .foregroundStyle(theme.ink) .accessibilityAddTraits(.isHeader) "
                 + ".accessibilityRemoveTraits(.isStaticText)"),
             ("Settings/SettingsScreen.swift", "ToolbarItem(placement: .principal) { SheetTitle(title: Self.title) }"),
-            ("Screen/PendingRequestSheet.swift", "ToolbarItem(placement: .principal) { SheetTitle(title: PendingRequestScreen.title) }"),
+            ("Screen/PendingRequestSheet.swift", "ToolbarItem(placement: .principal) { PromptTitle(line: "),
+            ("Screen/PendingRequestSheet.swift", ".font(theme.sheetTitleFont) .imageScale(.large) } else { SheetTitle(title: PendingRequestScreen.title) }"),
             ("Screen/PairingScreen.swift", "ToolbarItem(placement: .principal) { SheetTitle(title: PairingScreen.title) }"),
         ]
         failures += shapes.filter { !code($0.0).contains($0.1) }.map { "\($0.0) lost '\($0.1)'" }
@@ -329,7 +335,8 @@ import UIKit
         #expect(Self.nameFailures(app).isEmpty, "\(Self.nameFailures(app))")
         for (file, old, new) in [("Screen/PairingScreen.swift", ".font(theme.shelfFont)\n", ".font(theme.shelfFont)\n                .textCase(.uppercase)\n"),
                                  ("Settings/SettingsScreen.swift", "Shelf(name: text, holdsCat: false)", "Text(text)"),
-                                 ("Screen/SheetTitle.swift", "theme.sheetTitleFont", "theme.metaFont")] {
+                                 ("Screen/SheetTitle.swift", "theme.sheetTitleFont", "theme.metaFont"),
+                                 ("Screen/PendingRequestSheet.swift", "SheetTitle(title: PendingRequestScreen.title)", "Text(PendingRequestScreen.title)")] {
             let mutant: [Source] = app.map { $0.path == "\(Self.appDir)/\(file)" ? ($0.path, $0.text.replacingOccurrences(of: old, with: new)) : $0 }
             #expect(mutant.map(\.text) != app.map(\.text), "a mutation did not apply")
             #expect(!Self.nameFailures(mutant).isEmpty, "\(file)")

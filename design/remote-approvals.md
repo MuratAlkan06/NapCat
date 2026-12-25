@@ -1832,7 +1832,35 @@ buttons, and its inbox refuses an answer before it asks for a match.
   approvals zone (`ApprovalWire.promptSubscriptionID`). Its push is the
   app's title over fixed words ("A permission prompt is waiting.") with
   the default sound: no record field, no action and no silent
-  wake. Tapping it opens that prompt once the inbox holds it.
+  wake. Tapping it opens that prompt once the inbox holds it, and only
+  while no sheet is open (see "One sheet at a time").
+- **One sheet at a time (#422).** One value says what the main
+  screen presents: nothing, Settings, pairing, one prompt or the
+  replies. One pure function gives the next value for each event. A
+  tapped push, and a tapped prompt that has now been read, change it
+  only from nothing. Nothing is queued, and nothing opens by itself
+  after a sheet closes. An open prompt and the replies say how many
+  other prompts wait, by their number alone.
+- **The answers keep their place (#422).** From the first moment
+  answers are on offer until the sheet closes, nothing above Allow and
+  Deny comes, goes or changes height: the notes, the state line and the
+  number of waiting prompts stand below them. Each answer has one frame,
+  as tall as the longest words of either need, at every text size; an answer
+  offered again stands in it. The sheet's title stands in the bar over
+  the page and keeps one frame whatever it says. While an answer is
+  under way it says Confirming or Sending. While a line under the
+  answers says why one did not go out, or that it may have, the title
+  says that line's first word with its glyph, and nothing moves.
+  VoiceOver is told that line as it comes, with its haptic.
+  While an answer can go out, a line under the answers that goes leaves
+  its room, so a page scrolled to its end does not move.
+- **When an answer takes a touch (#422).** Only if the touch began on
+  the answer itself and, for a fixed time before it began, the answer
+  stood at the same place, on offer, for the same prompt and command.
+  Any move, or the app becoming active again, starts that time anew. A
+  VoiceOver activation obeys the same clock. An activation that is
+  refused asks for no match and writes nothing. A reply card's Send
+  obeys the same rule, for its own card and draft.
 
 ## The gate's order (#253)
 
@@ -2766,7 +2794,8 @@ each reply offer. Both switches are off by default.
   records in the approvals zone (`napcat-offer-created-v1`), looked up
   first and made only while the switch takes effect. Its push is the
   app's title over fixed words; nothing of an offer is in the push or on
-  the lock screen. A tap opens the replies; the push starts one read.
+  the lock screen. A tap opens the replies, only while no sheet is open
+  (see "One sheet at a time"); the push starts one read.
   The subscription and its whole-shape check are the prompt
   subscription's and its check, word for word, but for the record type,
   the ID and the words: no record field as the payload or as any

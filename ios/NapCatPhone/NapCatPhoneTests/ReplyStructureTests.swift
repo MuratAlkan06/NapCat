@@ -535,8 +535,11 @@ import Testing
 
     static let captionFile = "\(appDir)/Screen/CaptionLine.swift"
     /// Every status line the screen draws, each at its one site.
+    /// AMENDED (#422, deliberate): nine lines, with how many prompts wait
+    /// under the last card (was: eight).
     static let captionSites: [String: Int] = CloudKitStructureTests.appSites(["Screen/ReplyScreen.swift": [
         "CaptionLine(line: Self.emptyLine)": 1,
+        "CaptionLine(line: line)": 1,
         "CaptionLine(line: ReplyScreen.suppressedLine)": 1,
         "CaptionLine(line: ReplyScreen.cutLine)": 1,
         "CaptionLine(line: ReplyScreen.verdictLine(composer.verdict))": 1,
@@ -1217,12 +1220,15 @@ import Testing
     /// choice kept by the root's one `@AppStorage` and named by the root on
     /// these lines alone (handed to the board at its triggers, bound for
     /// Settings), and its effect read by the board and Settings' row alone.
+    /// AMENDED (#422, deliberate): the read as Settings closes is on the line
+    /// of the root's one sheet, here and in `readSites` (was: a second line
+    /// like the scene's).
     static let switchKeyLine = "static let storageKey = \"repliesEnabled\""
     static let switchKeeper = "@AppStorage(RepliesSwitch.storageKey) private var repliesOn = false"
     static let repliesOnSites: [String: Int] = CloudKitStructureTests.appSites(["NapCatPhoneApp.swift": [
         switchKeeper: 1, "await inbox.replies?.sync(switchedOn: repliesOn)": 1, "replies: $repliesOn, stop: inbox.stop,": 1,
-        ".task { await inbox.replies?.sync(switchedOn: repliesOn) }": 1, "Task { await inbox.replies?.sync(switchedOn: repliesOn) }": 2,
-        ".onChange(of: repliesOn) { _, on in": 1,
+        ".task { await inbox.replies?.sync(switchedOn: repliesOn) }": 1, "Task { await inbox.replies?.sync(switchedOn: repliesOn) }": 1,
+        ".onChange(of: repliesOn) { _, on in": 1, PushWiringTests.closeRepliesSync: 1,
     ]])
     static let effectSites: [String: Int] = CloudKitStructureTests.appSites([
         "Model/ReplyComposer.swift": ["pushes == nil || RepliesSwitch.effective(stored: switchedOn == true, keyHealth: keyring.health())": 1],
@@ -1239,13 +1245,17 @@ import Testing
         + "Task { await inbox.replies?.sync(switchedOn: repliesOn) }"
     /// The live root's other triggers, each whole: a pairing changed in the
     /// inbox, Settings closing, the switch changing, a tapped offer push.
+    /// AMENDED (#422, deliberate): Settings' close is the root's one value
+    /// leaving Settings, on the line that reads the prompts too, and the
+    /// tapped push an event of the root's one function (was: a flag of its
+    /// own for each); the reads are the same.
     static let rootTriggers: [(head: String, body: String, what: String)] = [
         (".onChange(of: inbox.keyHealth) { _, _ in", "Task { await inbox.replies?.refresh() }", "the board read as the pairing changes"),
-        (".onChange(of: showsSettings) { _, shown in", "guard !shown else { return } Task { await inbox.replies?.sync(switchedOn: repliesOn) }",
-         "the board read as Settings closes"),
+        (PushWiringTests.closeHead, PushWiringTests.closeBody, "the board read as Settings closes"),
+        (PushWiringTests.closeReads[1].head, PushWiringTests.closeReads[1].body, "the board read as no other sheet closes"),
         (".onChange(of: repliesOn) { _, on in", "Task { await inbox.replies?.sync(switchedOn: on) }", "the board handed the switch as it changes"),
         (".onChange(of: inbox.replies?.opening == true, initial: true) { _, opens in",
-         "guard opens else { return } showsReplies = true inbox.replies?.opened()", "the replies opened for a tapped offer push, once"),
+         "guard opens else { return } hear(.tapped(.replies)) inbox.replies?.opened()", "the replies opened for a tapped offer push, once"),
     ]
     static let backgroundSites: [String: Int] = CloudKitStructureTests.appSites([
         "Model/ReplyComposer.swift": ["func enteredBackground() {": 1],
@@ -1257,7 +1267,8 @@ import Testing
                                      "case .active: Task { await board.refresh() }": 1],
         "NapCatPhoneApp.swift": ["Task { await inbox.replies?.refresh() }": 1, "await inbox.replies?.sync(switchedOn: repliesOn)": 1,
                                  ".task { await inbox.replies?.sync(switchedOn: repliesOn) }": 1,
-                                 "Task { await inbox.replies?.sync(switchedOn: repliesOn) }": 2, "Task { await inbox.replies?.sync(switchedOn: on) }": 1],
+                                 "Task { await inbox.replies?.sync(switchedOn: repliesOn) }": 1, PushWiringTests.closeRepliesSync: 1,
+                                 "Task { await inbox.replies?.sync(switchedOn: on) }": 1],
         "PhoneAppDelegate.swift": ["await board.refresh()": 1],
     ])
     /// The stop: Settings' one routine, whole (the stop first, then both
@@ -1323,7 +1334,7 @@ import Testing
         failures += pinned(sceneHead, fixtureSceneBody, in: screenFile, app, what: "the fixture root's scene triggers")
         failures += pinned(sceneHead, liveSceneBody, in: rootFile, app, what: "the live root's scene triggers")
         for (head, body, what) in rootTriggers {
-            failures += pinned(head, body, in: rootFile, app, what: what)
+            failures += pinned(head, body, in: head.hasPrefix("var ") ? PushWiringTests.sheetFile : rootFile, app, what: what)
         }
         failures += CloudKitStructureTests.appSiteFailures(#"\benteredBackground\b"#, in: code, allowed: backgroundSites,
                                                            rule: "the board drops what it verified at the scene triggers alone")
@@ -1380,6 +1391,12 @@ import Testing
             ("no read on becoming active", Self.mutate(app, root) {
                 $0.replacingOccurrences(of: "            Task { await inbox.syncPrompts(switchedOn: approvals) }\n            Task { await inbox.replies?.sync(switchedOn: repliesOn) }\n",
                                         with: "            Task { await inbox.syncPrompts(switchedOn: approvals) }\n") }),
+            // #422: Settings' close, and no other's.
+            ("no read as Settings closes", Self.mutate(app, root) {
+                $0.replacingOccurrences(of: "            " + PushWiringTests.closeRepliesSync + "\n", with: "") }),
+            ("a read as the replies close", Self.mutate(app, PushWiringTests.sheetFile) {
+                $0.replacingOccurrences(of: "case .settings: true\n        case .pairing, .prompt, .replies: false",
+                                        with: "case .settings, .replies: true\n        case .pairing, .prompt: false") }),
             ("no read as the pairing changes", Self.mutate(app, root) {
                 $0.replacingOccurrences(of: "            Task { await inbox.replies?.refresh() }\n", with: "") }),
             ("a read on a timer", Self.mutate(app, root) {

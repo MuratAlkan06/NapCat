@@ -18,11 +18,15 @@ struct SheetClock: Sendable {
 /// so the answers leave the screen when they stop counting (the inbox checks
 /// the window again before anything is written, whatever the screen shows).
 /// Nothing animates the change. The clock stops once the state is final or
-/// the sheet closes.
+/// the sheet closes. It hands the screen how many other prompts wait, and
+/// what its answers take a touch on (#422): the touches' clock and whether
+/// the app is active. The title in its bar is drawn from the status the
+/// screen is drawn from (`PromptTitle`).
 struct PendingRequestSheet: View {
     let inbox: RequestInbox
     let id: PromptID
     let clock: SheetClock
+    let touchClock: TouchClock
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.theme) private var theme
@@ -30,10 +34,11 @@ struct PendingRequestSheet: View {
     /// The moment the screen is drawn for, kept current by `follow`.
     @State private var now: Date
 
-    init(inbox: RequestInbox, id: PromptID, clock: SheetClock = .system) {
+    init(inbox: RequestInbox, id: PromptID, clock: SheetClock = .system, touchClock: TouchClock = .system) {
         self.inbox = inbox
         self.id = id
         self.clock = clock
+        self.touchClock = touchClock
         _now = State(initialValue: clock.now())
     }
 
@@ -90,12 +95,15 @@ struct PendingRequestSheet: View {
     }
 
     var body: some View {
+        let status = inbox.status(of: id, at: now)
         NavigationStack {
             ZStack {
-                if let entry = inbox.entries[id], let status = inbox.status(of: id, at: now) {
+                if let entry = inbox.entries[id], let status {
                     PendingRequestScreen(request: entry.request, decoded: entry.decoded, status: status, now: now,
                                          biometry: inbox.biometry,
                                          key: inbox.keyHealth, readOnly: inbox.isReadOnly,
+                                         waiting: inbox.pendingRequests.filter { $0.id != id }.count,
+                                         terms: TouchTerms(clock: touchClock, isActive: scenePhase == .active),
                                          allow: { Task { await inbox.allow(id) } },
                                          deny: { Task { await inbox.deny(id) } })
                 }
@@ -107,7 +115,9 @@ struct PendingRequestSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(PendingRequestScreen.closeTitle) { dismiss() }
                 }
-                ToolbarItem(placement: .principal) { SheetTitle(title: PendingRequestScreen.title) }
+                ToolbarItem(placement: .principal) {
+                    PromptTitle(line: status.flatMap { PendingRequestScreen.titleLine($0, at: now, biometric: inbox.biometry.kind) })
+                }
             }
         }
         .tint(theme.accent)
@@ -116,5 +126,64 @@ struct PendingRequestSheet: View {
             if phase == .active { Self.refresh(inbox) }
         }
         .task { await Self.follow(clock: clock, closes: { Self.closes(inbox, id, at: $0) }, redraw: { now = $0 }) }
+    }
+}
+
+/// The middle of the prompt sheet's bar (#422): the sheet's title, or, while
+/// the request carries a note or an answer is under way, that line's first
+/// word with its severity's glyph. It has one frame whatever it says, as large
+/// as the largest of everything it can say, so neither the bar nor the page
+/// moves as it changes. It is no control. VoiceOver reads it as one heading:
+/// the whole line it stands for, or the title.
+struct PromptTitle: View {
+    /// The line it stands for (`PendingRequestScreen.titleLine`); nil for the
+    /// title.
+    let line: PhoneLine?
+
+    @Environment(\.theme) private var theme
+
+    /// Everything it can say, a line for each word; nil is the title. Its
+    /// frame is measured with all of it.
+    static let everything: [PhoneLine?] = [nil] + [
+        RequestStatus.pending(until: .distantFuture, note: .notConfirmed), .pending(until: .distantFuture, note: .unsigned),
+        .pending(until: .distantFuture, note: .unsent), .pending(until: .distantFuture, note: .unconfirmed(.allow)),
+        .confirming(.allow), .sending(.allow),
+    ].map { PendingRequestScreen.titleLine($0, at: .distantPast) }
+
+    /// The line's first word: what stands before its dash.
+    static func word(of line: PhoneLine) -> String {
+        line.text.components(separatedBy: " — ").first ?? line.text
+    }
+
+    var body: some View {
+        ZStack(alignment: Alignment(horizontal: .center, vertical: .firstTextBaseline)) {
+            ForEach(Self.everything.indices, id: \.self) { face(Self.everything[$0]) }
+                .hidden()
+            face(line)
+        }
+        // VoiceOver's frame is the title's own too, not the drawn word's.
+        .contentShape(.accessibility, Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(line?.spoken ?? PendingRequestScreen.title)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private func face(_ line: PhoneLine?) -> some View {
+        if let line {
+            GlyphAndWords(isOutcome: false) {
+                if let glyph = line.severity.symbol {
+                    Image(systemName: glyph)
+                        .symbolVariant(theme.symbolVariant)
+                        .fontWeight(theme.symbolWeight)
+                        .foregroundStyle(theme.tint(for: line.severity))
+                }
+                Text(verbatim: Self.word(of: line))
+                    .foregroundStyle(theme.ink)
+            }
+            .font(theme.sheetTitleFont)
+            .imageScale(.large)
+        } else {
+            SheetTitle(title: PendingRequestScreen.title)
+        }
     }
 }

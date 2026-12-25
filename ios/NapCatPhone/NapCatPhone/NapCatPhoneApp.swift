@@ -31,6 +31,12 @@ struct NapCatPhoneApp: App {
 /// owner pulls the list down. Everything below it, Settings included, is
 /// drawn in the owner's palette.
 ///
+/// One sheet at a time (#422): `sheet` is the one value that says what is up,
+/// and each way in and each close goes through its one function
+/// (`RootSheet.next`). A push the owner taps opens its prompt, or the replies,
+/// only while nothing is up; otherwise the open sheet stays as it is, and
+/// nothing opens later.
+///
 /// Settings opens from the gear in the main screen's header as a sheet: a
 /// self-contained task beside the alert list (which has no hierarchy for a
 /// push to extend), closed with Done or a swipe, the list kept as it was
@@ -39,7 +45,7 @@ struct NapCatPhoneApp: App {
 /// A forwarded permission prompt opens over it as a sheet too (F4, slice
 /// S3), drawn in the same palette: a `-NapCatRequest` launch opens on its
 /// fixture prompt; since #194, a row of the main screen's waiting list, or a
-/// tapped prompt push, opens that prompt.
+/// prompt push tapped while no sheet is up, opens that prompt.
 ///
 /// Remote approvals (F4, #194): the owner's switch is kept in the app's
 /// own defaults, set in Settings, and handed to the inbox at launch, on
@@ -54,9 +60,10 @@ struct NapCatPhoneApp: App {
 /// it changes and as Settings closes (a pairing made or replaced there); the
 /// board also reads as the inbox's pairing changes (a key committed or
 /// removed in the app) and on an offer push, and drops what it verified as
-/// the app enters the background. Its card on the main screen, or a tapped
-/// offer push, opens the replies as a sheet. Settings' Stop Remote Control
-/// turns both switches off once a stop saved or may have saved.
+/// the app enters the background. Its card on the main screen, or an offer
+/// push tapped while no sheet is up, opens the replies as a sheet. Settings'
+/// Stop Remote Control turns both switches off once a stop saved or may have
+/// saved.
 ///
 /// The pairing screen (F4, slice S-PAIR-B) opens the same way for a
 /// `-NapCatPairing` launch: its fixture ceremony scans the launch's code, if
@@ -75,29 +82,28 @@ struct ReceiverRoot: View {
     @AppStorage(ApprovalsSwitch.storageKey) private var approvals = false
     /// The owner's Replies switch (`RepliesSwitch`), off unless set (#368).
     @AppStorage(RepliesSwitch.storageKey) private var repliesOn = false
-    @State private var showsSettings: Bool
-    /// Whether the replies sheet is up (#368).
-    @State private var showsReplies = false
-    /// The permission prompt shown as a sheet, if any.
-    @State private var shownRequest: PendingRequest?
-    @State private var showsPairing: Bool
+    /// The sheet that is up, or nothing (#422).
+    @State private var sheet: RootSheet?
     @Environment(\.scenePhase) private var scenePhase
 
     init(feed: AlertFeed, inbox: RequestInbox, pairing: FixturePairing? = nil, opensSettings: Bool = false) {
         self.feed = feed
         self.inbox = inbox
         self.pairing = pairing
-        _showsSettings = State(initialValue: opensSettings)
-        _showsPairing = State(initialValue: pairing != nil && !opensSettings)
-        _shownRequest = State(initialValue: opensSettings ? nil : inbox.requests.first)
+        let first = RootSheet.atLaunch(opensSettings: opensSettings, pairs: pairing != nil, prompt: inbox.requests.first?.id)
+        _sheet = State(initialValue: RootSheet.next(nil, after: .launched(first)))
+    }
+
+    private func hear(_ event: RootSheet.Event) {
+        sheet = RootSheet.next(sheet, after: event)
     }
 
     var body: some View {
         NavigationStack {
             ReceiverScreen(alerts: feed.alerts, connection: feed.connection, fetch: feed.fetch,
-                           requests: inbox.pendingRequests, open: { shownRequest = $0 },
-                           replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { showsReplies = true },
-                           openSettings: { showsSettings = true })
+                           requests: inbox.pendingRequests, open: { hear(.chosen(.prompt($0.id))) },
+                           replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { hear(.chosen(.replies)) },
+                           openSettings: { hear(.chosen(.settings)) })
                 .refreshable {
                     await feed.pullToRefresh()
                     await inbox.syncPrompts(switchedOn: approvals)
@@ -105,22 +111,22 @@ struct ReceiverRoot: View {
                 }
                 .toolbar(.hidden, for: .navigationBar)
         }
-        .sheet(isPresented: $showsSettings, onDismiss: { Task { await inbox.syncPrompts(switchedOn: approvals) } }) {
-            SettingsScreen(palette: $palette, notifications: feed.notificationPermission, pairing: inbox.pairing,
-                           replies: $repliesOn, stop: inbox.stop,
-                           approvals: $approvals)
-        }
-        .sheet(item: $shownRequest) { request in
-            PendingRequestSheet(inbox: inbox, id: request.id)
-        }
-        .sheet(isPresented: $showsPairing, onDismiss: { Task { await inbox.syncPrompts(switchedOn: approvals) } }) {
-            if let pairing {
-                PairingSheet(ceremony: pairing.ceremony, camera: pairing.camera)
-            }
-        }
-        .sheet(isPresented: $showsReplies) {
-            if let board = inbox.replies {
-                ReplySheet(board: board)
+        .sheet(item: Binding(get: { sheet }, set: { if $0 == nil { hear(.closed) } })) { shown in
+            switch shown {
+            case .settings:
+                SettingsScreen(palette: $palette, notifications: feed.notificationPermission, pairing: inbox.pairing,
+                               replies: $repliesOn, stop: inbox.stop,
+                               approvals: $approvals)
+            case .pairing:
+                if let pairing {
+                    PairingSheet(ceremony: pairing.ceremony, camera: pairing.camera)
+                }
+            case .prompt(let id):
+                PendingRequestSheet(inbox: inbox, id: id)
+            case .replies:
+                if let board = inbox.replies {
+                    ReplySheet(board: board, waiting: inbox.pendingRequests.count)
+                }
             }
         }
         .environment(\.theme, ThemeID.fallback.theme(palette: palette))
@@ -143,21 +149,26 @@ struct ReceiverRoot: View {
         .onChange(of: repliesOn) { _, on in
             Task { await inbox.replies?.sync(switchedOn: on) }
         }
-        .onChange(of: showsSettings) { _, shown in
-            guard !shown else { return }
-            Task { await inbox.replies?.sync(switchedOn: repliesOn) }
+        .onChange(of: sheet) { closed, _ in
+            guard let closed else { return }
+            if closed.readsPromptsAsItCloses { Task { await inbox.syncPrompts(switchedOn: approvals) } }
+            if closed.readsRepliesAsItCloses { Task { await inbox.replies?.sync(switchedOn: repliesOn) } }
+        }
+        .onChange(of: sheet != nil, initial: true) { _, isUp in
+            inbox.sheetIs(up: isUp)
+            inbox.replies?.sheetIs(up: isUp)
         }
         .onChange(of: inbox.keyHealth) { _, _ in
             Task { await inbox.replies?.refresh() }
         }
         .onChange(of: inbox.replies?.opening == true, initial: true) { _, opens in
             guard opens else { return }
-            showsReplies = true
+            hear(.tapped(.replies))
             inbox.replies?.opened()
         }
         .onChange(of: inbox.opening, initial: true) { _, id in
             guard let id else { return }
-            if let request = inbox.entries[id]?.request { shownRequest = request }
+            if inbox.entries[id] != nil { hear(.read(id)) }
             inbox.opened()
         }
     }

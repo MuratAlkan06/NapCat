@@ -25,17 +25,19 @@ import UIKit
         return all + [.answered, .expired, .withdrawn]
     }
 
-    /// A request: a success as it is Sent and never otherwise, a warning as
-    /// iCloud leaves the answer unconfirmed, and nothing the app does not
-    /// announce.
+    /// A request: a success as it is Sent and never otherwise, a note's own
+    /// severity as it comes, and nothing the app does not announce.
+    /// AMENDED (#422, deliberate): of any note (was: a warning, as iCloud leaves
+    /// the answer unconfirmed).
     @Test func aRequestsHapticIsItsAnnouncements() {
         var felt: [OutcomeFeel: Int] = [:]
-        for old in Self.statuses() {
-            for new in Self.statuses() {
+        let statuses: [RequestStatus] = Self.statuses() + PendingRequestScreenTests.everyNoteToAnotherEnd
+        for old in statuses {
+            for new in statuses {
                 let feel = PendingRequestScreen.feel(from: old, to: new, at: Self.now)
                 #expect((feel == nil) == (PendingRequestScreen.announcement(from: old, to: new, at: Self.now) == nil), "\(old) \(new)")
                 if case .sent = new, old != new { #expect(feel == .success) } else { #expect(feel != .success, "\(old) \(new)") }
-                if new.note != nil, feel != nil { #expect(feel == .warning) }
+                if let note = new.note, feel != nil { #expect(feel == OutcomeFeel(note, isConfirmation: false), "\(old) \(new)") }
                 if let feel { felt[feel, default: 0] += 1 }
             }
         }
@@ -158,20 +160,32 @@ import UIKit
     @ViewBuilder static func request(_ status: RequestStatus) -> some View {
         if let decoded = ApprovalDecodedCommand.decode(toolName: "Bash", inputPreview: #"{"command":"git status"}"#, projectLabel: "napcat") {
             PendingRequestScreen(request: ReceiverScreenTests.waiting("Bash", project: "napcat", minutesAgo: 1), decoded: decoded,
-                                 status: status, now: now, biometry: faceID, key: .paired, readOnly: false, allow: {}, deny: {})
+                                 status: status, now: now, biometry: faceID, key: .paired, readOnly: false,
+                                 waiting: 0, terms: Accessible.terms, allow: {}, deny: {})
         }
     }
 
-    /// One haptic an outcome, and none as a sheet opens on a request that is
-    /// finished, nor for a step.
+    /// One haptic an outcome, and one each time a note comes; none as a sheet
+    /// opens on a request that is finished or carries a note, none for a step
+    /// and none while a note stands.
     @Test func aRequestPlaysOneAnOutcome() async throws {
         let until = Self.now.addingTimeInterval(400)
         let sent: [RequestStatus] = [.pending(until: until, note: nil), .confirming(.allow), .sending(.allow), .sent(.allow)]
         #expect(try await Self.play(sent, on: Self.request) == [[], [], [], [.success]])
         let unsure: [RequestStatus] = [.pending(until: until, note: nil), .sending(.allow), .pending(until: until, note: .unconfirmed(.allow)),
                                        .sending(.allow, afterUnconfirmed: true), .pending(until: until, note: .unconfirmed(.allow))]
-        #expect(try await Self.play(unsure, on: Self.request) == [[], [], [.warning], [], []])
-        for finished in [RequestStatus.sent(.allow), .answered, .expired, .withdrawn, .pending(until: until, note: .unconfirmed(.deny))] {
+        // AMENDED (#422, deliberate): again as the resend comes back to it (was:
+        // nothing the second time).
+        #expect(try await Self.play(unsure, on: Self.request) == [[], [], [.warning], [], [.warning]])
+        let refused: RequestStatus = .pending(until: until, note: .notConfirmed), failed: RequestStatus = .pending(until: until, note: .unsent)
+        let later: RequestStatus = .pending(until: until.addingTimeInterval(-60), note: .unsent)
+        for (note, way) in [(refused, RequestStatus.confirming(.deny)), (failed, .sending(.allow))] {
+            let steps: [RequestStatus] = [.pending(until: until, note: nil), way, note, way, note]
+            #expect(try await Self.play(steps, on: Self.request) == [[], [], [.warning], [], [.warning]], "\(note)")
+        }
+        #expect(try await Self.play([.sending(.allow), failed, later, failed], on: Self.request) == [[], [.warning], [], []], "while it stands")
+        let notes: [RequestStatus] = [RequestNote.notConfirmed, .unsigned, .unsent, .unconfirmed(.deny)].map { .pending(until: until, note: $0) }
+        for finished in [RequestStatus.sent(.allow), .answered, .expired, .withdrawn] + notes {
             #expect(try await Self.play([finished], on: Self.request) == [[]], "\(finished)")
         }
     }
@@ -194,7 +208,7 @@ import UIKit
     }
 
     static func replies(_ cards: [ReplyCard]) -> some View {
-        ReplyScreen(cards: cards, now: now, biometry: faceID, edit: { _, _ in }, send: { _ in })
+        ReplyScreen(cards: cards, now: now, biometry: faceID, waiting: 0, terms: Accessible.terms, edit: { _, _ in }, send: { _ in })
     }
 
     @Test func aReplyPlaysOneAnOutcome() async throws {

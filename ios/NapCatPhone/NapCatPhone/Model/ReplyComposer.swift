@@ -350,6 +350,9 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
     /// Whether the main screen opens the replies next, once: an offer push
     /// the owner tapped (`opened()` clears it).
     private(set) var opening = false
+    /// Whether a sheet is up on the main screen (`sheetIs(up:)`): an offer
+    /// push tapped meanwhile opens nothing, then or later (#422).
+    @ObservationIgnored private var sheetIsUp = false
     @ObservationIgnored private let mac: MacSignature
     @ObservationIgnored private let keyring: PhoneKeyring
     @ObservationIgnored private let biometrics: any BiometricGate
@@ -498,13 +501,22 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
     }
 
     /// An offer push the owner tapped: the main screen opens the replies.
+    /// With a sheet up the tap is over: nothing opens, now or later (#422).
     func open() {
+        guard !sheetIsUp else { return }
         opening = true
     }
 
     /// The main screen opened the replies.
     func opened() {
         if opening { opening = false }
+    }
+
+    /// The main screen says whether a sheet is up (#422). Any sheet that
+    /// opens ends the wait of a push tapped before it.
+    func sheetIs(up isUp: Bool) {
+        sheetIsUp = isUp
+        if isUp { opened() }
     }
 
     /// The app entered the background: every verified value is dropped.

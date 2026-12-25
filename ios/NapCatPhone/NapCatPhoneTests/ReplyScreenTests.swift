@@ -252,7 +252,7 @@ import UIKit
     /// second past the offer's end, from the top.
     static func drawnLengths(_ card: ReplyCard) async throws -> [Int] {
         let screen = ReplyScreen(cards: [card], now: offer.expiresAt.addingTimeInterval(1), biometry: .available(.faceID),
-                                 edit: { _, _ in }, send: { _ in })
+                                 waiting: 0, terms: Accessible.terms, edit: { _, _ in }, send: { _ in })
         let texts = try await TextProbe.live(screen, size: CGSize(width: 402, height: 874))
         return texts.map { ($0.lines.joined().max() ?? -1) + 1 }
     }
@@ -530,7 +530,8 @@ import UIKit
     /// The field as the screen lays it out at `size`: its height, and the
     /// space it keeps.
     static func laidOut(at size: DynamicTypeSize) throws -> (height: CGFloat, margin: CGFloat) {
-        let screen = ReplyScreen(cards: [card(composer: ReplyComposer())], now: .now, biometry: .available(.faceID), edit: { _, _ in }, send: { _ in })
+        let screen = ReplyScreen(cards: [card(composer: ReplyComposer())], now: .now, biometry: .available(.faceID), waiting: 0,
+                                 terms: Accessible.terms, edit: { _, _ in }, send: { _ in })
         let host = UIHostingController(rootView: screen.environment(\.dynamicTypeSize, size))
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
         window.rootViewController = host

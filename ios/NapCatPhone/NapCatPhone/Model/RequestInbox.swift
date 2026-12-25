@@ -155,8 +155,12 @@ final class RequestInbox {
     @ObservationIgnored private var mayHoldSubscription = false
     @ObservationIgnored private var syncing = false
     @ObservationIgnored private var syncAgain = false
-    /// A prompt whose push the owner tapped, until the inbox holds it.
+    /// A prompt whose push the owner tapped, until the inbox holds it or a
+    /// sheet opens on the main screen (#422).
     @ObservationIgnored private var awaited: PromptID?
+    /// Whether a sheet is up on the main screen (`sheetIs(up:)`): a push
+    /// tapped meanwhile opens nothing, then or later (#422).
+    @ObservationIgnored private var sheetIsUp = false
     /// The live reply board (F4.1, #368), built at its one live site
     /// (`liveReplies`) over this inbox's own keyring and live approvals
     /// database: nil for a fixture inbox, in a build that cannot reach
@@ -356,8 +360,10 @@ final class RequestInbox {
     }
 
     /// The owner tapped `id`'s push: the main screen opens it once the inbox
-    /// holds it (now, or after the read the push starts).
+    /// holds it (now, or after the read the push starts). With a sheet up the
+    /// tap is over: nothing opens now, and nothing waits (#422).
     func open(_ id: PromptID) {
+        guard !sheetIsUp else { return }
         awaited = id
         offerAwaited()
     }
@@ -365,6 +371,15 @@ final class RequestInbox {
     /// The main screen opened `opening`.
     func opened() {
         if opening != nil { opening = nil }
+    }
+
+    /// The main screen says whether a sheet is up (#422). Any sheet that
+    /// opens ends the wait of a push tapped before it.
+    func sheetIs(up isUp: Bool) {
+        sheetIsUp = isUp
+        guard isUp else { return }
+        awaited = nil
+        opened()
     }
 
     private func offerAwaited() {

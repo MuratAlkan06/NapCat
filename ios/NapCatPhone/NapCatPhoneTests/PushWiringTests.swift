@@ -48,8 +48,10 @@ import UserNotifications
             + "await board.refresh() }",
     ]
     /// The root opens what a tapped push asked for, once the inbox holds it.
+    /// AMENDED (#422, deliberate): it is an event of the root's one function,
+    /// which opens it from nothing alone (was: the prompt set as the sheet's).
     static let openShape: String = ".onChange(of: inbox.opening, initial: true) { _, id in guard let id else { return } "
-        + "if let request = inbox.entries[id]?.request { shownRequest = request } inbox.opened() }"
+        + "if inbox.entries[id] != nil { hear(.read(id)) } inbox.opened() }"
 
     /// Every way the prompts are read: at launch, on every return to the
     /// foreground, on a pull, as the switch changes (the root, with the
@@ -58,16 +60,25 @@ import UserNotifications
     /// AMENDED (#194 polish): and once as Settings closes and as the
     /// launch's pairing sheet closes (the root, with the owner's switch), so
     /// a stored on that a pairing made there turns effective is read at once.
-    static let settingsDismissSync: String =
-        ".sheet(isPresented: $showsSettings, onDismiss: { Task { await inbox.syncPrompts(switchedOn: approvals) } }) {"
-    static let pairingDismissSync: String =
-        ".sheet(isPresented: $showsPairing, onDismiss: { Task { await inbox.syncPrompts(switchedOn: approvals) } }) {"
+    /// AMENDED (#422, deliberate): the root's one sheet has one line that reads
+    /// the prompts as it closes, for the two values that say so
+    /// (`closeReads`, and `RootSheetTests` for every value) (was: a line on
+    /// each of the two sheets).
+    static let closeHead: String = ".onChange(of: sheet) { closed, _ in"
+    static let closePromptsSync: String = "if closed.readsPromptsAsItCloses { Task { await inbox.syncPrompts(switchedOn: approvals) } }"
+    static let closeRepliesSync: String = "if closed.readsRepliesAsItCloses { Task { await inbox.replies?.sync(switchedOn: repliesOn) } }"
+    static let closeBody: String = "guard let closed else { return } " + closePromptsSync + " " + closeRepliesSync
+    static let sheetFile: String = "\(CloudKitStructureTests.appDir)/Model/RootSheet.swift"
+    static let closeReads: [(head: String, body: String)] = [
+        ("var readsPromptsAsItCloses: Bool {", "switch self { case .settings, .pairing: true case .prompt, .replies: false }"),
+        ("var readsRepliesAsItCloses: Bool {", "switch self { case .settings: true case .pairing, .prompt, .replies: false }"),
+    ]
     static let readSites: [(word: String, sites: [String: Int])] = [
         ("syncPrompts", CloudKitStructureTests.appSites([
             "Model/RequestInbox.swift": ["func syncPrompts(switchedOn stored: Bool) async {": 1, "await syncPrompts(switchedOn: switchedOn)": 1],
             "NapCatPhoneApp.swift": ["await inbox.syncPrompts(switchedOn: approvals)": 1, ".task { await inbox.syncPrompts(switchedOn: approvals) }": 1,
                                     "Task { await inbox.syncPrompts(switchedOn: approvals) }": 1, "Task { await inbox.syncPrompts(switchedOn: on) }": 1,
-                                    settingsDismissSync: 1, pairingDismissSync: 1]])),
+                                    closePromptsSync: 1]])),
         ("refreshPrompts", CloudKitStructureTests.appSites([
             "Model/RequestInbox.swift": ["func refreshPrompts() async {": 1],
             "PhoneAppDelegate.swift": ["await inbox.refreshPrompts()": 2]])),
@@ -89,6 +100,12 @@ import UserNotifications
         }
         if !SettingsReachabilityTests.flat(app.first { $0.path == rootFile }?.text ?? "").contains(openShape) {
             failures.append("the root lost '\(openShape)'")
+        }
+        for (head, body, path) in [(closeHead, closeBody, rootFile)] + closeReads.map({ ($0.head, $0.body, sheetFile) }) {
+            let text: String = CloudKitStructureTests.codeOnly(app.first { $0.path == path }?.text ?? "")
+            if CloudKitStructureTests.body(after: head, in: text).map(SettingsReachabilityTests.flat) != body {
+                failures.append("\(path) lost '\(head) \(body) }': what is read as a sheet closes")
+            }
         }
         let stripped: [Source] = app.map { ($0.path, RecordPathStructureTests.literalsEmptied(CloudKitStructureTests.codeOnly($0.text))) }
         for (word, sites) in readSites {
@@ -126,7 +143,7 @@ import UserNotifications
             ("a background prompt push read as an alert", mutate(delegate) {
                 $0.replacingOccurrences(of: "        if CloudKitAlertSource.pushedPromptID(in: userInfo) != nil {\n            await inbox.refreshPrompts()\n"
                                             + "            return .noData\n        }\n", with: "") }),
-            ("the root opens nothing", mutate(root) { $0.replacingOccurrences(of: "{ shownRequest = request }", with: "{ _ = request }") }),
+            ("the root opens nothing", mutate(root) { $0.replacingOccurrences(of: "{ hear(.read(id)) }", with: "{ _ = id }") }),
             ("the root opens late (not at launch)", mutate(root) {
                 $0.replacingOccurrences(of: ".onChange(of: inbox.opening, initial: true)", with: ".onChange(of: inbox.opening)") }),
             ("a read on a timer", mutate(root) {
@@ -139,17 +156,23 @@ import UserNotifications
             ("a timer in the inbox", mutate(inbox) { $0 + "\nlet spareTimer = Timer.publish(every: 60, on: .main, in: .common)" }),
             // #194 polish: one read as each sheet that can change the
             // pairing closes, and no other sheet's.
+            // AMENDED (#422, deliberate): the same four, on the root's one
+            // line and the value that says which close reads (was: on each
+            // sheet's own line).
             ("no read as Settings closes", mutate(root) {
-                $0.replacingOccurrences(of: Self.settingsDismissSync, with: ".sheet(isPresented: $showsSettings) {") }),
-            ("no read as the launch's pairing sheet closes", mutate(root) {
-                $0.replacingOccurrences(of: Self.pairingDismissSync, with: ".sheet(isPresented: $showsPairing) {") }),
-            ("a read as a prompt's sheet closes", mutate(root) {
-                $0.replacingOccurrences(of: ".sheet(item: $shownRequest) {",
-                                        with: ".sheet(item: $shownRequest, onDismiss: { Task { await inbox.syncPrompts(switchedOn: approvals) } }) {") }),
+                $0.replacingOccurrences(of: "            " + Self.closePromptsSync + "\n", with: "") }),
+            ("no read as the launch's pairing sheet closes", mutate(Self.sheetFile) {
+                $0.replacingOccurrences(of: "case .settings, .pairing: true\n        case .prompt, .replies: false",
+                                        with: "case .settings: true\n        case .pairing, .prompt, .replies: false") }),
+            ("a read as a prompt's sheet closes", mutate(Self.sheetFile) {
+                $0.replacingOccurrences(of: "case .settings, .pairing: true\n        case .prompt, .replies: false",
+                                        with: "case .settings, .pairing, .prompt: true\n        case .replies: false") }),
+            ("a read as any sheet closes", mutate(root) {
+                $0.replacingOccurrences(of: "if closed.readsPromptsAsItCloses { Task {", with: "do { Task {") }),
             ("a read on a timer once Settings closes", mutate(root) {
-                $0.replacingOccurrences(of: "onDismiss: { Task { await inbox.syncPrompts(switchedOn: approvals) } }) {\n            SettingsScreen(",
-                                        with: "onDismiss: { Task { while true { await inbox.syncPrompts(switchedOn: approvals); "
-                                            + "try? await Task.sleep(for: .seconds(60)) } } }) {\n            SettingsScreen(") }),
+                $0.replacingOccurrences(of: Self.closePromptsSync,
+                                        with: "if closed.readsPromptsAsItCloses { Task { while true { await inbox.syncPrompts(switchedOn: approvals); "
+                                            + "try? await Task.sleep(for: .seconds(60)) } } }") }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != app.map { $0.text }, "canary '\(name)' did not apply")
