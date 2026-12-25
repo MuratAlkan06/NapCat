@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 @testable import NapCatPhone
 import SwiftUI
@@ -225,12 +226,27 @@ import UIKit
         live.window.makeKeyAndVisible()
         func fields(_ view: UIView) -> [UITextView] { ((view as? UITextView).map { [$0] } ?? []) + view.subviews.flatMap(fields) }
         _ = try await Accessible.wait(live) { !fields(live.window).isEmpty }
+        try await live.run()
         let field = try #require(fields(live.window).first)
+        let page = try #require(live.scrollView)
+        // Once the keyboard is up the page brings the field with the focus into
+        // sight, with an animation, and a slow machine is long about both. So
+        // the field stands in the middle of what the page shows before it takes
+        // the focus, which leaves nothing to bring; and the offer waits until
+        // the keyboard is up, where one comes, and the turn after it, in which
+        // the page would move, is over. The page then stands where it is put
+        // here, however long that takes.
+        page.contentOffset.y += field.convert(field.bounds, to: page).midY - page.bounds.inset(by: page.adjustedContentInset).midY
+        let offset: CGPoint = page.contentOffset
+        var isUp = false
+        let keyboard = NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification).sink { _ in isUp = true }
+        defer { keyboard.cancel() }
         #expect(field.becomeFirstResponder())
         field.insertText("yes, do")
-        try await live.run(for: .seconds(1))
-        let page = try #require(live.scrollView)
-        let offset: CGPoint = page.contentOffset
+        _ = try await Accessible.wait(live) { isUp }
+        await ReplyScreenTests.turn()
+        try await live.run()
+        try #require(page.contentOffset == offset, "vacuity: nothing scrolled for the keyboard")
         try #require(page.contentSize.height > Self.low.height, "vacuity: there is something to scroll")
         let second = try world.offer(slot: ReplyWorld.otherSlot, minted: ReplyWorld.minted + 30)
         board.receive(ReplyClaims(offers: [first, second], statuses: []))
@@ -240,11 +256,8 @@ import UIKit
         try #require(cards.map(\.slot) == [ReplyWorld.otherSlot, ReplyWorld.slot], "vacuity: it came in above")
         #expect(cards.map { $0.composer?.text } == ["", "yes, do"])
         #expect(fields(live.window).count == 2 && field.window === live.window && field.isFirstResponder && field.text == "yes, do")
-        // Give or take a point. On a machine under heavy load the page has come
-        // to rest two thirds of a point off, two of the screen's pixels, with
-        // nothing scrolled; a scroll to a card is many times that.
-        let (across, down): (CGFloat, CGFloat) = (page.contentOffset.x - offset.x, page.contentOffset.y - offset.y)
-        #expect(across == 0 && abs(down) <= 1, "\(page.contentOffset), not \(offset)")
+        // Not by a pixel: nothing was under way as it came in.
+        #expect(page.contentOffset.x == offset.x && AnswerPlacesTests.same(page.contentOffset.y, offset.y), "\(page.contentOffset), not \(offset)")
     }
 
     /// How many prompts wait stands under the last card, open or ended, and
