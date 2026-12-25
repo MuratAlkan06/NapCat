@@ -32,7 +32,7 @@ struct LidGuardStructureTests {
     /// URL in a string literal no longer cuts its line and hides what
     /// follows it. Block comments and string literals stay in.
     static func codeOnly(_ text: String) -> String {
-        guard text.contains("//") else { return text }      // a comment opens only at a `//`
+        guard holds("//", in: text) else { return text }    // a comment opens only at a `//`
         let scalars = Array(text.unicodeScalars)
         let kinds = lexemes(scalars)
         var code = String.UnicodeScalarView()
@@ -48,7 +48,7 @@ struct LidGuardStructureTests {
     /// starts with `//` is not a comment and stays in (an interpolation on
     /// it is code), and a CR or CRLF line end ends a line.
     static func wholeLineCommentsRemoved(_ text: String) -> String {
-        guard text.contains("//") else { return text }      // a comment opens only at a `//`
+        guard holds("//", in: text) else { return text }    // a comment opens only at a `//`
         let scalars = Array(text.unicodeScalars)
         let kinds = lexemes(scalars)
         var kept = String.UnicodeScalarView()
@@ -114,7 +114,23 @@ struct LidGuardStructureTests {
 
     /// Whether cleaning can change `text` at all: with no backtick and no
     /// `/*` (a block comment opens only there), every copy is the text.
-    static func mayClean(_ text: String) -> Bool { text.contains("`") || text.contains("/*") }
+    static func mayClean(_ text: String) -> Bool { holds("`", in: text) || holds("/*", in: text) }
+
+    /// Whether the ASCII characters of `mark` stand in a row in `text`,
+    /// wherever they stand and whatever follows them: read byte for byte
+    /// over the UTF-8, where each is one byte that is part of no other
+    /// character. One C library call, because the locks ask this of whole
+    /// files thousands of times and the tests are built without optimisation.
+    static func holds(_ mark: String, in text: String) -> Bool {
+        var mark = mark
+        var text = text
+        return text.withUTF8 { (bytes: UnsafeBufferPointer<UInt8>) -> Bool in
+            mark.withUTF8 { (wanted: UnsafeBufferPointer<UInt8>) -> Bool in
+                guard let start = bytes.baseAddress, let first = wanted.baseAddress else { return false }   // an empty text
+                return memmem(start, bytes.count, first, wanted.count) != nil
+            }
+        }
+    }
 
     // MARK: Lexing (issue #155: a `//` inside a string literal is not a comment)
 
@@ -511,6 +527,38 @@ struct LidGuardStructureTests {
         }
     }
 
+    /// The pre-checks in front of the strippers: a backtick, a `/*` and a
+    /// `//` are found at the very start and the very end of a text and with a
+    /// combining mark right behind them; an empty text and a slash or a star
+    /// on its own hold none.
+    @Test func thePreChecksFindEachMarkWhereverItStands() {
+        let followers: [(name: String, text: String)] = [("nothing", ""), ("U+0301", "\u{301}"), ("U+FE0F", "\u{FE0F}")]
+        for (name, follower) in followers {
+            for mark in ["`", "/*"] {
+                let marked: String = mark + follower
+                let texts: [String] = [marked, marked + " b", "a " + marked, "a " + marked + " b"]
+                for text in texts {
+                    #expect(Self.mayClean(text), "mayClean, \(name) behind the mark: \(text.debugDescription)")
+                }
+            }
+            let comment: String = "//" + follower
+            let stripped: [(text: String, left: String)] = [
+                (comment, ""), (comment + " b\nlet x = 1", "\nlet x = 1"), ("let x = 1\n" + comment, "let x = 1\n"),
+            ]
+            for (text, left) in stripped {
+                #expect(Self.codeOnly(text) == left, "codeOnly, \(name) behind the mark: \(text.debugDescription)")
+                #expect(Self.wholeLineCommentsRemoved(text) == left,
+                        "wholeLineCommentsRemoved, \(name) behind the mark: \(text.debugDescription)")
+            }
+        }
+        for text in ["", "/ *", "a /", "* a"] {
+            #expect(!Self.mayClean(text), "mayClean, no mark: \(text.debugDescription)")
+            #expect(!Self.holds("//", in: text), "no comment opens: \(text.debugDescription)")
+            #expect(Self.codeOnly(text) == text, "codeOnly, no mark: \(text.debugDescription)")
+            #expect(Self.wholeLineCommentsRemoved(text) == text, "wholeLineCommentsRemoved, no mark: \(text.debugDescription)")
+        }
+    }
+
     /// The cleaned copy (#153): backticks out, each block comment (nested,
     /// multi-line) one space; a `/*` in a string, a line comment or after a
     /// bare regex holding a quote opens none.
@@ -598,7 +646,8 @@ struct LidGuardStructureTests {
         let phone = try #require(try lexer("ios/NapCatPhone/NapCatPhoneTests/CloudKitStructureTests.swift"))
         #expect(mac.contains("static func lexemes(") && mac.count > 4000, "vacuity: the whole lexer is compared")
         #expect(mac == phone, "the phone's lexer drifted from the Mac's — keep the twins alike")
-        // … and the strippers and the cleaned copy built on it (#153).
+        // … and the strippers and the cleaned copy built on it (#153), with
+        // the byte search their pre-checks ask.
         func member(_ head: String, in path: String) throws -> String? {
             let text = try String(contentsOf: Self.repoRoot().appendingPathComponent(path), encoding: .utf8)
             guard let start = text.range(of: head), let end = text.range(of: "\n    }\n", range: start.upperBound..<text.endIndex)
@@ -606,12 +655,13 @@ struct LidGuardStructureTests {
             return String(text[start.lowerBound..<end.upperBound])
         }
         for head in ["    static func codeOnly(_ text: String) -> String {", "    static func wholeLineCommentsRemoved(_ text: String) -> String {",
-                     "    static func cleaned(_ text: String) -> String {", "    static func constructorScanCopies(_ text: String) -> [String] {"] {
+                     "    static func cleaned(_ text: String) -> String {", "    static func constructorScanCopies(_ text: String) -> [String] {",
+                     "    static func holds(_ mark: String, in text: String) -> Bool {"] {
             let macMember = try member(head, in: "Tests/NapCatTests/LidGuardStructureTests.swift")
             let phoneMember = try member(head, in: "ios/NapCatPhone/NapCatPhoneTests/CloudKitStructureTests.swift")
             #expect(macMember != nil && macMember == phoneMember, "'\(head)' drifted between the Mac and the phone")
         }
-        let mayClean = "    static func mayClean(_ text: String) -> Bool { text.contains(\"`\") || text.contains(\"/*\") }\n"
+        let mayClean = "    static func mayClean(_ text: String) -> Bool { holds(\"`\", in: text) || holds(\"/*\", in: text) }\n"
         for path in ["Tests/NapCatTests/LidGuardStructureTests.swift", "ios/NapCatPhone/NapCatPhoneTests/CloudKitStructureTests.swift"] {
             let text = try String(contentsOf: Self.repoRoot().appendingPathComponent(path), encoding: .utf8)
             #expect(text.contains(mayClean), "mayClean drifted in \(path)")
