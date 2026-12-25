@@ -4806,6 +4806,10 @@ struct DecisionSinkStructureTests {
     // presence and which names a deletion names; the rounds; the flow's
     // record of a round and of a report's attempt. One hundred and sixty
     // (was: one hundred and fifty-one).
+    // AMENDED (#425, deliberate): and the three the line for offers that do
+    // not get through names: the flow's codes, what the policy is told of an
+    // offer, and why the line shows. One hundred and sixty-three (was: one
+    // hundred and sixty).
     static let homeDeclarations: [String: [String: Int]] = [
         // #388: and the reply database's seam and the records' writer.
         CloudKitReplyRecordStructureTests.file: [
@@ -4818,7 +4822,9 @@ struct DecisionSinkStructureTests {
         // #388: the other types the Replies switch's builder and sinks name.
         "CloudKitMessageSender.swift": ["class CloudKitMessageSender": 1],
         "MacEnclaveSigner.swift": ["struct MacEnclaveSigner": 1],
-        "ReplyOfferFlow.swift": ["class ReplyOfferDoors": 1, "class ReplyOfferFlow": 1, "struct Attempt": 1, "struct Round": 1],
+        "ReplyOfferFlow.swift": ["class ReplyOfferDoors": 1, "class ReplyOfferFlow": 1, "struct Attempt": 1, "struct Round": 1,
+                                 // #425: its codes.
+                                 "enum ReplyOfferLine": 1],
         "ReplyRecordNames.swift": ["class ReplyRecordNames": 1],
         "ReplyStatusDesk.swift": ["class ReplyStatusDesk": 1],
         "ReplyVerifier.swift": [
@@ -4837,7 +4843,9 @@ struct DecisionSinkStructureTests {
             "enum ReplyOfferEnd": 1],
         // The Replies switch's own types, which its whole pins name.
         ReplyLinkHostStructureTests.switchFile: ["class RepliesController": 1, "enum RepliesArmedFile": 1, "enum RepliesLog": 1],
-        ReplyLinkHostStructureTests.policyFile: ["enum RepliesEffect": 1, "enum RepliesNote": 1],
+        ReplyLinkHostStructureTests.policyFile: ["enum RepliesEffect": 1, "enum RepliesNote": 1,
+                                                 // #425: a report of an offer, and why offers do not get through.
+                                                 "enum RepliesOfferReport": 1, "enum RepliesTrouble": 1],
         // And the three its factory's pin names: the approvals toggle's own
         // type, the key list and the reply socket's name.
         ApprovalChannelStructureTests.toggleFile: ["class RemoteApprovalsController": 1],
@@ -4977,8 +4985,10 @@ struct DecisionSinkStructureTests {
         // signature's.
         // AMENDED (#395, deliberate): one hundred and sixty, with the nine
         // the round's pins name (was: one hundred and fifty-one).
+        // AMENDED (#425, deliberate): one hundred and sixty-three, with the
+        // three the pins of the offers' line name (was: one hundred and sixty).
         let homes: [String] = Self.homeDeclarations.values.flatMap { $0.keys }
-        #expect(homes.count == 160 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
+        #expect(homes.count == 163 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
         let imported: Set<String> = modules.union(["DispatchSource", "DispatchQueue", "P256", "SHA256", "Int32", "Sendable", "Equatable"])
         #expect(homes.allSatisfy { !imported.contains(Self.asciiWords($0).last ?? "") }, "a home borrows an imported name: \(homes.sorted())")
         let intake: String = ApprovalChannelStructureTests.intakeFile
@@ -5071,6 +5081,9 @@ struct DecisionSinkStructureTests {
         // fetch and a record's way out of its answer among them (was: 2); and
         // three of the reply rounds': one reply's hand-over, the look and the
         // round's return (was: none).
+        // AMENDED (#425, deliberate): 27 of the Replies switch's, with the
+        // offers' closure, the reading of the flow's codes, the line for
+        // offers that do not get through and its twin (was: 23).
         let hostPins: Int = ReplyLinkHostStructureTests.pins.count
         let switchPins: Int = RepliesStructureTests.pins.count
         let recordPins: Int = CloudKitReplyRecordStructureTests.pins.count
@@ -5078,7 +5091,7 @@ struct DecisionSinkStructureTests {
         let road: Int = 12 + hostPins + switchPins + recordPins + roundPins
         #expect(Self.replyPins.count == road, "the reply road's pins: \(Self.replyPins.count)")
         #expect(hostPins == 32, "the reply road's pins, the link host's: \(hostPins)")
-        #expect(switchPins == 23, "the reply road's pins, the Replies switch's: \(switchPins)")
+        #expect(switchPins == 27, "the reply road's pins, the Replies switch's: \(switchPins)")
         #expect(recordPins == 4, "the reply road's pins, the reply records': \(recordPins)")
         #expect(roundPins == 3, "the reply road's pins, the reply rounds': \(roundPins)")
         for pin in Self.replyPins {

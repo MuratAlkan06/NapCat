@@ -164,10 +164,12 @@ final class ReplyOfferWorld: @unchecked Sendable {
 
     /// The writer, the signer, the desk, the rounds, the flow and the host,
     /// in that order, over the world's one database, names' store and queue, with
-    /// the app's own three sinks and its own class of refusals. `stop`: the
-    /// stopped fact and what a stop record there runs, the world's own when
-    /// nil. `unpaired`: what a refusal of that class runs.
+    /// the app's own three sinks, its own class of refusals and its own
+    /// reading of the flow's codes. `stop`: the stopped fact and what a stop
+    /// record there runs, the world's own when nil. `unpaired`: what a
+    /// refusal of that class runs. `offered`: what hears of an offer.
     func makeHost(stop: (isStopped: @Sendable () -> Bool, isThere: @Sendable () -> Void)? = nil, unpaired: @escaping @Sendable () -> Void = {},
+                  offered: @escaping @Sendable (RepliesOfferReport) -> Void = { _ in },
                   halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {
         let (queue, link, slot, doors, steps, time, key) = (queue, link, slot, doors, steps, time, key)
         let (stopped, isDeaf, onSign, onMint, onFact, onClock) = (stopped, isDeaf, onSign, onMint, onFact, onClock)
@@ -196,7 +198,10 @@ final class ReplyOfferWorld: @unchecked Sendable {
                                       founds.put(())
                                       if let stop { stop.isThere() } else { stopped.value = true }
                                   },
-                                  refused: refused, audit: { lines.put($0) })
+                                  refused: refused, audit: {
+                                      lines.put($0)
+                                      if let report = RepliesController.offerReport($0) { offered(report) }
+                                  })
         self.flow = flow
         let (idles, tails, statuses, halts, audits) = (link.idles, link.tails, link.statuses, link.halts, link.audits)
         let idle = RepliesController.idleSink(flow, on: queue)
@@ -1364,6 +1369,11 @@ final class WiredOfferWorld {
     /// the closure it told it by.
     let told = ApprovalsInbox<Void>()
     private(set) var tell: (@Sendable () -> Void)?
+    /// What the controller is told of the offers, in order.
+    let reports = ApprovalsInbox<RepliesOfferReport>()
+    /// Where it is handed over, in order: a hand-over that waits holds this
+    /// queue alone, and no row.
+    private let handing = DispatchQueue(label: "reply-offer-wiring-tests")
     private(set) var controller: RepliesController!
 
     init(reachable: Bool = true, stored: Any? = nil, remembered: Any? = nil,
@@ -1388,13 +1398,16 @@ final class WiredOfferWorld {
             },
             stopInForce: { [unowned self] in readStopped?() ?? offers.stopped.value }, askRearm: {}, dropRearm: {},
             sweepRecords: { offers.queue.async { offers.names.sweep() } },
-            makeHost: { [unowned self] unpaired, halted in
+            makeHost: { [unowned self] unpaired, offered, halted in
                 built += 1
-                let told = self.told
+                let (told, reports, handing) = (self.told, self.reports, self.handing)
                 tell = unpaired
                 return offers.makeHost(stop: stop, unpaired: {
                     unpaired()
                     told.put(())
+                }, offered: { report in
+                    handing.async { offered(report) }
+                    reports.put(report)
                 }, halted: halted)
             },
             audit: { [unowned self] in lines.append($0) })
@@ -1623,6 +1636,55 @@ struct ReplyOfferWiringTests {
         await world.settle()
         #expect(world.lines == ended && world.controller.phase == .off && world.writes == [true, false], "\(world.lines)")
         world.expectNothingRuns("told while off")
+    }
+
+    // MARK: What becomes of an offer
+
+    /// Another report of `session`, 30 s later; its open slot, if it has one,
+    /// has ended by then.
+    static func reportAgain(_ session: ReplyLinkSession, _ world: World, ending slot: ReplySlotID? = nil) throws {
+        #expect(session.say(.busy))
+        if let slot { _ = try #require(world.link.statuses.next(where: { $0.slot == slot })) }
+        world.offers.advance(.seconds(30))
+        try world.offers.report(session)
+    }
+
+    /// Two reports whose round does not read the stop show the line, at the
+    /// second; the next published offer takes it away. A failed save shows it
+    /// at the first. Replies stay on, nothing is told of the pairing, the
+    /// stored switch is not written, and each outcome has its one line.
+    @Test func whatBecomesOfAnOfferShowsAndClearsTheLine() async throws {
+        let world = try World()
+        await world.turnOn()
+        let unread: DecisionFetchScript.StopAnswer = .failed(ModifyOperationScript.ck(.networkFailure))
+        let (session, _) = try world.offers.joined()
+        world.offers.answerRound(unread)
+        await world.settle()
+        #expect(world.reports.all == [.unanswered] && world.controller.trouble == nil, "\(world.reports.all)")
+        try Self.reportAgain(session, world)
+        world.offers.answerRound(unread)
+        await world.spin { world.controller.trouble != nil }
+        #expect(world.controller.trouble == .iCloud && world.controller.phase == .on)
+
+        try Self.reportAgain(session, world)
+        let slot: ReplySlotID = try world.offers.offer(session)
+        world.offers.answerSave(.saved)
+        await world.spin { world.controller.trouble == nil }
+        #expect(world.controller.trouble == nil && world.controller.phase == .on)
+
+        try Self.reportAgain(session, world, ending: slot)
+        _ = try world.offers.offer(session)
+        world.offers.answerSave(.failed, 1)
+        await world.spin { world.controller.trouble != nil }
+        #expect(world.controller.trouble == .iCloud && world.controller.phase == .on)
+        let codes: [ReplyOfferLine] = [.stopUnread, .stopUnread, .published, .notSaved]
+        #expect(world.offers.lines.all == codes, "\(world.offers.lines.all)")
+        let reports: [RepliesOfferReport] = [.unanswered, .unanswered, .published, .notSaved]
+        #expect(world.reports.all == reports && world.told.all.isEmpty, "\(world.reports.all)")
+        #expect(world.lines == [.listening], "\(world.lines)")
+        #expect(world.writes == [true] && world.stored as? Bool == true, "the stored switch stays")
+        world.controller.shutdown()
+        #expect(world.controller.trouble == nil)
     }
 
     // MARK: A stop found by the offers' own round
@@ -1898,30 +1960,44 @@ struct ReplyOfferWiringTests {
     /// database: a session's report leads to one round, and its answer to
     /// one tail request on that session's link. With no database a report
     /// leads to nothing.
-    @Test func theAppsOwnBuilderJoinsTheHostToTheFlow() throws {
-        for hasDatabase in [true, false] {
-            let parts = try ReplyOfferWorld(paired: false, starts: false)
-            let link = parts.link
-            let host = RepliesController.liveHost(
-                socketPath: link.socketPath, keys: parts.pairing.keys, database: hasDatabase ? parts.database : nil, names: hasDatabase ? parts.names : nil,
-                queue: parts.queue, stop: ({ false }, {}), unpaired: {}, halted: { _ in })
-            #expect(host.start())
-            defer { host.kill(.quit) }
-            let session = ReplyLinkSession(link.socketPath)
-            #expect(session.say(ReplyLinkWorld.hello(session.claim)))
-            #expect(session.say(.turnEnd(session: ReplyLinkWorld.claim(session.claim))))
-            guard hasDatabase else {
-                // A line that is no frame, read after the report.
-                #expect(session.line("zz"))
-                #expect(session.closed() && parts.rounds == 0)
-                continue
-            }
-            let deadline = Date().addingTimeInterval(ApprovalsInbox<Void>.arrivalSeconds)
-            while parts.rounds == 0, Date() < deadline { usleep(2_000) }
-            #expect(parts.rounds == 1)
-            DecisionFetchScript([.batchSucceeded], stop: .absent).run(on: try #require(parts.database.held.fetched.last))
-            #expect(session.lines.next(where: { $0 == ReplyLinkWorld.tailRequest }) != nil)
+    // AMENDED (#425, deliberate): and a round that does not read the stop is
+    // told of the offers once, and of the pairing never (was: a round that
+    // reads it absent alone).
+    @Test(arguments: [(true, true), (true, false), (false, true)])
+    func theAppsOwnBuilderJoinsTheHostToTheFlow(_ hasDatabase: Bool, _ isRead: Bool) throws {
+        let parts = try ReplyOfferWorld(paired: false, starts: false)
+        let link = parts.link
+        let reports = ApprovalsInbox<RepliesOfferReport>()
+        let unpaired = ApprovalsInbox<Void>()
+        let host = RepliesController.liveHost(
+            socketPath: link.socketPath, keys: parts.pairing.keys, database: hasDatabase ? parts.database : nil, names: hasDatabase ? parts.names : nil,
+            queue: parts.queue, stop: ({ false }, {}), unpaired: { unpaired.put(()) }, offered: { reports.put($0) }, halted: { _ in })
+        #expect(host.start())
+        defer { host.kill(.quit) }
+        let session = ReplyLinkSession(link.socketPath)
+        #expect(session.say(ReplyLinkWorld.hello(session.claim)))
+        #expect(session.say(.turnEnd(session: ReplyLinkWorld.claim(session.claim))))
+        guard hasDatabase else {
+            // A line that is no frame, read after the report.
+            #expect(session.line("zz"))
+            #expect(session.closed() && parts.rounds == 0 && reports.all.isEmpty)
+            return
         }
+        let deadline = Date().addingTimeInterval(ApprovalsInbox<Void>.arrivalSeconds)
+        while parts.rounds == 0, Date() < deadline { usleep(2_000) }
+        #expect(parts.rounds == 1)
+        let round = try #require(parts.database.held.fetched.last)
+        if isRead {
+            DecisionFetchScript([.batchSucceeded], stop: .absent).run(on: round)
+            #expect(session.lines.next(where: { $0 == ReplyLinkWorld.tailRequest }) != nil)
+            #expect(reports.all.isEmpty)
+        } else {
+            DecisionFetchScript([.batchSucceeded], stop: .failed(ModifyOperationScript.ck(.networkFailure))).run(on: round)
+            #expect(reports.next() == .unanswered)
+            parts.queue.sync {}
+            #expect(reports.all == [.unanswered])
+        }
+        #expect(unpaired.all.isEmpty, "nothing is told of the pairing")
     }
 
     // MARK: A held flow holds nobody

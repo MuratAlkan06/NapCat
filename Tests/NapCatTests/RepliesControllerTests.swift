@@ -59,6 +59,9 @@ final class RepliesWorld {
     var holdsReadings = false
     private(set) var lines: [RepliesAudit] = []
     private(set) var changes = 0
+    /// The closure the controller hands its host's factory for what became
+    /// of an offer.
+    private var offered: (@Sendable (RepliesOfferReport) -> Void)?
     /// Each value the host told, put here after the controller's own sink
     /// returned.
     let told = ApprovalsInbox<ReplyLinkHost.Halt>()
@@ -111,8 +114,9 @@ final class RepliesWorld {
                 onDrop()
             },
             sweepRecords: { [unowned self] in sweeps += 1 },
-            makeHost: { [unowned self] _, halted in
+            makeHost: { [unowned self] _, offered, halted in
                 built += 1
+                self.offered = offered
                 let host = Self.host(link, told: told, halted: halted)
                 link.host = host
                 return host
@@ -153,6 +157,13 @@ final class RepliesWorld {
 
     /// Suspends a little, for a step that must NOT happen.
     func settle() async { try? await Task.sleep(nanoseconds: 150_000_000) }
+
+    /// Hands over what became of an offer as the offers' side does, from
+    /// another thread: a hand-over that waits then holds no row.
+    func tell(_ report: RepliesOfferReport) {
+        guard let offered else { Issue.record("no host was built"); return }
+        DispatchQueue.global().async { offered(report) }
+    }
 
     /// Switched on by the owner, and listening.
     func turnOn() async {
@@ -881,12 +892,55 @@ struct RepliesControllerTests {
         let link = try ReplyLinkWorld(start: false)
         let told = ApprovalsInbox<ReplyLinkHost.Halt>()
         let host = RepliesController.liveHost(socketPath: link.socketPath, keys: link.keys, database: nil, names: nil, queue: DispatchQueue(label: "test.replies.offers"),
-                                              stop: ({ false }, {}), unpaired: {}, halted: { told.put($0) })
+                                              stop: ({ false }, {}), unpaired: {}, offered: { _ in }, halted: { told.put($0) })
         #expect(host.start() && link.socketExists)
         let session = link.session()
         #expect(session.say(ReplyLinkWorld.hello()) && session.say(.trip(.command)))
         #expect(told.next() == .command && !link.socketExists)
         host.kill(.quit)
+    }
+
+    /// What each of the offer flow's codes tells the policy: that an offer
+    /// was published, that its save failed, or that iCloud did not answer.
+    @Test func eachOfTheFlowsCodesIsToldAsItsOwnReport() {
+        let told: [ReplyOfferLine: RepliesOfferReport] = [
+            .published: .published, .notSaved: .notSaved, .stopUnread: .unanswered, .notConfirmed: .unanswered,
+        ]
+        for line in ReplyOfferLine.allCases {
+            #expect(RepliesController.offerReport(line) == told[line], "\(line)")
+        }
+        #expect(ReplyOfferLine.allCases.count == 14)
+    }
+
+    /// Whether `step`, run on another thread, returns while this one holds
+    /// the main actor. One that waits for it is let go after 5 s.
+    static func returnsWhileTheMainActorIsBusy(_ step: @escaping @Sendable () -> Void) -> Bool {
+        let returned = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            step()
+            returned.signal()
+        }
+        return returned.wait(timeout: .now() + 5) == .success
+    }
+
+    /// The hand-over of what became of an offer returns while the main actor
+    /// is busy, which hears it once it is free; once the controller is gone
+    /// it does nothing.
+    @Test func theHandOverOfAReportWaitsForNothing() async throws {
+        var world: World? = try World()
+        await world?.turnOn()
+        let sink = RepliesController.offeredSink(controller: try #require(world?.controller))
+        #expect(Self.returnsWhileTheMainActorIsBusy { sink(.notSaved) })
+        #expect(world?.controller.trouble == nil, "and what it handed over has not run yet")
+        await world?.spin { world?.controller.trouble != nil }
+        #expect(world?.controller.trouble == .iCloud)
+        world?.controller.shutdown()
+        weak var gone = world?.controller
+        world = nil
+        #expect(gone == nil, "the hand-over does not keep the controller")
+        #expect(Self.returnsWhileTheMainActorIsBusy { sink(.notSaved) })
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        #expect(gone == nil)
     }
 
     @Test func theLogCarriesClosedCodesOnly() {

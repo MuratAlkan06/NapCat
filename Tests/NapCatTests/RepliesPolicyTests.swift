@@ -9,8 +9,10 @@ import Testing
 /// owner's switch-on with every term true; each off with its own cause,
 /// first and with no reading of the pairing; a remote stop judged before
 /// anything else; the re-arm asked by one event alone; the note kept by the
-/// host's own off and cleared by the owner's confirmed on, each alone; and a
-/// run that finds a kept note starts as that off left the last one.
+/// host's own off and cleared by the owner's confirmed on, each alone; a run
+/// that finds a kept note starts as that off left the last one; and what
+/// became of an offer, which shows one line while Replies are on and has no
+/// effect in any state.
 struct RepliesPolicyTests {
     typealias Halt = ReplyLinkHost.Halt
 
@@ -43,7 +45,10 @@ struct RepliesPolicyTests {
     static let events: [RepliesEvent] = [
         .stored(true), .stored(false), .switchedOn(true), .switchedOn(false), .switchedOnUnderStop, .switchedOff, .slotRead(true), .slotRead(false),
         .started(true), .started(false), .unpaired, .pairingReplaced, .remoteStop, .shutdown,
-    ] + halts.map { .halted($0) }
+    ] + halts.map { .halted($0) } + reported
+
+    /// What the offers' side tells.
+    static let reported: [RepliesEvent] = RepliesOfferReport.allCases.map { .offered($0) }
 
     static func isEnd(_ effect: RepliesEffect) -> Bool {
         if case .end = effect { return true } else { return false }
@@ -226,6 +231,9 @@ struct RepliesPolicyTests {
     /// With a stop in force nothing is read, started, made or turned on,
     /// from any state by any event, and what is on ends with the stop's
     /// cause.
+    // AMENDED (#425, deliberate): what became of an offer leaves Replies as
+    // they were, on ones too; the stop's own event ends them (was: a new
+    // pairing's alone).
     @Test func withAStopInForceNothingTurnsRepliesOn() {
         for start in Start.allCases {
             for event in Self.events {
@@ -234,7 +242,9 @@ struct RepliesPolicyTests {
                 let effects = state.apply(event, stopped: true, reachable: true)
                 let row = "\(start), \(event): \(effects)"
                 for never in [RepliesEffect.readSlot, .start, .makeArmedFile] { #expect(!effects.contains(never), "\(row)") }
-                #expect(!state.enabled || (event == .pairingReplaced && before.enabled), "\(row)")
+                let leavesOn: Bool = event == .pairingReplaced || Self.reported.contains(event)
+                #expect(!state.enabled || (leavesOn && before.enabled), "\(row)")
+                if Self.reported.contains(event) { #expect(effects == [] && state.phase == before.phase, "\(row)") }
                 switch event {
                 case .stored, .switchedOn, .slotRead, .started:
                     #expect(effects == (before.enabled ? [.end(.remoteStop)] : []) && state.offKept, "\(row)")
@@ -372,6 +382,127 @@ struct RepliesPolicyTests {
         for value in Self.noNotes {
             let stored = StoredRepliesNote(own: value)
             #expect(stored.note == nil && !stored.isGone, "\(value)")
+        }
+    }
+
+    // MARK: - Offers that do not get through
+
+    /// On, after each of `reports` in turn.
+    static func on(after reports: [RepliesOfferReport]) -> RepliesState {
+        var state = Self.state(.on)
+        run(&state, reports.map { .offered($0) })
+        return state
+    }
+
+    /// Switched on again by the owner, from wherever an end left it.
+    static func onAgain(_ state: RepliesState) -> RepliesState {
+        var state = state
+        run(&state, [.switchedOn(true), .slotRead(true), .started(true)])
+        return state
+    }
+
+    /// Over every state, before and after a quit, with a line there or none
+    /// and with a stop in force or none: what the offers' side tells has no
+    /// effect and leaves the phase, the kept off and the note as they were.
+    /// Unless Replies are on with no stop in force, no line stands after it.
+    @Test func whatBecameOfAnOfferHasNoEffectInAnyState() {
+        var starts: [RepliesState] = Start.allCases.map { Self.state($0) }
+        starts.append(Self.on(after: [.notSaved]))
+        starts.append(Self.on(after: [.unanswered]))
+        for var quit in starts {
+            _ = quit.apply(.shutdown, stopped: false, reachable: true)
+            starts.append(quit)
+        }
+        for before in starts {
+            for event in Self.reported {
+                for stopped in [false, true] {
+                    var state = before
+                    let effects: [RepliesEffect] = state.apply(event, stopped: stopped, reachable: true)
+                    let row = "\(before), \(event), stopped \(stopped)"
+                    #expect(effects == [], "\(row)")
+                    #expect(state.phase == before.phase && state.offKept == before.offKept, "\(row)")
+                    #expect(state.note == before.note && state.shutDown == before.shutDown, "\(row)")
+                    guard before.phase != .on || stopped else { continue }
+                    #expect(state.trouble == nil && !state.unanswered, "\(row)")
+                }
+            }
+        }
+    }
+
+    /// A failed save shows at the first.
+    @Test func aFailedSaveShowsAtTheFirst() {
+        #expect(Self.state(.on).trouble == nil)
+        #expect(Self.on(after: [.notSaved]).trouble == .iCloud)
+    }
+
+    /// An answer that did not come from iCloud shows at the second with no
+    /// published offer in between: a stop that was not read and a save that
+    /// was not confirmed count together, in either order.
+    @Test func anAnswerThatDidNotComeShowsAtTheSecond() throws {
+        let codes: [ReplyOfferLine] = [.stopUnread, .notConfirmed]
+        for first in codes {
+            for second in codes {
+                let one: RepliesOfferReport = try #require(RepliesController.offerReport(first))
+                let two: RepliesOfferReport = try #require(RepliesController.offerReport(second))
+                #expect(Self.on(after: [one]).trouble == nil, "\(first)")
+                #expect(Self.on(after: [one, two]).trouble == .iCloud, "\(first), \(second)")
+                #expect(Self.on(after: [one, .published, two]).trouble == nil, "\(first), published, \(second)")
+                #expect(Self.on(after: [one, .published, two, one]).trouble == .iCloud, "counted anew")
+            }
+        }
+    }
+
+    /// The next published offer takes the line away and forgets what counted
+    /// toward it: one answer that does not come after it shows nothing.
+    @Test func aPublishedOfferClearsTheLine() {
+        let shown: [[RepliesOfferReport]] = [[.notSaved], [.unanswered, .unanswered], [.unanswered, .notSaved]]
+        for reports in shown {
+            #expect(Self.on(after: reports).trouble == .iCloud, "\(reports)")
+            #expect(Self.on(after: reports + [.published]) == Self.state(.on), "\(reports)")
+            #expect(Self.on(after: reports + [.published, .unanswered]).trouble == nil, "\(reports)")
+        }
+    }
+
+    /// Every way Replies come to be not on takes the line, and what counted
+    /// toward one: the next on starts with none and with nothing remembered.
+    @Test func whateverEndsRepliesTakesTheLineAway() {
+        let ends: [(event: RepliesEvent, stopped: Bool, reachable: Bool)] = [
+            (.switchedOff, false, true), (.unpaired, false, true), (.pairingReplaced, false, true), (.slotRead(false), false, true),
+            (.stored(false), false, true), (.switchedOn(false), false, true), (.started(false), false, true),
+            (.stored(true), false, false), (.switchedOn(true), false, false),
+            (.remoteStop, false, true), (.remoteStop, true, true), (.stored(true), true, true), (.switchedOnUnderStop, true, true),
+            (.shutdown, false, true),
+        ]
+        let fired: [(event: RepliesEvent, stopped: Bool, reachable: Bool)] = Self.halts.map { (event: .halted($0), stopped: false, reachable: true) }
+        let rows = ends + fired
+        for reports in [[.notSaved], [.unanswered]] as [[RepliesOfferReport]] {
+            for (event, stopped, reachable) in rows {
+                var state = Self.on(after: reports)
+                _ = state.apply(event, stopped: stopped, reachable: reachable)
+                let row = "\(reports), \(event), stopped \(stopped), reachable \(reachable)"
+                #expect(state.phase != .on && state.trouble == nil && !state.unanswered, "\(row)")
+                guard event != .shutdown else { continue }
+                var again = Self.onAgain(state)
+                #expect(again.phase == .on && again.trouble == nil, "\(row)")
+                _ = again.apply(.offered(.unanswered), stopped: false, reachable: true)
+                #expect(again.trouble == nil, "\(row): counted anew")
+            }
+        }
+    }
+
+    /// Opening the menu or Settings, and a reading that finds the iPhone
+    /// paired, change neither the line nor what counts toward one: no offer
+    /// went out.
+    @Test func anOpeningLeavesTheLineStanding() {
+        for event in [.stored(true), .slotRead(true)] as [RepliesEvent] {
+            for reports in [[.notSaved], [.unanswered]] as [[RepliesOfferReport]] {
+                var state = Self.on(after: reports)
+                let before = state
+                _ = state.apply(event, stopped: false, reachable: true)
+                #expect(state == before, "\(event), \(reports)")
+                _ = state.apply(.offered(.unanswered), stopped: false, reachable: true)
+                #expect(state.trouble == .iCloud, "\(event), \(reports)")
+            }
         }
     }
 

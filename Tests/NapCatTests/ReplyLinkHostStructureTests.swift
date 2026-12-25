@@ -136,8 +136,10 @@ struct ReplyLinkHostStructureTests {
     // AMENDED (#388, deliberate): the factory takes the closure that tells
     // the policy of no pairing beside the trip sink (was: the trip sink
     // alone).
-    static let factoryLine = "typealias HostFactory = (_ unpaired: @escaping @Sendable () -> Void, _ halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void)"
-        + " -> ReplyLinkHost"
+    // AMENDED (#425, deliberate): and between the two the closure that tells
+    // it what became of an offer (was: the two alone).
+    static let factoryLine = "typealias HostFactory = (_ unpaired: @escaping @Sendable () -> Void, _ offered: @escaping @Sendable (RepliesOfferReport) -> Void, "
+        + "_ halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost"
     /// The host's name in its own file (its declaration and its audit's
     /// default) and in the Replies switch's two: the policy's two readings
     /// of what the host told; the controller's factory type, its one stored
