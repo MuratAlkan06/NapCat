@@ -18,19 +18,31 @@ import Foundation
 
 /// The slots whose reply records are still to be deleted, and their
 /// deletions, each by the slot's own names through the reply seam:
-/// - at each end mark (`ended`): the offer's and the reply's names, at once;
+/// - once a slot's reply was read (`replyRead`): the reply's name alone;
+/// - at each end mark (`ended`): the offer's and the reply's names;
 /// - 600 s after the slot's `expires`: all three names;
 /// - at launch (`sweep`): all three names of every slot the stored value
-///   names, at once. That value holds no time, so each such slot is held
-///   from then on as one whose `expires` is 600 s after the sweep began, and
-///   its three names are deleted once more 600 s after that.
+///   names. That value holds no time, so each such slot is held from then on
+///   as one whose `expires` is 600 s after the sweep began, and its three
+///   names are deleted once more 600 s after that.
 ///
-/// A deletion that is not confirmed is made again after 10, 30 and 90 s;
-/// after that the next launch's sweep takes the slot up.
+/// One deletion is out at a time, in the order they were owed: the next one
+/// due goes out when the one before has answered, confirmed or not, also
+/// when that one's entry was replaced meanwhile.
+///
+/// Nothing owed is dropped while NapCat runs. A deletion that is not
+/// confirmed is made again after 10, 30 and 90 s, then every 600 s; one past
+/// its 90 s is also due at once when the next slot is remembered. What is
+/// still owed when NapCat ends is the next launch's sweep's.
+///
+/// From the moment a slot's reply was read until a deletion that names it is
+/// confirmed the store holds that name back (`holdsBackReply`); it answers
+/// that when it is asked and tells nobody.
 ///
 /// A slot leaves the store by one thing alone: the confirmed deletion of its
 /// three names made 600 s after its `expires` or later. A confirmed deletion
-/// made sooner, at an end mark or by the sweep, forgets nothing.
+/// made sooner, of a read reply, at an end mark or by the sweep, forgets
+/// nothing.
 ///
 /// Times run on the continuous clock, which counts while the Mac sleeps,
 /// from the reading taken when the slot was remembered or swept.
@@ -39,17 +51,33 @@ final class ReplyRecordNames: @unchecked Sendable {
     static let graceSeconds = 600
     /// The life a slot found at launch is given: the longest a slot can have.
     static let foundLifeSeconds = 600
-    /// The waits before a deletion not confirmed is made again.
+    /// The waits before a deletion not confirmed is made again, and the one
+    /// before each time after those.
     static let retryWaits: [Duration] = [.seconds(10), .seconds(30), .seconds(90)]
+    static let laterWait: Duration = .seconds(600)
 
     /// Which deletion of a slot's names one is.
     private enum Purpose {
+        /// The slot's reply was read: the reply's name alone.
+        case asRead
         /// At an end mark: the offer's and the reply's names.
         case atEnd
         /// By the launch's sweep: all three, at once.
         case found
         /// 600 s after `expires`: all three. Confirmed, the slot is forgotten.
         case last
+
+        /// The names it deletes.
+        var names: ReplySlotNames {
+            switch self {
+            case .asRead: .reply
+            case .atEnd: .offerAndReply
+            case .found, .last: .all
+            }
+        }
+
+        /// Whether the reply's name is held back until it is confirmed.
+        var holdsBack: Bool { self == .asRead || self == .atEnd }
     }
 
     /// A deletion still to be confirmed.
@@ -57,8 +85,8 @@ final class ReplyRecordNames: @unchecked Sendable {
         let slot: ReplySlotID
         let purpose: Purpose
         var due: ContinuousClock.Instant
+        /// How often it was made and not confirmed.
         var tries = 0
-        var isOut = false
     }
 
     private let database: any ReplyRecordDatabase
@@ -74,6 +102,9 @@ final class ReplyRecordNames: @unchecked Sendable {
     private var slots: [ReplySlotID] = []
     /// The deletions owed, by the number each was given.
     private var owed: [Int: Owed] = [:]
+    /// The number of the one deletion that is out, until it has answered,
+    /// whatever became of its entry.
+    private var out: Int?
     private var lastNumber = 0
     /// When the next pass is asked for.
     private var wake: ContinuousClock.Instant?
@@ -107,8 +138,8 @@ final class ReplyRecordNames: @unchecked Sendable {
     }
 
     /// The launch's sweep, once: every slot the stored value names is held,
-    /// and its three names are deleted now. An entry that names nothing is
-    /// dropped from the stored value; no slot is.
+    /// and the deletion of its three names is due now. An entry that names
+    /// nothing is dropped from the stored value; no slot is.
     func sweep() {
         dispatchPrecondition(condition: .onQueue(queue))
         guard !isSwept else { return }
@@ -126,36 +157,54 @@ final class ReplyRecordNames: @unchecked Sendable {
 
     /// Remembers a minted slot, kept in the stored value before this
     /// returns: called before its offer is submitted. The sweep comes first,
-    /// so no slot the stored value names is lost to this write.
+    /// so no slot the stored value names is lost to this write. Every
+    /// deletion that waits past its last short wait is due now.
     func add(_ slot: ReplySlotID, expires: Int) {
         dispatchPrecondition(condition: .onQueue(queue))
         sweep()
         guard !slots.contains(slot) else { return }
         let reading = clock()
         enter(slot, lasting: max(0, expires - reading.wall), from: reading)
+        for (number, deletion) in owed where number != out && deletion.tries > Self.retryWaits.count { owed[number]?.due = reading.continuous }
         keepSlots()
         deleteOwed()
     }
 
-    /// An end mark of a slot: its offer's and its reply's names are deleted
-    /// now, by a deletion submitted after this mark whatever was submitted
-    /// before it. A slot not remembered has no record: nothing is deleted.
+    /// An end mark of a slot: the deletion of its offer's and its reply's
+    /// names is due now, one submitted after this mark whatever was
+    /// submitted before it. It takes the place of an earlier mark's and of a
+    /// read reply's. A slot not remembered has no record: nothing is deleted.
     func ended(_ slot: ReplySlotID) {
         dispatchPrecondition(condition: .onQueue(queue))
         guard slots.contains(slot) else { return }
-        for (number, deletion) in owed where deletion.slot == slot && deletion.purpose == .atEnd { owed[number] = nil }
+        for (number, deletion) in owed where deletion.slot == slot && deletion.purpose.holdsBack { owed[number] = nil }
         owe(slot, .atEnd, due: clock().continuous)
         deleteOwed()
     }
 
-    /// Submits every deletion due by now, in the order they were owed, then
-    /// asks for a pass when the next one falls due. A pass that comes early
-    /// submits nothing and asks again.
+    /// The reply record of a slot was read: the deletion of the reply's name
+    /// alone is due now, and the name is held back from this call on.
+    func replyRead(_ slot: ReplySlotID) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        owe(slot, .asRead, due: clock().continuous)
+        deleteOwed()
+    }
+
+    /// Whether a slot's reply name is held back: its reply was read, or the
+    /// slot ended, and no deletion since is confirmed.
+    func holdsBackReply(of slot: ReplySlotID) -> Bool {
+        dispatchPrecondition(condition: .onQueue(queue))
+        return owed.values.contains { $0.slot == slot && $0.purpose.holdsBack }
+    }
+
+    /// With none out, submits the deletion due by now that was owed first;
+    /// its answer sends the next. Then asks for a pass when one not due yet
+    /// falls due. A pass that comes early submits nothing and asks again.
     func deleteOwed() {
         dispatchPrecondition(condition: .onQueue(queue))
         let instant = clock().continuous
-        for number in owed.filter({ !$0.value.isOut && $0.value.due <= instant }).keys.sorted() { submit(number) }
-        guard let next = owed.values.filter({ !$0.isOut }).map(\.due).min(), wake.map({ next < $0 }) ?? true else { return }
+        if out == nil, let number = owed.filter({ $0.value.due <= instant }).keys.min() { submit(number) }
+        guard let next = owed.values.map(\.due).filter({ $0 > instant }).min(), wake.map({ next < $0 }) ?? true else { return }
         wake = next
         after(instant.duration(to: next)) { [weak self] in self?.passed(next) }
     }
@@ -177,25 +226,30 @@ final class ReplyRecordNames: @unchecked Sendable {
         owed[lastNumber] = Owed(slot: slot, purpose: purpose, due: due)
     }
 
-    /// THE deletion's one call: by the slot's own names, the status's only
-    /// when all three are deleted.
+    /// THE deletion's one call: by the slot's own names, those its purpose
+    /// says.
     private func submit(_ number: Int) {
         guard let deletion = owed[number] else { return }
-        owed[number]?.isOut = true
-        database.submit(CloudKitReplyRecords.makeSlotDeletionOperation(deletion.slot, andStatus: deletion.purpose != .atEnd) { [queue, weak self] confirmed in
-            queue.async { self?.answered(number, confirmed) }
+        out = number
+        database.submit(CloudKitReplyRecords.makeSlotDeletionOperation(deletion.slot, deletion.purpose.names) { [queue, weak self] confirmed in
+            queue.async { [weak self] in self?.answered(number, confirmed) }
         })
     }
 
+    /// What the one deletion out came to. Its entry may have been replaced
+    /// meanwhile: then nothing is left of it but its turn.
     private func answered(_ number: Int, _ isConfirmed: Bool) {
-        guard var deletion = owed.removeValue(forKey: number) else { return }
-        if isConfirmed {
-            if deletion.purpose == .last { letGo(deletion.slot) }
-        } else if deletion.tries < Self.retryWaits.count {
-            deletion.due = clock().continuous + Self.retryWaits[deletion.tries]
-            deletion.tries += 1
-            deletion.isOut = false
-            owed[number] = deletion
+        guard out == number else { return }
+        out = nil
+        if var deletion = owed[number] {
+            if isConfirmed {
+                owed[number] = nil
+                if deletion.purpose == .last { letGo(deletion.slot) }
+            } else {
+                deletion.due = clock().continuous + (deletion.tries < Self.retryWaits.count ? Self.retryWaits[deletion.tries] : Self.laterWait)
+                deletion.tries += 1
+                owed[number] = deletion
+            }
         }
         deleteOwed()
     }

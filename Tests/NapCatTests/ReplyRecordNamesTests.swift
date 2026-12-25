@@ -68,6 +68,15 @@ final class ReplyFlowTime: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// The next pass asked for comes before its time: no clock moves.
+    func early() {
+        lock.lock()
+        let next: Int? = passes.indices.min { passes[$0].at < passes[$1].at }
+        let pass: (@Sendable () -> Void)? = next.map { passes.remove(at: $0).pass }
+        lock.unlock()
+        queue.sync { pass?() }
+    }
+
     private func next(by end: Duration) -> (@Sendable () -> Void)? {
         lock.lock()
         defer { lock.unlock() }
@@ -81,8 +90,9 @@ final class ReplyFlowTime: @unchecked Sendable {
 /// F4 replies: the remembered reply record names (#388), over a held
 /// database, clocks and passes the tests move, and a stored value kept in
 /// memory: what is remembered and when it is let go, each deletion's names
-/// and time, the waits, and the launch's sweep. No preferences, no
-/// container, nothing leaves the process.
+/// and time, one deletion out at a time, the waits, a read reply's name held
+/// back (#395), and the launch's sweep. No preferences, no container,
+/// nothing leaves the process.
 @Suite struct ReplyRecordNamesTests {
     static let first = ReplySlotID(hex: "0123456789abcdeffedcba9876543210")!
     static let second = ReplySlotID(hex: "00000000000000000000000000000abc")!
@@ -125,6 +135,7 @@ final class ReplyFlowTime: @unchecked Sendable {
         func fail(_ index: Int) { answer(index, [.batchFailed(ModifyOperationScript.ck(.networkFailure))]) }
     }
 
+    static func reply(_ slot: ReplySlotID) -> [String] { [slot.hex + "-reply"] }
     static func offerAndReply(_ slot: ReplySlotID) -> [String] { [slot.hex, slot.hex + "-reply"] }
     static func allThree(_ slot: ReplySlotID) -> [String] { offerAndReply(slot) + [slot.hex + "-status"] }
 
@@ -192,8 +203,10 @@ final class ReplyFlowTime: @unchecked Sendable {
     }
 
     /// Each end mark gets a deletion submitted after it, though one made
-    /// before it is out or confirmed; what the older one answers then
-    /// starts nothing.
+    /// before it is out or confirmed; the older one's answer sends the
+    /// newer.
+    // AMENDED (#395, deliberate): one deletion is out at a time, so the
+    // second goes out when the first has answered (was: at once).
     @Test func eachEndMarkIsFollowedByADeletion() {
         let world = World()
         world.on { names in
@@ -201,8 +214,9 @@ final class ReplyFlowTime: @unchecked Sendable {
             names.ended(Self.first)
             names.ended(Self.first)
         }
-        #expect(world.deletions == [Self.offerAndReply(Self.first), Self.offerAndReply(Self.first)])
+        #expect(world.deletions == [Self.offerAndReply(Self.first)])
         world.fail(0)
+        #expect(world.deletions == [Self.offerAndReply(Self.first), Self.offerAndReply(Self.first)])
         world.confirm(1)
         world.time.advance(.seconds(1_000))
         #expect(world.deletions.count == 2, "the older one is not made again")
@@ -226,40 +240,170 @@ final class ReplyFlowTime: @unchecked Sendable {
     // MARK: Not confirmed
 
     /// A deletion that is not confirmed is made again 10, 30 and 90 s after
-    /// each answer, with the same names, then no more: at an end mark the
-    /// one 600 s after the end still comes, and when that one fails at every
-    /// try the slot stays in the stored value for the next launch.
-    @Test func aDeletionIsMadeAgainThreeTimesThenLeftToTheNextLaunch() {
+    /// each answer, with the same names, then every 600 s: one at an end
+    /// mark, and the one 600 s after the end, with which the slot stays in
+    /// the stored value for as long as it fails.
+    // AMENDED (#395, deliberate): the fourth wait and each after it is 600 s
+    // (was: no fifth try, and the slot left to the next launch).
+    @Test func aDeletionIsMadeAgainAfterThreeWaitsAndThenEveryTenMinutes() {
+        for isAtEnd in [true, false] {
+            let names: [String] = isAtEnd ? Self.offerAndReply(Self.first) : Self.allThree(Self.first)
+            let world = World()
+            world.on { $0.add(Self.first, expires: isAtEnd ? 1_800_100_000 : 1_800_000_600) }
+            if isAtEnd { world.on { $0.ended(Self.first) } } else { world.time.advance(.seconds(1_200)) }
+            #expect(world.deletions == [names])
+            var made = 1
+            for wait in [10, 30, 90, 600, 600] {
+                world.fail(made - 1)
+                world.time.advance(.seconds(wait - 1))
+                #expect(world.deletions.count == made, "not before \(wait) s")
+                world.time.advance(.seconds(1))
+                made += 1
+                #expect(world.deletions.count == made && world.deletions.last == names, "after \(wait) s")
+            }
+            #expect(world.kept == Self.firstKept, "the slot stays in the stored value")
+        }
+    }
+
+    /// Nothing owed is dropped: after ten failures a last deletion is still
+    /// owed. When a slot is next remembered it is made at once, and,
+    /// confirmed then, it lets its slot go and that is told once.
+    @Test func nothingOwedIsDroppedAndANewSlotBringsItForward() {
         let world = World()
+        world.on { $0.add(Self.first, expires: 1_800_000_600) }
+        world.time.advance(.seconds(1_200))
+        for wait in [10, 30, 90, 600, 600, 600, 600, 600, 600, 600] {
+            world.fail(world.deletions.count - 1)
+            #expect(world.time.waiting == 1, "asked for again")
+            world.time.advance(.seconds(wait))
+        }
+        #expect(world.deletions.count == 11 && world.deletions.allSatisfy { $0 == Self.allThree(Self.first) })
+        world.fail(10)
+        world.time.advance(.seconds(100))
+        #expect(world.deletions.count == 11, "inside its wait")
+        world.on { $0.add(Self.second, expires: world.time.reading.wall + 600) }
+        #expect(world.deletions.count == 12 && world.deletions.last == Self.allThree(Self.first), "at once")
+        world.confirm(11)
+        let kept: [[String]] = [[Self.first.hex], [Self.first.hex, Self.second.hex], [Self.second.hex]]
+        #expect(world.kept == kept && world.told == [1], "let go, and told once: \(world.kept) \(world.told)")
+        world.time.advance(.seconds(1_100))
+        #expect(world.deletions.count == 12, "nothing more is owed for it")
+    }
+
+    /// A new slot brings forward only a deletion past its 90 s: one that
+    /// waits its 10, its 30 or its 90 s goes at its own time.
+    @Test func aNewSlotBringsNoShortWaitForward() {
+        for tries in 1...3 {
+            let world = World()
+            world.on { names in
+                names.add(Self.first, expires: 1_800_100_000)
+                names.ended(Self.first)
+            }
+            let waits: [Int] = [10, 30, 90]
+            for wait in waits.prefix(tries - 1) {
+                world.fail(world.deletions.count - 1)
+                world.time.advance(.seconds(wait))
+            }
+            world.fail(tries - 1)
+            world.on { $0.add(Self.second, expires: 1_800_100_000) }
+            world.time.advance(.seconds(waits[tries - 1] - 1))
+            #expect(world.deletions.count == tries, "\(waits[tries - 1]) s")
+            world.time.advance(.seconds(1))
+            #expect(world.deletions.count == tries + 1, "\(waits[tries - 1]) s")
+        }
+    }
+
+    // MARK: One at a time
+
+    /// Three deletions due together go out one by one, in the order they
+    /// were owed, each when the one before has answered, confirmed or not.
+    /// While one is out no pass is asked for on account of the others: they
+    /// are due already, and the answer sends the next.
+    @Test func oneDeletionIsOutAtATime() {
+        let world = World()
+        let slots: [ReplySlotID] = ReplyRecordGuardTests.slots(3)
         world.on { names in
-            names.add(Self.first, expires: 1_800_000_600)
+            for slot in slots { names.add(slot, expires: 1_800_000_600) }
+        }
+        #expect(world.time.waiting == 1, "for the last deletions alone")
+        world.on { names in
+            for slot in slots { names.ended(slot) }
+        }
+        #expect(world.time.waiting == 1, "no pass for a deletion that is due")
+        #expect(world.deletions == [Self.offerAndReply(slots[0])])
+        world.time.advance(.seconds(60))
+        #expect(world.deletions.count == 1, "however long it is out")
+        world.fail(0)
+        #expect(world.deletions == slots.prefix(2).map(Self.offerAndReply), "the next, though the first is not confirmed")
+        world.confirm(1)
+        #expect(world.deletions == slots.map(Self.offerAndReply))
+        world.confirm(2)
+        #expect(world.deletions.count == 3)
+        world.time.advance(.seconds(10))
+        #expect(world.deletions.count == 4 && world.deletions.last == Self.offerAndReply(slots[0]), "the first, made again")
+    }
+
+    /// An end mark takes the place of a deletion that is out: that one's
+    /// answer still sends the next, once, whatever it says.
+    @Test func aReplacedDeletionsAnswerSendsTheNext() {
+        for isConfirmed in [true, false] {
+            let world = World()
+            world.on { names in
+                names.add(Self.first, expires: 1_800_100_000)
+                names.replyRead(Self.first)
+                names.ended(Self.first)
+            }
+            #expect(world.deletions == [Self.reply(Self.first)], "one is out")
+            if isConfirmed { world.confirm(0) } else { world.fail(0) }
+            #expect(world.deletions == [Self.reply(Self.first), Self.offerAndReply(Self.first)])
+            world.confirm(1)
+            world.time.advance(.seconds(3_600))
+            #expect(world.deletions.count == 2, "the replaced one is not made again")
+        }
+    }
+
+    // MARK: A read reply
+
+    /// A read reply's deletion names the reply's name alone and is due in
+    /// the call. From that call on the name is held back, until a deletion
+    /// that names it is confirmed: one that is not is made again after 10,
+    /// 30 and 90 s and then every 600 s, and the name stays held back. Its
+    /// confirmation forgets nothing and tells nothing.
+    @Test func aReadRepliesNameIsHeldBackUntilItIsConfirmedDeleted() {
+        let world = World()
+        func isHeldBack(_ slot: ReplySlotID) -> Bool { world.queue.sync { world.names.holdsBackReply(of: slot) } }
+        world.on { names in
+            names.add(Self.first, expires: 1_800_100_000)
+            names.add(Self.second, expires: 1_800_100_000)
+        }
+        #expect(!isHeldBack(Self.first) && !isHeldBack(Self.second), "a remembered slot's is not")
+        world.on { names in
+            names.replyRead(Self.first)
+            #expect(names.holdsBackReply(of: Self.first), "from the call on")
+        }
+        #expect(world.deletions == [Self.reply(Self.first)] && !isHeldBack(Self.second), "its own slot's alone")
+        for wait in [10, 30, 90, 600, 600] {
+            world.fail(world.deletions.count - 1)
+            let made: Int = world.deletions.count
+            world.time.advance(.seconds(wait - 1))
+            #expect(world.deletions.count == made && isHeldBack(Self.first), "inside \(wait) s")
+            world.time.advance(.seconds(1))
+            #expect(world.deletions.count == made + 1 && world.deletions.last == Self.reply(Self.first), "after \(wait) s")
+            #expect(isHeldBack(Self.first), "made again, not confirmed")
+        }
+        let kept: [[String]] = world.kept
+        world.confirm(5)
+        #expect(!isHeldBack(Self.first))
+        #expect(world.kept == kept && world.told.isEmpty, "nothing is forgotten")
+        // An end mark takes the read reply's place and holds the name too.
+        world.on { names in
+            names.replyRead(Self.first)
             names.ended(Self.first)
         }
-        var made = 1
-        for wait in [10, 30, 90] {
-            world.fail(made - 1)
-            world.time.advance(.seconds(wait - 1))
-            #expect(world.deletions.count == made, "not before \(wait) s")
-            world.time.advance(.seconds(1))
-            made += 1
-            #expect(world.deletions.count == made && world.deletions.last == Self.offerAndReply(Self.first), "after \(wait) s")
-        }
-        world.fail(made - 1)
-        world.time.advance(.seconds(1_069))
-        #expect(world.deletions.count == 4, "no fifth try")
-        world.time.advance(.seconds(1))
-        made += 1
-        #expect(world.deletions.count == made && world.deletions.last == Self.allThree(Self.first))
-        for wait in [10, 30, 90] {
-            world.fail(made - 1)
-            world.time.advance(.seconds(wait))
-            made += 1
-            #expect(world.deletions.count == made && world.deletions.last == Self.allThree(Self.first), "after \(wait) s")
-        }
-        world.fail(made - 1)
-        world.time.advance(.seconds(1_000_000))
-        #expect(world.deletions.count == made && world.time.waiting == 0, "the next launch's")
-        #expect(world.kept == Self.firstKept, "the slot stays in the stored value")
+        world.confirm(6)
+        #expect(world.deletions.last == Self.offerAndReply(Self.first) && isHeldBack(Self.first))
+        world.confirm(7)
+        #expect(!isHeldBack(Self.first) && world.deletions.count == 8)
     }
 
     /// The last deletion lets the slot go only when every one of its three
@@ -320,7 +464,10 @@ final class ReplyFlowTime: @unchecked Sendable {
     }
 
     /// The passes asked for do not pile up: one waits for each time still
-    /// wanted, and none once nothing is owed.
+    /// wanted, none while one deletion is out and the others are due, and
+    /// none once nothing is owed.
+    // AMENDED (#395, deliberate): one deletion is out at a time, so each
+    // next one goes when the one before is confirmed (was: at its own time).
     @Test func thePassesDoNotPileUp() {
         let world = World()
         let slots: [ReplySlotID] = ReplyRecordGuardTests.slots(6)
@@ -330,8 +477,9 @@ final class ReplyFlowTime: @unchecked Sendable {
         }
         #expect(world.time.waiting == 1)
         world.time.advance(.seconds(1_200))
-        #expect(world.deletions == slots.map(Self.allThree), "each at its own time, oldest first")
+        #expect(world.deletions == [Self.allThree(slots[0])] && world.time.waiting == 0, "one out, the others due")
         for index in slots.indices { world.confirm(index) }
+        #expect(world.deletions == slots.map(Self.allThree), "oldest first")
         #expect(world.kept.last == [] && world.time.waiting == 0)
     }
 
@@ -341,6 +489,8 @@ final class ReplyFlowTime: @unchecked Sendable {
     /// lets go, when that slot's last deletion is confirmed. It tells
     /// nothing at the sweep's first confirmation, at an end mark's, or when
     /// the last deletion is not confirmed.
+    // AMENDED (#395, deliberate): the fourth deletion follows the third
+    // one's answer (was: the two last ones out together).
     @Test func theNumberStillKeptIsToldOnceForEachSlotLetGo() {
         let world = World(stored: [Self.first.hex])
         world.on { $0.sweep() }
@@ -354,8 +504,9 @@ final class ReplyFlowTime: @unchecked Sendable {
         #expect(world.told.isEmpty, "an end mark's deletion, confirmed")
         world.time.advance(.seconds(1_200))
         let made: [[String]] = [Self.allThree(Self.first), Self.offerAndReply(Self.second), Self.allThree(Self.first), Self.allThree(Self.second)]
-        #expect(world.deletions == made, "each slot's last deletion is out")
+        #expect(world.deletions == Array(made.prefix(3)), "the first slot's last deletion is out")
         world.fail(2)
+        #expect(world.deletions == made, "and then the second's")
         #expect(world.told.isEmpty, "a last deletion, not confirmed")
         world.confirm(3)
         #expect(world.told == [1], "the second slot let go, the first still kept")
@@ -366,26 +517,32 @@ final class ReplyFlowTime: @unchecked Sendable {
 
     // MARK: The launch's sweep
 
-    /// The sweep takes every slot the stored value names, by its three names
-    /// and at once, and asks nothing first: it is handed no switch. A
-    /// confirmation then forgets nothing. The same three names are deleted
-    /// once more 1,200 s after the sweep began and not sooner, and that
-    /// confirmation lets the slot go; one not confirmed stays.
+    /// The sweep takes every slot the stored value names, by its three
+    /// names, and asks nothing first: it is handed no switch. The deletions
+    /// are owed at once and go out one at a time. A confirmation then forgets
+    /// nothing. The same three names are deleted once more 1,200 s after the
+    /// sweep began and not sooner, and that confirmation lets the slot go;
+    /// one not confirmed stays.
+    // AMENDED (#395, deliberate): the second slot's deletion follows the
+    // first one's answer, both times (was: both out together).
     @Test func theSweepDeletesEveryStoredSlotAtOnceAndOnceMore() {
         let world = World(stored: [Self.first.hex, Self.second.hex])
         world.on { $0.sweep() }
-        #expect(world.deletions == [Self.allThree(Self.first), Self.allThree(Self.second)])
+        #expect(world.deletions == [Self.allThree(Self.first)])
         #expect(world.database.fetched.isEmpty, "nothing is fetched first")
         world.confirm(0)
+        #expect(world.deletions == [Self.allThree(Self.first), Self.allThree(Self.second)])
         world.confirm(1)
         #expect(world.kept.isEmpty, "every slot is still in the stored value, as it was")
         world.time.advance(.seconds(1_199))
         #expect(world.deletions.count == 2, "not sooner than 1,200 s")
         world.time.advance(.seconds(1))
-        #expect(world.deletions == [Self.allThree(Self.first), Self.allThree(Self.second), Self.allThree(Self.first), Self.allThree(Self.second)])
+        let twice: [[String]] = [Self.allThree(Self.first), Self.allThree(Self.second), Self.allThree(Self.first), Self.allThree(Self.second)]
+        #expect(world.deletions == Array(twice.prefix(3)))
         let secondKept: [[String]] = [[Self.second.hex]]
         let secondLetGo: [[String]] = [[Self.second.hex], []]
         world.confirm(2)
+        #expect(world.deletions == twice)
         #expect(world.kept == secondKept)
         world.fail(3)
         world.time.advance(.seconds(10))

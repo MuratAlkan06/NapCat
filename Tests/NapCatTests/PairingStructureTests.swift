@@ -1408,10 +1408,13 @@ struct PairingStructureTests {
     /// the offer's and the status's terms, the signed offer and status), the
     /// gate's shown value — and the reply evidence's, in the reply records'
     /// file.
+    /// AMENDED (#395, deliberate): and a round's answer, which holds reply
+    /// records unread, on its type's declaration in the same file (was: the
+    /// reply evidence's alone there).
     static let mirrorSites: [String: [String: Int]] = [
         signerFile: [structMirror: 14, enumMirror: 2],
         replyGateFile: [structMirror: 2],
-        ApprovalRecordPathStructureTests.replyRecordsFile: [structMirror: 2],
+        ApprovalRecordPathStructureTests.replyRecordsFile: [structMirror: 4],
         ceremonyFile: [structMirror: 2, enumMirror: 2],
         sheetFile: [structMirror: 2, "nonisolated " + structMirror: 2],
         controllerFile: ["nonisolated " + classMirror: 2],
@@ -1479,10 +1482,13 @@ struct PairingStructureTests {
     ]
     /// #371: the reply values redacted on their declarations, each its
     /// type's name alone: the file, the declaration and the type.
+    /// AMENDED (#395, deliberate): and a round's answer, which holds reply
+    /// records unread (was: the signer's five and the gate's shown value).
     static let replyRedactionRows: [(file: String, declaration: String, type: String)] = [
         (signerFile, "struct SlotPairing", "SlotPairing"), (signerFile, "struct ReplyOfferTerms", "ReplyOfferTerms"),
         (signerFile, "struct ReplyStatusTerms", "ReplyStatusTerms"), (signerFile, "struct SignedReplyOffer", "SignedReplyOffer"),
         (signerFile, "struct SignedReplyStatus", "SignedReplyStatus"), (replyGateFile, "struct ReplyOfferShown", "ReplyOfferShown"),
+        (ApprovalRecordPathStructureTests.replyRecordsFile, "struct ReplyRoundAnswer", "ReplyRoundAnswer"),
     ]
     /// Each reply value's two rows: its declaration, then its members.
     static let replyRedactions: [(file: String, block: String)] = replyRedactionRows.flatMap { (row) -> [(file: String, block: String)] in
@@ -1497,8 +1503,10 @@ struct PairingStructureTests {
     /// read deadline.
     /// AMENDED (#371): and the signer's five reply values, the gate's
     /// shown value and the reply evidence.
+    /// AMENDED (#395, deliberate): two in the reply records' file, a round's
+    /// answer the second (was: one).
     static let redactingTypes = [ceremonyFile: 2, sheetFile: 2, controllerFile: 1, slotFile: 1, storeFile: 1, floorFile: 1,
-                                 deadlineFile: 1, signerFile: 8, replyGateFile: 1, ApprovalRecordPathStructureTests.replyRecordsFile: 1]
+                                 deadlineFile: 1, signerFile: 8, replyGateFile: 1, ApprovalRecordPathStructureTests.replyRecordsFile: 2]
     static let redactionMembers = [#"\bvar\s+description\b"#, #"\bvar\s+debugDescription\b"#, #"\bvar\s+customMirror\b"#]
     static let qrViewSites: [String: [String: Int]] = [
         sheetFile: ["QRCodeView(payload: payload)": 1, "struct QRCodeView: View {": 1, "extension QRCodeView" + conformance: 1],
@@ -1738,8 +1746,9 @@ struct PairingStructureTests {
         let sources = try ApprovalChannelStructureTests.sources()
         #expect(Self.reflectionFailures(sources).isEmpty, "\(Self.reflectionFailures(sources))")
         // Every redaction row is read: the 16 pinned, then two for each of
-        // the six reply values.
-        #expect(Self.redactions.count == 28, "\(Self.redactions.count) redaction rows")
+        // the seven reply values. AMENDED (#395, deliberate): 30, with a
+        // round's answer (was: 28, for six).
+        #expect(Self.redactions.count == 30, "\(Self.redactions.count) redaction rows")
         let model = "MenuStateModel.swift"
         let hintAnchor = "                    .accessibilityFocused($titleFocused)\n"
         // The delta check's MN1, as planted (both halves, each alone too).

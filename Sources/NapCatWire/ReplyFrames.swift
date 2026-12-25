@@ -7,7 +7,8 @@
 // spelling. This file says what a line may be. Two sources read and write
 // frames: the Mac's link host, which the app builds behind the Replies
 // switch alone (off by default), and the link's helper, which nothing
-// starts. No reply from a phone is read or delivered by this build.
+// starts. A reply's text crosses the link in one frame alone, after the link
+// answered that it is ready.
 //
 // Two forms spell the same frames. On the link form a text travels as
 // `text64`, unpadded base64url of its bytes, and `hello` carries the project

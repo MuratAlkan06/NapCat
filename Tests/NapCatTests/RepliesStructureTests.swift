@@ -11,8 +11,9 @@ import Testing
 /// 2. of the host's members the controller names the initializer, `start`,
 ///    `kill` and what it told alone, at pinned lines: never its queue, its
 ///    mint door or its evidence door;
-/// 2b. the host's door for a record that does not read as a reply (#395) is
-///    named by no other source;
+/// 2b. the host's door for a reply record, and its door for one that does
+///    not read as a reply (#395), are each called on one line, the reply
+///    rounds';
 /// 3. the road is pinned whole: the off funnel, the trip sink, the
 ///    construction, the start, the owner's gesture, the stored off, the
 ///    armed file's making and removal, and the map from what the host told
@@ -109,6 +110,8 @@ struct RepliesStructureTests {
         Host.construction: 1, "doors.host = host": 2, "return host": 1,
     ]
 
+    /// #395: the reply rounds' one call of the host's door for a reply.
+    static let evidenceLine = "doors.host?.receive(evidence)"
     /// The table's code for a refused mint: the one line outside the host's
     /// file the pattern reads, a text.
     static let mintRefusedCode = #"case .mintRefused(let reason): "reply.mint.refused." + reason.rawValue"#
@@ -125,9 +128,12 @@ struct RepliesStructureTests {
             // the mint door (was: nothing outside the host's file).
             + Host.sites(app, #"\.\s*mint\b"#, [Host.slotsFile: [mintRefusedCode: 1], ReplyOfferFlowStructureTests.file: [ReplyOfferFlowStructureTests.mintLine: 1]],
                          "outside the host's file the offer flow's one call alone reaches its mint door")
+            // AMENDED (#395, deliberate): the reply rounds' one call reaches
+            // the host's door for a reply record (was: nothing in the app
+            // hands the host one; the one call is the approvals intake's).
             + Host.sites(app.filter { !$0.name.hasPrefix("Sources/") }, #"\.\s*receive\b"#,
-                         [ApprovalChannelStructureTests.hostFile: ["self?.intake?.receive($0, from: key)": 1]],
-                         "nothing in the app hands the reply host a record: the one call is the approvals intake's")
+                         [ApprovalChannelStructureTests.hostFile: ["self?.intake?.receive($0, from: key)": 1], Host.roundsFile: [evidenceLine: 1]],
+                         "the reply rounds hand the reply host a record on one line; the other call is the approvals intake's")
     }
 
     @Test func theSwitchUsesTwoDoorsOfTheHost() throws {
@@ -136,6 +142,7 @@ struct RepliesStructureTests {
         let canaries: [(String, Sources)] = [
             ("a mint", Self.swapped(sources, funnel, funnel + "        _ = host?.mint(on: id, shown: shown)\n")),
             ("an evidence handed in", Self.swapped(sources, funnel, funnel + "        host?.receive(evidence)\n")),
+            ("a second evidence line in the rounds", Host.appended(sources, Host.roundsFile, "\nfunc zz(_ h: H, _ e: E) { h.receive(e) }")),
             ("the host's queue", Self.swapped(sources, funnel, funnel + "        host?.queue.sync {}\n")),
             ("the host handed out", Host.appended(sources, Self.switchFile, "\nextension RepliesController { var zz: Any? { host } }")),
             ("a second start", Self.swapped(sources, funnel, funnel + "        _ = host?.start()\n")),
@@ -153,22 +160,27 @@ struct RepliesStructureTests {
 
     // MARK: - 2b. The host's door for a record that does not read as a reply
 
-    /// The door's one line, its declaration.
+    /// The door's declaration, and its one caller's line.
+    // AMENDED (#395, deliberate): and the reply rounds' one call (was: its
+    // declaration alone, with no caller).
     static let recordDoorLine = "func recordRefused(_ slot: ReplySlotID) {"
-    static let recordDoorSites: [String: [String: Int]] = [Host.hostFile: [recordDoorLine: 1]]
+    static let recordDoorCall = "doors.host?.recordRefused(slot)"
+    static let recordDoorSites: [String: [String: Int]] = [Host.hostFile: [recordDoorLine: 1], Host.roundsFile: [recordDoorCall: 1]]
 
     /// `sources`: `uncutPathSources()`.
     static func recordDoorFailures(_ sources: Sources) -> [String] {
         Host.sites(sources, #"\brecordRefused\b"#, recordDoorSites,
-                   "nothing hands the reply host a record that does not read as a reply: its door has no caller")
+                   "the reply rounds alone hand the reply host a record that does not read as a reply, on one line")
     }
 
-    @Test func theRecordDoorHasNoCaller() throws {
+    @Test func theRecordDoorHasOneCaller() throws {
         let sources = try RecordPath.uncutPathSources()
         let funnel: String = "        host?.kill(cause)\n"
         let taken: String = "        queue.async { [weak self] in self?.refuseRecord(slot) }\n"
         let canaries: [(String, Sources)] = [
             ("a call from the app", Host.appended(sources, "NapCatApp.swift", "\nfunc zz(_ h: Spare, _ s: S) { h.recordRefused(s) }")),
+            ("a second call in the rounds", Host.appended(sources, Host.roundsFile, "\nfunc zz(_ h: H, _ s: S) { h.recordRefused(s) }")),
+            ("the rounds' call gone", Host.mutate(sources, Host.roundsFile) { $0.replacingOccurrences(of: Self.recordDoorCall, with: "break") }),
             ("a call from the Replies switch", Self.swapped(sources, funnel, funnel + "        host?.recordRefused(slot)\n")),
             ("a call from the offer flow", Host.appended(sources, Host.offerFlowFile, "\nfunc zz(_ h: H, _ s: S) { h.recordRefused(s) }")),
             ("the door taken unapplied", Host.appended(sources, "MenuStateModel.swift", "\nfunc zz(_ h: H) -> (S) -> Void { h.recordRefused }")),
@@ -189,6 +201,9 @@ struct RepliesStructureTests {
         + " { [weak controller] halt in RepliesArmedFile.remove(at: armedFile) Task { @MainActor in controller?.hostEnded(halt) } } }"
     // AMENDED (#388, deliberate): the host is built last, over the offer
     // flow and what it is made of, each on one line (was: the host alone).
+    // AMENDED (#395, deliberate): the reply rounds are built on one line
+    // between the desk's and the flow's, and the flow's line hands them over
+    // (was: without them).
     static let hostWhole = [
         "nonisolated static func liveHost(socketPath: String, keys: PairedKeyStore, database: (any ReplyRecordDatabase)?, names: ReplyRecordNames?,",
         "queue: DispatchQueue, stop: (isStopped: @Sendable () -> Bool, isThere: @Sendable () -> Void),",
@@ -197,13 +212,16 @@ struct RepliesStructureTests {
         "let refused: @Sendable (MacSignerRefusal) -> Void = { if Self.saysUnpaired($0) { unpaired() } }",
         writerLine, signerLine, deskLine,
         "noStatusCount: { doors.noStatusCount }, refused: refused, audit: { RepliesLog.record(.offerStatus($1)) })",
-        flowLine, flowClockLine, "audit: { RepliesLog.record(.offer($0)) })",
+        roundsLine, flowLine, flowClockLine, "audit: { RepliesLog.record(.offer($0)) })",
         "} else { flow = nil RepliesLog.record(.noOffers) }", Host.construction, "doors.host = host return host }",
     ].joined(separator: " ")
     static let writerLine = "let writer = ReplyRecordWriter(database: database)"
     static let signerLine = "let signer = MacSigner(keys: keys, enclave: MacEnclaveSigner())"
     static let deskLine = "let desk = ReplyStatusDesk(signer: signer, writer: writer, queue: queue, clock: ReplyClock.now,"
-    static let flowLine = "flow = ReplyOfferFlow(doors: doors, database: database, names: names, signer: signer, writer: writer, desk: desk, queue: queue,"
+    static let roundsLine = "let rounds = ReplyRounds(doors: doors, names: names, queue: queue, clock: ReplyClock.now, isStopped: stop.isStopped, "
+        + "audit: { RepliesLog.record(.offerRound($0)) })"
+    static let flowLine = "flow = ReplyOfferFlow(doors: doors, database: database, names: names, signer: signer, writer: writer, desk: desk, "
+        + "rounds: rounds, queue: queue,"
     static let flowClockLine = "clock: ReplyClock.now, isStopped: stop.isStopped, stopIsThere: stop.isThere, refused: refused,"
     /// #388: the host's three sinks into the offer flow, each one hand-over
     /// to the flow's queue, which the link queue does not wait for.
@@ -372,6 +390,10 @@ struct RepliesStructureTests {
             ("an idle sink that waits", Self.swapped(sources, "queue.async { flow?.reported(link, episode) }", "queue.sync { flow?.reported(link, episode) }")),
             ("a second statement in the tail sink", Self.swapped(sources, "in queue.async { flow?.tailed(", "in zz(tail); queue.async { flow?.tailed(")),
             ("a status sink on another queue", Self.swapped(sources, "{ slot, code, reply in queue.async {", "{ slot, code, reply in DispatchQueue.global().async {")),
+            // #395: the rounds.
+            ("the rounds with a stopped fact of their own", Self.swapped(sources, "queue: queue, clock: ReplyClock.now, isStopped: stop.isStopped, audit",
+                                                                        "queue: queue, clock: ReplyClock.now, isStopped: { false }, audit")),
+            ("the rounds left out of the flow", Self.swapped(sources, "desk: desk, rounds: rounds, queue", "desk: desk, rounds: zzRounds, queue")),
             ("the host left out of the offers' doors", Self.swapped(sources, "        doors.host = host\n", "")),
             ("the start with no closure of no pairing", Self.swapped(sources, "makeHost(Self.unpairedSink(controller: self), Self", "makeHost({}, Self")),
             ("a class of refusals of the host's own", Self.swapped(sources, "if Self.saysUnpaired($0) { unpaired() }", "unpaired()")),
@@ -509,6 +531,9 @@ struct RepliesStructureTests {
     static let endedCode = #"case .ended(let cause): "replies.ended.\(cause.rawValue)""#
     static let keptCode = #"case .recordsDeleted(let stillKept): "replies.records.deleted.stillKept.\(stillKept)""#
 
+    /// #395: a round's own closed code, as each part's own.
+    static let roundCode = "case .offerRound(let line): line.code"
+
     /// `sources`: `uncutPathSources()`.
     static func logFailures(_ sources: Sources) -> [String] {
         let files: Sources = sources.filter { $0.name == switchFile || $0.name == policyFile }
@@ -517,6 +542,10 @@ struct RepliesStructureTests {
             + Host.sites(files, #"\\\("#, [switchFile: [Host.logLine: 1, endedCode: 1, keptCode: 1]],
                          // AMENDED (#388, deliberate): and that number (was: the first two).
                          "a closed code, a cause's code and how many slots are still kept are all the Replies files interpolate")
+            // AMENDED (#395, deliberate): the rounds' one code joins: named
+            // where it is declared, spelled and written (was: no such code).
+            + Host.sites(files, #"\bofferRound\b"#, [switchFile: ["case offerRound(ReplyRoundLine)": 1, roundCode: 1, roundsLine: 1]],
+                         "a line of the rounds is that part's own closed code, written on one line")
     }
 
     @Test func theControllerLogsClosedCodes() throws {
@@ -526,6 +555,7 @@ struct RepliesStructureTests {
                                                              "        RepliesLog.zz.notice(\"\\(String(describing: halt), privacy: .public)\")\n        run(.halted(halt))\n")),
             ("a print", Self.swapped(sources, "        host?.kill(cause)\n", "        host?.kill(cause)\n        print(cause)\n")),
             ("a slot in the deletion's line", Self.swapped(sources, "stillKept.\\(stillKept)\"", "stillKept.\\(stillKept).\\(zzSlot)\"")),
+            ("a value beside the rounds' code", Self.swapped(sources, Self.roundCode, "case .offerRound(let line): line.code + zzSlot")),
             ("a second logger", Host.appended(sources, Self.policyFile, "\nlet zz = Logger(subsystem: \"zz\", category: \"zz\")")),
         ]
         let controls: [(String, Sources)] = [

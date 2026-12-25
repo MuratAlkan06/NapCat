@@ -967,10 +967,14 @@ final class ReplySaveLog: @unchecked Sendable {
 
     static let deletions: [SaveRow] = [
         // Admitted: one to three names of one slot.
+        // AMENDED (#395, deliberate): the deletion is built for one of three
+        // sets of names, the reply's alone among them (was: for two).
+        SaveRow(name: "a slot's reply name, as built", admitted: true) {
+            CloudKitReplyRecords.makeSlotDeletionOperation(slot, .reply) { _ in } },
         SaveRow(name: "a slot's offer and reply names", admitted: true) {
-            CloudKitReplyRecords.makeSlotDeletionOperation(slot, andStatus: false) { _ in } },
+            CloudKitReplyRecords.makeSlotDeletionOperation(slot, .offerAndReply) { _ in } },
         SaveRow(name: "a slot's three names", admitted: true) {
-            CloudKitReplyRecords.makeSlotDeletionOperation(slot, andStatus: true) { _ in } },
+            CloudKitReplyRecords.makeSlotDeletionOperation(slot, .all) { _ in } },
         SaveRow(name: "a slot's three names, the status first", admitted: true) { deletion([id(hex + "-status"), id(hex), replyID(slot)]) },
         SaveRow(name: "an offer's name alone", admitted: true) { deletion([id(hex)]) },
         SaveRow(name: "a reply's name alone", admitted: true) { deletion([replyID(slot)]) },
@@ -1008,14 +1012,17 @@ final class ReplySaveLog: @unchecked Sendable {
         #expect(ReplyRecordGuard.admits(try row.make()) == row.admitted)
     }
 
-    /// One slot's deletion as built: exactly that slot's offer and reply
-    /// names, and its status name only when asked for; nothing saved, NOT
-    /// ATOMIC (each name is answered on its own), not long-lived, the record
+    /// One slot's deletion as built: exactly that slot's names of the set
+    /// asked for, the reply's alone, the offer's and the reply's, or all
+    /// three; nothing saved, NOT ATOMIC (each name is answered on its own), not long-lived, the record
     /// path's request ceiling. Nothing is run.
     @Test func aSlotsDeletionIsOfItsOwnNamesAndNotAtomic() {
-        for (andStatus, names) in [(false, [Self.hex, Self.hex + "-reply"]),
-                                   (true, [Self.hex, Self.hex + "-reply", Self.hex + "-status"])] {
-            let removal = CloudKitReplyRecords.makeSlotDeletionOperation(Self.slot, andStatus: andStatus) { _ in }
+        // AMENDED (#395, deliberate): the reply's name alone too (was: the
+        // two others).
+        let sets: [(ReplySlotNames, [String])] = [(.reply, [Self.hex + "-reply"]), (.offerAndReply, [Self.hex, Self.hex + "-reply"]),
+                                                  (.all, [Self.hex, Self.hex + "-reply", Self.hex + "-status"])]
+        for (which, names) in sets {
+            let removal = CloudKitReplyRecords.makeSlotDeletionOperation(Self.slot, which) { _ in }
             #expect(!removal.isAtomic, "each name on its own")
             #expect(removal.recordIDsToDelete == names.map { Self.id($0) }, "exactly the slot's names")
             #expect(removal.recordsToSave?.isEmpty ?? true, "nothing saved")
@@ -1027,10 +1034,12 @@ final class ReplySaveLog: @unchecked Sendable {
         #expect(CKModifyRecordsOperation(recordsToSave: nil, recordIDsToDelete: []).isAtomic, "vacuity: atomic unless it says otherwise")
     }
 
-    /// What a slot's deletion heard, played by `fire`.
-    static func confirmations(_ fire: (CKModifyRecordsOperation) -> Void) -> [Bool] {
+    /// What a slot's deletion of `which` names heard, played by `fire`.
+    // AMENDED (#395, deliberate): of any of the three sets (was: of all
+    // three names).
+    static func confirmations(_ which: ReplySlotNames = .all, _ fire: (CKModifyRecordsOperation) -> Void) -> [Bool] {
         let heard = ApprovalsInbox<Bool>()
-        fire(CloudKitReplyRecords.makeSlotDeletionOperation(slot, andStatus: true) { heard.put($0) })
+        fire(CloudKitReplyRecords.makeSlotDeletionOperation(slot, which) { heard.put($0) })
         return heard.all
     }
 
@@ -1067,6 +1076,14 @@ final class ReplySaveLog: @unchecked Sendable {
             $0.modifyRecordsResultBlock?(.success(()))
         }
         #expect(elsewhere == [false], "the names in another zone are not the slot's")
+        // The reply's name alone.
+        let alone: [(String, [ModifyOperationScript.Step], Bool)] = [
+            ("deleted", [.deleted(0), .batchSucceeded], true), ("already gone", [.deleteFailed(0, ck(.unknownItem)), .batchFailed(ck(.partialFailure))], true),
+            ("refused", [.deleteFailed(0, ck(.serviceUnavailable)), .batchSucceeded], false), ("unanswered", [.batchSucceeded], false),
+        ]
+        for (name, steps, confirmed) in alone {
+            #expect(Self.confirmations(.reply) { ModifyOperationScript(steps).run(on: $0) } == [confirmed], "the reply's name alone, \(name)")
+        }
         #expect(Self.confirmations { _ in }.isEmpty, "nothing is said before the batch's result")
     }
 
@@ -1089,22 +1106,22 @@ final class ReplySaveLog: @unchecked Sendable {
 
     static let fetchRows: [FetchRow] = [
         // Admitted: the stop, alone or with one to eight reply names.
-        FetchRow(name: "the stop alone", admitted: true) { CloudKitReplyRecords.makeRoundFetchOperation(replies: []) { _, _ in } },
+        FetchRow(name: "the stop alone", admitted: true) { CloudKitReplyRecords.makeRoundFetchOperation(replies: []) { _, _, _ in } },
         FetchRow(name: "the stop and one reply", admitted: true) {
-            CloudKitReplyRecords.makeRoundFetchOperation(replies: [slot]) { _, _ in } },
+            CloudKitReplyRecords.makeRoundFetchOperation(replies: [slot]) { _, _, _ in } },
         FetchRow(name: "the stop and eight replies", admitted: true) {
-            CloudKitReplyRecords.makeRoundFetchOperation(replies: slots(8)) { _, _ in } },
+            CloudKitReplyRecords.makeRoundFetchOperation(replies: slots(8)) { _, _, _ in } },
         FetchRow(name: "the stop after a reply", admitted: true) { fetch([replyID(slot), stopID]) },
         // Refused: everything else.
         FetchRow(name: "no IDs at all", admitted: false) { CKFetchRecordsOperation() },
         FetchRow(name: "no ID", admitted: false) { fetch([]) },
         FetchRow(name: "a reply without the stop", admitted: false) { fetch([replyID(slot)]) },
         FetchRow(name: "the stop and nine replies", admitted: false) {
-            CloudKitReplyRecords.makeRoundFetchOperation(replies: slots(9)) { _, _ in } },
+            CloudKitReplyRecords.makeRoundFetchOperation(replies: slots(9)) { _, _, _ in } },
         FetchRow(name: "the stop twice", admitted: false) { fetch([stopID, stopID]) },
         FetchRow(name: "the stop twice beside a reply", admitted: false) { fetch([stopID, replyID(slot), stopID]) },
         FetchRow(name: "a reply twice", admitted: false) {
-            CloudKitReplyRecords.makeRoundFetchOperation(replies: [slot, slot]) { _, _ in } },
+            CloudKitReplyRecords.makeRoundFetchOperation(replies: [slot, slot]) { _, _, _ in } },
         FetchRow(name: "the stop's name in another zone", admitted: false) {
             fetch([id(stopID.recordName, zone: "other-zone"), replyID(slot)]) },
         FetchRow(name: "the stop's name under another owner", admitted: false) { fetch([id(stopID.recordName, owner: "someone-else")]) },
@@ -1127,7 +1144,7 @@ final class ReplySaveLog: @unchecked Sendable {
     /// Vacuity: the deletions and fetches the rows change are admitted, and
     /// every slot the table can hold open fits one round.
     @Test func theDeletionsAndFetchesAreWhatTheyClaim() {
-        #expect(Self.deletions.filter(\.admitted).count == 6 && Self.deletions.count == 26)
+        #expect(Self.deletions.filter(\.admitted).count == 7 && Self.deletions.count == 27)
         #expect(Self.fetchRows.filter(\.admitted).count == 4 && Self.fetchRows.count == 21)
         #expect(ReplyRecordGuard.admits(Self.fetch([Self.stopID] + Self.slots(8).map { Self.replyID($0) })), "hand-built, eight replies")
         #expect(Set(Self.slots(9)).count == 9, "nine distinct slots")
@@ -1138,40 +1155,47 @@ final class ReplySaveLog: @unchecked Sendable {
     /// its one name, and nothing else; every field, the stop-only fetch's
     /// configuration.
     @Test func theRoundAsksForTheStopAndTheSlotsReplies() {
-        let round = CloudKitReplyRecords.makeRoundFetchOperation(replies: [Self.slot, Self.other]) { _, _ in }
+        let round = CloudKitReplyRecords.makeRoundFetchOperation(replies: [Self.slot, Self.other]) { _, _, _ in }
         #expect(round.recordIDs == [Self.stopID, Self.replyID(Self.slot), Self.replyID(Self.other)])
         #expect(round.desiredKeys == nil)
         #expect(round.configuration.qualityOfService == .userInitiated && !round.configuration.isLongLived)
         #expect(round.configuration.timeoutIntervalForRequest == LidGuardTuning.requestTimeout
                 && round.configuration.timeoutIntervalForResource == LidGuardTuning.requestTimeout)
-        let stopAlone = CloudKitReplyRecords.makeRoundFetchOperation(replies: []) { _, _ in }
+        let stopAlone = CloudKitReplyRecords.makeRoundFetchOperation(replies: []) { _, _, _ in }
         #expect(stopAlone.recordIDs == [Self.stopID])
     }
 
-    /// What one round heard: the stop's presence, and each reading as a
-    /// word: the evidence's slot and text length, or the fault.
+    /// What one round heard: the stop's presence, and each record taken out
+    /// of its answer as a word: the evidence's slot and text length, or the
+    /// fault.
+    // AMENDED (#395, deliberate): the answer comes unread and each record is
+    // read as it is taken out (was: the readings of all of them came).
     struct Heard: Equatable, Sendable {
         let stop: StopPresence
         let readings: [String: String]
     }
 
+    static func word(_ reading: ReplyRecordReading?) -> String? {
+        switch reading {
+        case .evidence(let evidence)?: "evidence \(evidence.slot) \(evidence.text.count)"
+        case .malformed(let fault)?: "\(fault)"
+        case nil: nil
+        }
+    }
+
     static func heard(_ slots: [ReplySlotID], _ fire: (CKFetchRecordsOperation) -> Void) -> [Heard] {
         let heard = ApprovalsInbox<Heard>()
-        fire(CloudKitReplyRecords.makeRoundFetchOperation(replies: slots) { stop, readings in
+        fire(CloudKitReplyRecords.makeRoundFetchOperation(replies: slots) { stop, _, answer in
+            if stop != .absent { #expect(answer.held == 0, "emptied before it is handed on") }
             var words: [String: String] = [:]
-            for (slot, reading) in readings {
-                words[slot.hex] = switch reading {
-                case .evidence(let evidence): "evidence \(evidence.slot) \(evidence.text.count)"
-                case .malformed(let fault): "\(fault)"
-                }
-            }
+            for slot in slots { words[slot.hex] = word(answer.take(slot)) }
             heard.put(Heard(stop: stop, readings: words))
         })
         return heard.all
     }
 
-    /// The stop is judged first: the reply records found are read only when
-    /// the stop's own result says it is absent, each under the slot it was
+    /// The stop is judged first: only when its own result says it is absent
+    /// does the answer hold what was found, each record under the slot it was
     /// asked for; a reply not there, or not reached, has no reading. Once,
     /// whatever the batch says.
     @Test func theRoundReadsTheStopFirst() {
@@ -1209,6 +1233,89 @@ final class ReplySaveLog: @unchecked Sendable {
             DecisionFetchScript([.batchSucceeded]).run(on: $0)
         }
         #expect(unasked == [nothingRead])
+    }
+
+    /// One round's fetch of `slots`' replies, played with the stop absent,
+    /// and what it handed on. The operation is the caller's to hold.
+    static func answer(_ slots: [ReplySlotID], _ steps: [DecisionFetchScript.Step]) throws -> (CKFetchRecordsOperation, ReplyRoundAnswer) {
+        let heard = ApprovalsInbox<ReplyRoundAnswer>()
+        let round = CloudKitReplyRecords.makeRoundFetchOperation(replies: slots) { _, _, answer in heard.put(answer) }
+        DecisionFetchScript(steps + [.batchSucceeded]).run(on: round)
+        return (round, try #require(heard.all.first))
+    }
+
+    /// Each record leaves the answer as it is taken out, once, and the rest
+    /// is let go unread, though the fetch's operation is still held. An error
+    /// under a name is no record.
+    @Test func aRecordLeavesTheRoundsAnswerAsItIsTakenOut() throws {
+        let slots: [ReplySlotID] = Self.slots(4)
+        let records: [CKRecord] = slots.map { Records.replyRecord(name: $0.hex + "-reply") }
+        let (round, answer) = try Self.answer(slots, [.record(1, records[0]), .record(2, records[1]),
+                                                      .failed(3, DecisionFetchScript.ck(.networkFailure)), .record(4, records[3])])
+        #expect(answer.held == 5, "the stop's own result and the four")
+        #expect(Self.word(answer.take(slots[1])) == "evidence \(slots[1].hex) 28" && answer.held == 4)
+        #expect(answer.take(slots[1]) == nil, "taken out once")
+        #expect(answer.take(slots[2]) == nil && answer.held == 3, "an error is no record")
+        answer.letGo()
+        #expect(answer.held == 0 && answer.take(slots[0]) == nil && answer.take(slots[3]) == nil)
+        withExtendedLifetime(round) {}
+    }
+
+    /// A record handed back under the name asked for reads as no reply when
+    /// its own ID is another: another slot's, the slot's own name in another
+    /// zone, or under another owner.
+    @Test func aRecordsOwnIDIsTheOneAskedFor() throws {
+        let owned = CKRecordZone.ID(zoneName: ReplyWire.zoneName, ownerName: "someone-else")
+        let rows: [(String, CKRecord, String)] = [
+            ("its own", Records.replyRecord(name: Self.hex + "-reply"), "evidence \(Self.hex) 28"),
+            ("another slot's", Records.replyRecord(name: Self.other.hex + "-reply"), "wrongRecordName"),
+            ("another zone's", Records.replyRecord(name: Self.hex + "-reply", zone: CKRecordZone.ID(zoneName: "other-zone")), "wrongRecordName"),
+            ("another owner's", Records.replyRecord(name: Self.hex + "-reply", zone: owned), "wrongRecordName"),
+        ]
+        for (name, record, expected) in rows {
+            let (_, answer) = try Self.answer([Self.slot], [.record(1, record)])
+            #expect(Self.word(answer.take(Self.slot)) == expected, "\(name)")
+        }
+    }
+
+    /// The answer prints, dumps and reflects as its type's name, whatever it
+    /// holds.
+    @Test func theRoundsAnswerPrintsAsItsTypeName() throws {
+        let (_, answer) = try Self.answer([Self.slot], [.record(1, Records.replyRecord())])
+        #expect(answer.held == 2, "vacuity: it holds a record")
+        var dumped = ""
+        dump(answer, to: &dumped)
+        let told: [String] = [String(describing: answer), String(reflecting: answer), "\(answer)", dumped.trimmingCharacters(in: .whitespacesAndNewlines)]
+        #expect(told[0] == "ReplyRoundAnswer" && told[1] == told[0] && told[2] == told[0], "\(told)")
+        #expect(!told[3].contains(Self.hex) && Mirror(reflecting: answer).children.isEmpty, "\(told[3])")
+    }
+
+    /// iCloud's pause: the largest retry-after on the batch's error or on any
+    /// record's own, the stop's among them, in whole seconds rounded up, at
+    /// most 60; one that is no finite number is 60, a negative one none.
+    @Test func thePauseIsTheLargestRetryAfterHeldToAMinute() {
+        let ck = { (seconds: Double?) in DecisionFetchScript.ck(.requestRateLimited, retryAfter: seconds) }
+        func pause(_ steps: [DecisionFetchScript.Step], stop: DecisionFetchScript.StopAnswer = .absent) -> [Duration] {
+            let heard = ApprovalsInbox<Duration>()
+            DecisionFetchScript(steps, stop: stop).run(on: CloudKitReplyRecords.makeRoundFetchOperation(replies: [Self.slot, Self.other]) { _, pause, _ in
+                heard.put(pause)
+            })
+            return heard.all
+        }
+        let seconds: [(Double, Int)] = [(0.5, 1), (1, 1), (2.1, 3), (59.5, 60), (60, 60), (61, 60), (1e300, 60), (.infinity, 60), (.nan, 60),
+                                        (-.infinity, 60), (-5, 0), (0, 0)]
+        for (asked, held) in seconds {
+            let expected: [Duration] = [.seconds(held)]
+            #expect(pause([.batchFailed(ck(asked))]) == expected, "\(asked) on the batch's error")
+            #expect(pause([.failed(1, ck(asked)), .batchSucceeded]) == expected, "\(asked) on a record's own")
+            #expect(pause([.batchSucceeded], stop: .failed(ck(asked))) == expected, "\(asked) on the stop's own")
+        }
+        let several: [Duration] = pause([.failed(1, ck(7)), .failed(2, ck(20)), .batchFailed(ck(3))])
+        let withNone: [Duration] = pause([.failed(1, ck(.nan)), .failed(2, ck(20)), .batchFailed(ck(nil))])
+        let none: [Duration] = pause([.failed(1, ck(nil)), .batchFailed(ck(nil))])
+        #expect(several == [.seconds(20)], "the largest")
+        #expect(withNone == [.seconds(60)], "no finite number")
+        #expect(none == [.zero], "no retry-after")
     }
 
     // MARK: A refusal

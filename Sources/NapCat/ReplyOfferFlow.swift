@@ -9,9 +9,9 @@ import NapCatWire
 //  1. the report, with the count of every stop read as it is taken in; it
 //     replaces its link's older attempt;
 //  2. the table's mint spacing since this link's last mint, waited out;
-//  3. what is owed: the deletions due by now are submitted, not awaited;
-//  4. one fetch of the stop record, begun after the report by this flow's
-//     own count of reports;
+//  3. what is owed: the deletion due first is submitted, not awaited;
+//  4. the round: one fetch of the stop record, begun after the report by
+//     this flow's own count of reports;
 //  5. the end of the session's last message, asked for once, within 2 s;
 //  6. the context gate, over that tail and its label exactly as handed;
 //  7. the stops counts, kept with the slot, and the stopped fact, last;
@@ -26,6 +26,15 @@ import NapCatWire
 // closed code. A step that waited goes on only while no stop was asked since.
 // After the last step nothing of the tail, the label or the context is held.
 //
+// The same round looks for the replies to the offers published (#395), one
+// fetch for both: it names the stop record, then the reply of each published
+// slot the rounds (`ReplyRounds`) do not hold back. One is out at a time.
+// Every look reads, in this order: the count of every stop, and marks ended
+// each slot held under another; the stopped fact; iCloud's pause. As its
+// answer comes back the count is read before the answer is looked at, then
+// the stop's presence; only under `absent` are the replies handed to the
+// rounds. The answer is emptied before that turn ends, whatever it found.
+//
 // - Every call is made on the one serial queue handed in and every step runs
 //   there. The flow holds no lock. It stands behind the host's queue at the
 //   mint door alone, and behind the signature itself.
@@ -34,9 +43,9 @@ import NapCatWire
 // - Times are judged on the continuous clock, which counts while the Mac
 //   sleeps. A pass that comes early asks again.
 // - The host, the database's seam, the names' store, the signer, the writer,
-//   the status desk, the stopped fact's read, what a stop record there runs,
-//   the refusal sink, the clock and the audit are handed in. It decides
-//   nothing about the pairing: a refusal's value goes to the one sink.
+//   the status desk, the rounds, the stopped fact's read, what a stop record
+//   there runs, the refusal sink, the clock and the audit are handed in. It
+//   decides nothing about the pairing: a refusal's value goes to the one sink.
 
 /// What became of a report or of its offer, one closed code each.
 enum ReplyOfferLine: String, CaseIterable, Sendable {
@@ -112,17 +121,20 @@ final class ReplyOfferFlow: @unchecked Sendable {
         var step = Step.spacing
     }
 
-    /// The one round out: how many reports had come when it began, and the
-    /// count of every stop then.
+    /// The one round out: how many reports had come when it began, the count
+    /// of every stop then, and the slots whose reply it asked for.
     private struct Round {
         let reports: Int
         let stops: Int
+        let replies: [ReplySlotID]
     }
 
     /// A slot minted for a report, until it ended and its save is back.
     private struct Minted {
         /// The count of every stop before its mint.
         let stops: Int
+        /// When the flow heard `minted` for it.
+        let heard: ContinuousClock.Instant
         var hasEnded = false
         /// Whether its offer's save came back.
         var isBack = false
@@ -135,6 +147,7 @@ final class ReplyOfferFlow: @unchecked Sendable {
     private let signer: MacSigner
     private let writer: ReplyRecordWriter
     private let desk: ReplyStatusDesk
+    private let rounds: ReplyRounds
     private let queue: DispatchQueue
     private let clock: @Sendable () -> ReplyClockReading
     private let after: ReplyFlowTimer.After
@@ -149,14 +162,15 @@ final class ReplyOfferFlow: @unchecked Sendable {
     private var mints: [ReplyLinkID: ContinuousClock.Instant] = [:]
     private var round: Round?
     private var roundBegan: ContinuousClock.Instant?
-    private var isRoundAsked = false
+    /// For when the next look is asked for.
+    private var lookAsked: ContinuousClock.Instant?
     private var slots: [ReplySlotID: Minted] = [:]
 
     /// `isStopped`: the stopped fact, and `stopIsThere`: what a stop record
     /// there runs, both from any queue. `refused`: the one refusal sink.
     /// `after`: one pass later, on `queue` (tests hand in their own).
     init(doors: ReplyOfferDoors, database: any ReplyRecordDatabase, names: ReplyRecordNames, signer: MacSigner, writer: ReplyRecordWriter,
-         desk: ReplyStatusDesk, queue: DispatchQueue, clock: @escaping @Sendable () -> ReplyClockReading, after: ReplyFlowTimer.After? = nil,
+         desk: ReplyStatusDesk, rounds: ReplyRounds, queue: DispatchQueue, clock: @escaping @Sendable () -> ReplyClockReading, after: ReplyFlowTimer.After? = nil,
          isStopped: @escaping @Sendable () -> Bool, stopIsThere: @escaping @Sendable () -> Void,
          refused: @escaping @Sendable (MacSignerRefusal) -> Void, audit: @escaping @Sendable (ReplyOfferLine) -> Void) {
         self.doors = doors
@@ -165,6 +179,7 @@ final class ReplyOfferFlow: @unchecked Sendable {
         self.signer = signer
         self.writer = writer
         self.desk = desk
+        self.rounds = rounds
         self.queue = queue
         self.clock = clock
         self.after = after ?? ReplyFlowTimer.on(queue)
@@ -220,7 +235,8 @@ final class ReplyOfferFlow: @unchecked Sendable {
         beginRound()
     }
 
-    /// Before an attempt goes on: every deletion due by now is submitted.
+    /// Before an attempt goes on: the deletion due first is submitted, if
+    /// none is out. The door does not wait for it, nor for those after it.
     private func retract() {
         markOthers(than: doors.stops?.all)
         names.deleteOwed()
@@ -233,33 +249,70 @@ final class ReplyOfferFlow: @unchecked Sendable {
         attempts.values.filter { $0.step == .forRound }.sorted { $0.number < $1.number }
     }
 
-    /// Begins the one fetch of the stop alone, for every report that waits:
-    /// one at a time, and no sooner than its rhythm allows. The stops count
-    /// is read first, then the stopped fact.
+    /// The slots published and not ended since, in the order of their names.
+    var published: [ReplySlotID] {
+        dispatchPrecondition(condition: .onQueue(queue))
+        return slots.filter(\.value.isPublished).map(\.key).sorted { $0.hex < $1.hex }
+    }
+
+    /// How long after the last round began the next look is due: for a
+    /// report that waits, the flow's own rhythm; else the newest published
+    /// slot's. nil with neither: nothing is looked for.
+    private var lookRhythm: Duration? {
+        guard waiting.isEmpty else { return Self.roundRhythm }
+        return slots.values.filter(\.isPublished).map(\.heard).max().map { rounds.interval(sinceMintAt: $0) }
+    }
+
+    /// THE look (pinned whole): with none out and one due, the count of every
+    /// stop, by which every slot and report of another is ended; the stopped
+    /// fact; iCloud's pause; the names; then the one fetch, for every report
+    /// that waits and every published slot. A look not due yet, or one that
+    /// began no fetch, asks for the next.
     private func beginRound() {
-        guard round == nil, !isRoundAsked, !waiting.isEmpty else { return }
-        if let began = roundBegan, let rest = rest(of: Self.roundRhythm, since: began) {
-            isRoundAsked = true
-            return after(rest) { [weak self] in
-                self?.isRoundAsked = false
-                self?.beginRound()
-            }
-        }
+        guard round == nil, let rhythm = lookRhythm else { return }
+        if let began = roundBegan, let rest = rest(of: rhythm, since: began) { return askLook(in: rest) }
         let count: Int? = doors.stops?.all
+        markOthers(than: count)
         for attempt in waiting where attempt.stops != count { end(attempt.link, .overtaken) }
-        guard let count, !waiting.isEmpty else { return }
+        guard let count, lookRhythm != nil else { return }
+        defer { if round == nil, let rhythm = lookRhythm { askLook(in: rhythm) } }
         guard !isStopped() else { return waiting.forEach { end($0.link, .stopInForce) } }
-        round = Round(reports: reports, stops: count)
+        guard !rounds.isPaused else { return }
+        let replies: [ReplySlotID] = rounds.due(published)
+        round = Round(reports: reports, stops: count, replies: replies)
         roundBegan = clock().continuous
-        database.submit(CloudKitReplyRecords.makeRoundFetchOperation(replies: []) { [queue, weak self] stop, _ in
-            queue.async { [weak self] in self?.cameBack(stop) }
+        database.submit(CloudKitReplyRecords.makeRoundFetchOperation(replies: replies) { [queue, weak self] stop, pause, answer in
+            queue.async { [weak self] in self?.cameBack(stop, pause, answer) }
         })
     }
 
-    /// The round's answer, for the reports that came before it began.
-    private func cameBack(_ stop: StopPresence) {
+    /// One look later, unless one is asked for that comes sooner.
+    private func askLook(in delay: Duration) {
+        let instant: ContinuousClock.Instant = clock().continuous + delay
+        guard lookAsked.map({ instant < $0 }) ?? true else { return }
+        lookAsked = instant
+        after(delay) { [weak self] in self?.look(askedFor: instant) }
+    }
+
+    /// The look asked for at `instant`, unless a sooner one took its place.
+    private func look(askedFor instant: ContinuousClock.Instant) {
+        guard lookAsked == instant else { return }
+        lookAsked = nil
+        beginRound()
+    }
+
+    /// THE return of the one round (pinned whole): iCloud's pause is taken
+    /// in; then the count of every stop, before the answer is looked at; then
+    /// the stop's presence. Under `absent` alone the reports that came before
+    /// the round began go on, and the replies of the slots it asked for that
+    /// are still published are handed to the rounds; then the count is read
+    /// once more. The answer is let go on every path.
+    func cameBack(_ stop: StopPresence, _ pause: Duration, _ answer: ReplyRoundAnswer) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        defer { answer.letGo() }
         guard let began = round else { return }
         round = nil
+        rounds.pause(for: pause)
         let served: [Attempt] = waiting.filter { $0.number <= began.reports }
         if hasMoved(from: began.stops) {
             served.forEach { end($0.link, .overtaken) }
@@ -272,6 +325,8 @@ final class ReplyOfferFlow: @unchecked Sendable {
                 served.forEach { end($0.link, .stopUnread) }
             case .absent:
                 served.forEach { askTail($0) }
+                rounds.handOver(answer, for: began.replies.filter { slots[$0]?.isPublished == true }, from: began.stops)
+                markOthers(than: doors.stops?.all)
             }
         }
         beginRound()
@@ -306,7 +361,7 @@ final class ReplyOfferFlow: @unchecked Sendable {
         }
         mints = mints.filter { rest(of: ReplySlotTable.mintSpacing, since: $0.value) != nil }
         mints[link] = clock().continuous
-        slots[slot] = Minted(stops: stops.all)
+        slots[slot] = Minted(stops: stops.all, heard: clock().continuous)
         desk.opened(slot, expires: expires, noStatusCount: stops.withNoStatus)
         queue.async { [weak self] in self?.signInTurn(slot, minted: minted, expires: expires, shown) }
     }
@@ -349,7 +404,8 @@ final class ReplyOfferFlow: @unchecked Sendable {
 
     /// What the save came to. A slot that is not published has its offer's
     /// and its reply's names deleted, by a deletion submitted after the
-    /// save's return; one saved with a stop found, at its end.
+    /// save's return; one saved with a stop found, at its end. For one that
+    /// is published the looks for its reply begin.
     private func returned(_ slot: ReplySlotID, _ save: ReplyRecordSave) {
         guard var entry = slots.removeValue(forKey: slot) else { return }
         let isOvertaken: Bool = hasMoved(from: entry.stops)
@@ -362,6 +418,7 @@ final class ReplyOfferFlow: @unchecked Sendable {
             entry.isPublished = !isStopped()
             slots[slot] = entry
             audit(entry.isPublished ? .published : .stopInForce)
+            if entry.isPublished { beginRound() }
         case .unconfirmed:
             tellTable(slot, .notConfirmed)
             delete(slot, .notConfirmed)
@@ -398,9 +455,9 @@ final class ReplyOfferFlow: @unchecked Sendable {
         doors.host?.offerEnded(slot, how)
     }
 
-    /// An end mark: the slot's offer's and reply's names are deleted now. A
-    /// slot whose save is still out is held until it is back, and its names
-    /// are deleted then once more.
+    /// An end mark: the deletion of the slot's offer's and reply's names is
+    /// due now. A slot whose save is still out is held until it is back, and
+    /// its names are deleted then once more.
     private func mark(_ slot: ReplySlotID) {
         names.ended(slot)
         slots[slot]?.hasEnded = true
@@ -408,7 +465,8 @@ final class ReplyOfferFlow: @unchecked Sendable {
     }
 
     /// Whether the count of every stop is another than `count`, read now. If
-    /// it is, every slot held under another is marked ended.
+    /// it is, every slot held under another that has no end mark yet is
+    /// marked ended.
     private func hasMoved(from count: Int) -> Bool {
         let now: Int? = doors.stops?.all
         guard now != count else { return false }
@@ -417,7 +475,7 @@ final class ReplyOfferFlow: @unchecked Sendable {
     }
 
     private func markOthers(than count: Int?) {
-        for slot in slots.filter({ $0.value.stops != count }).keys.sorted(by: { $0.hex < $1.hex }) { mark(slot) }
+        for slot in slots.filter({ $0.value.stops != count && !$0.value.hasEnded }).keys.sorted(by: { $0.hex < $1.hex }) { mark(slot) }
     }
 
     /// What is left of `window` since `instant` on the continuous clock; nil
@@ -425,13 +483,5 @@ final class ReplyOfferFlow: @unchecked Sendable {
     private func rest(of window: Duration, since instant: ContinuousClock.Instant) -> Duration? {
         let elapsed: Duration = instant.duration(to: clock().continuous)
         return elapsed >= .zero && elapsed < window ? window - elapsed : nil
-    }
-
-    // MARK: - For tests
-
-    /// The slots published and not ended since.
-    var published: [ReplySlotID] {
-        dispatchPrecondition(condition: .onQueue(queue))
-        return slots.filter(\.value.isPublished).map(\.key)
     }
 }

@@ -945,8 +945,11 @@ struct ReplyLinkHostStructureTests {
     /// their exact count.
     // AMENDED (#388, deliberate): three, the offer flow's own file among
     // them (was: the names' store's and the status desk's).
-    static let flowFiles = ["ReplyRecordNames.swift", "ReplyStatusDesk.swift", offerFlowFile]
-    static let flowFileCount = 3
+    // AMENDED (#395, deliberate): four, the reply rounds' file among them
+    // (was: three).
+    static let flowFiles = ["ReplyRecordNames.swift", "ReplyStatusDesk.swift", offerFlowFile, roundsFile]
+    static let flowFileCount = 4
+    static let roundsFile = "ReplyRounds.swift"
 
     /// `patterns`' sites in the flow's files, in every scan copy, strings
     /// cut or not: none.

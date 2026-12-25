@@ -1082,8 +1082,11 @@ struct ReplyVerifierTests {
         // AMENDED (#388, deliberate): and the three lines that hand the
         // names' store, the status desk and the offer flow the clock (was:
         // the host's line alone).
+        // AMENDED (#395, deliberate): and the line that hands it to the reply
+        // rounds, whose own file names none of these types (was: those four).
         ReplyLinkHostStructureTests.switchFile: [ReplyLinkHostStructureTests.construction: 1, RepliesStructureTests.namesLine: 1,
-                                                 RepliesStructureTests.deskLine: 1, RepliesStructureTests.flowClockLine: 1],
+                                                 RepliesStructureTests.deskLine: 1, RepliesStructureTests.roundsLine: 1,
+                                                 RepliesStructureTests.flowClockLine: 1],
         // AMENDED (#388, deliberate): and the offer flow's two lines that
         // read the table's own mint spacing (was: none).
         ReplyOfferFlowStructureTests.file: [
@@ -1151,6 +1154,8 @@ struct ReplyVerifierTests {
             ("the Replies switch builds a table", Self.mutate(sources, ReplyLinkHostStructureTests.switchFile) {
                 $0 + "\nenum ZZ { static let zz = ReplySlotTable(repliesOn: { true }, lifetime: { 600 }) }" }),
             ("the link host reads the clock itself", Self.mutate(sources, Self.hostFile) { $0 + "\nenum ZZ { static let zz = ReplyClock.now() }" }),
+            ("a reply kept by the rounds", Self.mutate(sources, ReplyLinkHostStructureTests.roundsFile) {
+                $0 + "\nenum ZZ { static let zz: [ReplyEvidence] = [] }" }),
             ("the offer flow builds a table", Self.mutate(sources, ReplyOfferFlowStructureTests.file) {
                 $0 + "\nenum ZZ { static let zz = ReplySlotTable(repliesOn: { true }, lifetime: { 600 }) }" }),
         ]
