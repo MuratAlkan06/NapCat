@@ -133,6 +133,13 @@ final class ReplyLinkWorld: @unchecked Sendable {
         let text: [UInt8]
     }
 
+    /// Why the host asked for no tail, as the tail sink was told.
+    struct NoTail: Equatable {
+        let link: ReplyLinkID
+        let episode: Int
+        let why: ReplyNoTail
+    }
+
     /// A status as the sink got it.
     struct Status: Equatable {
         let slot: ReplySlotID
@@ -148,6 +155,7 @@ final class ReplyLinkWorld: @unchecked Sendable {
     let audits = ApprovalsInbox<String>()
     let statuses = ApprovalsInbox<Status>()
     let tails = ApprovalsInbox<Tail>()
+    let noTails = ApprovalsInbox<NoTail>()
     let halts = ApprovalsInbox<ReplyLinkHost.Halt>()
     /// The stops, read from inside each call of the status sink and of the
     /// trip sink.
@@ -181,10 +189,10 @@ final class ReplyLinkWorld: @unchecked Sendable {
             if call == "read" { reads.record(onHostQueue: DispatchQueue.getSpecific(key: ReplyLinkWorld.hostKey) == true) }
         }
         let (audits, statuses, halts, idles, clock, calls) = (audits, statuses, halts, idles, clock, readerCalls)
-        let (statusStops, haltStops, hold, reach, tails) = (statusStops, haltStops, hold, Reach(), tails)
+        let (statusStops, haltStops, hold, reach, tails, noTails) = (statusStops, haltStops, hold, Reach(), tails, noTails)
         let reader: (Int32) -> SeamPeer? = peer ?? SeamSocket.peer(of:)
         let host = ReplyLinkHost(socketPath: socketPath, keys: keys, lifetime: { 600 }, idle: { idles.put($0, $1) },
-                                 tail: { tails.put(Tail(link: $0, episode: $1, label: $2, text: $3)) },
+                                 tail: { Self.sort(Tail(link: $0, episode: $1, label: $3, text: $4), $2, tails, noTails) },
                                  status: { slot, code, reply in
                                      if let stops = reach.host?.stops { statusStops.put(Heard(slot: slot, stops: stops)) }
                                      statuses.put(Status(slot: slot, code: code, reply: reply))
@@ -214,6 +222,13 @@ final class ReplyLinkWorld: @unchecked Sendable {
     }
 
     enum WorldError: Error { case notPaired, refused }
+
+    /// What the tail sink got, in its inbox: a tail, or why there is none.
+    static func sort(_ tail: Tail, _ why: ReplyNoTail?, _ tails: ApprovalsInbox<Tail>, _ noTails: ApprovalsInbox<NoTail>) {
+        guard let why else { return tails.put(tail) }
+        #expect(tail.label.isEmpty && tail.text.isEmpty, "a refusal carries no label and no text")
+        noTails.put(NoTail(link: tail.link, episode: tail.episode, why: why))
+    }
 
     /// Ticks and the hello limit far outside any row, unless a row sets them.
     static let slow = ReplyLinkHost.Limits(maxLinks: 64, acceptsPerSecond: 1_000, helloSeconds: 600, tickInterval: 3_600,
@@ -959,14 +974,23 @@ struct ReplyLinkHostTests {
 
     /// The door asks for nothing, with one closed code, for a link the host
     /// does not hold, one with no `hello`, a report that does not stand or is
-    /// not the one named, a link with a request out, and a stopped host.
+    /// not the one named, a link with a request out, and a stopped host. The
+    /// tail sink is told each once, with the handle and the episode asked for
+    /// and one of three cases; of a request that is written it is told
+    /// nothing.
+    // AMENDED (#429, deliberate): the sink is told why (was: an audit line
+    // alone).
     @Test func theTailDoorAsksForAStandingReportAloneAndOnceAtATime() throws {
         let world = try World()
-        let refused: (String, String) -> Void = { code, row in
+        var told = 0
+        func refused(_ id: ReplyLinkID, _ episode: Int, _ code: String, _ why: ReplyNoTail, _ row: String) {
+            world.ask(id, episode)
             #expect(world.audits.next(where: { $0.hasPrefix("reply.tail.") }) == "reply.tail.door." + code, "\(row)")
+            #expect(world.noTails.next() == World.NoTail(link: id, episode: episode, why: why), "\(row)")
+            told += 1
+            #expect(world.noTails.all.count == told, "\(row): told once")
         }
-        world.ask(ReplyLinkID(value: 99))
-        refused("noLink", "no such link")
+        refused(ReplyLinkID(value: 99), 0, "noLink", .linkGone, "no such link")
         let (session, id) = try world.idle()
         let calls = world.readerCalls.count
         let quiet = world.session()
@@ -974,20 +998,16 @@ struct ReplyLinkHostTests {
         // Its accept has run once the injected reader was called for it.
         for _ in 0..<600 where world.readerCalls.count == calls { Thread.sleep(forTimeInterval: 0.05) }
         world.settle()
-        world.ask(ReplyLinkID(value: id.value + 1), 0)
-        refused("noHello", "a link with no hello")
+        refused(ReplyLinkID(value: id.value + 1), 0, "noHello", .linkGone, "a link with no hello")
         let (later, laterID) = (try world.admitted("zz-claim-later"), ReplyLinkID(value: id.value + 2))
-        world.ask(laterID, 0)
-        refused("notIdle", "a link that has not reported idle")
+        refused(laterID, 0, "notIdle", .movedOn, "a link that has not reported idle")
         for episode in [0, 2, -1] {
-            world.ask(id, episode)
-            refused("notIdle", "episode \(episode), which is not the standing report's")
+            refused(id, episode, "notIdle", .movedOn, "episode \(episode), which is not the standing report's")
         }
         #expect(session.lines.all.isEmpty && later.lines.all.isEmpty && quiet.lines.all.isEmpty, "nothing written")
         world.ask(id)
         #expect(session.lines.next() == World.tailRequest)
-        world.ask(id)
-        refused("requestOut", "one request at a time")
+        refused(id, 1, "requestOut", .requestOut, "one request at a time")
         // Another link's request is its own.
         #expect(later.say(.turnEnd(session: World.claim("zz-claim-later"))))
         #expect(world.idles.next(within: ApprovalsInbox<Void>.arrivalSeconds) == laterID)
@@ -996,20 +1016,34 @@ struct ReplyLinkHostTests {
         #expect(session.say(.busy))
         #expect(session.say(.notReady(slot: World.slot(Fixtures.otherSlotID))))
         #expect(world.audits.next(where: { $0 == "reply.slot.ignored.noSlot" }) != nil, "the frame was handled")
-        world.ask(id)
-        refused("notIdle", "a report that no longer stands")
+        refused(id, 1, "notIdle", .movedOn, "a report that no longer stands")
         // A link that ended takes its request with it.
         later.close()
         for _ in 0..<600 where world.started.mint(on: laterID, episode: -1, shown: Fixtures.shown) == nil
             && world.audits.all.last != "reply.mint.door.noLink" { Thread.sleep(forTimeInterval: 0.01) }
-        world.ask(laterID)
-        refused("noLink", "a link that ended")
+        refused(laterID, 1, "noLink", .linkGone, "a link that ended")
         world.started.kill(.quit)
-        world.ask(id)
-        refused("notRunning", "a stopped host")
+        refused(id, 1, "notRunning", .linkGone, "a stopped host")
         #expect(session.closed())
         #expect(session.lines.all == [World.tailRequest] && later.lines.all == [World.tailRequest], "one request each")
         #expect(world.tails.all.isEmpty)
+    }
+
+    /// Each frame that says the session moved on ends its report's standing
+    /// for the tail door too: the sink is told once that the report no
+    /// longer stands, and nothing is written.
+    @Test(arguments: ReplyLinkHostTests.mapped.map(\.name))
+    func aReportThatMovedOnIsToldToTheTailSink(_ name: String) throws {
+        let world = try World()
+        let (session, id) = try world.idle(label: "zz-label")
+        let frame: ReplyFrame = try #require(Self.mapped.first { $0.name == name }?.frame)
+        #expect(session.say(frame))
+        #expect(session.say(.notReady(slot: World.slot(Fixtures.otherSlotID))))
+        #expect(world.audits.next(where: { $0 == "reply.slot.ignored.noSlot" }) != nil, "\(name): the frame was handled")
+        world.ask(id, 1)
+        #expect(world.noTails.next() == World.NoTail(link: id, episode: 1, why: .movedOn), "\(name)")
+        world.settle()
+        #expect(world.noTails.all.count == 1 && world.tails.all.isEmpty && session.lines.all.isEmpty, "\(name): told once, nothing written")
     }
 
     /// A request stays out until the link's `tail` is back, whatever the

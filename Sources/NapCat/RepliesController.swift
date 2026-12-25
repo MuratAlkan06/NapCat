@@ -295,8 +295,8 @@ final class RepliesController {
         { link, episode in queue.async { flow?.reported(link, episode) } }
     }
 
-    nonisolated static func tailSink(_ flow: ReplyOfferFlow?, on queue: DispatchQueue) -> (ReplyLinkID, Int, String, [UInt8]) -> Void {
-        { link, episode, label, tail in queue.async { flow?.tailed(link, episode, label: label, tail: tail) } }
+    nonisolated static func tailSink(_ flow: ReplyOfferFlow?, on queue: DispatchQueue) -> (ReplyLinkID, Int, ReplyNoTail?, String, [UInt8]) -> Void {
+        { link, episode, why, label, tail in queue.async { flow?.tailed(link, episode, why, label: label, tail: tail) } }
     }
 
     nonisolated static func statusSink(_ flow: ReplyOfferFlow?, on queue: DispatchQueue) -> (ReplySlotID, ReplyStatusCode, [UInt8]) -> Void {
@@ -338,6 +338,7 @@ final class RepliesController {
         case .stopThere: nil
         case .stopUnread: .unanswered
         case .noTail: nil
+        case .notAsked: nil
         case .nothingShown: nil
         case .notMinted: nil
         case .endedFirst: nil

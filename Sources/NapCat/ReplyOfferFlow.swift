@@ -12,7 +12,8 @@ import NapCatWire
 //  3. what is owed: the deletion due first is submitted, not awaited;
 //  4. the round: one fetch of the stop record, begun after the report by
 //     this flow's own count of reports;
-//  5. the end of the session's last message, asked for once, within 2 s;
+//  5. the end of the session's last message, asked for once, within 2 s; a
+//     request the host refuses is told, and ends the attempt at once;
 //  6. the context gate, over that tail and its label exactly as handed;
 //  7. the stops counts, kept with the slot, and the stopped fact, last;
 //  8. the host's mint door;
@@ -63,6 +64,8 @@ enum ReplyOfferLine: String, CaseIterable, Sendable {
     case stopUnread
     /// No tail came in time.
     case noTail
+    /// The host asked its session for no tail.
+    case notAsked
     /// The gate built nothing to show.
     case nothingShown
     /// The host or its table refused the mint.
@@ -202,12 +205,14 @@ final class ReplyOfferFlow: @unchecked Sendable {
         space(link, reports)
     }
 
-    /// A tail asked of a link for the report of `episode`, with the label of
-    /// the link's own `hello`: gated while the attempt it was asked for
-    /// stands and its time is not over.
-    func tailed(_ link: ReplyLinkID, _ episode: Int, label: String, tail: [UInt8]) {
+    /// What came of the tail asked of a link for the report of `episode`,
+    /// while the attempt it was asked for stands: the tail, with the label of
+    /// the link's own `hello`, gated if its time is not over; or `why` the
+    /// host asked for none, which ends the attempt.
+    func tailed(_ link: ReplyLinkID, _ episode: Int, _ why: ReplyNoTail?, label: String, tail: [UInt8]) {
         dispatchPrecondition(condition: .onQueue(queue))
         guard let attempt = attempts[link], attempt.episode == episode, case .forTail(let asked) = attempt.step else { return }
+        guard why == nil else { return end(link, .notAsked) }
         guard rest(of: Self.tailLimit, since: asked) != nil else { return end(link, .noTail) }
         offer(on: link, showing: ReplyOfferContext.shown(label: Array(label.utf8), tail: tail))
     }

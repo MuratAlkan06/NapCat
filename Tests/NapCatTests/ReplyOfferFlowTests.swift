@@ -31,6 +31,16 @@ final class OfferFlowDatabase: ReplyRecordDatabase, @unchecked Sendable {
     }
 }
 
+extension ReplyOfferFlow {
+    /// A tail handed over by a row itself.
+    func tailed(_ link: ReplyLinkID, _ episode: Int, label: String, tail: [UInt8]) {
+        tailed(link, episode, nil, label: label, tail: tail)
+    }
+
+    /// Why no tail was asked for, told by a row itself.
+    func tailed(_ link: ReplyLinkID, _ episode: Int, _ why: ReplyNoTail) { tailed(link, episode, why, label: "", tail: []) }
+}
+
 /// The offer flow over a real host on a socket under its own temporary root,
 /// a paired slot in memory, the software enclave, a held database and clocks
 /// the rows move: the three sinks, the names' store and the status desk are
@@ -204,7 +214,7 @@ final class ReplyOfferWorld: @unchecked Sendable {
                                       if let report = RepliesController.offerReport($0) { offered(report) }
                                   })
         self.flow = flow
-        let (idles, tails, statuses, halts, audits) = (link.idles, link.tails, link.statuses, link.halts, link.audits)
+        let (idles, tails, noTails, statuses, halts, audits) = (link.idles, link.tails, link.noTails, link.statuses, link.halts, link.audits)
         let idle = RepliesController.idleSink(flow, on: queue)
         let tail = RepliesController.tailSink(flow, on: queue)
         let status = RepliesController.statusSink(flow, on: queue)
@@ -215,9 +225,9 @@ final class ReplyOfferWorld: @unchecked Sendable {
                 if !isDeaf.value { idle(id, episode) }
                 idles.put(id, episode)
             },
-            tail: { id, episode, label, text in
-                tail(id, episode, label, text)
-                tails.put(Link.Tail(link: id, episode: episode, label: label, text: text))
+            tail: { id, episode, why, label, text in
+                tail(id, episode, why, label, text)
+                Link.sort(Link.Tail(link: id, episode: episode, label: label, text: text), why, tails, noTails)
             },
             status: { slot, code, reply in
                 status(slot, code, reply)
@@ -521,6 +531,97 @@ final class ReplyOfferWorld: @unchecked Sendable {
             try world.sendTail(session)
         }
         world.expectNothingOffered(line, missing.rawValue)
+    }
+
+    enum NotAsked: String, CaseIterable { case notIdle, noLink, notRunning, noHello }
+
+    /// A request for the tail that the host refuses because the report no
+    /// longer stands, its link is gone or had no `hello`, or the host does not
+    /// run ends the report at once, before the tail's time is over, with one
+    /// closed code: the door is not called, the stop is not read again, and
+    /// nothing follows in an hour.
+    @Test(arguments: NotAsked.allCases)
+    func aRequestTheHostRefusesEndsTheReportAtOnce(_ why: NotAsked) throws {
+        let world = try World()
+        switch why {
+        case .notIdle:
+            let (session, _) = try world.joined()
+            #expect(session.say(.busy))
+            #expect(session.say(.notReady(slot: Link.slot(Fixtures.otherSlotID))))
+            #expect(world.link.audits.next(where: { $0 == "reply.slot.ignored.noSlot" }) != nil, "the frame was handled")
+        case .noLink:
+            let (session, _) = try world.joined()
+            session.line("not a frame")
+            #expect(session.closed())
+        case .notRunning:
+            // The stop is counted before the flow takes the report in.
+            let session = try world.link.admitted()
+            world.queue.suspend()
+            #expect(session.say(.turnEnd(session: Link.claim(session.claim))))
+            let isIn = world.link.idles.next()
+            world.host.kill(.repliesOff)
+            world.queue.resume()
+            #expect(isIn != nil)
+        case .noHello:
+            // A link the host holds and that said nothing yet; its report is
+            // handed over by the row itself.
+            world.isDeaf.value = true
+            let (_, id) = try world.joined()
+            world.isDeaf.value = false
+            let calls = world.link.readerCalls.count
+            let quiet = world.link.session()
+            #expect(quiet.connection != nil)
+            world.sessions.put(quiet)
+            for _ in 0..<600 where world.link.readerCalls.count == calls { Thread.sleep(forTimeInterval: 0.05) }
+            world.settle()
+            world.on { $0.reported(ReplyLinkID(value: id.value + 1), 0) }
+        }
+        world.settle()
+        #expect(world.lines.all.isEmpty && world.rounds == 1)
+        world.answerRound()
+        #expect(world.lines.all == [.notAsked], "at once: \(world.lines.all)")
+        #expect(world.link.audits.all.last == "reply.tail.door." + why.rawValue, "\(world.link.audits.all.suffix(3))")
+        let told: ReplyNoTail = why == .notIdle ? .movedOn : .linkGone
+        #expect(world.link.noTails.all.map(\.why) == [told], "\(world.link.noTails.all)")
+        world.expectNothingOffered(.notAsked, why.rawValue)
+        #expect(world.rounds == 1 && world.time.waiting == 0, "\(why)")
+    }
+
+    static let everyNoTail: [ReplyNoTail] = [.movedOn, .linkGone, .requestOut]
+
+    /// What the host tells of a request it did not write changes nothing for
+    /// another episode, for an older report, or with no report there; and a
+    /// tail no report waits for is dropped.
+    @Test func whatIsToldForAnotherReportChangesNothing() throws {
+        let world = try World()
+        let nobody = ReplyLinkID(value: 7)
+        func tell(_ link: ReplyLinkID, _ episode: Int, _ note: String) {
+            for why in Self.everyNoTail { world.on { $0.tailed(link, episode, why) } }
+            world.on { $0.tailed(link, episode, label: World.label, tail: Array(World.tail.utf8)) }
+            #expect(world.lines.all.allSatisfy { $0 == .replaced } && world.doorCalls == 0, "\(note): \(world.lines.all)")
+        }
+        tell(nobody, 1, "no report")
+        let (session, id) = try world.joined()
+        world.answerRound()
+        #expect(session.lines.next() == Link.tailRequest)
+        tell(nobody, 1, "another link")
+        for episode in [0, 2] { tell(id, episode, "another episode") }
+        // A newer report: the older one's request is answered first.
+        #expect(session.say(.busy))
+        try world.report(session)
+        #expect(session.say(Link.tail(Array(World.tail.utf8))))
+        #expect(world.link.audits.next(where: { $0 == "reply.tail.dropped" }) != nil)
+        world.advance(.milliseconds(2_500))
+        world.answerRound()
+        #expect(session.lines.next() == Link.tailRequest)
+        tell(id, 1, "the older report")
+        try world.sendTail(session)
+        #expect(world.minted.next() != nil && world.doorCalls == 1)
+        world.answerSave(.saved)
+        #expect(world.lines.all == [.replaced, .published], "\(world.lines.all)")
+        for why in Self.everyNoTail { world.on { $0.tailed(id, 2, why) } }
+        #expect(world.lines.all == [.replaced, .published] && world.publishedSlots.count == 1, "a report with its offer published")
+        world.expectNoClaim("told for another")
     }
 
     enum Refusal: String, CaseIterable {
@@ -858,8 +959,9 @@ final class ReplyOfferWorld: @unchecked Sendable {
             #expect(isIn != nil)
             world.settle()
             world.answerRound()
-            world.advance(.seconds(2))
-            world.expectNothingOffered(.noTail, "the door is not called")
+            // AMENDED (#429, deliberate): the host does not run, which is told
+            // at once (was: no tail within 2 s).
+            world.expectNothingOffered(.notAsked, "the door is not called")
         case .inTheSpacing:
             let (session, _, _) = try world.published()
             #expect(session.say(.busy))
@@ -1219,7 +1321,9 @@ final class ReplyOfferWorld: @unchecked Sendable {
     // MARK: What the Mac's own state ends
 
     /// A tail request the host refuses, while an earlier one is still out on
-    /// the link: no tail comes, and the report ends with its one code.
+    /// the link: the report ends at once with its one code.
+    // AMENDED (#429, deliberate): the host tells the refusal, which ends the
+    // report at once (was: 2 s later, as a tail that did not come).
     @Test func aRefusedTailRequestEndsTheReport() throws {
         let world = try World()
         let (session, _) = try world.joined()
@@ -1229,8 +1333,7 @@ final class ReplyOfferWorld: @unchecked Sendable {
         try world.report(session)
         world.answerRound()
         #expect(world.link.audits.all.last == "reply.tail.door.requestOut", "\(world.link.audits.all)")
-        world.advance(.seconds(2))
-        #expect(world.lines.all == [.noTail, .noTail] && world.doorCalls == 0, "\(world.lines.all)")
+        #expect(world.lines.all == [.noTail, .notAsked] && world.doorCalls == 0, "\(world.lines.all)")
         #expect(session.lines.all == [Link.tailRequest])
         world.expectNoClaim("one request at a time")
     }
@@ -1339,7 +1442,9 @@ final class ReplyOfferWorld: @unchecked Sendable {
     /// another part's.
     @Test func theFlowsCodesAreItsOwn() {
         let codes: [String] = ReplyOfferLine.allCases.map(\.code)
-        #expect(Set(codes).count == codes.count && codes.count == 14)
+        // AMENDED (#429, deliberate): fifteen, with a tail not asked for (was:
+        // fourteen).
+        #expect(Set(codes).count == codes.count && codes.count == 15)
         for code in codes {
             #expect(code.range(of: #"^reply\.flow\.[A-Za-z]+$"#, options: .regularExpression) != nil, "\(code)")
         }
@@ -2045,13 +2150,16 @@ struct ReplyOfferWiringTests {
     // MARK: A held flow holds nobody
 
     /// Each of the three hand-overs returns while the flow's queue is held.
+    // AMENDED (#429, deliberate): the tail sink's, for a tail and for a
+    // refusal (was: for a tail alone).
     @Test func noSinkWaitsForTheFlowsQueue() throws {
         let offers = try ReplyOfferWorld()
         let (_, link) = try offers.joined()
         let (flow, queue) = (offers.flow, offers.queue)
         let hands: [(name: String, run: () -> Void)] = [
             ("the idle sink", { RepliesController.idleSink(flow, on: queue)(link, 99) }),
-            ("the tail sink", { RepliesController.tailSink(flow, on: queue)(link, 98, "zz", []) }),
+            ("the tail sink", { RepliesController.tailSink(flow, on: queue)(link, 98, nil, "zz", []) }),
+            ("the tail sink, with a refusal", { RepliesController.tailSink(flow, on: queue)(link, 98, .linkGone, "", []) }),
             ("the status sink", { RepliesController.statusSink(flow, on: queue)(Self.first, .expired, []) }),
         ]
         for hand in hands {
@@ -2447,11 +2555,13 @@ struct ReplyOfferFlowStructureTests {
 
     /// Each line of the flow's file naming a type that can hold a label, a
     /// tail or a context: the codes' own two, and functions' parameters.
+    // AMENDED (#429, deliberate): the tail's function takes why there is none
+    // too (was: a label and a tail alone).
     static let shownSites: [(pattern: String, lines: [String: Int], rule: String)] = [
         (#"\b(?:String|Substring|Character|Data|NSData|NSString|Any|AnyObject)\b"#,
          ["enum ReplyOfferLine: String, CaseIterable, Sendable {": 1, codeLine: 1,
-          "func tailed(_ link: ReplyLinkID, _ episode: Int, label: String, tail: [UInt8]) {": 1], "no member of the flow's is a text"),
-        (#"\bUInt8\b"#, ["func tailed(_ link: ReplyLinkID, _ episode: Int, label: String, tail: [UInt8]) {": 1,
+          "func tailed(_ link: ReplyLinkID, _ episode: Int, _ why: ReplyNoTail?, label: String, tail: [UInt8]) {": 1], "no member of the flow's is a text"),
+        (#"\bUInt8\b"#, ["func tailed(_ link: ReplyLinkID, _ episode: Int, _ why: ReplyNoTail?, label: String, tail: [UInt8]) {": 1,
                          "func ended(_ slot: ReplySlotID, _ code: ReplyStatusCode, reply: [UInt8]) {": 1], "no member of the flow's is a run of bytes"),
         (#"\bReplyOffer(?:Shown|Terms)\b"#, ["func offer(on link: ReplyLinkID, showing shown: ReplyOfferShown?) {": 1,
                                              "func signInTurn(_ slot: ReplySlotID, minted: Int, expires: Int, _ shown: ReplyOfferShown) {": 1, signLine: 1],

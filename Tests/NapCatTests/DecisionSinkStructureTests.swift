@@ -4810,6 +4810,9 @@ struct DecisionSinkStructureTests {
     // not get through names: the flow's codes, what the policy is told of an
     // offer, and why the line shows. One hundred and sixty-three (was: one
     // hundred and sixty).
+    // AMENDED (#429, deliberate): and the one the tail sink's pin names: why
+    // there is no tail. One hundred and sixty-four (was: one hundred and
+    // sixty-three).
     static let homeDeclarations: [String: [String: Int]] = [
         // #388: and the reply database's seam and the records' writer.
         CloudKitReplyRecordStructureTests.file: [
@@ -4853,7 +4856,9 @@ struct DecisionSinkStructureTests {
         // #379, the link host: its own nested types, and the frames' types
         // its pins name.
         // The Replies switch: and the host's own type, which its pins name.
-        "ReplyLinkHost.swift": ["class ReplyLinkHost": 1, "enum Halt": 1, "struct Limits": 1, "struct Link": 1],
+        // #429: and the closed value the tail sink takes.
+        "ReplyLinkHost.swift": ["class ReplyLinkHost": 1, "enum Halt": 1, "struct Limits": 1, "struct Link": 1,
+                                "enum ReplyNoTail": 1],
         "ReplyFrames.swift": [
             "enum Reading": 1, "enum ReplyFrame": 1, "enum ReplyFrames": 1, "enum TripCode": 1, "struct Digest": 1, "struct ReplyText": 1,
             "struct SessionID": 1, "struct Slot": 1],
@@ -4987,8 +4992,10 @@ struct DecisionSinkStructureTests {
         // the round's pins name (was: one hundred and fifty-one).
         // AMENDED (#425, deliberate): one hundred and sixty-three, with the
         // three the pins of the offers' line name (was: one hundred and sixty).
+        // AMENDED (#429, deliberate): one hundred and sixty-four, with the one
+        // the tail sink's pin names (was: one hundred and sixty-three).
         let homes: [String] = Self.homeDeclarations.values.flatMap { $0.keys }
-        #expect(homes.count == 163 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
+        #expect(homes.count == 164 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
         let imported: Set<String> = modules.union(["DispatchSource", "DispatchQueue", "P256", "SHA256", "Int32", "Sendable", "Equatable"])
         #expect(homes.allSatisfy { !imported.contains(Self.asciiWords($0).last ?? "") }, "a home borrows an imported name: \(homes.sorted())")
         let intake: String = ApprovalChannelStructureTests.intakeFile

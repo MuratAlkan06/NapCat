@@ -501,12 +501,14 @@ struct ReplyLinkHostStructureTests {
     // episode the report just raised (was: the handle alone); and a `tail`
     // has its own arm (was: a bad frame, which it still is with no request
     // out).
+    // AMENDED (#429, deliberate): the tail's arm hands the sink nil beside
+    // the label and the tail (was: the two alone).
     static let handleWhole: String = [
         "} private func handle(_ frame: ReplyFrame, on id: ReplyLinkID, at reading: ReplyClockReading) { switch",
         "frame { case .hello, .tailRequest, .prepare, .replyText, .cancel, .bye: audit(.badFrame)",
         "badFrame(id, at: reading) case .tail(let end): guard let link = links[id], let asked = link.asked else {",
         "audit(.badFrame) return badFrame(id, at: reading) } links[id]?.asked = nil guard link.idle, link.episode",
-        "== asked else { return audit(.tailDropped) } tail(id, asked, link.label, end.bytes)",
+        "== asked else { return audit(.tailDropped) } tail(id, asked, nil, link.label, end.bytes)",
         "case .turnEnd(let session): links[id]?.episode += 1 links[id]?.claim = session",
         "links[id]?.idle = true if let link = links[id] { idle(id, link.episode) }",
         "case .state: links[id]?.idle = false apply(.withdrawal(id, .leftIdle),",
@@ -540,12 +542,14 @@ struct ReplyLinkHostStructureTests {
         "} private func refuseRecord(_ slot: ReplySlotID) { guard isOn else { return audit(.recordIdle) }",
         "apply(.unverified(slot), at: now()) }",
     ].joined(separator: " ")
+    // AMENDED (#429, deliberate): each refusal goes to the one line that
+    // writes its code and tells the tail sink why (was: its code alone).
     static let requestTailWhole: String = [
         "} private func requestTail(on id: ReplyLinkID, episode: Int) { guard isOn else { return",
-        "audit(.tailRefused(.notRunning)) } guard let link = links[id] else { return audit(.tailRefused(.noLink))",
-        "} guard link.admitted else { return audit(.tailRefused(.noHello)) } guard link.idle, link.episode ==",
-        "episode else { return audit(.tailRefused(.notIdle)) } guard link.asked == nil else { return",
-        "audit(.tailRefused(.requestOut)) } links[id]?.asked = episode",
+        "refuseTail(.notRunning, on: id, episode: episode) } guard let link = links[id] else { return refuseTail(.noLink, on: id, episode: episode)",
+        "} guard link.admitted else { return refuseTail(.noHello, on: id, episode: episode) } guard link.idle, link.episode ==",
+        "episode else { return refuseTail(.notIdle, on: id, episode: episode) } guard link.asked == nil else { return",
+        "refuseTail(.requestOut, on: id, episode: episode) } links[id]?.asked = episode",
         "writable(id)?.send(ReplyFrames.line(.tailRequest, form: .link)) }",
     ].joined(separator: " ")
     static let answeredWhole: String = [
@@ -720,7 +724,10 @@ struct ReplyLinkHostStructureTests {
          "        queue.sync { refuseRecord(slot) }\n"),
         ("refuseRecord", "the latch read in place of the switch", "        guard isOn else { return audit(.recordIdle) }\n",
          "        guard running else { return audit(.recordIdle) }\n"),
-        ("requestTail", "a second request while one is out", "        guard link.asked == nil else { return audit(.tailRefused(.requestOut)) }\n", ""),
+        // AMENDED (#429, deliberate): the plant takes out the guard as it now
+        // stands (was: the guard that wrote its code alone).
+        ("requestTail", "a second request while one is out",
+         "        guard link.asked == nil else { return refuseTail(.requestOut, on: id, episode: episode) }\n", ""),
     ]
 
     @Test func theHostsRoadIsPinnedWhole() throws {
@@ -776,9 +783,11 @@ struct ReplyLinkHostStructureTests {
     /// does not read as a reply.
     // AMENDED (#395, deliberate): that step's guard joins, eight lines (was:
     // seven).
+    // AMENDED (#429, deliberate): the tail door's guard tells its refusal
+    // (was: writes its code alone).
     static let switchSites: [String: Int] = [
         switchLine: 1, tableLine: 1, "guard isOn else { return refuseDoor(.notRunning) }": 1, "guard isOn else { return nil }": 1,
-        "guard isOn else { return audit(.evidenceIdle) }": 1, "guard isOn else { return audit(.tailRefused(.notRunning)) }": 1,
+        "guard isOn else { return audit(.evidenceIdle) }": 1, "guard isOn else { return refuseTail(.notRunning, on: id, episode: episode) }": 1,
         "guard isOn else { return audit(.offerIdle) }": 1, "guard isOn else { return audit(.recordIdle) }": 1,
     ]
     /// Its two writes (beside its declaration): on in `start()`, off in part 1.
@@ -1332,19 +1341,24 @@ struct ReplyLinkHostStructureTests {
         #"private let verifyQueue = DispatchQueue(label: "com.muratalkan.napcat.replies.verify")"#: 1,
         #"var label = """#: 1, "links[id]?.label = hello.label": 2, tailCall: 1,
     ]
-    static let tailCall = "tail(id, asked, link.label, end.bytes)"
+    static let tailCall = "tail(id, asked, nil, link.label, end.bytes)"
+    // AMENDED (#429, deliberate): the sink takes a tail or why there is none,
+    // and is called on two lines: the tail's arm, and the door's one line for
+    // a refusal (was: a tail alone, on one line).
     static let tailSites: [String: Int] = [
-        "private let tail: (ReplyLinkID, Int, String, [UInt8]) -> Void": 1,
-        "tail: @escaping (ReplyLinkID, Int, String, [UInt8]) -> Void = { _, _, _, _ in },": 1, "self.tail = tail": 2,
-        "case .tail(let end):": 1, tailCall: 1,
+        "private let tail: (ReplyLinkID, Int, ReplyNoTail?, String, [UInt8]) -> Void": 1,
+        "tail: @escaping (ReplyLinkID, Int, ReplyNoTail?, String, [UInt8]) -> Void = { _, _, _, _, _ in },": 1, "self.tail = tail": 2,
+        "case .tail(let end):": 1, tailCall: 1, noTailCall: 1,
         #"case .tailRefused(let reason): "reply.tail.door." + reason.rawValue"#: 1, #"case .tailDropped: "reply.tail.dropped""#: 1,
     ]
+
+    static let noTailCall = #"tail(id, episode, reason.told, "", [])"#
 
     /// `sources`: `uncutPathSources()`. With the pins of `greet`, `handle`
     /// and `requestTail` (6.), which hold the order of each line.
     static func labelFailures(_ sources: Sources) -> [String] {
         hostSites(sources, #"\blabel\b"#, labelSites, "a link's label is kept at its hello and handed on at one line alone")
-            + hostSites(sources, #"\btail\b"#, tailSites, "the tail sink is called on one line, in the tail's arm")
+            + hostSites(sources, #"\btail\b"#, tailSites, "the tail sink is called on two lines: the tail's arm, and the door's refusal")
             + hostSites(sources, #"\.\s*asked\s*=(?!=)"#, ["links[id]?.asked = nil": 1, "links[id]?.asked = episode": 1],
                         "a tail request goes out at one line and is ended at one, the tail's arm")
     }
@@ -1391,7 +1405,10 @@ struct ReplyLinkHostStructureTests {
             ("the label taken from a later frame", Self.host(sources, "            links[id]?.claim = session\n",
                                                             "            links[id]?.claim = session\n            links[id]?.label = zzLabelOf(session)\n")),
             ("the tail handed on at a second line", Self.host(sources, "            links[id]?.idle = true\n",
-                                                             "            links[id]?.idle = true\n            tail(id, 0, \"\", [])\n")),
+                                                             "            links[id]?.idle = true\n            tail(id, 0, nil, \"\", [])\n")),
+            // #429: the refusal's own line.
+            ("a refusal told with a label", Self.host(sources, "        \(Self.noTailCall)\n", "        tail(id, episode, .linkGone, link.label, [])\n")),
+            ("a refusal told twice", Self.host(sources, "        \(Self.noTailCall)\n", "        \(Self.noTailCall)\n        \(Self.noTailCall)\n")),
             ("a request ended by a new report", Self.host(sources, "            links[id]?.idle = true\n",
                                                          "            links[id]?.idle = true\n            links[id]?.asked = nil\n")),
         ]
