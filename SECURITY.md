@@ -170,9 +170,13 @@ Replies on here removes it. A pairing, a stop or a stored switch that cannot
 be read as it should be keeps Replies off or not listening. An offer or a
 status that NapCat cannot sign is not written.
 
-While Replies are on, NapCat gives you at most one chance to reply from the
-iPhone each time a session reports that it is idle after finishing a turn.
-This offer is one record in your own private iCloud database, in Remote
+While Replies are on, NapCat gives you a chance to reply from the iPhone
+each time a session reports that it is idle after finishing a turn. An offer
+that could not be made or saved is tried again while that report stands; no
+try begins, and no offer is made, later than ten minutes after the report,
+and none after the Mac has slept since it. Every try reads the stop record
+first and makes a new offer with its own random ID, times and signature.
+Each offer is one record in your own private iCloud database, in Remote
 approvals' zone, named by a random ID and signed by the Mac's pairing key.
 It holds the project label the session states, the end of Claude's last
 message, whether that end was cut, a digest of the pairing and the

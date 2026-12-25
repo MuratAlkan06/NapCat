@@ -3091,7 +3091,8 @@ alone, which is off by default (see "The Replies switch").
   tail request, and none while another is out on that link. The `tail` is
   handed on, with the label the link stated, only while that same report
   stands; otherwise it is dropped with one closed code. A `tail` neither
-  ends nor restores a report.
+  ends nor restores a report. When it writes no request, the host tells the
+  flow so with one closed value (#429).
 - **The reply's text.** It leaves in one frame, to the link its slot was
   minted on, once, right after the switch reads on. `prepare` carries
   its digest alone. Once the frame is written, neither the host nor the
@@ -3419,17 +3420,29 @@ behind the Replies switch alone, which is off by default; the deletion of
 what NapCat remembers runs whatever the switch says. How a reply is read and
 delivered is in the next section. Nothing is armed.
 
-- **One offer for each idle report.** When a session reports that it is
-  idle after finishing a turn, NapCat makes at most one offer for that
-  report. A newer report on the same link ends the older attempt. An
+- **An offer for each idle report.** When a session reports that it is idle
+  after finishing a turn, NapCat makes an offer for that report, one try at
+  a time. A newer report on the same link ends the older one's tries. An
   attempt begins no sooner than the slot table's spacing after the last
   offer on that link, on a clock that keeps counting while the Mac sleeps.
+- **Tries (#429).** A try that ended because the stop was not read, the end
+  of the message did not come in time or an earlier request for it was still
+  out, the table refused the mint, the pairing key was not read, or the save
+  failed or was not confirmed is followed by another: 30, 60 and 120 seconds
+  after it ended, then every 300 seconds. A try begins, and an offer is made,
+  only within 600 seconds of the report, on the same clock. Each one submits
+  the deletion due first, if none is out, reads the stop, asks for the end of
+  the message, and mints, signs and saves an offer of its own. Everything
+  else ends the tries: a published offer, a sleep of the Mac since the
+  report, a report that no longer stands, a closed link, a stop asked or
+  found, and every other refusal. One function reads each end and says which
+  it is.
 - **The stop first.** An offer needs a read of the stop record, begun after
   the report, that found no stop. With a stop found, no offer is made. A
   stop switches Replies off through the one handler that approvals use
-  ("Stop remote control, approvals"). A stop that was not read makes no
-  offer either. The stopped fact is read again right before the slot is
-  minted, and again before anything is signed.
+  ("Stop remote control, approvals"). A try whose read of the stop does not
+  succeed makes no offer. The stopped fact is read again right before the
+  slot is minted, and again before anything is signed.
 - **What it shows.** NapCat asks the session for the end of its last message
   and takes the answer within two seconds, for that report alone. The offer
   shows the label the link stated and that end, as received, through the one
@@ -3478,9 +3491,10 @@ delivered is in the next section. Nothing is armed.
   the hand-over of replies are four files that hold no lock, wait on no
   queue by name, name no preferences and print nothing. The host's three
   hand-overs to them are pinned whole. Each door, each signature, each save,
-  the stop's read and the deletion has one call site. The remembered names
-  are read on one line, from NapCat's own preferences alone, and written on
-  one.
+  the stop's read and the deletion has one call site. The function that
+  reads each try's end is pinned whole and has one call site. The remembered
+  names are read on one line, from NapCat's own preferences alone, and
+  written on one.
 
 ## Replies: how a reply reaches a session (#395)
 
@@ -3493,7 +3507,8 @@ which is off by default. Nothing is armed.
   Nothing is listed, and no other name is asked for. One fetch is out at a
   time: every 2.5 seconds while the newest offer is under two minutes old,
   every ten seconds until ten minutes, every minute after that, and none
-  while no offer is open and no session waits for one.
+  while no offer is open and no try waits for one. While a report waits for
+  its next try, no fetch runs on its account (#429).
   When iCloud asks for a pause, no fetch begins before it is over; NapCat
   holds it to a minute at most.
 - **The stop first.** No fetch begins while a stop is in force. The stop is
