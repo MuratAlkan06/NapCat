@@ -3,9 +3,9 @@ import SwiftUI
 import UIKit
 
 /// The reply screen's root (#362), the whole screen of a `-NapCatReply`
-/// launch: the fixture board's offers, redrawn at each minute and as an
-/// offer ends. The live board opens in `ReplySheet` instead (#368). Design:
-/// design/remote-approvals.md, "Replies on the iPhone".
+/// launch: the fixture board's offers, redrawn at each minute, as an offer
+/// ends and as its card leaves. The live board opens in `ReplySheet` instead
+/// (#368). Design: design/remote-approvals.md, "Replies on the iPhone".
 ///
 /// The board reads its claims as the screen first appears, on a pull and
 /// each time the app becomes active, and checks every one then; it drops
@@ -60,12 +60,12 @@ struct ReplyRoot: View {
 }
 
 /// The live board's sheet (#368), over the main screen: the board's offers,
-/// redrawn at each minute and as an offer ends, with Done. The main screen
-/// reads the board (`ReceiverRoot`: at launch, on every return to the
-/// foreground, on a pull, as the Replies switch changes, as Settings or the
-/// launch's pairing sheet closes, and as the pairing changes) and drops what
-/// it verified as the app enters the background; a pull here reads it too.
-/// It runs no check itself, as `ReplyRoot`.
+/// redrawn at each minute, as an offer ends and as its card leaves, with
+/// Done. The main screen reads the board (`ReceiverRoot`: at launch, on every
+/// return to the foreground, on a pull, as the Replies switch changes, as
+/// Settings or the launch's pairing sheet closes, and as the pairing changes)
+/// and drops what it verified as the app enters the background; a pull here
+/// reads it too. It runs no check itself, as `ReplyRoot`.
 struct ReplySheet: View {
     nonisolated static let done = "Done"
 
@@ -113,14 +113,15 @@ struct ReplySheet: View {
 /// `minted`) and its context, drawn with its whitespace marked (the request
 /// screen's `InputDrawing`); while it can take a reply, the draft's field,
 /// its preview (the same bytes, marked), the rule's verdict in fixed words
-/// and Send; then where the reply stands, and what became of the offer.
-/// Each status line carries its severity (#381) and is drawn as the app's
-/// caption (`CaptionLine`), and VoiceOver hears each outcome as it comes.
-/// Every word reaches the screen as a stored string, through
-/// `Text(verbatim:)` or the mark drawing: nothing is read as markup, a link
-/// or a data pattern (lint-locked). The screen's title, each offer's label
-/// and each section's header are headings for VoiceOver (#392). Words are
-/// stand-ins until the UI pass.
+/// and Send; then where the reply stands, and what became of the offer. An
+/// offer that has ended keeps its label, when it was offered and what became
+/// of it: no message, no draft and no Send. Each status line carries its
+/// severity (#381) and is drawn as the app's caption (`CaptionLine`), and
+/// VoiceOver hears each outcome as it comes. Every word reaches the screen as
+/// a stored string, through `Text(verbatim:)` or the mark drawing: nothing is
+/// read as markup, a link or a data pattern (lint-locked). The screen's
+/// title, each offer's label and each section's header are headings for
+/// VoiceOver (#392). Words are stand-ins until the UI pass.
 struct ReplyScreen: View {
     nonisolated static let title = "Replies"
     nonisolated static let emptyLine = PhoneLine(text: "No reply is open.", severity: .nominal)
@@ -133,10 +134,17 @@ struct ReplyScreen: View {
     nonisolated static let frozenLine = PhoneLine(text: "iCloud did not confirm it — only this same reply can be sent again",
                                                   severity: .warning)
 
-    /// How long ago the offer was minted, from its signed `minted`.
+    /// How long ago an open offer was minted, from its signed `minted`.
     nonisolated static func ageLine(minted: Date, now: Date) -> String {
         let minutes = Int(now.timeIntervalSince(minted) / 60)
         return minutes < 1 ? "Idle — offered just now" : "Idle — offered \(minutes) min ago"
+    }
+
+    /// The same for an offer that has ended: when it was offered, and
+    /// nothing of how the session stands now.
+    nonisolated static func endedAgeLine(minted: Date, now: Date) -> String {
+        let minutes = Int(now.timeIntervalSince(minted) / 60)
+        return minutes < 1 ? "Offered just now" : "Offered \(minutes) min ago"
     }
 
     /// What the rule says of the draft: a draft it refuses is a warning, since
@@ -307,14 +315,9 @@ private struct ReplyCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.innerGap * 2) {
-            if let offer = card.offer {
-                Text(verbatim: offer.label.isEmpty ? ReplyScreen.noLabel : offer.labelText)
-                    .font(theme.metaFont)
-                    .foregroundStyle(theme.ink)
-                    .accessibilityAddTraits(.isHeader)
-                Text(verbatim: ReplyScreen.ageLine(minted: offer.mintedAt, now: now))
-                    .font(theme.detailFont)
-                    .foregroundStyle(theme.inkSecondary)
+            switch card.kind {
+            case .open(let offer):
+                heading(offer.labelText, ReplyScreen.ageLine(minted: offer.mintedAt, now: now))
                 header(ReplyScreen.contextHeader)
                 switch offer.contextState {
                 case .suppressed:
@@ -325,9 +328,11 @@ private struct ReplyCardView: View {
                 case .shown:
                     marked(offer.contextText)
                 }
-            }
-            if let composer = card.composer {
-                draft(composer)
+                if let composer = card.composer {
+                    draft(composer)
+                }
+            case .ended(let ended):
+                heading(ended.labelText, ReplyScreen.endedAgeLine(minted: ended.mintedAt, now: now))
             }
             Group {
                 if let write = ReplyScreen.drawnWriteLine(card) {
@@ -341,6 +346,17 @@ private struct ReplyCardView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .themedCard()
+    }
+
+    /// Which session the offer is of, a heading, and when it was offered.
+    @ViewBuilder private func heading(_ label: String, _ age: String) -> some View {
+        Text(verbatim: label.isEmpty ? ReplyScreen.noLabel : label)
+            .font(theme.metaFont)
+            .foregroundStyle(theme.ink)
+            .accessibilityAddTraits(.isHeader)
+        Text(verbatim: age)
+            .font(theme.detailFont)
+            .foregroundStyle(theme.inkSecondary)
     }
 
     /// The draft's field, its preview (the same bytes, marked), the rule's

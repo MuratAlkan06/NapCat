@@ -146,15 +146,47 @@ enum ReplyStatusWord: Equatable, Sendable, CaseIterable {
 }
 
 /// What the screen draws for one offer at a moment, from the board's
-/// verified values alone. It describes, prints and reflects as its type's
-/// name alone.
+/// verified values alone: the offer itself before its end, and what an ended
+/// card keeps of it from its end on. It describes, prints and reflects as
+/// its type's name alone.
 struct ReplyCard: Equatable, Identifiable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    /// Which of its two kinds a card is, by this phone's clock.
+    enum Kind: Equatable {
+        /// Before the offer's `expires`: the offer, verified now.
+        case open(VerifiedOffer)
+        /// From its `expires` on.
+        case ended(Ended)
+    }
+
+    /// What a card keeps of an offer that has ended: its label and when it
+    /// was minted, read from the verified offer and from nothing else, with
+    /// no place for its message. It describes, prints and reflects as its
+    /// type's name alone.
+    struct Ended: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+        let label: [UInt8]
+        let minted: Int
+
+        init(_ offer: VerifiedOffer) {
+            label = offer.label
+            minted = offer.minted
+        }
+
+        /// When the Mac minted the offer.
+        var mintedAt: Date { Date(timeIntervalSince1970: TimeInterval(minted)) }
+
+        /// The label as drawn: its bytes are the verified offer's.
+        var labelText: String { String(decoding: label, as: UTF8.self) }
+
+        var description: String { "Ended(redacted)" }
+        var debugDescription: String { description }
+        var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
+    }
+
     /// The offer's record name: the slot in hex.
     let id: String
     let slot: [UInt8]
-    /// The offer, while it is drawn: verified now, and this phone's clock
-    /// before its `expires`.
-    let offer: VerifiedOffer?
+    /// The offer while it is open, or what is kept of it once it has ended.
+    let kind: Kind
     /// The draft, while a reply can be typed or sent again.
     let composer: ReplyComposer?
     /// Whether Send is on: the offer answerable now and the rule accepting
@@ -163,8 +195,17 @@ struct ReplyCard: Equatable, Identifiable, CustomStringConvertible, CustomDebugS
     /// Where this phone's reply stands; `.none` once a verified status
     /// says what became of the offer (the status word alone is shown).
     let write: ReplyWrite
-    /// What became of the offer, from a verified status.
+    /// What became of the offer, from a verified status: always there on a
+    /// card of an ended offer.
     let status: ReplyStatusWord?
+
+    /// When the offer was minted: what the cards are ordered by.
+    var minted: Int {
+        switch kind {
+        case .open(let offer): offer.minted
+        case .ended(let ended): ended.minted
+        }
+    }
 
     var description: String { "ReplyCard(redacted)" }
     var debugDescription: String { description }
@@ -251,9 +292,12 @@ enum ReplyLog {
 ///   subscription is made sure of, then one read is received; off, nothing
 ///   is read, the board is emptied, and a subscription this launch may have
 ///   left is removed. A fixture board has no switch.
-/// - An offer is drawn and answered only while this phone's clock is before
-///   its `expires`, and answered only until a verified status for it
-///   arrives. A status for a slot with no verified offer shows nothing.
+/// - An offer's message is drawn, and the offer answered, only while this
+///   phone's clock is before its `expires`, and it is answered only until a
+///   verified status for it arrives. From its `expires` on, until
+///   `keptPastExpiry` later, a verified status shows its word with the
+///   offer's label and mint time; without one nothing of the offer is
+///   drawn. A status for a slot with no verified offer shows nothing.
 /// - One send: one biometric match, asked for once; then the check again,
 ///   the window, the offer asked about, the draft unchanged and accepted;
 ///   one signature (`ReplySigner`); one create-only write. The match is
@@ -539,27 +583,37 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
         return offer
     }
 
-    /// Each slot with a verified offer that is drawn now or has a verified
-    /// status, newest first. A slot with a verified status shows its word
-    /// alone: no draft, and no line of this phone's own write (a status
-    /// naming another reply reads as ended, never as sent).
+    /// A card for each slot with a verified offer, newest first: the offer
+    /// itself before its `expires`; from then on, only with a verified status
+    /// and until `leaves`, what an ended card keeps of it. A slot with a
+    /// verified status shows its word alone: no draft, and no line of this
+    /// phone's own write (a status naming another reply reads as ended, never
+    /// as sent).
     func cards(at now: Date) -> [ReplyCard] {
         held.values.compactMap { entry -> ReplyCard? in
-            guard let offer = entry.offer, let id = ReplyWire.name(of: .offer(slot: offer.slot)) else { return nil }
-            let drawn: VerifiedOffer? = now < offer.expiresAt ? offer : nil
+            guard let offer = entry.offer, now < Self.leaves(offer), let id = ReplyWire.name(of: .offer(slot: offer.slot)) else { return nil }
+            let isOpen: Bool = now < offer.expiresAt
             let status: ReplyStatusWord? = entry.status.map { ReplyStatusWord.word(for: $0, sent: entry.sent) }
-            guard drawn != nil || status != nil else { return nil }
+            guard isOpen || status != nil else { return nil }
             let answerable: Bool = answerable(offer.slot, at: now) != nil
-            return ReplyCard(id: id, slot: offer.slot, offer: drawn, composer: answerable ? entry.composer : nil,
-                             canSend: answerable && entry.composer.canSend, write: status == nil ? entry.write : .none, status: status)
+            return ReplyCard(id: id, slot: offer.slot, kind: isOpen ? .open(offer) : .ended(ReplyCard.Ended(offer)),
+                             composer: answerable ? entry.composer : nil, canSend: answerable && entry.composer.canSend,
+                             write: status == nil ? entry.write : .none, status: status)
         }
-        .sorted { ($0.offer?.minted ?? 0, $0.id) > ($1.offer?.minted ?? 0, $1.id) }
+        .sorted { ($0.minted, $0.id) > ($1.minted, $1.id) }
     }
 
-    /// The next moment after `now` at which a drawn offer ends; nil when
-    /// none will.
+    /// The moment from which no card of `offer`'s slot is drawn:
+    /// `keptPastExpiry` past its `expires`, on this phone's clock.
+    private static func leaves(_ offer: VerifiedOffer) -> Date {
+        offer.expiresAt.addingTimeInterval(keptPastExpiry)
+    }
+
+    /// The next moment after `now` at which a verified offer ends or its
+    /// card leaves, with a status or without one: a status may come after
+    /// the end. nil when none will.
     func nextClose(after now: Date) -> Date? {
-        held.values.compactMap(\.offer?.expiresAt).filter { $0 > now }.min()
+        held.values.compactMap(\.offer).flatMap { [$0.expiresAt, Self.leaves($0)] }.filter { $0 > now }.min()
     }
 
     /// When each verified offer ends, in order: the screen's clock follows

@@ -58,6 +58,11 @@ import Testing
 ///    announced to VoiceOver with its severity first (pinned whole), and
 ///    the routine is the one caller of the model's stop; the reply sources
 ///    name no timer.
+/// 11. (#416) An ended offer's card has no place for a message: its kind,
+///    what it keeps of the offer (made from a verified offer, at one site)
+///    and the part of the screen that draws it are each pinned whole. The
+///    reply screens keep their one clock, and each draws the cards for that
+///    clock's moment (lock 5's shapes).
 ///
 /// AMENDED (#368): the board is built at two sites, the fixture's and the
 /// one live site (lock 6); the CloudKit reply writer and the stop writer
@@ -515,9 +520,11 @@ import Testing
         mutants.append(("the context through a localized key", Self.mutate(app, Self.screenFile) {
             $0.replacingOccurrences(of: "marked(offer.contextText)\n                case .shown:",
                                     with: "Text(LocalizedStringKey(offer.contextText))\n                case .shown:") }))
+        // AMENDED (#416, deliberate): the label's one drawing, in the heading
+        // both kinds of card share (was: in the open card alone).
         mutants.append(("the label through a key", Self.mutate(app, Self.screenFile) {
-            $0.replacingOccurrences(of: "Text(verbatim: offer.label.isEmpty ? ReplyScreen.noLabel : offer.labelText)",
-                                    with: "Text(offer.label.isEmpty ? ReplyScreen.noLabel : offer.labelText)") }))
+            $0.replacingOccurrences(of: "Text(verbatim: label.isEmpty ? ReplyScreen.noLabel : label)",
+                                    with: "Text(label.isEmpty ? ReplyScreen.noLabel : label)") }))
         Self.checkCanaries(mutants, app, Self.screenFailures)
         #expect(Self.screenFailures(Self.mutate(app, Self.screenFile) {
             $0 + "\n/// never Text(\"x\"), never a Link or markdown\nlet spareTextual = Text(verbatim: \"x\")"
@@ -687,14 +694,28 @@ import Testing
     static let screenShapes: [(shape: String, count: Int)] = [
         (".navigationBarTitleDisplayMode(.inline) .toolbar { ToolbarItem(placement: .principal) { Text(verbatim: ReplyScreen.title) "
             + ".font(theme.sheetTitleFont) .foregroundStyle(theme.ink) .accessibilityAddTraits(.isHeader) }", 2),
-        ("Text(verbatim: offer.label.isEmpty ? ReplyScreen.noLabel : offer.labelText) .font(theme.metaFont) .foregroundStyle(theme.ink) "
+        // AMENDED (#416, deliberate): the label's one drawing, a heading on
+        // both kinds of card, and the open card's call of it with its offer's
+        // own label and age (was: drawn in the open card alone). The ended
+        // card's call is pinned in lock 11.
+        ("Text(verbatim: label.isEmpty ? ReplyScreen.noLabel : label) .font(theme.metaFont) .foregroundStyle(theme.ink) "
             + ".accessibilityAddTraits(.isHeader)", 1),
+        ("case .open(let offer): heading(offer.labelText, ReplyScreen.ageLine(minted: offer.mintedAt, now: now)) "
+            + "header(ReplyScreen.contextHeader)", 1),
         ("private func header(_ words: String) -> some View { Text(verbatim: words) .font(theme.shelfFont) "
             + ".foregroundStyle(theme.inkSecondary) .accessibilityAddTraits(.isHeader) }", 1),
         (".isHeader", 4),
+        // AMENDED (#416, deliberate): the shared heading, declared once and
+        // called once by each kind of card (was: the label's drawing, once).
+        ("heading(", 3),
         ("@ScaledMetric(relativeTo: .body) private var fieldHeight: CGFloat = 88", 1),
         (".frame(minHeight: max(theme.minTouchTarget * 2, fieldHeight))", 1),
         ("header(ReplyScreen.previewHeader) if !composer.text.isEmpty { marked(composer.text) }", 1),
+        // #416: the one clock, in both roots, and the cards drawn for its
+        // moment.
+        (".task(id: board.expiries) { await PendingRequestSheet.follow(clock: clock, closes: { board.nextClose(after: $0) }, "
+            + "redraw: { now = $0 }) }", 2),
+        ("board.cards(at: now)", 2),
     ]
     /// A button that is off: its ink by its state, and no shadow.
     static let buttonShapes: [String] = [
@@ -735,6 +756,11 @@ import Testing
                 return text.replacingCharacters(in: last, with: new)
             }
         }
+        /// The open card with one heading more, above its draft.
+        func secondHeading(_ words: String) -> [Source] {
+            let draft = "                if let composer = card.composer {\n"
+            return screen(draft, "                heading(\(words), ReplyScreen.ageLine(minted: offer.mintedAt, now: now))\n" + draft)
+        }
         let title = "                            .foregroundStyle(theme.ink)\n                            .accessibilityAddTraits(.isHeader)\n"
         let mutants: [(String, [Source])] = [
             ("the focus not asked for", screen("            guard view.isFirstResponder else { return }\n", "")),
@@ -752,8 +778,16 @@ import Testing
                 $0 + "\nfunc spare(v: UIScrollView) { v.setContentOffset(.zero, animated: true) }" }),
             ("the title no heading, in one root", sheet(title, "                            .foregroundStyle(theme.ink)\n")),
             ("the large title's band, in one root", sheet("                .navigationBarTitleDisplayMode(.inline)\n", "")),
-            ("the label no heading", screen("                    .foregroundStyle(theme.ink)\n                    .accessibilityAddTraits(.isHeader)\n",
-                                            "                    .foregroundStyle(theme.ink)\n")),
+            // AMENDED (#416, deliberate): the label in the shared heading
+            // (was: in the open card).
+            ("the label no heading", screen("            .foregroundStyle(theme.ink)\n            .accessibilityAddTraits(.isHeader)\n",
+                                            "            .foregroundStyle(theme.ink)\n")),
+            ("the open card named by its message", screen("heading(offer.labelText, ", "heading(offer.contextText, ")),
+            ("a second heading on the open card, its label", secondHeading("offer.labelText")),
+            ("a second heading on the open card, its message", secondHeading("offer.contextText")),
+            ("the clock's line taken out of the sheet", sheet("        .task(id: board.expiries) {\n            await PendingRequestSheet.follow("
+                + "clock: clock, closes: { board.nextClose(after: $0) }, redraw: { now = $0 })\n        }\n", "")),
+            ("the sheet's cards for another moment", sheet("board.cards(at: now)", "board.cards(at: .now)")),
             ("a section's header no heading", screen("            .foregroundStyle(theme.inkSecondary)\n            .accessibilityAddTraits(.isHeader)\n",
                                                      "            .foregroundStyle(theme.inkSecondary)\n")),
             ("the field's height fixed", screen("max(theme.minTouchTarget * 2, fieldHeight)", "theme.minTouchTarget * 2")),
@@ -1398,6 +1432,61 @@ import Testing
         ], app, Self.liveFailures)
         #expect(Self.liveFailures(Self.mutate(app, feed) {
             $0 + "\n/// never repliesEnabled, never RepliesSwitch.storageKey, never stopRemoteControl, never stop.stop()\nlet spareRepliesOnCount = 1"
+        }).isEmpty)
+    }
+
+    // MARK: 11. An ended card has no place for a message (#416)
+
+    static let cardKindHead = "enum Kind: Equatable {"
+    static let cardKindBody = "case open(VerifiedOffer) case ended(Ended)"
+    /// What an ended card keeps, whole: the label's bytes and the mint time,
+    /// filled from a verified offer.
+    static let endedHead = "struct Ended: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, "
+        + "CustomReflectable {"
+    static let endedBody = "let label: [UInt8] let minted: Int init(_ offer: VerifiedOffer) { label = offer.label minted = offer.minted } "
+        + "var mintedAt: Date { Date(timeIntervalSince1970: TimeInterval(minted)) } "
+        + "var labelText: String { String(decoding: label, as: UTF8.self) } var description: String { \"Ended(redacted)\" } "
+        + "var debugDescription: String { description } " + RecordPathStructureTests.redactionLine
+    /// Its part of the screen, whole: from its case to the end of the switch.
+    static let endedDrawnHead = "case .ended(let ended):"
+    static let endedDrawnBody = "heading(ended.labelText, ReplyScreen.endedAgeLine(minted: ended.mintedAt, now: now))"
+    static let endedSites: [String: [String: Int]] = ["Model/ReplyComposer.swift": [
+        "case ended(Ended)": 1, endedHead: 1,
+        "return ReplyCard(id: id, slot: offer.slot, kind: isOpen ? .open(offer) : .ended(ReplyCard.Ended(offer)),": 1,
+    ]]
+
+    static func endedCardFailures(_ app: [Source]) -> [String] {
+        var failures = pinned(cardKindHead, cardKindBody, in: composerFile, app, what: "a card's two kinds")
+        failures += pinned(endedHead, endedBody, in: composerFile, app, what: "what an ended card keeps of its offer")
+        failures += pinned(endedDrawnHead, endedDrawnBody, in: screenFile, app, what: "what the screen draws of an ended offer")
+        failures += sites(#"\bEnded\b"#, endedSites, app, rule: "an ended card is made by the board, from the verified offer it holds")
+        return failures
+    }
+
+    @Test func anEndedCardHasNoPlaceForAMessage() throws {
+        let app = try Self.app()
+        #expect(Self.endedCardFailures(app).isEmpty, "\(Self.endedCardFailures(app))")
+        func composer(_ old: String, _ new: String) -> [Source] {
+            Self.mutate(app, Self.composerFile) { $0.replacingOccurrences(of: old, with: new) }
+        }
+        func drawn(_ new: String) -> [Source] {
+            Self.mutate(app, Self.screenFile) { $0.replacingOccurrences(of: Self.endedDrawnBody, with: new) }
+        }
+        Self.checkCanaries([
+            ("a message on the ended kind", composer("        let minted: Int\n\n        init(_ offer: VerifiedOffer) {\n",
+                                                     "        let minted: Int\n        let contextBytes: [UInt8]\n\n"
+                                                         + "        init(_ offer: VerifiedOffer) {\n            contextBytes = offer.contextBytes\n")),
+            ("the whole offer on the ended kind", composer("case ended(Ended)", "case ended(VerifiedOffer)")),
+            ("a third kind", composer("        case ended(Ended)\n", "        case ended(Ended)\n        case over(VerifiedOffer)\n")),
+            ("an ended card filled from a claim", Self.mutate(app, Self.composerFile) {
+                $0 + "\nextension ReplyCard.Ended { init(claim: ReplyOfferClaim) { label = claim.label; minted = claim.minted } }" }),
+            ("the ended card's label from elsewhere", composer("            label = offer.label\n", "            label = offer.contextBytes\n")),
+            ("the open card's time line on an ended card", drawn(Self.endedDrawnBody.replacingOccurrences(of: "endedAgeLine", with: "ageLine"))),
+            ("a text of its own on an ended card", drawn(Self.endedDrawnBody + "\n                marked(ended.labelText)")),
+            ("a draft on an ended card", drawn(Self.endedDrawnBody + "\n                if let composer = card.composer { draft(composer) }")),
+        ], app, Self.endedCardFailures)
+        #expect(Self.endedCardFailures(Self.mutate(app, Self.composerFile) {
+            $0 + "\n/// never an Ended with a context here\nlet spareEndedCards = 1"
         }).isEmpty)
     }
 }

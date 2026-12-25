@@ -29,9 +29,10 @@ import Testing
         let (board, clock) = Self.board(state)
         await board.refresh()
         let card = try #require(board.cards(at: clock.now).first)
-        #expect(card.offer?.contextState == context && card.composer != nil && card.status == nil)
-        #expect(card.offer?.contextBytes.isEmpty == (context == .suppressed))
-        #expect(card.offer.map { $0.expires - $0.minted } == ReplyWire.offerLifetimeCapSeconds)
+        let offer = try #require(card.openOffer)
+        #expect(offer.contextState == context && card.composer != nil && card.status == nil)
+        #expect(offer.contextBytes.isEmpty == (context == .suppressed))
+        #expect(offer.expires - offer.minted == ReplyWire.offerLifetimeCapSeconds)
     }
 
     /// Each refusal the check makes, one state each: nothing is drawn, and

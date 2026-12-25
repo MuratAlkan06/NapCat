@@ -127,8 +127,22 @@ import UIKit
         }
     }
 
+    /// A verified offer for the cards built here.
+    static let offer: VerifiedOffer = {
+        guard let world = try? ReplyWorld(), let claim = try? world.offer(), let offer = try? world.verified(claim) else {
+            preconditionFailure("the test Mac's own offer verifies")
+        }
+        return offer
+    }()
+
+    /// An open card.
     static func card(_ id: String = "a", write: ReplyWrite = .none, status: ReplyStatusWord? = nil, composer: ReplyComposer? = nil) -> ReplyCard {
-        ReplyCard(id: id, slot: ReplyWorld.slot, offer: nil, composer: composer, canSend: false, write: write, status: status)
+        ReplyCard(id: id, slot: ReplyWorld.slot, kind: .open(offer), composer: composer, canSend: false, write: write, status: status)
+    }
+
+    /// The same offer's card once it has ended.
+    static func endedCard(_ status: ReplyStatusWord) -> ReplyCard {
+        ReplyCard(id: "a", slot: ReplyWorld.slot, kind: .ended(ReplyCard.Ended(offer)), composer: nil, canSend: false, write: .none, status: status)
     }
 
     /// An unconfirmed send is warned of once: while the draft is frozen its
@@ -216,8 +230,56 @@ import UIKit
         let board = ReplyBoardTests.board(world, source: ReplyBoardTests.Source(ReplyClaims(offers: [try world.offer()], statuses: [])))
         await board.refresh()
         let card = try #require(board.cards(at: world.clock.now).first)
-        #expect(card.offer == (try world.verified(try world.offer())) && card.id == ReplyWire.name(of: .offer(slot: ReplyWorld.slot)))
+        let open: ReplyCard.Kind = .open(try world.verified(try world.offer()))
+        #expect(card.kind == open && card.id == ReplyWire.name(of: .offer(slot: ReplyWorld.slot)))
         #expect(card.composer != nil && card.canSend == false && card.write == .none && card.status == nil, "an empty draft")
+    }
+
+    // MARK: An ended offer's card (#416)
+
+    /// An ended offer's time line says when it was offered, and nothing of
+    /// how the session stands now: the open card's words are not on it.
+    @Test func anEndedOffersTimeLineSaysWhenItWasOffered() {
+        let minted = Date(timeIntervalSince1970: 1_000)
+        let ages: [TimeInterval] = [0, 59, 60, 180, 1_199]
+        let lines: [String] = ages.map { ReplyScreen.endedAgeLine(minted: minted, now: minted.addingTimeInterval($0)) }
+        #expect(lines == ["Offered just now", "Offered just now", "Offered 1 min ago", "Offered 3 min ago", "Offered 19 min ago"])
+        #expect(ReplyScreen.ageLine(minted: minted, now: minted).hasPrefix("Idle"), "vacuity: the open card's words")
+        #expect(lines.allSatisfy { !$0.contains("Idle") })
+    }
+
+    /// The length of each text on the reply screen with one card, drawn one
+    /// second past the offer's end, from the top.
+    static func drawnLengths(_ card: ReplyCard) async throws -> [Int] {
+        let screen = ReplyScreen(cards: [card], now: offer.expiresAt.addingTimeInterval(1), biometry: .available(.faceID),
+                                 edit: { _, _ in }, send: { _ in })
+        let texts = try await TextProbe.live(screen, size: CGSize(width: 402, height: 874))
+        return texts.map { ($0.lines.joined().max() ?? -1) + 1 }
+    }
+
+    /// On screen an ended card is its label, when it was offered and the word
+    /// for what became of it: three texts whatever the word, and no more.
+    @Test func anEndedCardDrawsItsLabelItsTimeAndItsWordAlone() async throws {
+        for word in ReplyStatusWord.allCases {
+            let texts: [String] = ["notes", "Offered 10 min ago", ReplyScreen.statusLine(word).text]
+            let expected: [Int] = texts.map(\.utf16.count)
+            let drawn: [Int] = try await Self.drawnLengths(Self.endedCard(word))
+            #expect(drawn == expected, "\(word)")
+        }
+        let open: [Int] = try await Self.drawnLengths(Self.card(status: .expired))
+        #expect(open.count == 5, "vacuity: the open card draws its message and that message's header too: \(open)")
+    }
+
+    /// An open card with its word becomes an ended one with the same word,
+    /// and an ended card leaves: neither is announced nor felt.
+    @Test func anEndAndALeavingAreSilent() {
+        for word in ReplyStatusWord.allCases {
+            let steps: [[ReplyCard]] = [[Self.card(status: word)], [Self.endedCard(word)], []]
+            for (old, new) in zip(steps, steps.dropFirst()) {
+                #expect(ReplyScreen.announcement(from: old, to: new) == nil && ReplyScreen.feel(from: old, to: new) == nil, "\(word)")
+            }
+            #expect(ReplyScreen.announcement(from: [], to: [Self.endedCard(word)]) == ReplyScreen.statusLine(word).spoken, "\(word)")
+        }
     }
 
     // MARK: The field above the keyboard (#392)
