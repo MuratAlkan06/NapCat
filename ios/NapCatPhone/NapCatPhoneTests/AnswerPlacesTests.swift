@@ -379,7 +379,7 @@ import UIKit
             defer { live.close() }
             @MainActor func answer(_ title: String) async throws {
                 _ = try await Accessible.wait(live) { !Accessible.buttons(live.window, title).isEmpty }
-                try await live.run()
+                try await Accessible.settle(live)
                 let button = try #require(Accessible.buttons(live.window, title).first, "\(title)")
                 switch way {
                 case .voiceOver: _ = button.accessibilityActivate()
@@ -420,7 +420,7 @@ import UIKit
                                                            deny: { asked.verdicts.append(.deny) }), size: CGSize(width: 375, height: 667))
             defer { live.close() }
             _ = try await Accessible.wait(live) { Accessible.frames(live.window).count == 2 }
-            try await live.run()
+            try await Accessible.settle(live)
             uptime.advance(1_000)
             for (title, verdict) in [(Self.allowTitle, ApprovalWire.Verdict.allow), (Self.denyTitle, .deny)] {
                 let button: NSObject = try #require(Accessible.buttons(live.window, title).first)
@@ -449,14 +449,14 @@ import UIKit
             let live = try LiveView(sheet.environment(\.scenePhase, .active), size: CGSize(width: 375, height: 3200), text: .accessibility5)
             defer { live.close() }
             _ = try await Accessible.wait(live) { Accessible.frames(live.window)[Self.denyTitle] != nil }
-            try await live.run()
+            try await Accessible.settle(live)
             let before: [String: CGRect] = Accessible.frames(live.window)
             let (allow, deny) = (try #require(before[Self.allowTitle]), try #require(before[Self.denyTitle]))
             uptime.advance(TouchShield.time)
             _ = try #require(Accessible.buttons(live.window, Self.allowTitle).first).accessibilityActivate()
             let again = "Send Allow again with Face ID"
             _ = try await Accessible.wait(live) { Accessible.frames(live.window)[again] != nil }
-            try await live.run()
+            try await Accessible.settle(live)
             let button: NSObject = try #require(Accessible.buttons(live.window, again).first)
             let status: RequestStatus? = world.inbox.status(of: world.request.id)
             #expect(status == .pending(until: world.request.expiresAt, note: .unconfirmed(.allow)))
@@ -484,7 +484,7 @@ import UIKit
             }, size: CGSize(width: 375, height: 667))
             defer { live.close() }
             _ = try await Accessible.wait(live) { !Accessible.buttons(live.window, Self.denyTitle).isEmpty }
-            try await live.run()
+            try await Accessible.settle(live)
             uptime.advance(100)
             @MainActor func deny() async throws -> Int {
                 _ = try #require(Accessible.buttons(live.window, Self.denyTitle).first).accessibilityActivate()

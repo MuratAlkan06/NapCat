@@ -41,7 +41,7 @@ import UIKit
             }, size: CGSize(width: 375, height: 667))
             let isUp: Bool = try await Accessible.wait(try #require(live)) { try !Accessible.buttons(self.window, "Go").isEmpty }
             try #require(isUp)
-            try await settle()
+            try await Accessible.settle(try #require(live))
         }
 
         func settle() async throws { try await live?.run(for: .milliseconds(120)) }

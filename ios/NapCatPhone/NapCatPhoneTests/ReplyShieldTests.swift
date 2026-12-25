@@ -86,7 +86,7 @@ import UIKit
             let stage = try Stage(cards)
             defer { stage.live.close() }
             _ = try await Accessible.wait(stage.live) { stage.sends.count == cards.filter { $0.composer != nil }.count }
-            try await stage.live.run()
+            try await Accessible.settle(stage.live)
             try await work(stage)
         }
     }
@@ -191,7 +191,7 @@ import UIKit
             let live = try LiveView(Self.sheet(board, world, uptime), size: Self.page)
             defer { live.close() }
             _ = try await Accessible.wait(live) { !Accessible.buttons(live.window, "Send").isEmpty }
-            try await live.run()
+            try await Accessible.settle(live)
             @MainActor func send() async throws {
                 let button = try #require(Accessible.buttons(live.window, "Send").first)
                 switch way {

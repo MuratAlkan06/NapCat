@@ -82,6 +82,17 @@ import UIKit
         return try done()
     }
 
+    /// Lets the screen run until each gated button on it has come to stand, by
+    /// its gate's own word, and a moment more. The system says so in its own
+    /// time; an answer's time does not begin before.
+    static func settle(_ live: LiveView) async throws {
+        let stand: Bool = try await wait(live) {
+            places(live.window).compactMap { ($0.next as? PlaceReader.Controller)?.gate }.allSatisfy { Mirror(reflecting: $0).descendant("isAtRest") as? Bool == true }
+        }
+        try #require(stand, "each gated button has come to stand")
+        try await live.run()
+    }
+
     // MARK: A touch
 
     /// A finger that came down at `moment`, at `point` of the window.
