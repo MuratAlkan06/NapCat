@@ -55,6 +55,8 @@ struct PersistenceTests {
         #expect(DefaultsKey.remoteControlStopped == "remoteControlStopped")
         // F4 replies: whether Replies are switched on (default off).
         #expect(DefaultsKey.remoteApprovalsRepliesEnabled == "remoteApprovalsRepliesEnabled")
+        // #388: the slots whose reply records are to be deleted (IDs only).
+        #expect(DefaultsKey.remoteApprovalsRememberedReplies == "remoteApprovalsRememberedReplies")
         // The 2026-10-18 redesign's `menuPanelStyle` scaffold is no longer a
         // live key — retired at the design freeze (RetiredDefaultsKey).
     }
@@ -585,6 +587,61 @@ struct PersistenceTests {
 
             defaults.set(value, forKey: key)
             #expect(RemoteApprovalsController.storedRememberedPrompts(defaults, domain: "") == nil, "no domain name: nothing")
+        }
+    }
+
+    /// #388: the remembered reply record names are read from the app's OWN
+    /// persistent domain alone — the Replies factory's own reader
+    /// (`storedRecordNames`), on an isolated suite: what is stored there
+    /// comes back as stored; the same value only in the argument domain,
+    /// only as a registered default, or only in another persistent domain
+    /// on the search list names nothing; and with no domain name nothing is
+    /// read.
+    @Test func theRememberedReplyNamesAreReadFromTheAppsOwnDomainOnly() {
+        withSuite { defaults, suite in
+            let other: String = "com.muratalkan.napcat.tests.other.\(UUID().uuidString)"
+            let outside: UserDefaults = UserDefaults(suiteName: other)!
+            let key: String = DefaultsKey.remoteApprovalsRememberedReplies
+            let arguments: String = UserDefaults.argumentDomain
+            let registration: String = UserDefaults.registrationDomain
+            let value: [String] = [String(repeating: "0a", count: 16)]
+            func place(_ value: Any?, in domain: String) {
+                var contents: [String: Any] = defaults.volatileDomain(forName: domain)
+                contents[key] = value
+                defaults.setVolatileDomain(contents, forName: domain)
+            }
+            func named() -> [String] {
+                ReplyRecordNames.reading(RepliesController.storedRecordNames(defaults, domain: suite)).named.map(\.hex)
+            }
+            func searched() -> [String]? { defaults.object(forKey: key) as? [String] }
+            defer {
+                place(nil, in: arguments)
+                place(nil, in: registration)
+                defaults.removeSuite(named: other)
+                outside.removePersistentDomain(forName: other)
+            }
+            #expect(key == "remoteApprovalsRememberedReplies")
+            #expect(RepliesController.storedRecordNames(defaults, domain: suite) == nil, "unset")
+            defaults.set(value, forKey: key)
+            #expect(named() == value, "the app's own value, as stored")
+            defaults.removeObject(forKey: key)
+
+            place(value, in: arguments)
+            #expect(searched() == value, "vacuity: the search list sees the argument")
+            #expect(named().isEmpty, "a launch argument names nothing")
+            place(nil, in: arguments)
+            place(value, in: registration)
+            #expect(searched() == value, "vacuity: the search list sees the registered default")
+            #expect(named().isEmpty, "a registered default names nothing")
+            place(nil, in: registration)
+            outside.set(value, forKey: key)
+            defaults.addSuite(named: other)
+            #expect(searched() == value, "vacuity: the search list sees the other domain")
+            #expect(named().isEmpty, "another persistent domain names nothing")
+            defaults.removeSuite(named: other)
+
+            defaults.set(value, forKey: key)
+            #expect(RepliesController.storedRecordNames(defaults, domain: "") == nil, "no domain name: nothing")
         }
     }
 

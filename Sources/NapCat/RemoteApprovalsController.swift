@@ -551,6 +551,12 @@ final class RemoteApprovalsController {
     /// The app's one stopped fact, as the Replies switch reads it.
     var stopInForce: Bool { stopGate.isStopped }
 
+    /// The one stopped fact's read and the handler a found stop runs, as the
+    /// reply offers' own round reaches them: each from any queue.
+    var stopForOffers: (isStopped: @Sendable () -> Bool, isThere: @Sendable () -> Void) {
+        ({ [stopGate] in stopGate.isStopped }, { [stopGate] in stopGate.stopFound() })
+    }
+
     /// The owner's Replies switch-on at the Mac with a stop in force: the
     /// one re-arm, asked for as this toggle's own switch-on asks for it, or
     /// joined while one is out. Raised with `false`, so it never turns

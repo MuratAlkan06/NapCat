@@ -350,6 +350,10 @@ struct ReplySlotTableTests {
             rows.append(("kill \(cause)", { _ in .kill(cause) }, 0.5,
                          [.open: .silent(cancel: false), .preparing: .silent(cancel: true), .committed: .silent(cancel: false)]))
         }
+        rows.append(("the offer not saved", { .offerEnded($0, .notSaved) }, 0.5,
+                     [.open: .silent(cancel: false), .preparing: .stays(.preparing), .committed: .stays(.committed)]))
+        rows.append(("the offer not known to be saved", { .offerEnded($0, .notConfirmed) }, 0.5,
+                     [.open: .ends(.withdrawn, 0), .preparing: .stays(.preparing), .committed: .stays(.committed)]))
         rows.append(("an unverified record", { .unverified($0) }, 0.5,
                      [.open: .stays(.open), .preparing: .stays(.preparing), .committed: .stays(.committed)]))
         rows.append(("ready inside 2 s, every binding equal", { .ready($0, binding, sessionID: session) }, 0.5,
@@ -390,7 +394,7 @@ struct ReplySlotTableTests {
 
     @Test func everyCellOfTheTable() throws {
         let rows = try Self.rows()
-        #expect(rows.count == 32, "vacuity: \(rows.count) rows")
+        #expect(rows.count == 34, "vacuity: \(rows.count) rows")
         let starts: [State: Double] = [.open: 0, .preparing: 1, .committed: 1.5]
         var wireStatuses = 0
         for (name, event, after, cells) in rows {
@@ -710,6 +714,47 @@ struct ReplySlotTableTests {
                 "\(started.effects)")
     }
 
+    // MARK: - The offer's end
+
+    /// An offer that was not saved ends its open slot with no status; one not
+    /// known to be saved ends it `withdrawn` with its status. On a slot that
+    /// took a reply, and on no slot, it changes nothing and is one closed
+    /// code; it never answers `delivered` and touches no other slot.
+    @Test(arguments: ReplyOfferEnd.allCases)
+    func anOfferNotSavedEndsItsOpenSlotAlone(_ how: ReplyOfferEnd) throws {
+        #expect(ReplyOfferEnd.allCases == [.notSaved, .notConfirmed])
+        var table = Self.table()
+        let id = try Self.mint(&table, Self.link(1))
+        let other = try Self.mint(&table, Self.link(2))
+        let step = table.apply(.offerEnded(id, how), now: Fixtures.at(1))
+        #expect(step.audit == [.ended(id, .withdrawn, .offer(how))], "\(how): \(step.audit)")
+        #expect(step.effects == (how == .notConfirmed ? [.status(id, .withdrawn, reply: [])] : []), "\(how): \(step.effects)")
+        #expect(table.slots.map(\.id) == [other], "\(how): its own slot alone")
+        #expect(step.audit.map(\.code) == ["slot=\(id.hex) reply.slot.ended.withdrawn.offer." + how.rawValue])
+        // Again, and for a slot the table never held.
+        for gone in [id, try #require(ReplySlotID(high: 7, low: 7))] {
+            let none = table.apply(.offerEnded(gone, how), now: Fixtures.at(1.1))
+            #expect(none.effects.isEmpty && none.audit == [.ignored(gone, .noSlot)] && table.slots.map(\.id) == [other], "\(how), no slot")
+        }
+        // The unverified records it counted change nothing here.
+        _ = table.apply(.unverified(other), now: Fixtures.at(1.2))
+        #expect(table.apply(.offerEnded(other, how), now: Fixtures.at(1.3)).audit == [.ended(other, .withdrawn, .offer(how))], "\(how)")
+        // Inside the `ready` window and inside the start window.
+        for (state, at) in [(State.preparing, 1.5), (.committed, 2.0)] {
+            let (start, slot) = try Self.holding(state)
+            var held = start
+            let ignored = held.apply(.offerEnded(slot, how), now: Fixtures.at(at))
+            #expect(ignored.effects.isEmpty && ignored.audit == [.ignored(slot, .notOpen)], "\(how), \(state.rawValue): \(ignored.audit)")
+            #expect(ignored.audit.map(\.code) == ["slot=\(slot.hex) reply.slot.ignored.notOpen"])
+            #expect(Self.phase(held, slot) == state, "\(how), \(state.rawValue): the slot goes on")
+        }
+        // The slot goes on to its own end.
+        let (start, slot) = try Self.holding(.committed)
+        var held = start
+        _ = held.apply(.offerEnded(slot, how), now: Fixtures.at(2))
+        #expect(Self.statuses(held.apply(.result(slot, link: Self.link1, .started), now: Fixtures.at(2.1))).map(\.0) == [.delivered], "\(how)")
+    }
+
     // MARK: - Kills
 
     /// A kill ends every slot by its row, reads no clock, and asks for a
@@ -844,7 +889,7 @@ struct ReplySlotTableTests {
 
     /// The table's road, whole (each from the brace before it): a verified
     /// reply taken, an unverified record counted, `ready`, a link's result
-    /// reported, a slot's end, and its clocks read.
+    /// reported, a slot's end, its clocks read, and its offer's end.
 static let takeWhole: String = [
         "} private mutating func take(_ reply: VerifiedReply, _ now: ReplyClockReading, _ step: inout ReplySlotStep) {",
         "guard let index = live(reply.slot, now, &step) else { return step.audit.append(.ignored(reply.slot, .noSlot)) }",
@@ -903,10 +948,17 @@ static let takeWhole: String = [
         "guard ReplyClock.isOver(ReplyClock.startWindow, since: committed, at: now) else { return false }",
         "self.end(index, .unconfirmed, .startLate, &step)", "return true", "}", "}",
     ].joined(separator: " ")
+    static let offerEndedWhole: String = [
+        "} private mutating func offerEnded(_ id: ReplySlotID, _ how: ReplyOfferEnd, _ now: ReplyClockReading, _ step: inout ReplySlotStep) {",
+        "guard let index = live(id, now, &step) else { return step.audit.append(.ignored(id, .noSlot)) }",
+        "guard case .open = slots[index].phase else { return step.audit.append(.ignored(id, .notOpen)) }",
+        "end(index, .withdrawn, .offer(how), &step, status: how == .notConfirmed)", "}",
+    ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the offer's end joins (was: six pins).
     static let roadPins: [DecisionSinkStructureTests.WholePin] = [
         (slotsFile, #"\bfunc\s+take\b"#, takeWhole), (slotsFile, #"\bfunc\s+count\b"#, countWhole), (slotsFile, #"\bfunc\s+ready\b"#, readyWhole),
         (slotsFile, #"\bfunc\s+reported\b"#, reportedWhole), (slotsFile, #"\bfunc\s+end\b"#, endWhole),
-        (slotsFile, #"\bfunc\s+over\b"#, overWhole),
+        (slotsFile, #"\bfunc\s+over\b"#, overWhole), (slotsFile, #"\bfunc\s+offerEnded\b"#, offerEndedWhole),
     ]
     /// A slot's deadline, as the slot holds it.
     static let slotDeadline: String = "let deadline: ReplyDeadline"
@@ -1039,7 +1091,7 @@ static let takeWhole: String = [
 
     /// The table's road is pinned whole: a verified reply taken, an
     /// unverified record counted, `ready`, a link's result reported, a
-    /// slot's end and its clocks read. A changed line in any of them is
+    /// slot's end, its clocks read and its offer's end. A changed line in any of them is
     /// caught by its own pin, and the road's other pins read it as the
     /// tree. Whitespace and comments inside, and a body outside every pin,
     /// are free; every whole pin reads them as the tree.
@@ -1059,10 +1111,11 @@ static let takeWhole: String = [
         let overReady: String = "ReplyClock.isOver(ReplyClock.readyWindow, since: prepared, at: now) {\n"
         let notReadyEnd: String = "        end(index, .notDelivered, .notReady, &step)\n"
         let moveOnEnd: String = "        end(index, code, cause, &step)\n"
+        let offerOpen: String = "        guard case .open = slots[index].phase else { return step.audit.append(.ignored(id, .notOpen)) }\n"
         let constant: String = "    static let hour: Duration = .seconds(3_600)\n"
         let text: String = RecordPath.text(slots, in: sources)
         for anchor in [takePrepared, countPreparing, countCommitted, readyBinding, readySlot, reportedLate, endCancel, overReady, notReadyEnd,
-                       moveOnEnd, constant] {
+                       moveOnEnd, offerOpen, constant] {
             #expect(ApprovalChannelStructureTests.count(anchor, in: text) == 1, "vacuity: '\(anchor.prefix(50))' is in \(slots) once")
         }
         // A canary per pin, each caught by its own pin alone among the
@@ -1086,6 +1139,7 @@ static let takeWhole: String = [
                 $0.replacingOccurrences(of: endCancel, with: endCancel.replacingOccurrences(of: "if cancel {", with: "if false {")) }),
             (5, "the ready window read as the start window", Self.mutate(sources, slots) {
                 $0.replacingOccurrences(of: overReady, with: "ReplyClock.isOver(ReplyClock.startWindow, since: prepared, at: now) {\n") }),
+            (6, "an offer's end for a slot that took a reply", Self.mutate(sources, slots) { $0.replacingOccurrences(of: offerOpen, with: "") }),
         ]
         for (index, name, mutant) in canaries {
             let own: [DecisionSinkStructureTests.WholePin] = [pins[index]]
@@ -1097,7 +1151,7 @@ static let takeWhole: String = [
         }
         #expect(Set(canaries.map { $0.0 }) == Set(pins.indices), "every pin of the road has a canary")
         // Over-match controls: whitespace only and comments only, inside
-        // each of the six bodies, and bodies outside every pin (`notReady`
+        // six of the bodies, and bodies outside every pin (`notReady`
         // and the move on): free for these pins, and every whole pin reads
         // each as the tree.
         let reflowed: Sources = Self.mutate(sources, slots) {

@@ -13,27 +13,41 @@ import Testing
 /// 2. its imports are exact, and it names nothing of Security, CloudKit,
 ///    the signer, the enclave, coding, files, preferences, a process, the
 ///    network, the environment, a home, a token or a code check;
-/// 3. it writes to a link at four lines alone, each through the one door
+/// 3. it writes to a link at five lines alone, each through the one door
 ///    that reads the switch;
 /// 4. the reply's text has one reader, on the line before its one write;
 /// 5. one table: one construction, one stored property, named at pinned
 ///    lines, and the table's slots read at one line outside its file;
 /// 6. its road is pinned whole, and every whole pin reads it;
-/// 7. the switch is written at two lines and read at pinned lines;
+/// 7. the switch's latch is written at two lines and read at pinned lines,
+///    and so is the switch;
 /// 8. no field of the peer is read; the peer reader's answer is handed on;
 /// 9. a link's handle is built on one line;
 /// 10. one logger in the reply path, at one line, logging closed codes;
 ///     no interpolation off that line; no printer;
+/// 10b. the reply offer flow's files (#388), a second list with its own
+///     count: they log, print and interpolate nothing; hold no lock and
+///     wait on nothing; name neither the main actor nor the main queue,
+///     neither the Replies controller nor a door of the host that waits,
+///     and no preferences store; code nothing and write no file; the
+///     stored names are read at one line, by the launch's sweep; and the
+///     number of slots still kept is told at one line;
 /// 11. no word of its files says what a peer is;
 /// 12. the Replies-off rule is read once, in the executor; its path runs
 ///     from the executor alone; the trip sink is called on one line, in
 ///     that path; no `default` arm;
-/// 13. the writer's line stands at the four writes and the claim's one
+/// 13. the writer's line stands at the five writes and the claim's one
 ///     line; the claim's text is made at one line and handed to the table
 ///     on two;
 /// 14. the lowest version stands on its one line, as its pin builds it;
 /// 15. the host's test files and the slot table's join the lists of test
-///     files that touch nothing live.
+///     files that touch nothing live;
+/// 16. the stops are counted at two lines and read at pinned lines, and
+///     their lock is held for one read or one raise;
+/// 17. a label and a claim are never compared, merged or ranked, by the
+///     host or by the offer flow's files; the label is kept at `hello` and
+///     handed on at one line, with the tail; a tail request goes out at one
+///     line and is ended at one.
 struct ReplyLinkHostStructureTests {
     typealias Sources = ApprovalChannelStructureTests.Sources
     typealias RecordPath = ApprovalRecordPathStructureTests
@@ -111,16 +125,28 @@ struct ReplyLinkHostStructureTests {
     static let policyFile = "RepliesPolicy.swift"
     static let switchFile = "RepliesController.swift"
     /// The host's one construction: the app's slot, the table's own cap as
-    /// the lifetime, which reads nothing, and the trip sink. It hands the
-    /// host no `idle` and no `status` sink.
+    /// the lifetime, which reads nothing, the offers' three sinks and the
+    /// trip sink.
+    // AMENDED (#388, deliberate): it hands the host its idle, tail and
+    // status sinks (was: "It hands the host no `idle` and no `status` sink.").
     static let construction =
-        "ReplyLinkHost(socketPath: socketPath, keys: keys, lifetime: { ReplySlotTable.lifetimeCapSeconds }, halted: halted)"
+        "let host = ReplyLinkHost(socketPath: socketPath, keys: keys, lifetime: { ReplySlotTable.lifetimeCapSeconds }, idle: idleSink(flow, on: queue),"
+        + " tail: tailSink(flow, on: queue), status: statusSink(flow, on: queue), halted: halted)"
+    /// The controller's factory type and the end of `liveHost`'s head.
+    // AMENDED (#388, deliberate): the factory takes the closure that tells
+    // the policy of no pairing beside the trip sink (was: the trip sink
+    // alone).
+    static let factoryLine = "typealias HostFactory = (_ unpaired: @escaping @Sendable () -> Void, _ halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void)"
+        + " -> ReplyLinkHost"
     /// The host's name in its own file (its declaration and its audit's
     /// default) and in the Replies switch's two: the policy's two readings
     /// of what the host told; the controller's factory type, its one stored
     /// host, the one construction with its signature, the trip sink's type
     /// and the main actor's step. AMENDED (the Replies switch, deliberate):
     /// the switch's lines were none.
+    // AMENDED (#388, deliberate): and the offer flow's one line, the host as
+    // it reaches it, held weakly (was: the host's own file and the Replies
+    // switch's two alone).
     static let hostNameSites: [String: [String: Int]] = [
         hostFile: [
             "final class ReplyLinkHost: @unchecked Sendable {": 1,
@@ -128,22 +154,25 @@ struct ReplyLinkHostStructureTests {
         ],
         policyFile: ["init(_ halt: ReplyLinkHost.Halt) {": 1, "case halted(ReplyLinkHost.Halt)": 1],
         switchFile: [
-            "typealias HostFactory = (_ halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost": 2,
+            factoryLine: 2,
             "private var host: ReplyLinkHost?": 1, "halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {": 2,
             construction: 1,
             "nonisolated static func haltSink(armedFile: String, controller: RepliesController) -> @Sendable (ReplyLinkHost.Halt) -> Void {": 1,
             "private func hostEnded(_ halt: ReplyLinkHost.Halt) {": 1,
         ],
+        offerFlowFile: ["weak var host: ReplyLinkHost?": 1],
     ]
+    /// #388: the offer flow's file, the one other source that names the host.
+    static let offerFlowFile = "ReplyOfferFlow.swift"
     /// The controller's factory type names the host as its result: the one
     /// line but the construction the pattern of an alias reads.
     static let buildSites: [String: [String: Int]] = [switchFile: [
-        construction: 1, "typealias HostFactory = (_ halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost": 1]]
+        construction: 1, factoryLine: 1]]
 
     /// `sources`: `uncutPathSources()` (Sources/NapCat by file name, the
     /// other three targets by path, so a namesake elsewhere is not the host).
     static func darkFailures(_ sources: Sources) -> [String] {
-        sites(sources, #"\bReplyLinkHost\b"#, hostNameSites, "no source but the host's own file and the Replies switch's two names the host")
+        sites(sources, #"\bReplyLinkHost\b"#, hostNameSites, "no source but the host's own file, the Replies switch's two and the offer flow's one line names the host")
             + sites(sources, RecordPath.constructionPattern("ReplyLinkHost") + "|" + RecordPath.indirectConstructionPattern("ReplyLinkHost"),
                     buildSites, "one line builds the host, the Replies controller's, however spelled")
     }
@@ -167,12 +196,14 @@ struct ReplyLinkHostStructureTests {
             // The Replies switch's own file: its one line, as it is.
             ("a second host in the switch's file", Self.appended(sources, Self.switchFile, "\nextension RepliesController { nonisolated static func zz("
                 + "_ p: String, _ k: PairedKeyStore) -> Any { ReplyLinkHost(socketPath: p, keys: k, lifetime: { 600 }) } }")),
-            ("an idle sink handed over", Self.mutate(sources, Self.switchFile) {
-                $0.replacingOccurrences(of: "lifetime: { ReplySlotTable.lifetimeCapSeconds }, halted", with: "lifetime: { ReplySlotTable.lifetimeCapSeconds }, idle: { _ in }, halted") }),
-            ("a status sink handed over", Self.mutate(sources, Self.switchFile) {
-                $0.replacingOccurrences(of: "lifetime: { ReplySlotTable.lifetimeCapSeconds }, halted", with: "lifetime: { ReplySlotTable.lifetimeCapSeconds }, status: { _, _, _ in }, halted") }),
+            // AMENDED (#388, deliberate): each of the three sinks left out
+            // (was: an idle and a status sink handed over).
+            ("the idle sink left out", Self.mutate(sources, Self.switchFile) { $0.replacingOccurrences(of: " idle: idleSink(flow, on: queue),", with: "") }),
+            ("the tail sink left out", Self.mutate(sources, Self.switchFile) { $0.replacingOccurrences(of: " tail: tailSink(flow, on: queue),", with: "") }),
+            ("the status sink left out", Self.mutate(sources, Self.switchFile) { $0.replacingOccurrences(of: " status: statusSink(flow, on: queue),", with: "") }),
             ("a lifetime that reads a store", Self.mutate(sources, Self.switchFile) {
                 $0.replacingOccurrences(of: "lifetime: { ReplySlotTable.lifetimeCapSeconds }", with: "lifetime: { zzStoredSeconds() }") }),
+            ("the host named in the offer flow again", Self.appended(sources, Self.offerFlowFile, "\nlet zz: ReplyLinkHost? = nil")),
             ("the host named in the policy again", Self.appended(sources, Self.policyFile, "\nlet zz: ReplyLinkHost? = nil")),
         ]
         let controls: [(String, Sources)] = [
@@ -250,22 +281,24 @@ struct ReplyLinkHostStructureTests {
         Self.expectCanaries(sources, Self.nameFailures, canaries: canaries, controls: controls)
     }
 
-    // MARK: - 3. Four write sites
+    // MARK: - 3. Five write sites
 
     static let byeLine = "writable(id)?.send(ReplyFrames.line(.bye, form: .link))"
     static let prepareLine = "writable(id)?.send(ReplyFrames.line(.prepare(slot: slot, digest: sum), form: .link))"
     static let textLine = "writable(payload.link)?.send(ReplyFrames.line(.replyText(slot: slot, text: text), form: .link))"
     static let cancelLine = "writable(id)?.send(ReplyFrames.line(.cancel(slot: slot), form: .link))"
-    static let writeSites: [String: Int] = [byeLine: 1, prepareLine: 1, textLine: 1, cancelLine: 1]
+    static let requestLine = "writable(id)?.send(ReplyFrames.line(.tailRequest, form: .link))"
+    // AMENDED (#388, deliberate): the tail request's line joins (was: four).
+    static let writeSites: [String: Int] = [requestLine: 1, byeLine: 1, prepareLine: 1, textLine: 1, cancelLine: 1]
     static let writableSites: [String: Int] = writeSites.merging(["private func writable(_ id: ReplyLinkID) -> SeamConnection? {": 1]) { $1 }
 
     /// `sources`: `uncutPathSources()`.
     static func writeFailures(_ sources: Sources) -> [String] {
-        hostSites(sources, #"\bsend\b"#, writeSites, "the host writes to a link at four lines alone: prepare, the reply's text, cancel and bye")
+        hostSites(sources, #"\bsend\b"#, writeSites, "the host writes to a link at five lines alone: the tail request, prepare, the reply's text, cancel and bye")
             + hostSites(sources, #"\bwritable\b"#, writableSites, "every write goes through the one door that reads the switch")
     }
 
-    @Test func theHostWritesAtFourLinesAlone() throws {
+    @Test func theHostWritesAtFiveLinesAlone() throws {
         let sources = try RecordPath.uncutPathSources()
         let closeHandler: String = "        close(id, at: now())\n"
         let stopTail: String = "        listener?.stop()\n"
@@ -278,8 +311,11 @@ struct ReplyLinkHostStructureTests {
             ("a write in the stop", Self.host(sources, stopTail, stopTail
                 + "        for link in links.values { link.connection.send(ReplyFrames.line(.bye, form: .link)) }\n")),
             ("a write at accept", Self.host(sources, accepted, accepted + "        connection.send(ReplyFrames.line(.bye, form: .link))\n")),
-            ("a fifth frame through the door", Self.host(sources, "            audit(.helloRefused)\n",
+            // AMENDED (#388, deliberate): the request has its own line now
+            // (was: a frame the host never writes).
+            ("the tail request written at a second place", Self.host(sources, "            audit(.helloRefused)\n",
                                                          "            audit(.helloRefused)\n            writable(id)?.send(ReplyFrames.line(.tailRequest, form: .link))\n")),
+            ("a sixth write through the door", Self.host(sources, accepted, accepted + "        writable(id)?.send(ReplyFrames.line(.stop, form: .link))\n")),
             ("the send backticked", Self.host(sources, Self.byeLine, "writable(id)?.`send`(ReplyFrames.line(.bye, form: .link))")),
             ("the send taken unapplied", Self.appended(sources, Self.hostFile, "\nenum ZZ { static let zz = SeamConnection.send }")),
             ("a write around the door", Self.host(sources, Self.byeLine, "links[id]?.connection.send(ReplyFrames.line(.bye, form: .link))")),
@@ -329,8 +365,10 @@ struct ReplyLinkHostStructureTests {
 
     // MARK: - 5. One table
 
+    // AMENDED (#388, deliberate): the table reads the switch (was: the
+    // latch).
     static let tableLine: String =
-        "private lazy var table: ReplySlotTable = ReplySlotTable(repliesOn: { [weak self] in self?.running == true }, lifetime: lifetime)"
+        "private lazy var table: ReplySlotTable = ReplySlotTable(repliesOn: { [weak self] in self?.isOn == true }, lifetime: lifetime)"
     static let slotsLine = "let holding: Bool = !table.slots.isEmpty"
     /// The audit's line for an event with no live slot: its code alone.
     static let noSlotLine = "case .table(.ignored(_, .noSlot)): ReplySlotAudit.ignored(nil, .noSlot).code"
@@ -384,23 +422,36 @@ struct ReplyLinkHostStructureTests {
         "mismatch static func heard(_ code: ReplyFrames.TripCode) -> Halt { switch code { case .command: .command",
         "case .kept: .kept case .late: .late case .mismatch: .mismatch } }",
     ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the stops are read as the latch goes on
+    // (was: the latch alone).
     static let startWhole: String = [
         "} func start() -> Bool { dispatchPrecondition(condition: .notOnQueue(queue)) return queue.sync { guard",
         "listener?.start(onConnection: { [weak self] in self?.accept($0) }, onRefused: { [weak self] in",
-        "self?.peerRefused() }) == true else { return false } running = true return true } }",
+        "self?.peerRefused() }) == true else { return false } startedAt = stops.all running = true return true } }",
     ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the stop is counted on the caller's thread
+    // before the wait (was: the wait alone).
     static let killWhole: String = [
-        "} func kill(_ cause: ReplyKillCause) { dispatchPrecondition(condition: .notOnQueue(queue)) queue.sync {",
+        "} func kill(_ cause: ReplyKillCause) { dispatchPrecondition(condition: .notOnQueue(queue)) let silent: Int =",
+        "cause.asksForStatus ? 0 : 1 stopCounts.withLock { $0.all += 1; $0.withNoStatus += silent } queue.sync {",
         "stopAll(cause) } }",
     ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the door reads the standing and the episode
+    // it is called for (was: the standing alone); and its first guard reads
+    // the switch (was: the latch).
     static let mintWhole: String = [
-        "} func mint(on id: ReplyLinkID, shown: [UInt8]) -> ReplyMint? { dispatchPrecondition(condition:",
-        ".notOnQueue(queue)) return queue.sync { guard running else { return refuseDoor(.notRunning) } guard let",
-        "link = links[id] else { return refuseDoor(.noLink) } guard link.admitted, let claim = link.claim else {",
-        "return refuseDoor(.noHello) } guard link.idle else { return refuseDoor(.notIdle) } let reading = now()",
+        "} func mint(on id: ReplyLinkID, episode: Int, shown: [UInt8]) -> ReplyMint? {",
+        "dispatchPrecondition(condition: .notOnQueue(queue)) return queue.sync { guard isOn else { return",
+        "refuseDoor(.notRunning) } guard let link = links[id] else { return refuseDoor(.noLink) } guard",
+        "link.admitted, let claim = link.claim else { return refuseDoor(.noHello) } guard link.idle, link.episode",
+        "== episode else { return refuseDoor(.notIdle) } let reading = now()",
         "let binding = ReplyLinkBinding(link: id, conversation: link.conversation, episode: link.episode) let",
         "(answer, step) = table.mint(on: binding, sessionID: Self.claimText(claim), shown: shown, now: reading)",
         "if case .minted = answer { links[id]?.stray = 0 } execute(step, at: reading) return answer } }",
+    ].joined(separator: " ")
+    static let askTailWhole: String = [
+        "} func askTail(on id: ReplyLinkID, episode: Int) { queue.async { [weak self] in self?.requestTail(on: id,",
+        "episode: episode) } }",
     ].joined(separator: " ")
     static let receiveWhole: String = [
         "} func receive(_ evidence: ReplyEvidence) { queue.async { [weak self] in self?.hand(evidence) } }",
@@ -433,20 +484,30 @@ struct ReplyLinkHostStructureTests {
         "id, at: reading) case .anotherVersion: audit(.badFrame) badFrame(id, at: reading) case .refused(let",
         "reason): audit(.lineRefused(reason)) badFrame(id, at: reading) } }",
     ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the label of an admitted `hello` is kept
+    // (was: its session ID alone).
     static let greetWhole: String = [
         "} private func greet(_ read: ReplyFrames.Reading, on id: ReplyLinkID, at reading: ReplyClockReading) {",
         "switch read { case .frame(.hello(let hello)) where Self.admits(hello, lowest: Self.lowestVersion,",
         "refused: Self.refusedVersions): links[id]?.helloTimer?.cancel() links[id]?.helloTimer = nil",
-        "links[id]?.admitted = true links[id]?.claim = hello.session audit(.admitted) case .frame(.hello),",
+        "links[id]?.admitted = true links[id]?.claim = hello.session links[id]?.label = hello.label audit(.admitted) case .frame(.hello),",
         ".anotherVersion: audit(.helloRefused) writable(id)?.send(ReplyFrames.line(.bye, form: .link))",
         "badFrame(id, at: reading) case .frame: audit(.beforeHello) badFrame(id, at: reading) case .refused(let",
         "reason): audit(.lineRefused(reason)) badFrame(id, at: reading) } }",
     ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the idle sink gets the handle and the
+    // episode the report just raised (was: the handle alone); and a `tail`
+    // has its own arm (was: a bad frame, which it still is with no request
+    // out).
     static let handleWhole: String = [
         "} private func handle(_ frame: ReplyFrame, on id: ReplyLinkID, at reading: ReplyClockReading) { switch",
-        "frame { case .hello, .tail, .tailRequest, .prepare, .replyText, .cancel, .bye: audit(.badFrame)",
-        "badFrame(id, at: reading) case .turnEnd(let session): links[id]?.episode += 1 links[id]?.claim = session",
-        "links[id]?.idle = true idle(id) case .state: links[id]?.idle = false apply(.withdrawal(id, .leftIdle),",
+        "frame { case .hello, .tailRequest, .prepare, .replyText, .cancel, .bye: audit(.badFrame)",
+        "badFrame(id, at: reading) case .tail(let end): guard let link = links[id], let asked = link.asked else {",
+        "audit(.badFrame) return badFrame(id, at: reading) } links[id]?.asked = nil guard link.idle, link.episode",
+        "== asked else { return audit(.tailDropped) } tail(id, asked, link.label, end.bytes)",
+        "case .turnEnd(let session): links[id]?.episode += 1 links[id]?.claim = session",
+        "links[id]?.idle = true if let link = links[id] { idle(id, link.episode) }",
+        "case .state: links[id]?.idle = false apply(.withdrawal(id, .leftIdle),",
         "at: reading) case .busy: links[id]?.idle = false apply(.withdrawal(id, .turnStarted), at: reading) case",
         ".local: links[id]?.idle = false apply(.local(id, .prompt), at: reading) case .command: links[id]?.idle",
         "= false apply(.local(id, .command), at: reading) case .stop: links[id]?.idle = false apply(.local(id,",
@@ -462,6 +523,22 @@ struct ReplyLinkHostStructureTests {
         "dropped): guard let slotID = Self.slotID(slot) else { return badFrame(id, at: reading) } if let dropped",
         "{ audit(.dropped(dropped)) } answered(.result(slotID, link: id, dropped == nil ? .started : .dropped),",
         "on: id, at: reading) case .trip(let code): apply(.trip(id), at: reading, heard: code) } }",
+    ].joined(separator: " ")
+    static let offerEndedWhole: String = [
+        "} func offerEnded(_ slot: ReplySlotID, _ how: ReplyOfferEnd) { queue.async { [weak self] in",
+        "self?.endOffer(slot, how) } }",
+    ].joined(separator: " ")
+    static let endOfferWhole: String = [
+        "} private func endOffer(_ slot: ReplySlotID, _ how: ReplyOfferEnd) { guard isOn else { return",
+        "audit(.offerIdle) } apply(.offerEnded(slot, how), at: now()) }",
+    ].joined(separator: " ")
+    static let requestTailWhole: String = [
+        "} private func requestTail(on id: ReplyLinkID, episode: Int) { guard isOn else { return",
+        "audit(.tailRefused(.notRunning)) } guard let link = links[id] else { return audit(.tailRefused(.noLink))",
+        "} guard link.admitted else { return audit(.tailRefused(.noHello)) } guard link.idle, link.episode ==",
+        "episode else { return audit(.tailRefused(.notIdle)) } guard link.asked == nil else { return",
+        "audit(.tailRefused(.requestOut)) } links[id]?.asked = episode",
+        "writable(id)?.send(ReplyFrames.line(.tailRequest, form: .link)) }",
     ].joined(separator: " ")
     static let answeredWhole: String = [
         "} private func answered(_ event: ReplySlotEvent, on id: ReplyLinkID, at reading: ReplyClockReading) {",
@@ -505,8 +582,10 @@ struct ReplyLinkHostStructureTests {
         "} private func repliesOff(_ halt: Halt) { guard running else { return } stopAll(.repliesOff)",
         "audit(.halted(halt)) halted(halt) }",
     ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the write door reads the switch (was: the
+    // latch).
     static let writableWhole: String = [
-        "} private func writable(_ id: ReplyLinkID) -> SeamConnection? { guard running else { return nil } return",
+        "} private func writable(_ id: ReplyLinkID) -> SeamConnection? { guard isOn else { return nil } return",
         "links[id]?.connection }",
     ].joined(separator: " ")
     static let badFrameWhole: String = [
@@ -521,8 +600,10 @@ struct ReplyLinkHostStructureTests {
     static let endedWhole: String = [
         "} private func ended(_ id: ReplyLinkID) { close(id, at: now()) }",
     ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the stop is counted right after the latch
+    // goes off, before the table's kill (was: not counted).
     static let stopAllWhole: String = [
-        "} private func stopAll(_ cause: ReplyKillCause) { running = false let reading = now()",
+        "} private func stopAll(_ cause: ReplyKillCause) { running = false stopCounts.withLock { $0.all += 1 } let reading = now()",
         "apply(.kill(cause), at: reading) for id in links.keys.sorted(by: { $0.value < $1.value }) { close(id,",
         "at: reading) } tickTimer?.cancel() tickTimer = nil listener?.stop() }",
     ].joined(separator: " ")
@@ -533,8 +614,10 @@ struct ReplyLinkHostStructureTests {
         "tickTimer = timer timer.resume() } else if !holding, let timer = tickTimer { timer.cancel() tickTimer =",
         "nil } }",
     ].joined(separator: " ")
+    // AMENDED (#388, deliberate): the evidence door's first step reads the
+    // switch (was: the latch).
     static let handWhole: String = [
-        "} private func hand(_ evidence: ReplyEvidence) { guard running else { return audit(.evidenceIdle) }",
+        "} private func hand(_ evidence: ReplyEvidence) { guard isOn else { return audit(.evidenceIdle) }",
         "guard verifying < limits.maxEvidences else { return audit(.evidenceFull) } verifying += 1 let slot =",
         "ReplySlotID(hex: evidence.slot).flatMap { table.openSlot($0) } let keys = self.keys verifyQueue.async {",
         "[weak self] in var lines: [ReplyVerifierAudit] = [] let result = ReplyVerifier.verify(evidence, slot:",
@@ -555,7 +638,8 @@ struct ReplyLinkHostStructureTests {
     /// answer, the claim's text, an event applied, the Replies-off rule, the
     /// executor and the Replies-off path, the write door, a bad frame, a
     /// close, a link's own end, part 1, the tick, and the verify hop's two
-    /// steps on the host's queue.
+    /// steps on the host's queue. AMENDED (#388, deliberate): the tail
+    /// door and its step join, then the offer door and its step.
     static let pins: [WholePin] = [
         (hostFile, #"\bfunc\s+heard\b"#, heardWhole), (hostFile, #"\bfunc\s+start\b"#, startWhole),
         (hostFile, #"\bfunc\s+kill\b"#, killWhole), (hostFile, #"\bfunc\s+mint\b"#, mintWhole),
@@ -570,6 +654,8 @@ struct ReplyLinkHostStructureTests {
         (hostFile, #"\bfunc\s+close\b"#, closeWhole), (hostFile, #"\bfunc\s+ended\b"#, endedWhole),
         (hostFile, #"\bfunc\s+stopAll\b"#, stopAllWhole), (hostFile, #"\bfunc\s+tickWhileHolding\b"#, tickWhileHoldingWhole),
         (hostFile, #"\bfunc\s+hand\b"#, handWhole), (hostFile, #"\bfunc\s+settle\b"#, settleWhole),
+        (hostFile, #"\bfunc\s+askTail\b"#, askTailWhole), (hostFile, #"\bfunc\s+requestTail\b"#, requestTailWhole),
+        (hostFile, #"\bfunc\s+offerEnded\b"#, offerEndedWhole), (hostFile, #"\bfunc\s+endOffer\b"#, endOfferWhole),
     ]
 
     /// A canary per pin, each caught by its own pin alone among the host's:
@@ -578,7 +664,10 @@ struct ReplyLinkHostStructureTests {
         ("heard", "a trip code told as another", "            case .late: .late\n", "            case .late: .kept\n"),
         ("start", "the switch on whatever the listener answers", "}) == true else { return false }", "}) != nil else { return false }"),
         ("kill", "the stop's cause replaced", "        queue.sync { stopAll(cause) }\n", "        queue.sync { stopAll(.quit) }\n"),
-        ("mint", "a mint for a link that has not reported idle", "            guard link.idle else { return refuseDoor(.notIdle) }\n", ""),
+        // AMENDED (#388, deliberate): the plant takes out the guard as it now
+        // stands (was: the guard of the standing alone).
+        ("mint", "a mint for a link that has not reported idle",
+         "            guard link.idle, link.episode == episode else { return refuseDoor(.notIdle) }\n", ""),
         ("receive", "the hop's first step taken on the caller's queue", "        queue.async { [weak self] in self?.hand(evidence) }\n",
          "        queue.sync { hand(evidence) }\n"),
         ("screened", "an accept not counted", "        accepts.append(at)\n", ""),
@@ -596,9 +685,11 @@ struct ReplyLinkHostStructureTests {
         ("apply", "the trip's code dropped", "        execute(step, at: reading, heard: code)\n", "        execute(step, at: reading)\n"),
         ("repliesOffRule", "a stop's own end counted", "            if case .kill = cause { return false }\n", ""),
         ("execute", "the table's lines not logged", "        for line in step.audit { audit(.table(line)) }\n", ""),
-        ("repliesOff", "the path with no read of the switch", "        guard running else { return }\n        stopAll(.repliesOff)\n",
+        ("repliesOff", "the path with no read of the latch", "        guard running else { return }\n        stopAll(.repliesOff)\n",
          "        stopAll(.repliesOff)\n"),
-        ("writable", "a write once the stop has begun", "        guard running else { return nil }\n", ""),
+        // AMENDED (#388, deliberate): the plant takes out the guard as it now
+        // stands (was: the guard of the latch).
+        ("writable", "a write once a stop is asked", "        guard isOn else { return nil }\n", ""),
         ("badFrame", "a bad frame told twice", "        links[id]?.told = true\n", ""),
         ("close", "a closed link not told", "        if !link.told { apply(.linkEnded(id, .closed), at: reading) }\n", ""),
         ("ended", "a link's own end dropped", "        close(id, at: now())\n", "        links[id] = nil\n"),
@@ -607,6 +698,13 @@ struct ReplyLinkHostStructureTests {
         ("hand", "a ninth evidence queued", "        guard verifying < limits.maxEvidences else { return audit(.evidenceFull) }\n",
          "        guard verifying <= limits.maxEvidences else { return audit(.evidenceFull) }\n"),
         ("settle", "a refusal not counted", "            if let id = ReplySlotID(hex: slot) { apply(.unverified(id), at: reading) }\n", "            break\n"),
+        ("askTail", "a request made on the caller's queue", "        queue.async { [weak self] in self?.requestTail(on: id, episode: episode) }\n",
+         "        queue.sync { requestTail(on: id, episode: episode) }\n"),
+        ("offerEnded", "an offer's end taken on the caller's queue", "        queue.async { [weak self] in self?.endOffer(slot, how) }\n",
+         "        queue.sync { endOffer(slot, how) }\n"),
+        ("endOffer", "one end of an offer told as the other", "        apply(.offerEnded(slot, how), at: now())\n",
+         "        apply(.offerEnded(slot, .notSaved), at: now())\n"),
+        ("requestTail", "a second request while one is out", "        guard link.asked == nil else { return audit(.tailRefused(.requestOut)) }\n", ""),
     ]
 
     @Test func theHostsRoadIsPinnedWhole() throws {
@@ -647,18 +745,31 @@ struct ReplyLinkHostStructureTests {
 
     // MARK: - 7. The switch
 
+    // AMENDED (#388, deliberate): the latch is named at five lines: its
+    // declaration, its two writes, the switch's one line and the Replies-off
+    // path's own read (was: eight, the table's, the mint door's, the write
+    // door's and the evidence door's among them, which now read the switch).
     static let runningSites: [String: Int] = [
-        "private var running = false": 1, tableLine: 1, "running = true": 1, "running = false": 1,
-        "guard running else { return refuseDoor(.notRunning) }": 1, "guard running else { return }": 1, "guard running else { return nil }": 1,
-        "guard running else { return audit(.evidenceIdle) }": 1,
+        "private var running = false": 1, "running = true": 1, "running = false": 1, switchLine: 1, "guard running else { return }": 1,
+    ]
+    /// THE switch's one line.
+    static let switchLine = "private var isOn: Bool { running && stops.all == startedAt }"
+    /// The lines that read the switch, beside its own: the table's, the mint
+    /// door's, the write door's, the evidence door's first step, the tail
+    /// door's and the offer door's.
+    static let switchSites: [String: Int] = [
+        switchLine: 1, tableLine: 1, "guard isOn else { return refuseDoor(.notRunning) }": 1, "guard isOn else { return nil }": 1,
+        "guard isOn else { return audit(.evidenceIdle) }": 1, "guard isOn else { return audit(.tailRefused(.notRunning)) }": 1,
+        "guard isOn else { return audit(.offerIdle) }": 1,
     ]
     /// Its two writes (beside its declaration): on in `start()`, off in part 1.
     static let runningWrites: [String: Int] = ["private var running = false": 1, "running = true": 1, "running = false": 1]
 
     /// `sources`: `uncutPathSources()`.
     static func switchFailures(_ sources: Sources) -> [String] {
-        hostSites(sources, #"\brunning\b"#, runningSites, "the switch is read at its pinned lines alone")
-            + hostSites(sources, #"\brunning\s*=(?!=)"#, runningWrites, "the switch is written at two lines: on in start(), off in part 1")
+        hostSites(sources, #"\brunning\b"#, runningSites, "the latch is read at its pinned lines alone")
+            + hostSites(sources, #"\brunning\s*=(?!=)"#, runningWrites, "the latch is written at two lines: on in start(), off in part 1")
+            + hostSites(sources, #"\bisOn\b"#, switchSites, "the switch is read at its pinned lines alone")
     }
 
     @Test func theSwitchIsWrittenAtTwoLines() throws {
@@ -668,6 +779,7 @@ struct ReplyLinkHostStructureTests {
             ("a read in the frame switch", Self.host(sources, "        case .trip(let code):\n", "        case .trip(let code) where running:\n")),
             ("on before the listener", Self.host(sources, "        return queue.sync {\n            guard listener?.start(",
                                                  "        return queue.sync {\n            running = true\n            guard listener?.start(")),
+            ("the switch read in the frame switch", Self.host(sources, "        case .trip(let code):\n", "        case .trip(let code) where isOn:\n")),
         ]
         let controls: [(String, Sources)] = [
             ("names that only contain the word", Self.appended(sources, Self.hostFile, "\nenum ZZ { static let runningCount = 0, isRunning = false }")),
@@ -782,6 +894,8 @@ struct ReplyLinkHostStructureTests {
                                                     rule: "the reply files interpolate a closed code's parts at today's lines alone")
             }
         }
+        // #388: the offer flow's files, a second list (10b.).
+        failures += flowLogFailures(sources)
         return RecordPath.unique(failures)
     }
 
@@ -806,6 +920,141 @@ struct ReplyLinkHostStructureTests {
                 + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never print(frame), never \\(text)"))),
         ]
         Self.expectCanaries(sources, Self.logFailures, canaries: canaries, controls: controls)
+    }
+
+    // MARK: - 10b. The reply offer flow's files
+
+    /// The offer flow's files (#388), each from the commit that adds it, and
+    /// their exact count.
+    // AMENDED (#388, deliberate): three, the offer flow's own file among
+    // them (was: the names' store's and the status desk's).
+    static let flowFiles = ["ReplyRecordNames.swift", "ReplyStatusDesk.swift", offerFlowFile]
+    static let flowFileCount = 3
+
+    /// `patterns`' sites in the flow's files, in every scan copy, strings
+    /// cut or not: none.
+    static func flowSites(_ sources: Sources, _ patterns: [(pattern: String, rule: String)]) -> [String] {
+        var failures: [String] = Set(flowFiles).count == flowFileCount ? [] : ["the flow's files are \(flowFiles): \(flowFileCount) — the lock would be vacuous"]
+        for file in flowFiles {
+            guard let source = sources.first(where: { $0.name == file }), source.text.count > 1_000 else {
+                failures.append("\(file) is not read — the lock would be vacuous")
+                continue
+            }
+            for copy in LidGuardStructureTests.constructorScanCopies(source.text) {
+                for (pattern, rule) in patterns { failures += RecordPath.siteFailures(pattern, in: copy, file: file, allowed: [:], rule: rule) }
+            }
+        }
+        return RecordPath.unique(failures)
+    }
+
+    /// Lock 10's two rules over the flow's files, with no line listed.
+    static func flowLogFailures(_ sources: Sources) -> [String] {
+        flowSites(sources, [
+            (#"\bLogger\b|\bos_log\b"# + "|" + printerPattern, "the flow's files log nothing and print nothing"),
+            (#"\\\("#, "the flow's files interpolate nothing"),
+        ])
+    }
+
+    /// What the flow's files never name.
+    static let flowBans: [(pattern: String, rule: String)] = [
+        (#"\b\w*Lock\b|\bos_unfair_lock\w*|\bNSCondition\b|\bMutex\b|\bpthread_\w+|\b\w*Semaphore\b|\bsemaphore_\w+|\bDispatchGroup\b|\bsync\b|\bwait\b"#,
+         "the flow's files hold no lock and wait on nothing"),
+        (RepliesStructureTests.mainPattern, "the flow's files name neither the main actor nor the main queue"),
+        (#"\bRepliesController\b|\b(?:kill|start)\b|\bhost\s*[?!]?\s*\.\s*queue\b"#,
+         "the flow's files name neither the Replies controller nor a door of the host that waits"),
+        (#"\b(?:User"# + #"Defaults|NSUser"# + #"Defaults|CFPreferences\w*)\b"#, "the flow's files name no preferences store"),
+        (ReplySlotTableTests.persistencePattern, "the flow's files code nothing and write no file"),
+    ]
+    /// The stored names' reading: declared once, and called once, by the
+    /// launch's sweep; every line of the names' file naming the stored value.
+    static let namesFile = "ReplyRecordNames.swift"
+    static let storedSites: [String: Int] = [
+        "private var stored: Any?": 1,
+        "init(stored: Any?, database: any ReplyRecordDatabase, queue: DispatchQueue, clock: @escaping @Sendable () -> ReplyClockReading,": 1,
+        "self.stored = stored": 2,
+        "static func reading(_ stored: Any?) -> (named: [ReplySlotID], isExact: Bool) {": 1,
+        "guard let stored else { return ([], true) }": 1,
+        "guard let entries = stored as? [String] else { return ([], false) }": 1,
+        "let found = Self.reading(stored)": 1,
+        "stored = nil": 1,
+    ]
+    static let readingSites: [String: Int] = [
+        "static func reading(_ stored: Any?) -> (named: [ReplySlotID], isExact: Bool) {": 1, "let found = Self.reading(stored)": 1,
+    ]
+    /// Every line of the names' file naming the closure told how many slots
+    /// are still kept: it is held, handed in, and called on one line.
+    static let toldCall = "stillKept(slots.count)"
+    static let toldSites: [String: Int] = [
+        "private let stillKept: @Sendable (Int) -> Void": 1, "stillKept: @escaping @Sendable (Int) -> Void) {": 1,
+        "self.stillKept = stillKept": 2, toldCall: 1,
+    ]
+
+    /// `sources`: `uncutPathSources()`.
+    static func flowFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = flowSites(sources, flowBans)
+        guard let names = sources.first(where: { $0.name == namesFile }) else { return failures + ["\(namesFile) is not read — the lock would be vacuous"] }
+        for copy in LidGuardStructureTests.constructorScanCopies(names.text) {
+            failures += RecordPath.siteFailures(#"\bstored\b"#, in: copy, file: namesFile, allowed: storedSites,
+                                                rule: "the stored value is handed in once and taken by the launch's sweep alone")
+            failures += RecordPath.siteFailures(#"\breading\s*\("#, in: copy, file: namesFile, allowed: readingSites,
+                                                rule: "the stored value's reading has one call site, in the launch's sweep")
+            failures += RecordPath.siteFailures(#"\bstillKept\b"#, in: copy, file: namesFile, allowed: toldSites,
+                                                rule: "how many slots are still kept is told on one line, as a number alone")
+        }
+        return RecordPath.unique(failures)
+    }
+
+    @Test func theFlowsFilesLogNothingAndHoldNoLock() throws {
+        let sources = try RecordPath.uncutPathSources()
+        #expect(Self.flowLogFailures(sources).isEmpty, "\(Self.flowLogFailures(sources))")
+        for file in Self.flowFiles {
+            let canaries: [(String, String)] = [
+                ("a lock", "\nlet zz = NSLock()"), ("an unfair lock", "\nlet zz = OSAllocatedUnfairLock(initialState: 0)"),
+                ("a condition", "\nlet zz = NSCondition()"), ("a semaphore", "\nlet zz = DispatchSemaphore(value: 0)"),
+                ("a group", "\nlet zz = DispatchGroup()"), ("a queue waited on", "\nfunc zz(_ q: DispatchQueue) { q.sync {} }"),
+                ("a wait", "\nfunc zz(_ g: G) { g.wait() }"),
+                ("the main queue", "\nfunc zz() { DispatchQueue.main.async {} }"), ("the main actor", "\n@MainActor func zz() {}"),
+                ("a task", "\nfunc zz() { Task { } }"),
+                ("the Replies controller", "\nfunc zz(_ c: RepliesController) {}"), ("the host stopped", "\nfunc zz(_ h: H) { h.kill(.off) }"),
+                ("the host started", "\nfunc zz(_ h: H) { h.start() }"), ("the host's queue", "\nfunc zz(_ host: H) { host.queue.async {} }"),
+                ("the preferences", "\nlet zz = User" + "Defaults.standard"), ("the preferences, older", "\nlet zz = NSUser" + "Defaults()"),
+                ("the preferences, by their C name", "\nlet zz = CFPreferencesCopyAppValue(k, a)"),
+                ("a coded type", "\nstruct ZZ: Codable {}"), ("a file written", "\nfunc zz(_ d: Data, _ u: U) throws { try d.write(to: u) }"),
+            ]
+            for (name, text) in canaries {
+                #expect(!Self.flowFailures(Self.appended(sources, file, text)).isEmpty, "canary '\(name)' in \(file) must fail the lock")
+            }
+            for (name, text) in [("a logger", "\nlet zz = Logger(subsystem: \"zz\", category: \"zz\")"), ("a print", "\nfunc zz() { print(1) }"),
+                                 ("a system log call", "\nfunc zz() { os_log(\"zz\") }"), ("a value described", "\nlet zz = String(describing: 1)"),
+                                 ("an interpolation", "\nfunc zz(_ s: S) -> String { \"slot=\\(s.hex)\" }")] {
+                #expect(!Self.logFailures(Self.appended(sources, file, text)).isEmpty, "canary '\(name)' in \(file) must fail lock 10")
+            }
+            // A control: names that only contain the words, and a comment.
+            let control: Sources = Self.appended(sources, file,
+                "\nenum ZZ { static let waitCount = 0, started = 1, killed = 2, synced = 3, locked = 4, mainly = 5, printed = 6, writer = 7 }"
+                    + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never NSLock, never q.sync, never DispatchQueue.main, never print(\"\\(zz)\")"))
+            #expect(Self.flowFailures(control).isEmpty && Self.logFailures(control).isEmpty,
+                    "over-match: \(Self.flowFailures(control) + Self.logFailures(control))")
+        }
+    }
+
+    @Test func theStoredNamesAreReadByTheLaunchsSweepAlone() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let mark: String = "        guard slots.contains(slot) else { return }\n"
+        #expect(RecordPath.text(Self.namesFile, in: sources).contains(mark), "vacuity: the canaries' anchor")
+        func changed(_ old: String, _ new: String) -> Sources { Self.mutate(sources, Self.namesFile) { $0.replacingOccurrences(of: old, with: new) } }
+        let canaries: [(String, Sources)] = [
+            ("an end mark reads the stored value", changed(mark, "        guard slots.contains(slot) || Self.reading(stored).named.contains(slot) else { return }\n")),
+            ("the reading called again", changed(mark, mark + "        _ = Self.reading(nil)\n")),
+            ("the stored value read past the reading", changed(mark, mark + "        _ = stored as? [Int]\n")),
+            ("the stored value kept after the sweep", changed("        stored = nil\n", "")),
+            ("the sweep reads nothing", changed("let found = Self.reading(stored)", "let found = (named: [ReplySlotID](), isExact: true)")),
+            ("the number still kept told a second time", changed(mark, mark + "        \(Self.toldCall)\n")),
+        ]
+        let controls: [(String, Sources)] = [
+            ("names that only contain the words", Self.appended(sources, Self.namesFile, "\nenum ZZ { static let storedCount = 0, readings = 1, stillKeptOnes = 2 }")),
+        ]
+        Self.expectCanaries(sources, Self.flowFailures, canaries: canaries, controls: controls)
     }
 
     // MARK: - 11. Words
@@ -908,7 +1157,7 @@ struct ReplyLinkHostStructureTests {
 
     /// `sources`: `uncutPathSources()`.
     static func lineFailures(_ sources: Sources) -> [String] {
-        hostSites(sources, #"ReplyFrames\s*\.\s*line\s*\("#, lineSites, "the writer's line stands at the four writes and the claim's one line")
+        hostSites(sources, #"ReplyFrames\s*\.\s*line\s*\("#, lineSites, "the writer's line stands at the five writes and the claim's one line")
             + hostSites(sources, #"\.\s*turnEnd\s*\(\s*session\s*:"#, [claimLine: 1], "an idle report is built as a value on the claim's line alone")
             + hostSites(sources, #"\bclaimText\b"#, claimTextSites, "the claim's text is handed to the table at the mint and at ready alone")
     }
@@ -918,8 +1167,10 @@ struct ReplyLinkHostStructureTests {
         let greeted: String = "            audit(.admitted)\n"
         let canaries: [(String, Sources)] = [
             ("the claim's text on the audit path", Self.host(sources, greeted, greeted + "            Self.log(.badFrame); _ = Self.claimText(hello.session)\n")),
-            ("an idle report written", Self.host(sources, "            idle(id)\n",
-                                                 "            idle(id)\n            writable(id)?.send(ReplyFrames.line(.turnEnd(session: session), form: .link))\n")),
+            // AMENDED (#388, deliberate): at the idle sink's line with the
+            // episode (was: at its line with the handle alone).
+            ("an idle report written", Self.host(sources, "            if let link = links[id] { idle(id, link.episode) }\n",
+                                                 "            if let link = links[id] { idle(id, link.episode) }\n            writable(id)?.send(ReplyFrames.line(.turnEnd(session: session), form: .link))\n")),
             ("the claim's text kept", Self.host(sources, "            links[id]?.claim = session\n",
                                                 "            links[id]?.claim = session\n            zzText = Self.claimText(session)\n")),
         ]
@@ -981,5 +1232,156 @@ struct ReplyLinkHostStructureTests {
         for file in ["ReplySlotTableTests.swift", "ReplyVerifierTests.swift", "DecisionVerifierDifferentialTests.swift"] {
             #expect(ApprovalRecordPathStructureTests.s3TestFiles.contains(file), "\(file) is read by the record path's list")
         }
+    }
+
+    // MARK: - 16. The stops, counted
+
+    static let countLine = "private let stopCounts = OSAllocatedUnfairLock(initialState: Stops())"
+    static let stopsLine = "var stops: Stops { stopCounts.withLock { $0 } }"
+    static let doorRaise = "stopCounts.withLock { $0.all += 1; $0.withNoStatus += silent }"
+    static let stopRaise = "stopCounts.withLock { $0.all += 1 }"
+    static let startRead = "startedAt = stops.all"
+    /// The lock's lines: its declaration, the one read and the two raises,
+    /// each hold on its one line with no call inside.
+    static let countSites: [String: Int] = [countLine: 1, stopsLine: 1, doorRaise: 1, stopRaise: 1]
+    static let holdSites: [String: Int] = [stopsLine: 1, doorRaise: 1, stopRaise: 1]
+
+    /// `sources`: `uncutPathSources()`. With the pins of `start`, `kill` and
+    /// `stopAll` (6.), which hold the order of each line.
+    static func countFailures(_ sources: Sources) -> [String] {
+        hostSites(sources, #"\bstopCounts\b"#, countSites, "the stops are counted under one lock, taken at three lines")
+            + hostSites(sources, #"\bOSAllocatedUnfairLock\b|\bNS\w*Lock\b|\bos_unfair_lock\w*|\bpthread_\w+|\bDispatchSemaphore\b|\bDispatchGroup\b|\.\s*wait\b"#,
+                        [countLine: 1], "the host has one lock, the stops', and waits on nothing else")
+            + hostSites(sources, #"\.\s*(?:withLock\w*|lock\w*|unlock\w*|tryLock)\b"#, holdSites, "each hold is one read or one raise, with no call inside")
+            + hostSites(sources, #"\bstops\b"#, [stopsLine: 1, switchLine: 1, startRead: 1], "the host reads the stops at the switch and in start() alone")
+            + hostSites(sources, #"\bstartedAt\b"#, ["private var startedAt = 0": 1, startRead: 1, switchLine: 1],
+                        "what start() read of the stops is written there and read at the switch alone")
+    }
+
+    @Test func theStopsAreCountedAtTwoLinesUnderAShortHold() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let raise: String = "        " + Self.doorRaise + "\n"
+        let again: String = "        " + Self.stopRaise + "\n"
+        for anchor in [raise, again] {
+            #expect(ApprovalChannelStructureTests.count(anchor, in: RecordPath.text(Self.hostFile, in: sources)) == 1, "vacuity: '\(anchor)' is in the host once")
+        }
+        let canaries: [(String, Sources)] = [
+            ("the hold kept over the door's wait", Self.host(sources, raise + "        queue.sync { stopAll(cause) }\n",
+                "        stopCounts.withLock {\n            $0.all += 1\n            $0.withNoStatus += silent\n            queue.sync { stopAll(cause) }\n        }\n")),
+            ("a call inside the hold", Self.host(sources, again, "        stopCounts.withLock { $0.all += 1; audit(.evidenceIdle) }\n")),
+            ("a third raise", Self.host(sources, "        lastLink += 1\n", again + "        lastLink += 1\n")),
+            ("the cause read inside the hold", Self.host(sources, raise, "        stopCounts.withLock { $0.all += 1; $0.withNoStatus += cause.asksForStatus ? 0 : 1 }\n")),
+            ("the count set back", Self.host(sources, "            " + Self.startRead + "\n", "            stopCounts.withLock { $0 = Stops() }\n            " + Self.startRead + "\n")),
+            ("a second lock", Self.host(sources, "    " + Self.countLine + "\n", "    " + Self.countLine + "\n    private let zzLock = OSAllocatedUnfairLock(initialState: 0)\n")),
+            ("the stops read in the frame switch", Self.host(sources, "        case .trip(let code):\n", "        case .trip(let code) where stops.all == 0:\n")),
+            ("the mark moved at an accept", Self.host(sources, "        lastLink += 1\n", "        startedAt = 0\n        lastLink += 1\n")),
+        ]
+        let controls: [(String, Sources)] = [
+            ("names that only contain the words", Self.appended(sources, Self.hostFile, "\nenum ZZ { static let stopCountsSeen = 0, restarted = 1, nonstops = 2, locked = 3 }"
+                + LidGuardStructureTests.wholeLineCommentsRemoved("\n/// never stopCounts.withLock { audit($0) }, never DispatchSemaphore"))),
+        ]
+        Self.expectCanaries(sources, Self.countFailures, canaries: canaries, controls: controls)
+    }
+
+    // MARK: - 17. Labels, claims and the tail
+
+    /// The files in which a label and a claim are never compared, merged or
+    /// ranked.
+    // AMENDED (#388, deliberate): and the offer flow's files, each from the
+    // commit that adds it (was: the host's alone).
+    static let claimFiles: [String] = [hostFile] + flowFiles
+
+    /// A comparison, a key, a set, a search or an order over a value named
+    /// for a label, a claim or a context, on one line.
+    static let claimComparisons: String = {
+        let name: String = #"\b\w*(?:[lL]abel|[cC]laim|[cC]ontext)s?\b"#
+        let chain: String = #"[\w.?!() \[\]$]*"#
+        let compares: String = #"(?:[=!]==?|~=|<=|>=|(?<![-=<])>(?!>)|<(?!<))"#
+        let calls: String = #"\.\s*(?:elementsEqual|contains|starts|hasPrefix|hasSuffix|first|last|firstIndex|lastIndex|filter|allSatisfy|removeAll"#
+            + #"|sorted|sort|min|max|lexicographicallyPrecedes|compare|caseInsensitiveCompare|localized\w*Compare|hash|hashValue|combine|insert|update"#
+            + #"|union|formUnion|intersection|subtracting|merge|merging|removeValue|index)\b"#
+        return [name + chain + compares, compares + chain + name, name + chain + calls, calls + #"[^\n]*"# + name,
+                #"[\w\])?!]\[[\w.?!() ]*"# + name + #"[\w.?!() ]*\]"#, #"\b(?:Set|Dictionary|NSCountedSet)\b[^\n]*"# + name, #"\b(?:switch|case)\b[^\n:]*"# + name,
+                #"\\\s*\w*\.[\w.?]*"# + name].joined(separator: "|")
+    }()
+
+    static let labelSites: [String: Int] = [
+        #"let queue = DispatchQueue(label: "com.muratalkan.napcat.replies.link")"#: 1,
+        #"private let verifyQueue = DispatchQueue(label: "com.muratalkan.napcat.replies.verify")"#: 1,
+        #"var label = """#: 1, "links[id]?.label = hello.label": 2, tailCall: 1,
+    ]
+    static let tailCall = "tail(id, asked, link.label, end.bytes)"
+    static let tailSites: [String: Int] = [
+        "private let tail: (ReplyLinkID, Int, String, [UInt8]) -> Void": 1,
+        "tail: @escaping (ReplyLinkID, Int, String, [UInt8]) -> Void = { _, _, _, _ in },": 1, "self.tail = tail": 2,
+        "case .tail(let end):": 1, tailCall: 1,
+        #"case .tailRefused(let reason): "reply.tail.door." + reason.rawValue"#: 1, #"case .tailDropped: "reply.tail.dropped""#: 1,
+    ]
+
+    /// `sources`: `uncutPathSources()`. With the pins of `greet`, `handle`
+    /// and `requestTail` (6.), which hold the order of each line.
+    static func labelFailures(_ sources: Sources) -> [String] {
+        hostSites(sources, #"\blabel\b"#, labelSites, "a link's label is kept at its hello and handed on at one line alone")
+            + hostSites(sources, #"\btail\b"#, tailSites, "the tail sink is called on one line, in the tail's arm")
+            + hostSites(sources, #"\.\s*asked\s*=(?!=)"#, ["links[id]?.asked = nil": 1, "links[id]?.asked = episode": 1],
+                        "a tail request goes out at one line and is ended at one, the tail's arm")
+    }
+
+    /// `sources`: `uncutPathSources()`. No source of `claimFiles` compares,
+    /// merges or ranks by a label, a claim or a context.
+    static func claimFailures(_ sources: Sources) -> [String] {
+        var failures: [String] = []
+        for file in claimFiles {
+            guard let source = sources.first(where: { $0.name == file }) else {
+                failures.append("\(file) is not read — the lock would be vacuous")
+                continue
+            }
+            for copy in LidGuardStructureTests.constructorScanCopies(source.text) {
+                failures += RecordPath.siteFailures(claimComparisons, in: copy, file: file, allowed: [:],
+                                                    rule: "no label, claim or context is compared, merged or ranked")
+            }
+        }
+        return RecordPath.unique(failures)
+    }
+
+    @Test func noLabelOrClaimIsComparedMergedOrRanked() throws {
+        let sources = try RecordPath.uncutPathSources()
+        let greeted: String = "            links[id]?.label = hello.label\n"
+        let after: (String) -> Sources = { line in Self.host(sources, greeted, greeted + "            " + line + "\n") }
+        let canaries: [(String, Sources)] = [
+            ("two labels compared", after("let zz = links.values.contains { $0.label == hello.label }")),
+            ("a label compared the other way", after("let zz = zzName != link.label")),
+            ("two claims compared", after("if let claim = links[id]?.claim, claim == hello.session { return }")),
+            ("two claims compared by their bytes", after("let zz = link.claim?.bytes.elementsEqual(zzBytes)")),
+            ("a link looked up by its label", after("zzByName[link.label] = id")),
+            ("links ranked by their labels", after("let zz = links.values.sorted { $0.label < $1.label }")),
+            ("links ranked by a key path", after("let zz = zzLinks.map(\\.label)")),
+            ("labels gathered in a set", after("let zz = Set(zzLinks.map { $0.label })")),
+            ("links grouped by claim", after("let zz = Dictionary(grouping: links.values) { zzText($0.claim) }")),
+            ("a switch on a label", after("switch link.label { case \"\": return }")),
+            ("a context searched", after("let zz = zzOffers.first { $0.context.isEmpty }")),
+        ]
+        // #388: one for each of the flow's files.
+        let inTheFlow: [(String, Sources)] = Self.flowFiles.map { file in
+            ("two labels compared in \(file)", Self.appended(sources, file, "\nfunc zz(_ a: Z, _ b: Z) -> Bool { a.label == b.label }"))
+        }
+        let sites: [(String, Sources)] = [
+            ("the label taken from a later frame", Self.host(sources, "            links[id]?.claim = session\n",
+                                                            "            links[id]?.claim = session\n            links[id]?.label = zzLabelOf(session)\n")),
+            ("the tail handed on at a second line", Self.host(sources, "            links[id]?.idle = true\n",
+                                                             "            links[id]?.idle = true\n            tail(id, 0, \"\", [])\n")),
+            ("a request ended by a new report", Self.host(sources, "            links[id]?.idle = true\n",
+                                                         "            links[id]?.idle = true\n            links[id]?.asked = nil\n")),
+        ]
+        let controls: [(String, Sources)] = [
+            ("a claim replaced, handed on and tested for being there", after("links[id]?.claim = hello.session; if links[id]?.idle == true { zzHand(link.claim) }")),
+            ("names that only contain the words", after("let zz = zzLabels2 == 3 && zzClaimant != 4 && contextStates > 5")),
+            ("a whole-line comment", Self.host(sources, greeted, greeted
+                + LidGuardStructureTests.wholeLineCommentsRemoved("            // never link.label == other, never a claim ranked\n") + "\n")),
+        ]
+        Self.expectCanaries(sources, Self.claimFailures, canaries: canaries + inTheFlow, controls: controls)
+        Self.expectCanaries(sources, Self.labelFailures, canaries: sites, controls: [
+            ("names that only contain the words", after("let labels = 0, tails = 1, tailCount = 2, askedAt = 3")),
+        ])
     }
 }

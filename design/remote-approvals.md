@@ -2448,7 +2448,8 @@ verifier are as before, and this change arms nothing.
 one per pairing, in its Secure Enclave; the pairing binds it to the
 phone's key; and the pairing is kept in one item of the data-protection
 keychain. Nothing arms, and the Mac signs nothing but its own self-test,
-which never leaves it.
+which never leaves it (since #388 the same key also signs reply offers and
+their statuses; see "Replies: offers, statuses and deletion").
 
 - **The Mac's key.** Made in the Secure Enclave as a pairing begins,
   under one access control: for signing alone, with no biometry, presence
@@ -2510,8 +2511,8 @@ which never leaves it.
   public half to equal the stored Mac key, signs, and keeps nothing. Any
   other reading signs nothing, with a closed log code
   (`signer.refused.…`). It signs typed messages alone, their bytes from a
-  wire builder; in this build, the self-test alone (#371 adds an offer
-  and a status, which nothing calls).
+  wire builder: the self-test and, called since #388, an offer and a status
+  (#371).
 - **Unpair.** As before (since #382 with every open reply ended by the
   kill switch first): the kill switch, then the live marker removed,
   then the Unpair recorded, then the one item deleted (the phone's key
@@ -2722,7 +2723,8 @@ switch, and the admit list takes in a reply's create-only save; see
 #368 makes the iPhone's half of replies live, behind the phone's own
 Replies switch, and adds Stop Remote Control. The Mac has a Replies
 switch of its own (see "The Replies switch"); it reads the stop for remote
-approvals (see "Stop remote control, approvals"). Both are off by default.
+approvals (see "Stop remote control, approvals") and, since #388, before
+each reply offer. Both switches are off by default.
 
 - **The Replies switch** (Settings › Replies, `RepliesSwitch`). Off by
   default. It takes effect only on a phone with a committed pairing
@@ -2800,8 +2802,10 @@ approvals (see "Stop remote control, approvals"). Both are off by default.
 ## Replies: the Mac's records (#365)
 
 #365 gives the Mac its reply records, in `CloudKitReplyRecords.swift`,
-the Mac's third file that imports CloudKit. No app source names its
-types, so no reply record is written or read live, and nothing is armed.
+the Mac's third file that imports CloudKit. Since #388 the Mac writes offers
+and statuses through it, behind the Replies switch, and deletes them (see
+"Replies: offers, statuses and deletion"). No reply record is read in this
+build, and nothing is armed.
 
 - **Offers and statuses.** The Mac builds the offer and the status
   records (since #371 from the values the Mac signed, and nothing else)
@@ -2817,7 +2821,7 @@ types, so no reply record is written or read live, and nothing is armed.
   Since #371, a record whose own result said saved, under a batch that
   failed, reads as not confirmed. The file builds no container, names no
   database and runs nothing: its operations go to a seam of its own,
-  which no app type adopts.
+  which the live reply database alone adopts (since #388).
 - **The reply.** A reply record is read strictly into the verifier's
   evidence: a `Reply` under a reply's name in the approvals zone, the slot
   from the name alone; the exact field set, each field stored as the wire
@@ -2832,14 +2836,17 @@ types, so no reply record is written or read live, and nothing is armed.
   its type or fields. Only CloudKit's "no record by that ID" reads as
   absent; any other error, or no result, never does. Since #367 the
   approvals record path reads it (see "Stop remote control, approvals").
+  Since #388 the offer flow's round reads it too.
 - **Known answer.** The signing vectors' reply, as its record carries it,
   reads into evidence the Mac's verifier accepts.
 - **Fail closed.** A record outside these rules is refused, never
   repaired.
 - **Locks.** The file imports CloudKit by path, with an exact list of
-  CloudKit names; no app source names its types (since #367, the stop's
-  alone, at pinned lines); its save is pinned create-only, with no
-  deletion (since #367, one: the stop record's, the re-arm's alone).
+  CloudKit names; app sources name its types at pinned lines alone (since
+  #367 for the stop; since #388 for offers, statuses and their deletion).
+  Its save is pinned create-only, with no deletion in it. It builds two
+  deletions: the stop record's, the re-arm's alone (#367), and that of one
+  slot's names (#388), pinned whole.
   The reply wire's names keep one rule
   each: the reply messages on the verifier's message line; the text
   rules on the verifier's text line and the reply text's byte bound; the
@@ -2915,8 +2922,8 @@ remote approvals stay off by default.
 ## Replies: the Mac's offer values (#371)
 
 #371 gives the Mac what one reply offer shows, and its signature over an
-offer and over a status. Nothing in the app calls any of it: no offer is
-built, signed or written, and nothing is armed.
+offer and over a status. Since #388 each has one caller, behind the Replies
+switch, which is off by default. Nothing is armed.
 
 - **What an offer shows** (`ReplyOfferContext`). Built from two claims of
   the session's link and from nothing else: the project label and the end
@@ -2962,8 +2969,9 @@ built, signed or written, and nothing is armed.
   system, and spells no code point, table or cap of the wire: the wire's
   own context rules judge every byte. The gate, the signer's reply
   paths, the signed values and the record saves are pinned whole; each
-  value is built at one site; nothing in the app calls the gate, the
-  signer's reply entries or the record builders.
+  value is built at one site; since #388 the gate, each of the signer's
+  two reply entries and each of the two record builders is called on one
+  line.
 
 ## Replies: the link's frames (#377)
 
@@ -2971,8 +2979,8 @@ built, signed or written, and nothing is armed.
 (`ReplyFrames.swift`). Since #379 the Mac's link host names it, at pinned
 lines, and so does the link's helper; no other app, seam, channel or
 phone source does. Since #382 the app builds the host behind the Replies
-switch alone, which is off by default. No app source starts the helper,
-no offer is made and nothing is delivered.
+switch alone, which is off by default. No app source starts the helper, and
+no reply from a phone is read or delivered by this build.
 
 - **One line, one spelling.** A frame is one line without its line
   break: exactly one JSON object, read by the approvals' one strict
@@ -3064,10 +3072,15 @@ alone, which is off by default (see "The Replies switch").
   list. A `hello` of another version, or one this rule refuses, gets
   `bye` as the host's first and only write, and the link closes.
 - **Frames.** Each frame of the closed set is one event of the slot
-  table. A line the reader refuses, a kind sent the wrong way round, a
-  second `hello` or a `tail` ends the link's slot by the bad-frame row,
-  and the link closes. Every link that closes is reported to the table
-  once.
+  table, but for a `tail` the host asked for. A line the reader refuses, a
+  kind sent the wrong way round, a second `hello`, or a `tail` with no
+  request out ends the link's slot by the bad-frame row, and the link
+  closes. Every link that closes is reported to the table once.
+- **The tail (#388).** For an idle report that stands, the host writes one
+  tail request, and none while another is out on that link. The `tail` is
+  handed on, with the label the link stated, only while that same report
+  stands; otherwise it is dropped with one closed code. A `tail` neither
+  ends nor restores a report.
 - **The reply's text.** It leaves in one frame, to the link its slot was
   minted on, once, right after the switch reads on. `prepare` carries
   its digest alone. Once the frame is written, neither the host nor the
@@ -3078,14 +3091,16 @@ alone, which is off by default (see "The Replies switch").
   every link, stops the ticks and removes the socket, without writing to
   a peer. A reply that was handed over and whose start is not confirmed
   in time, or whose link ends first, stops replies: every slot ends and
-  every link closes, as for a tripwire.
+  every link closes, as for a tripwire. When Replies are switched off or
+  stopped on this Mac, the host starts no further write to a link.
 - **Fail closed.** Anything outside these rules closes the link;
   nothing is repaired.
 - **Locks.** `ReplyLinkHostStructureTests` keeps every source but the
-  host's own file and the Replies switch's lines off its name, keeps it
-  built on one line, its imports exact and its file off
+  host's own file, the Replies switch's lines and, since #388, the offer
+  flow's one line off its name, keeps it built on one line, its imports
+  exact and its file off
   Security, CloudKit, the signer, coding, files, preferences, processes,
-  the network, the environment and any home; it pins the host's four
+  the network, the environment and any home; it pins the host's five
   write lines, the text's one reader, the one table, the switch's two
   writes, the link's handle, the one logger and its closed codes, the
   rule that stops replies and its one call, the session ID's one text
@@ -3180,9 +3195,9 @@ this Mac turns Replies on.
 - **The switch** (Settings › Claude, group Replies). The stored value
   (`remoteApprovalsRepliesEnabled`) reads on only when NapCat's own
   preferences and the defaults search list both hold true. Off, no reply
-  link's host is started: no socket, no link, no timer, no armed file.
-  Under the switch, Settings says that this version does not offer
-  replies yet.
+  link's host is started: no socket, no link, no armed file and no offer.
+  The deletion of the reply records NapCat remembers runs whatever the
+  switch says.
 - **On.** Replies come on only in a build that can reach iCloud, with a
   paired iPhone read at that moment and no stop in force, and only once
   the host answers that it listens. Otherwise they read as not listening,
@@ -3252,7 +3267,10 @@ this Mac turns Replies on.
   own off raise the gear's badge. No iCloud and no paired iPhone show in
   words and raise none, as on the Remote approvals row.
 - **Threads.** The main actor waits for the host in its start and its
-  stop alone. The host never waits for the main actor.
+  stop alone. The host never waits for the main actor. Since #388 offers,
+  statuses and deletions share one queue of their own; it waits on the host
+  at the mint door alone, and neither the host nor the main actor waits on
+  it.
 - **Logs.** Closed codes in the category `replies`.
 - **Fail closed.** Anything that is not read as on, paired and free of a
   stop keeps Replies off or not listening. A stored off that does not
@@ -3265,6 +3283,9 @@ this Mac turns Replies on.
   making on one and its removal on three;
   the host's file off the main queue; the lines that ask for the re-arm,
   the stored switch's writers and every call the app makes on the switch.
+  Since #388 it also keeps the offer flow's one call of the mint door, the
+  launch's one deletion pass, the one function that reads the signer's
+  refusals, and the two lines that tell the policy of a reading.
 
 ## Replies: the plugin in Claude Code (#387)
 
@@ -3354,6 +3375,75 @@ Replies switch alone, which is off by default (see "The Replies switch").
   plugin.
   `ChannelInstallStructureTests` pins the build's copies and comparisons
   and the release check's, whole.
+
+## Replies: offers, statuses and deletion (#388)
+
+#388 gives the Mac its reply offers: one signed record for an idle session,
+one signed status for that offer, and the deletion of both. Offers are made
+behind the Replies switch alone, which is off by default; the deletion of
+what NapCat remembers runs whatever the switch says. No reply from a phone is
+read or delivered by this build, and nothing is armed.
+
+- **One offer for each idle report.** When a session reports that it is
+  idle after finishing a turn, NapCat makes at most one offer for that
+  report. A newer report on the same link ends the older attempt. An
+  attempt begins no sooner than the slot table's spacing after the last
+  offer on that link, on a clock that keeps counting while the Mac sleeps.
+- **The stop first.** An offer needs a read of the stop record, begun after
+  the report, that found no stop. With a stop found, no offer is made. A
+  stop switches Replies off through the one handler that approvals use
+  ("Stop remote control, approvals"). A stop that was not read makes no
+  offer either. The stopped fact is read again right before the slot is
+  minted, and again before anything is signed.
+- **What it shows.** NapCat asks the session for the end of its last message
+  and takes the answer within two seconds, for that report alone. The offer
+  shows the label the link stated and that end, as received, through the one
+  gate ("Replies: the Mac's offer values").
+- **Mint, sign, save.** The host mints the slot only while that same report
+  stands. The offer's times are the mint's own answer, and it ends within
+  ten minutes. The Mac signs exactly what the slot holds, stores the slot's
+  name in its own preferences, and saves the record create-only. An offer or
+  a status that NapCat cannot sign is not written.
+- **What the save answers.** A save that failed, or whose name was taken,
+  ends the slot with no status. A save that is not confirmed ends it
+  `withdrawn`, with its status. After each of them the offer's and the
+  reply's names are deleted at once.
+- **Statuses.** Each slot gets at most one, signed once, with a code of the
+  wire's closed list, and only when its offer was saved or not confirmed.
+  The same signed record is submitted again after 10, 30 and 90 seconds
+  until it is saved. A status that an off asks for is written after the host
+  has stopped. NapCat starts no status write after an Unpair or a replaced
+  pairing.
+- **Once an off is asked.** NapCat starts no further write to a session, and
+  a step that began before signs, stores and submits nothing for an offer
+  any more. An offer whose save returns after it is deleted.
+- **Deletion.** By the names of NapCat's own slots alone, never from a
+  listing. The offer's and the reply's names are deleted normally when the
+  slot ends; all three of a slot's names once more ten minutes after the
+  offer's end time. A deletion that is not confirmed is tried again after
+  10, 30 and 90 seconds, then at the next launch. A name is forgotten only
+  once that last deletion is confirmed. At launch, whatever the switch says
+  and before the host can start, NapCat deletes the records of every slot it
+  still remembers, and once more twenty minutes later; a run that ends
+  sooner leaves the name for the next launch. A stored entry that is not a
+  slot's one spelling names nothing.
+- **The live database** stands behind the same iCloud entitlement check as
+  the approvals', and admits an offer's creation, a status's creation, a
+  fetch of the stop alone or with reply names, and a deletion of one slot's
+  names. It refuses every other operation, the stop record's creation and
+  its deletion included.
+- **Claims.** The label and the end of the message are the session's own
+  statements, shown as received.
+- **Logs.** Closed codes and counts: never a label, a message, a text, a
+  digest, a key or a signature.
+- **Fail closed.** Anything above that is missing, late or not readable
+  makes no offer. Nothing is repaired.
+- **Locks.** The flow, the statuses and the remembered names are three files
+  that hold no lock, wait on no queue by name, name no preferences and print
+  nothing. The host's three hand-overs to them are pinned whole. Each door,
+  each signature, each save, the stop's read and the deletion has one call
+  site. The remembered names are read on one line, from NapCat's own
+  preferences alone, and written on one.
 
 ## Replies: installing the plugin (#390)
 

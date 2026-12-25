@@ -33,11 +33,26 @@ struct RepliesPairingTests {
         return (pairing, replies)
     }
 
+    /// The same, the offers wired as the app's factory wires them: the flow,
+    /// the desk and the signer over the pairing world's one slot and its
+    /// enclave.
+    static func wired() throws -> (PairingWorld, WiredOfferWorld) {
+        let pairing = PairingWorld()
+        let replies = try WiredOfferWorld(slot: (pairing.keys, pairing.enclave), holdsPairing: false)
+        pairing.onKillSwitch = { replies.controller.unpaired() }
+        pairing.onWillCommit = { replies.controller.pairingReplaced() }
+        pairing.onDidCommit = { replies.controller.reconcile() }
+        return (pairing, replies)
+    }
+
+    static func watch(_ pairing: PairingWorld, _ replies: RepliesWorld) -> Seen {
+        watch(pairing, socket: replies.link.socketPath, armed: replies.armedFile)
+    }
+
     /// Notes, at the first call of each kind, whether anything of Replies
     /// still runs.
-    static func watch(_ pairing: PairingWorld, _ replies: RepliesWorld) -> Seen {
+    static func watch(_ pairing: PairingWorld, socket: String, armed: String) -> Seen {
         let seen = Seen()
-        let (socket, armed) = (replies.link.socketPath, replies.armedFile)
         let quiet: @Sendable () -> Bool = {
             !FileManager.default.fileExists(atPath: socket) && !FileManager.default.fileExists(atPath: armed)
         }
@@ -56,36 +71,68 @@ struct RepliesPairingTests {
 
     /// The live marker goes right after the replies' stop: no read of the
     /// slot and no use of the enclave comes between, and by then nothing of
-    /// Replies runs, whatever a key read or a session's side is doing.
+    /// Replies runs, whatever a key read, a signature or a session's side is
+    /// doing. The offers are wired: once the signature that was out returns,
+    /// nothing more is signed, stored, submitted or told.
     @Test func unpairEndsRepliesBeforeThePairingIsTouched() async throws {
-        let (pairing, replies) = try Self.joined()
+        let (pairing, replies) = try Self.wired()
         _ = try PairingControllerTests.paired(pairing)
         await replies.turnOn()
+        let offers = replies.offers
+        let (session, _, slot) = try offers.published("zz-claim-open")
+        // A signature that does not return until this row lets it go, or
+        // until long after its bound.
+        let signing = DispatchSemaphore(value: 0)
+        let isOut = ReplyOfferWorld.Held(false)
+        let began = ApprovalsInbox<Void>()
+        offers.onSign.next {
+            isOut.value = true
+            began.put(())
+            _ = signing.wait(timeout: .now() + 30)
+            isOut.value = false
+        }
+        let (busy, _) = try offers.joined("zz-claim-busy")
+        offers.advance(.milliseconds(2_500))
+        offers.answerRound()
+        #expect(busy.say(ReplyLinkWorld.tail(Array(ReplyOfferWorld.tail.utf8))))
+        #expect(began.next() != nil, "a signature is out")
         // A verifier held in its key read, and a peer that reads nothing.
-        let (session, id) = try replies.link.idle()
-        let slot = try replies.link.mint(id)
-        replies.link.keyReads.hold()
-        defer { replies.link.keyReads.release() }
-        replies.link.started.receive(try ReplyFixtures.signed(slot: slot, shown: ReplyFixtures.shown))
-        #expect(replies.link.keyReads.started.next() != nil)
+        let keyReads = ReplyLinkWorld.KeyReads()
+        keyReads.hold()
+        defer {
+            signing.signal()
+            keyReads.release()
+        }
+        pairing.items.setObserver { if $0 == "read" { keyReads.record(onHostQueue: false) } }
+        offers.host.receive(try ReplyFixtures.signed(slot: slot, shown: ReplyFixtures.shown))
+        #expect(keyReads.started.next() != nil)
         let deaf = try #require(ReplyLinkRawPeer(replies.link.socketPath))
         #expect(deaf.write(ReplyFrames.line(ReplyLinkWorld.hello("zz-claim-deaf"), form: .link)))
         #expect(replies.link.audits.next(where: { $0 == "reply.link.admitted" }) != nil)
 
-        let seen = Self.watch(pairing, replies)
+        let seen = Self.watch(pairing, socket: replies.link.socketPath, armed: replies.armedFile)
         let (makes, restores, signs) = (pairing.enclave.makeCount, pairing.enclave.restoreCount, pairing.enclave.signCount)
+        let (kept, submitted) = (offers.kept.all, offers.database.held.submitted.count)
         let start = ContinuousClock.now
         pairing.controller.unpair()
         let took = start.duration(to: .now)
-        #expect(took < .seconds(5), "\(took)")
+        #expect(took < .seconds(5) && isOut.value, "\(took)")
         #expect(Array(pairing.order.all.prefix(2)) == ["killSwitch", "marker.delete"], "\(pairing.order.all)")
         #expect(seen["marker.delete"] == true, "at the marker's removal nothing of Replies runs")
         #expect((pairing.enclave.makeCount, pairing.enclave.restoreCount, pairing.enclave.signCount) == (makes, restores, signs))
         #expect(replies.lines.last == .ended(.unpaired) && replies.controller.phase == .off)
-        #expect(replies.values == [true, false] && replies.stored as? Bool == false, "Unpair writes Replies off")
+        #expect(replies.writes == [true, false] && replies.stored as? Bool == false, "Unpair writes Replies off")
         #expect(replies.link.statuses.all.isEmpty, "no status is asked for an Unpair")
         #expect(session.closed())
         #expect(pairing.controller.paneState == .notPaired)
+        // The signature that was out returns: one more by the enclave, and
+        // nothing after it but the two offers' deletions.
+        signing.signal()
+        offers.settle()
+        #expect(pairing.enclave.signCount == signs + 1 && pairing.enclave.restoreCount == restores)
+        #expect(offers.kept.all == kept && offers.offers.count == 1 && offers.statuses.isEmpty)
+        #expect(offers.deletions.count == offers.database.held.submitted.count - 1 && offers.database.held.submitted.count >= submitted)
+        #expect(offers.refusals.all.isEmpty && replies.told.all.isEmpty && offers.lines.all == [.published, .overtaken], "\(offers.lines.all)")
         // Kept: a stored on does not bring them back.
         replies.stored = true
         replies.controller.reconcile()
@@ -93,18 +140,19 @@ struct RepliesPairingTests {
         #expect(replies.controller.phase == .off)
     }
 
+    /// With the offers wired, over the pairing's own slot.
     @Test func tryAgainEndsRepliesToo() async throws {
-        let (pairing, replies) = try Self.joined()
+        let (pairing, replies) = try Self.wired()
         _ = try PairingControllerTests.paired(pairing)
         pairing.items.setFailDeletes(true)
         pairing.controller.unpair()
         #expect(pairing.controller.paneState == .unpairFailed)
         await replies.turnOn()
         pairing.items.setFailDeletes(false)
-        let seen = Self.watch(pairing, replies)
+        let seen = Self.watch(pairing, socket: replies.link.socketPath, armed: replies.armedFile)
         pairing.controller.retryUnpair()
         #expect(seen["marker.delete"] == true && seen["keychain.delete"] == true)
-        #expect(replies.lines.last == .ended(.unpaired) && replies.values.last == false)
+        #expect(replies.lines.last == .ended(.unpaired) && replies.writes.last == false)
         replies.expectNothingRuns("Try Again")
     }
 

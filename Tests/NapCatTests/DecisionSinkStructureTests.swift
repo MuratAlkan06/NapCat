@@ -3632,8 +3632,10 @@ struct DecisionSinkStructureTests {
     /// (#379, deliberate): and the reply link host's road, as its own
     /// structure suite holds it. AMENDED (the Replies switch, deliberate):
     /// and the switch's, as its own.
+    // AMENDED (#388, deliberate): and the reply records', as their own (was:
+    // the pins of the five lists before it).
     static let replyPins: [WholePin] = ReplyVerifierTests.pins + ReplySlotTableTests.pins + ReplySlotTableTests.roadPins
-        + ReplyLinkHostStructureTests.pins + RepliesStructureTests.pins
+        + ReplyLinkHostStructureTests.pins + RepliesStructureTests.pins + CloudKitReplyRecordStructureTests.pins
     /// Every pin of this suite that reads the four targets' sources, by
     /// name (the raw-text scalar lock among them: it reads any text).
     static var sourcePins: [(name: String, failures: (Sources) -> [String])] {
@@ -4787,7 +4789,25 @@ struct DecisionSinkStructureTests {
     /// log's, the armed file's, its effects' and its note's, the host's own,
     /// the table's, the approvals toggle's, the key list and the reply
     /// socket's name.
+    // AMENDED (#388, deliberate): and six the reply records' two whole pins
+    // name: the slot deletion's result holder, the request ceiling's type,
+    // the two wires' record types and the offer's and the status's field
+    // tables. With the offer's end, one hundred and forty-one (was: one
+    // hundred and thirty-four). And the refused signature's type, which the
+    // Replies switch's pins name: one hundred and forty-two. And the nine
+    // types the Replies switch's builder and sinks name: the live reply
+    // database's maker, its seam and its writer, the signer and its enclave,
+    // the offer flow and its doors, the names' store and the status desk: one
+    // hundred and fifty-one.
     static let homeDeclarations: [String: [String: Int]] = [
+        // #388: and the reply database's seam and the records' writer.
+        CloudKitReplyRecordStructureTests.file: ["class SlotRemoval": 1, "protocol ReplyRecordDatabase": 1, "struct ReplyRecordWriter": 1],
+        // #388: the other types the Replies switch's builder and sinks name.
+        "CloudKitMessageSender.swift": ["class CloudKitMessageSender": 1],
+        "MacEnclaveSigner.swift": ["struct MacEnclaveSigner": 1],
+        "ReplyOfferFlow.swift": ["class ReplyOfferDoors": 1, "class ReplyOfferFlow": 1],
+        "ReplyRecordNames.swift": ["class ReplyRecordNames": 1],
+        "ReplyStatusDesk.swift": ["class ReplyStatusDesk": 1],
         "ReplyVerifier.swift": [
             "enum ReplyVerification": 1, "enum ReplyVerifier": 1, "struct ReplyEvidence": 1, "struct ReplyVerifierAudit": 1,
             "struct VerifiedReply": 1],
@@ -4799,7 +4819,9 @@ struct DecisionSinkStructureTests {
             "enum ReplyKillCause": 1, "enum ReplyMint": 1, "enum ReplySlotEvent": 1,
             // The Replies switch: the table's own type, whose cap its
             // construction line hands the host.
-            "struct ReplySlotTable": 1],
+            "struct ReplySlotTable": 1,
+            // #388: the offer's end, which the table's and the host's lines name.
+            "enum ReplyOfferEnd": 1],
         // The Replies switch's own types, which its whole pins name.
         ReplyLinkHostStructureTests.switchFile: ["class RepliesController": 1, "enum RepliesArmedFile": 1, "enum RepliesLog": 1],
         ReplyLinkHostStructureTests.policyFile: ["enum RepliesEffect": 1, "enum RepliesNote": 1],
@@ -4819,7 +4841,8 @@ struct DecisionSinkStructureTests {
         "PairingV2.swift": ["enum PairingV2": 1],
         "ReplySigning.swift": ["enum ReplySigning": 1],
         "ReplyTextPolicy.swift": ["enum ReplyTextPolicy": 1],
-        "ReplyWire.swift": ["enum ReplyKind": 1, "enum ReplyWire": 1],
+        // #388: and its record types and two field tables.
+        "ReplyWire.swift": ["enum ReplyKind": 1, "enum ReplyWire": 1, "enum OfferField": 1, "enum RecordType": 1, "enum StatusField": 1],
         ApprovalChannelStructureTests.intakeFile: [
             "class ApprovalIntake": 1, "enum ApprovalAuditEvent": 1, "protocol ApprovalRecordSink": 1, "struct Entry": 1,
             "typealias ConnectionKey": 1],
@@ -4835,7 +4858,9 @@ struct DecisionSinkStructureTests {
         "LidGuardController.swift": ["class LidGuardController": 1, "struct LidGuardBusySample": 1, "typealias ClaudeBusyProvider": 1],
         "LidGuardPolicy.swift": [
             "enum LidGuardArmingState": 1, "enum LidGuardGateDecision": 1, "enum LidGuardPolicy": 1, "struct LidGuardGateInputs": 1,
-            "struct WaitingPromptCounts": 1],
+            "struct WaitingPromptCounts": 1,
+            // #388: the request ceiling's type.
+            "enum LidGuardTuning": 1],
         "MenuStateModel.swift": ["class MenuStateModel": 1, "enum PanelSeverity": 1, "struct PanelLine": 1],
         PairingStructureTests.slotFile: ["enum PairedPhoneRead": 1, "struct PairedKeyStore": 1, "struct PairedPhone": 1],
         // The extraction of `PairedSignature`: its two types, and the paired
@@ -4846,7 +4871,10 @@ struct DecisionSinkStructureTests {
         PairingStructureTests.ceremonyFile: ["enum PairingEvent": 1, "struct PairingCandidate": 1, "struct PairingCeremonyState": 1],
         PairingStructureTests.controllerFile: ["enum PairingPaneState": 1],
         // #355: the signer's three types, which the extension pins name.
-        "MacSigner.swift": ["enum MacKeyRead": 1, "struct MacKeyBlock": 1, "struct RestoredMacKey": 1],
+        // #388: and a refused signature's, which the class of refusals
+        // names, and the signer's own.
+        "MacSigner.swift": ["enum MacKeyRead": 1, "struct MacKeyBlock": 1, "struct RestoredMacKey": 1, "enum MacSignerRefusal": 1,
+                            "struct MacSigner": 1],
         PairingStructureTests.sheetFile: ["struct PairingSheetContent": 1, "struct QRCodeView": 1],
         "SettingsContent.swift": ["enum SettingsPane": 1, "enum SettingsRow": 1, "struct SettingsPaneContent": 1],
         "UpdateVersion.swift": ["struct ReleaseVersion": 1],
@@ -4865,7 +4893,8 @@ struct DecisionSinkStructureTests {
         declaringFile: [
             "enum ApprovalEvent": 1, "struct ApprovalDecision": 1, "struct ApprovalLifecycle": 1, "struct ApprovalTransition": 1,
             "struct PromptID": 1],
-        "ApprovalWire.swift": ["enum ApprovalWire": 1, "enum Verdict": 1],
+        // #388: and its record types, which share the reply wire's name.
+        "ApprovalWire.swift": ["enum ApprovalWire": 1, "enum Verdict": 1, "enum RecordType": 1],
     ]
 
     /// `sources`: `uncutSources()`. In every scan copy of every file.
@@ -4928,9 +4957,13 @@ struct DecisionSinkStructureTests {
         // the reply road's twenty-two, which its whole pins name; then one
         // hundred and twenty-four, with the link host's fifteen, which the
         // host's whole pins name; then one hundred and thirty-four, with
-        // the Replies switch's ten, which its whole pins name.
+        // the Replies switch's ten, which its whole pins name. AMENDED
+        // (#388): one hundred and thirty-five, with the offer's end; then
+        // one hundred and forty-one, with the six the reply records' whole
+        // pins name; then one hundred and forty-two, with the refused
+        // signature's.
         let homes: [String] = Self.homeDeclarations.values.flatMap { $0.keys }
-        #expect(homes.count == 134 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
+        #expect(homes.count == 151 && Self.homeDeclarations.values.allSatisfy { $0.values.allSatisfy { $0 == 1 } }, "\(homes.count) homes")
         let imported: Set<String> = modules.union(["DispatchSource", "DispatchQueue", "P256", "SHA256", "Int32", "Sendable", "Equatable"])
         #expect(homes.allSatisfy { !imported.contains(Self.asciiWords($0).last ?? "") }, "a home borrows an imported name: \(homes.sorted())")
         let intake: String = ApprovalChannelStructureTests.intakeFile
@@ -5003,7 +5036,7 @@ struct DecisionSinkStructureTests {
         }
     }
 
-    /// The reply road joins every whole pin (#379): its eleven pins are read
+    /// The reply road joins every whole pin (#379): its twelve pins are read
     /// with this suite's, so no type in the four targets is declared with a
     /// name their lines spell but at its home. A type named like the system
     /// random source the slot ID's pinned body draws from, in a new file, is
@@ -5011,9 +5044,20 @@ struct DecisionSinkStructureTests {
     /// inside the table is caught too.
     @Test func theReplyRoadJoinsEveryWholePin() throws {
         let sources = try Self.uncutSources()
-        #expect(Self.replyPins.count == 11 + ReplyLinkHostStructureTests.pins.count + RepliesStructureTests.pins.count
-                && ReplyLinkHostStructureTests.pins.count == 26 && RepliesStructureTests.pins.count == 17,
-                "the reply road's pins: \(Self.replyPins.count)")
+        // AMENDED (#388, deliberate): the host's tail door and its step join,
+        // and its offer door and that step (was: 26); the table's pin of an
+        // offer's end joins (was: 11). And the reply records' two join (was:
+        // the counts of the lists before them). And the Replies switch's
+        // class of refused signatures, the closure it runs, its launch
+        // member and the host's three sinks (was: 17). One count a line.
+        let hostPins: Int = ReplyLinkHostStructureTests.pins.count
+        let switchPins: Int = RepliesStructureTests.pins.count
+        let recordPins: Int = CloudKitReplyRecordStructureTests.pins.count
+        let road: Int = 12 + hostPins + switchPins + recordPins
+        #expect(Self.replyPins.count == road, "the reply road's pins: \(Self.replyPins.count)")
+        #expect(hostPins == 30, "the reply road's pins, the link host's: \(hostPins)")
+        #expect(switchPins == 23, "the reply road's pins, the Replies switch's: \(switchPins)")
+        #expect(recordPins == 2, "the reply road's pins, the reply records': \(recordPins)")
         for pin in Self.replyPins {
             #expect(Self.allWholePins.contains { $0.file == pin.file && $0.declared == pin.declared && $0.whole == pin.whole },
                     "'\(pin.declared)' in \(pin.file) is read with every whole pin")

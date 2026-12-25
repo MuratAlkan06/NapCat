@@ -2,9 +2,9 @@ import CryptoKit
 import Foundation
 import NapCatWire
 
-// F4 replies: the Mac's reply verifier. Unwired: the reply link's host is
-// its one caller, and no app source builds a host, so nothing reads a reply
-// record or applies a result yet.
+// F4 replies: the Mac's reply verifier. The reply link's host is its one
+// caller, and the app builds that host behind the Replies switch alone. No
+// reply record is read in this build.
 //
 // THE ONE PLACE a reply record's reading becomes a reply the table may
 // prepare (lint-locked: this file builds `VerifiedReply` once, after the

@@ -504,17 +504,31 @@ struct ReplyOfferValueStructureTests {
         }).isEmpty)
     }
 
-    // MARK: - 4. No caller
+    // MARK: - 4. The callers, each on its pinned line
 
     /// The gate's names outside its file: the signer's terms and its label
     /// check alone.
+    // AMENDED (#388, deliberate): and the offer flow's three lines: its one
+    // call of the gate, and the two functions that take what it gave (was:
+    // the signer's lines alone).
     static let gateNameSites: [String: [String: Int]] = [
         signerFile: ["let shown: ReplyOfferShown": 1, "let shown: ReplyOfferShown = terms.shown": 1,
                      "pairing.count == ApprovalSigning.digestByteCount && ReplyOfferContext.keeps(label: label)": 1],
+        flowFile: [ReplyOfferFlowStructureTests.gateLine: 1, "func offer(on link: ReplyLinkID, showing shown: ReplyOfferShown?) {": 1,
+                   "func signInTurn(_ slot: ReplySlotID, minted: Int, expires: Int, _ shown: ReplyOfferShown) {": 1],
     ]
+    /// #388: the offer flow's file, the one caller of the gate and of the
+    /// offer's signature.
+    static let flowFile = ReplyOfferFlowStructureTests.file
     /// The signer's reply names outside its file: the record file's two
     /// builders, their two field readers and the writer's two saves, each
     /// naming a signed value.
+    // AMENDED (#388, deliberate): and the status desk's five lines: the
+    // status's terms built once, held and handed to the one signature, and
+    // the one signed status (was: the record file's six lines alone).
+    // AMENDED (#388, deliberate): and the offer flow's two: the one offer's
+    // signature with its terms, and the signed offer's one hand-over (was:
+    // no offer signed).
     static let signerNameSites: [String: [String: Int]] = [
         recordFile: ["static func makeOfferRecord(_ offer: SignedReplyOffer) -> CKRecord? {": 1,
                      "static func offerValue(_ field: ReplyWire.OfferField, of offer: SignedReplyOffer) -> CKRecordValue? {": 1,
@@ -522,7 +536,15 @@ struct ReplyOfferValueStructureTests {
                      "static func statusValue(_ field: ReplyWire.StatusField, of status: SignedReplyStatus) -> CKRecordValue? {": 1,
                      "func save(_ offer: SignedReplyOffer, completion: @escaping @Sendable (ReplyRecordSave) -> Void) {": 1,
                      "func save(_ status: SignedReplyStatus, completion: @escaping @Sendable (ReplyRecordSave) -> Void) {": 1],
+        deskFile: ["var held: ReplyStatusTerms?": 1, "var signed: SignedReplyStatus?": 1,
+                   "slots[slot]?.held = ReplyStatusTerms(slot: slot, code: Self.wireCode(code), time: clock().wall, reply: reply)": 1,
+                   "private func sign(_ slot: ReplySlotID, _ terms: ReplyStatusTerms) {": 1,
+                   "let answer = signer.signStatus(terms)": 1],
+        // The signature's line names the entry and its terms.
+        flowFile: [ReplyOfferFlowStructureTests.signLine: 2, "private func submit(_ offer: SignedReplyOffer, from count: Int) {": 1],
     ]
+    /// #388: the status desk's file, the one caller of the status's entry.
+    static let deskFile = "ReplyStatusDesk.swift"
     static let gateNames = #"\b(?:ReplyOfferContext|ReplyOfferShown)\b"#
     static let signerNames = #"\b(?:signOffer|signStatus|ReplyOfferTerms|ReplyStatusTerms|SignedReplyOffer|SignedReplyStatus|SlotPairing|MacSigned|MacSignable)\b"#
 
@@ -533,26 +555,31 @@ struct ReplyOfferValueStructureTests {
             for copy in LidGuardStructureTests.constructorScanCopies(uncut) {
                 if name != gateFile {
                     failures += RecordPath.siteFailures(gateNames, in: copy, file: name, allowed: gateNameSites[name] ?? [:],
-                                                        rule: "nothing calls the gate: its names stand outside its file on the signer's pinned lines alone")
+                                                        rule: "the offer flow calls the gate, on one line: its names stand outside its file there and on the signer's pinned lines alone")
                 }
                 if name != signerFile {
                     failures += RecordPath.siteFailures(signerNames, in: copy, file: name, allowed: signerNameSites[name] ?? [:],
-                                                        rule: "nothing calls the signer's reply entries: the signed values stand on the record file's pinned lines alone")
+                                                        rule: "the signer's reply entries and values stand on the record file's, the status desk's and the offer flow's pinned lines alone: one status signature, one offer's")
                 }
             }
         }
         for (file, lines) in gateNameSites.merging(signerNameSites, uniquingKeysWith: { $0.merging($1) { $0 + $1 } }) {
             for line in lines.keys where !RecordPath.text(file, in: sources).contains(line) {
-                failures.append("'\(line.prefix(60))' is not in \(file) — the no-caller lock would be vacuous")
+                failures.append("'\(line.prefix(60))' is not in \(file) — the callers' lock would be vacuous")
             }
         }
         return RecordPath.unique(failures)
     }
 
-    @Test func nothingCallsTheGateTheSignersReplyEntriesOrTheBuilders() throws {
+    // AMENDED (#388, deliberate): the status desk's one signature and the
+    // lines that hold its values (was: nothing calls the signer's reply
+    // entries). AMENDED (#388, deliberate): and the offer flow's one call of
+    // the gate and its one signature (was: nothing calls the gate, and
+    // nothing signs an offer).
+    @Test func theGateTheSignersReplyEntriesAndTheBuildersAreCalledOnPinnedLinesAlone() throws {
         let sources = try RecordPath.uncutPathSources()
         #expect(Self.callerFailures(sources).isEmpty, "\(Self.callerFailures(sources))")
-        #expect(CloudKitReplyRecordStructureTests.unwiredFailures(sources).isEmpty, "the record file's builders and writer: no caller")
+        #expect(CloudKitReplyRecordStructureTests.unwiredFailures(sources).isEmpty, "the record file's builders and writer: named on pinned lines alone")
         let mutants: [(String, Sources)] = [
             ("the app runs the gate", Self.mutate(sources, "NapCatApp.swift") { $0 + "\nlet zz = ReplyOfferContext.shown(label: [], tail: [])" }),
             ("the table holds a shown value", Self.mutate(sources, "ReplySlots.swift") { $0 + "\nlet zz: ReplyOfferShown? = nil" }),
@@ -562,6 +589,17 @@ struct ReplyOfferValueStructureTests {
                 $0 + "\nfunc zz(s: MacSigner, t: T) { _ = s.signStatus(t) }" }),
             ("a channel source holds a signed offer", Self.mutate(sources, ApprovalChannelStructureTests.serverPath) {
                 $0 + "\nlet zz: SignedReplyOffer? = nil" }),
+            ("a second status signature in the desk", Self.mutate(sources, Self.deskFile) {
+                $0 + "\nfunc zz(s: MacSigner, t: T) { _ = s.signStatus(t) }" }),
+            ("an offer signed in the desk", Self.mutate(sources, Self.deskFile) {
+                $0 + "\nfunc zz(s: MacSigner, t: T) { _ = s.signOffer(t) }" }),
+            ("a second offer signature in the flow", Self.mutate(sources, Self.flowFile) {
+                $0 + "\nfunc zz(s: MacSigner, t: T) { _ = s.signOffer(t) }" }),
+            ("a status signed in the flow", Self.mutate(sources, Self.flowFile) {
+                $0 + "\nfunc zz(s: MacSigner, t: T) { _ = s.signStatus(t) }" }),
+            ("another member of the gate in the flow", Self.mutate(sources, Self.flowFile) {
+                $0 + "\nfunc zz(_ t: [UInt8]) -> Bool { ReplyOfferContext.keeps(label: t) }" }),
+            ("the flow keeps a shown value", Self.mutate(sources, Self.flowFile) { $0 + "\nvar zz: ReplyOfferShown? = nil" }),
             ("the record file names the terms", Self.mutate(sources, Self.recordFile) { $0 + "\nfunc zz(_ t: ReplyOfferTerms) {}" }),
             ("the verifier takes the signer's answer", Self.mutate(sources, "ReplyVerifier.swift") { $0 + "\nfunc zz(_ a: MacSigned<Int>) {}" }),
         ]

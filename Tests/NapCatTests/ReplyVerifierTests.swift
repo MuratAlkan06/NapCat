@@ -629,7 +629,19 @@ struct ReplyVerifierTests {
     /// The wire's records and tokens: on the verifier's three lines; in the
     /// record file, the signing file and the gate's file, by member
     /// (`wireMemberFiles`).
-    static let wireSites: [String: [String: Int]] = [verifierFile: [kindRead: 1, versionCheck: 1, messageBuilt: 1]]
+    // AMENDED (#388, deliberate): and on the live reply database's check's
+    // four lines in the container's file, a name's reading and the zone (was:
+    // the verifier's three lines alone). AMENDED (#388, deliberate): and on
+    // the status desk's one line, the wire's code for the table's (was: none).
+    static let wireSites: [String: [String: Int]] = [verifierFile: [kindRead: 1, versionCheck: 1, messageBuilt: 1],
+                                                     "CloudKitMessageSender.swift": replyCheckWireLines,
+                                                     "ReplyStatusDesk.swift": [deskCodeLine: 1]]
+    static let deskCodeLine = "static func wireCode(_ code: ReplyStatusCode) -> ReplyWire.StatusCode {"
+    static let replyCheckWireLines: [String: Int] = [
+        "guard isInApprovalsZone(id), case .reply? = ReplyWire.readName(id.recordName) else { return false }": 1,
+        "switch ReplyWire.readName(id.recordName) {": 1, "switch ReplyWire.readName(record.recordID.recordName) {": 1,
+        "id.zoneID.zoneName == ReplyWire.zoneName && id.zoneID.ownerName == CKCurrentUserDefaultName": 1,
+    ]
     /// What the record file may name of `ReplyWire`, each as
     /// `ReplyWire.<member>`, and nothing else of it: the record types, the
     /// zone, the version, the field tables and their encrypted lists, the
@@ -683,7 +695,7 @@ struct ReplyVerifierTests {
                                                     rule: "the app names the offer's and the status's message on the signer's one line each alone")
                 guard let listed = wireMemberFiles[name] else {
                     failures += RecordPath.siteFailures(#"\bReplyWire\b"#, in: copy, file: name, allowed: wireSites[name] ?? [:],
-                                                        rule: "the app names the reply wire on the verifier's pinned lines and, by member, in its listed files alone")
+                                                        rule: "the app names the reply wire on the verifier's, the live reply check's and the status desk's pinned lines and, by member, in its listed files alone")
                     continue
                 }
                 let members: [String] = wireMembers(in: copy)
@@ -920,6 +932,13 @@ struct ReplyVerifierTests {
                 $0 + "\nlet zz: Any = (\\Box.offerMessage)" }),
             ("the status message named in a seam source", Self.mutate(sources, "Sources/NapCatSeam/SeamSocket.swift") {
                 $0 + "\nlet zz = \"x\".statusMessage" }),
+            // #388: the live reply check's lines in the container's file.
+            ("a further wire name in the container's file", Self.mutate(sources, "CloudKitMessageSender.swift") {
+                $0 + "\nenum ZZ { static let zz = ReplyWire.remoteStopName }" }),
+            ("the live reply check reading a name otherwise", Self.mutate(sources, "CloudKitMessageSender.swift") {
+                $0.replacingOccurrences(of: "case .reply? = ReplyWire.readName(id.recordName) else", with: "ReplyWire.readName(id.recordName) != nil else") }),
+            ("a wire code read from a text in the status desk", Self.mutate(sources, "ReplyStatusDesk.swift") {
+                $0 + "\nenum ZZ { static let zz = ReplyWire.StatusCode.read(\"withdrawn\") }" }),
             // #371: the signing file and the gate's file, each at its lines.
             ("a second offer message in the signer", Self.mutate(sources, Self.signerFile) {
                 $0 + "\nenum ZZ { static let zz = ReplySigning.offerMessage }" }),
@@ -1038,7 +1057,8 @@ struct ReplyVerifierTests {
         // one table, its clock's default, the evidence's two doors, the
         // events it applies, and its one call of the verifier.
         hostFile: [
-            "private lazy var table: ReplySlotTable = ReplySlotTable(repliesOn: { [weak self] in self?.running == true }, lifetime: lifetime)": 2,
+            // AMENDED (#388, deliberate): the table reads the switch (was: the latch).
+            "private lazy var table: ReplySlotTable = ReplySlotTable(repliesOn: { [weak self] in self?.isOn == true }, lifetime: lifetime)": 2,
             "now: @escaping () -> ReplyClockReading = ReplyClock.now,": 1, "func receive(_ evidence: ReplyEvidence) {": 1,
             "private func hand(_ evidence: ReplyEvidence) {": 1,
             "private func answered(_ event: ReplySlotEvent, on id: ReplyLinkID, at reading: ReplyClockReading) {": 1,
@@ -1059,7 +1079,17 @@ struct ReplyVerifierTests {
         ],
         // AMENDED (the Replies switch, deliberate): the line that builds the
         // host reads the table's own cap as the lifetime.
-        ReplyLinkHostStructureTests.switchFile: [ReplyLinkHostStructureTests.construction: 1],
+        // AMENDED (#388, deliberate): and the three lines that hand the
+        // names' store, the status desk and the offer flow the clock (was:
+        // the host's line alone).
+        ReplyLinkHostStructureTests.switchFile: [ReplyLinkHostStructureTests.construction: 1, RepliesStructureTests.namesLine: 1,
+                                                 RepliesStructureTests.deskLine: 1, RepliesStructureTests.flowClockLine: 1],
+        // AMENDED (#388, deliberate): and the offer flow's two lines that
+        // read the table's own mint spacing (was: none).
+        ReplyOfferFlowStructureTests.file: [
+            "if let minted = mints[link], let rest = rest(of: ReplySlotTable.mintSpacing, since: minted) {": 1,
+            "mints = mints.filter { rest(of: ReplySlotTable.mintSpacing, since: $0.value) != nil }": 1,
+        ],
     ]
 
     /// `sources`: `ApprovalRecordPathStructureTests.uncutPathSources()`
@@ -1083,7 +1113,8 @@ struct ReplyVerifierTests {
     /// lines alone: the link host's, which build the one table and call the
     /// verifier once; the record file's reading of the evidence and its
     /// redaction; the latest wall time in the record file and the signer;
-    /// and the table's own cap on the line that builds the host.
+    /// the table's own cap on the line that builds the host; and its mint
+    /// spacing on the offer flow's two.
     @Test func theReplyPathsTypesAreNamedInItsOwnFilesAndOnTodaysLinesAlone() throws {
         let sources = try RecordPath.uncutPathSources()
         #expect(Self.replyTypeNameFailures(sources).isEmpty, "\(Self.replyTypeNameFailures(sources))")
@@ -1120,6 +1151,8 @@ struct ReplyVerifierTests {
             ("the Replies switch builds a table", Self.mutate(sources, ReplyLinkHostStructureTests.switchFile) {
                 $0 + "\nenum ZZ { static let zz = ReplySlotTable(repliesOn: { true }, lifetime: { 600 }) }" }),
             ("the link host reads the clock itself", Self.mutate(sources, Self.hostFile) { $0 + "\nenum ZZ { static let zz = ReplyClock.now() }" }),
+            ("the offer flow builds a table", Self.mutate(sources, ReplyOfferFlowStructureTests.file) {
+                $0 + "\nenum ZZ { static let zz = ReplySlotTable(repliesOn: { true }, lifetime: { 600 }) }" }),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != sources.map { $0.text }, "canary '\(name)' did not apply")

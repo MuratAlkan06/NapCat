@@ -78,7 +78,8 @@ final class RepliesWorld {
                 drops += 1
                 onDrop()
             },
-            makeHost: { [unowned self] halted in
+            sweepRecords: {},
+            makeHost: { [unowned self] _, halted in
                 built += 1
                 let host = Self.host(link, told: told, halted: halted)
                 link.host = host
@@ -93,7 +94,7 @@ final class RepliesWorld {
     nonisolated static func host(_ link: ReplyLinkWorld, told: ApprovalsInbox<ReplyLinkHost.Halt>,
                                  halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {
         let (audits, statuses, idles, clock) = (link.audits, link.statuses, link.idles, link.clock)
-        let host = ReplyLinkHost(socketPath: link.socketPath, keys: link.keys, lifetime: { 600 }, idle: { idles.put($0) },
+        let host = ReplyLinkHost(socketPath: link.socketPath, keys: link.keys, lifetime: { 600 }, idle: { idles.put($0, $1) },
                                  status: { statuses.put(ReplyLinkWorld.Status(slot: $0, code: $1, reply: $2)) },
                                  halted: { halted($0); told.put($0) }, audit: { audits.put($0.code) }, now: { clock.reading() },
                                  limits: ReplyLinkWorld.slow)
@@ -562,7 +563,8 @@ struct RepliesControllerTests {
     @Test func theAppsHostListensAtTheReplySocketsPathAndTellsItsSink() throws {
         let link = try ReplyLinkWorld(start: false)
         let told = ApprovalsInbox<ReplyLinkHost.Halt>()
-        let host = RepliesController.liveHost(socketPath: link.socketPath, keys: link.keys, halted: { told.put($0) })
+        let host = RepliesController.liveHost(socketPath: link.socketPath, keys: link.keys, database: nil, names: nil, queue: DispatchQueue(label: "test.replies.offers"),
+                                              stop: ({ false }, {}), unpaired: {}, halted: { told.put($0) })
         #expect(host.start() && link.socketExists)
         let session = link.session()
         #expect(session.say(ReplyLinkWorld.hello()) && session.say(.trip(.command)))

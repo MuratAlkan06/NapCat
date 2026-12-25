@@ -2,21 +2,25 @@ import CloudKit
 import Foundation
 import NapCatWire
 
-// F4 replies: the Mac's reply records (#365). Unwired for replies: no reply
-// record is written or read in this build. Only the stop is read: the
-// approvals record path names `StopPresence` and the stop's members of
-// `CloudKitReplyRecords` (its ID, the selection of its own result, the
-// stop-only fetch), each at a pinned site, and no other type of this file
-// (lint-locked). Design: design/remote-approvals.md, "Replies: the Mac's
-// records" and "Stop remote control".
+// F4 replies: the Mac's reply records (#365). Offers and statuses are
+// written through this file's seam, behind the Replies switch, and one
+// slot's records deleted; no reply record is read in this build. The stop is
+// read by the approvals record path, which names `StopPresence` and the
+// stop's members of `CloudKitReplyRecords` (its ID, the selection of its own
+// result, the stop-only fetch), and by the offer flow's round, each at a
+// pinned site (lint-locked). Design: design/remote-approvals.md, "Replies:
+// the Mac's records" and "Stop remote control".
 //
 // THIRD FILE THAT MAY NAME CLOUDKIT (lint-locked by path, with its own exact
 // list of CloudKit names): records, record IDs and zones, the modify and
 // fetch operations and their configuration, and CloudKit's error codes. It
 // holds no container, names no database and runs nothing: each reply
 // operation built here goes to the reply records' own seam,
-// `ReplyRecordDatabase`, which no app type conforms to; the stop-only fetch
-// goes to the approvals record path's seam, through its writer.
+// `ReplyRecordDatabase`. One app type conforms to it: the live reply
+// database in the container's file, which runs an operation only once its
+// own check has passed it and refuses any other (lint-locked). The
+// stop-only fetch goes to the approvals record path's seam, through its
+// writer.
 //
 // - It BUILDS the offer record and the status record: the wire's fields
 //   (`ReplyWire`), each stored encrypted exactly when the wire lists it,
@@ -36,17 +40,21 @@ import NapCatWire
 //   one site: any record there reads as stopped, whatever it holds.
 // - It builds the stop record's one DELETION, the owner's re-arm at the Mac
 //   alone reaches (lint-locked): the stop's one ID, nothing else, nothing
-//   saved. No other operation here deletes, and nothing here saves under
-//   the stop's name.
+//   saved. Nothing here saves under the stop's name.
+// - It builds one slot's DELETION for the reply seam: record names of that
+//   one slot, nothing saved. No other operation here deletes.
+// - It builds the round's FETCH for the reply seam, by record ID alone.
 //
 // UNPRIVILEGED — no sudo, no privileged command, no subprocess.
 
 /// THE seam over CloudKit I/O for the reply records: run this operation
 /// against the owner's private database. Nothing in this file runs, queues
-/// or adds an operation itself, and no app type conforms to the seam in
-/// this build (lint-locked).
+/// or adds an operation itself. One app type conforms to the seam: the live
+/// reply database in the container's file, on its declaration's one line
+/// (lint-locked).
 protocol ReplyRecordDatabase: AnyObject, Sendable {
     func submit(_ operation: CKModifyRecordsOperation)
+    func submit(_ operation: CKFetchRecordsOperation)
 }
 
 /// A reply record as the Mac read it: the verifier's evidence, a CLAIM every
@@ -336,6 +344,102 @@ enum CloudKitReplyRecords {
         return deletion
     }
 
+    /// Whether `record` is a `type` record, an offer or a status, holding
+    /// the wire's fields for it, those the wire encrypts as encrypted values
+    /// and the others in the clear, and no other key (pinned whole). Only a
+    /// field whose empty value is spelled by leaving it out may be absent.
+    /// For the live reply database's own check, right before a save.
+    static func isWhole(_ record: CKRecord, _ type: ReplyWire.RecordType) -> Bool {
+        let fields: [String]
+        let encrypted: [String]
+        let leftOut: [String]
+        switch type {
+        case .offer:
+            fields = ReplyWire.OfferField.allCases.map(\.rawValue)
+            encrypted = ReplyWire.encryptedOfferFields.map(\.rawValue)
+            leftOut = [ReplyWire.OfferField.label.rawValue, ReplyWire.OfferField.context.rawValue]
+        case .status:
+            fields = ReplyWire.StatusField.allCases.map(\.rawValue)
+            encrypted = ReplyWire.encryptedStatusFields.map(\.rawValue)
+            leftOut = [ReplyWire.StatusField.reply.rawValue]
+        case .reply, .remoteStop:
+            return false
+        }
+        let hidden = Set(record.encryptedValues.allKeys())
+        let clear = Set(record.allKeys()).subtracting(hidden)
+        return record.recordType == type.rawValue && clear == Set(fields).subtracting(encrypted)
+            && hidden.isSubset(of: encrypted) && hidden.isSuperset(of: Set(encrypted).subtracting(leftOut))
+    }
+
+    // MARK: The round
+
+    /// THE round's fetch for the reply seam, built here so a test can play
+    /// CloudKit's part on the real thing: the stop record by its one ID,
+    /// then the reply record of each slot in `slots` by its own name, and
+    /// nothing else; with no slot, the stop alone. The stop-only fetch's
+    /// configuration. The stop comes first: `completion` receives, once, the
+    /// stop's presence, judged from its own result (`stopPresence(in:)`),
+    /// and the reply records found, each as it read. Under any presence but
+    /// `absent` no reply record is read and none is handed on. A slot with
+    /// no record of its own in the answer is not in the readings.
+    static func makeRoundFetchOperation(replies slots: [ReplySlotID],
+                                        completion: @escaping @Sendable (StopPresence, [ReplySlotID: ReplyRecordReading]) -> Void)
+        -> CKFetchRecordsOperation {
+        let round = CKFetchRecordsOperation(recordIDs: [stopRecordID] + slots.compactMap { replyRecordID(of: $0) })
+        let configuration = CKOperation.Configuration()
+        configuration.qualityOfService = .userInitiated
+        configuration.isLongLived = false
+        configuration.timeoutIntervalForRequest = LidGuardTuning.requestTimeout
+        configuration.timeoutIntervalForResource = LidGuardTuning.requestTimeout
+        round.configuration = configuration
+        let fetched = StopResults()
+        round.perRecordResultBlock = { id, result in fetched.note(id, result) }
+        round.fetchRecordsResultBlock = { _ in
+            guard let stop = fetched.finish() else { return }
+            completion(stop, stop == .absent ? fetched.readings(of: slots) : [:])
+        }
+        return round
+    }
+
+    /// The reply record's ID for `slot`: its reply name in the approvals
+    /// zone.
+    static func replyRecordID(of slot: ReplySlotID) -> CKRecord.ID? {
+        ReplyWire.name(of: .reply(slot: slot.bytes)).map { CKRecord.ID(recordName: $0, zoneID: zoneID) }
+    }
+
+    // MARK: One slot's names
+
+    /// THE deletion of one slot's names for the reply seam (pinned whole):
+    /// `slot`'s offer and reply names and, with `andStatus`, its status
+    /// name, each in the approvals zone; nothing to save, and no name from
+    /// anywhere but the slot's own ID. NOT ATOMIC: each name is deleted and
+    /// answered on its own, so one name's failure holds back no other.
+    /// Not long-lived; the record path's request ceiling on both timeouts;
+    /// user-initiated. `completion` receives, once, whether the deletion is
+    /// confirmed: every name's own result read deleted or already gone
+    /// (`unknownItem`). Any other result for a name, or none, is false.
+    static func makeSlotDeletionOperation(_ slot: ReplySlotID, andStatus: Bool, completion: @escaping @Sendable (Bool) -> Void)
+        -> CKModifyRecordsOperation {
+        var names = [ReplyWire.name(of: .offer(slot: slot.bytes)), ReplyWire.name(of: .reply(slot: slot.bytes))]
+        if andStatus { names.append(ReplyWire.name(of: .status(slot: slot.bytes))) }
+        let doomed = names.compactMap { $0 }.map { CKRecord.ID(recordName: $0, zoneID: zoneID) }
+        let removal = CKModifyRecordsOperation(recordsToSave: nil, recordIDsToDelete: doomed)
+        removal.isAtomic = false
+        let configuration = CKOperation.Configuration()
+        configuration.qualityOfService = .userInitiated
+        configuration.isLongLived = false
+        configuration.timeoutIntervalForRequest = LidGuardTuning.requestTimeout
+        configuration.timeoutIntervalForResource = LidGuardTuning.requestTimeout
+        removal.configuration = configuration
+        let answers = SlotRemoval(doomed)
+        removal.perRecordDeleteBlock = { id, result in answers.note(id, result) }
+        removal.modifyRecordsResultBlock = { _ in
+            guard let confirmed = answers.finish() else { return }
+            completion(confirmed)
+        }
+        return removal
+    }
+
     // MARK: The save
 
     /// THE save of one new record, built here so a test can play CloudKit's
@@ -404,8 +508,8 @@ enum CloudKitReplyRecords {
 }
 
 /// The Mac's writer of offer and status records: each built here and saved
-/// create-only through the reply seam. Built by no app source in this build
-/// (lint-locked).
+/// create-only through the reply seam. Built on one line, in the Replies
+/// wiring (lint-locked).
 struct ReplyRecordWriter: Sendable {
     let database: any ReplyRecordDatabase
 
@@ -462,10 +566,12 @@ private final class CreateResult: @unchecked Sendable {
     }
 }
 
-/// Holds the stop-only fetch's per-record results, by full record ID, until
-/// the batch result arrives, then says once what the stop's own result reads
-/// as (`CloudKitReplyRecords.stopPresence(in:)`). Each ID's first result is
-/// its own; nothing of a record handed back is read.
+/// Holds a stop fetch's per-record results, by full record ID, until the
+/// batch result arrives, then says once what the stop's own result reads as
+/// (`CloudKitReplyRecords.stopPresence(in:)`). Each ID's first result is its
+/// own; nothing of the stop's record is read. For the round's fetch it then
+/// reads the reply records of the slots asked for, each found by its slot's
+/// own full record ID.
 private final class StopResults: @unchecked Sendable {
     private let lock = NSLock()
     private var results: [CKRecord.ID: Result<CKRecord, any Error>] = [:]
@@ -483,6 +589,19 @@ private final class StopResults: @unchecked Sendable {
         guard !finished else { return nil }
         finished = true
         return CloudKitReplyRecords.stopPresence(in: results)
+    }
+
+    /// The reply record of each slot in `slots` that came back, as it
+    /// reads; a slot whose record did not come back is left out.
+    func readings(of slots: [ReplySlotID]) -> [ReplySlotID: ReplyRecordReading] {
+        lock.lock()
+        defer { lock.unlock() }
+        var readings: [ReplySlotID: ReplyRecordReading] = [:]
+        for slot in slots {
+            guard let id = CloudKitReplyRecords.replyRecordID(of: slot), case .success(let record)? = results[id] else { continue }
+            readings[slot] = CloudKitReplyRecords.reading(of: record)
+        }
+        return readings
     }
 }
 
@@ -510,5 +629,41 @@ private final class StopDeletion: @unchecked Sendable {
         case .failure(let error)?: return CloudKitReplyRecords.isMissing(error)
         case nil: return false
         }
+    }
+}
+
+/// Holds each asked name's own result of a slot's deletion, by full record
+/// ID, until the batch result arrives, then says once whether the deletion
+/// is confirmed: every asked name's own result read deleted, or
+/// `unknownItem` (already gone). A name that read as neither stays so,
+/// whatever else is answered for it; one with no result of its own leaves
+/// the deletion unconfirmed.
+private final class SlotRemoval: @unchecked Sendable {
+    private let lock = NSLock()
+    private let asked: [CKRecord.ID]
+    /// Whether each answered name is gone.
+    private var gone: [CKRecord.ID: Bool] = [:]
+    private var finished = false
+
+    init(_ asked: [CKRecord.ID]) {
+        self.asked = asked
+    }
+
+    func note(_ id: CKRecord.ID, _ result: Result<Void, any Error>) {
+        lock.lock()
+        defer { lock.unlock() }
+        let isGone = switch result {
+        case .success: true
+        case .failure(let error): CloudKitReplyRecords.isMissing(error)
+        }
+        gone[id] = isGone && gone[id] != false
+    }
+
+    func finish() -> Bool? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else { return nil }
+        finished = true
+        return !asked.isEmpty && asked.allSatisfy { gone[$0] == true }
     }
 }

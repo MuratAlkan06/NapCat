@@ -272,9 +272,11 @@ struct CloudKitRecordResultTests {
         // operations it is handed, and nothing else (PhoneTransportStructureTests);
         // #299: the record path's live database adds the one it is handed, at
         // its one submit; #308: and the fetch it is handed, at its second.
-        #expect(count("database.add(", code) == 5, "the live store adds exactly one kind of operation")
-        #expect(count("database.add(operation)", code) == 4,
-                "the pairing database adds what it is handed, at its two submits, and the record path's at its two")
+        // AMENDED (#388, deliberate): seven adds, six of a handed-in
+        // operation, with the live reply database's two (was: five and four).
+        #expect(count("database.add(", code) == 7, "the live store adds exactly one kind of operation")
+        #expect(count("database.add(operation)", code) == 6,
+                "the pairing database adds what it is handed, at its two submits, the record path's at its two and the reply database at its two")
         #expect(count("CKModifyRecordsOperation(", code) == 1, "one operation site: makeSaveOperation")
         #expect(count(".perRecordSaveBlock = ", code) == 1)
         #expect(count(".modifyRecordsResultBlock = ", code) == 1)

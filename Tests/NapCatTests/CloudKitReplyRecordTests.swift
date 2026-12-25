@@ -9,14 +9,30 @@ import Testing
 
 /// The reply records' seam, played by a test: it keeps every operation it is
 /// handed and, when given a script, plays CloudKit's part on it at once.
-/// Nothing reaches iCloud.
+/// Nothing reaches iCloud. #388: the same for a fetch.
 final class ScriptedReplyDatabase: ReplyRecordDatabase, @unchecked Sendable {
     private let lock = NSLock()
     private let script: ModifyOperationScript?
+    private let fetchScript: DecisionFetchScript?
     private var operations: [CKModifyRecordsOperation] = []
+    private var fetchOperations: [CKFetchRecordsOperation] = []
 
-    init(_ script: ModifyOperationScript? = nil) {
+    init(_ script: ModifyOperationScript? = nil, fetching fetchScript: DecisionFetchScript? = nil) {
         self.script = script
+        self.fetchScript = fetchScript
+    }
+
+    func submit(_ operation: CKFetchRecordsOperation) {
+        lock.lock()
+        fetchOperations.append(operation)
+        lock.unlock()
+        fetchScript?.run(on: operation)
+    }
+
+    var fetched: [CKFetchRecordsOperation] {
+        lock.lock()
+        defer { lock.unlock() }
+        return fetchOperations
     }
 
     func submit(_ operation: CKModifyRecordsOperation) {
@@ -755,5 +771,462 @@ final class ReplySaveLog: @unchecked Sendable {
             #expect(outcome { ModifyOperationScript([.deleteFailed(0, ck(code)), .batchSucceeded]).run(on: $0) } == [false], "code \(raw)")
         }
         #expect(checked >= 36, "vacuity: the CloudKit code space was enumerated")
+    }
+}
+
+/// #388: the reply records' live database checks each operation it is handed
+/// (`ReplyRecordGuard`) and runs only an offer's or a status's creation, one
+/// slot's deletion and the round's fetch. The check is pure: these rows run
+/// it over real operations, the records file's own among them; and one
+/// slot's deletion and the round's fetch are read as built, their callbacks
+/// fired by hand. No container, no database, nothing leaves the process.
+@Suite struct ReplyRecordGuardTests {
+    typealias Records = CloudKitReplyRecordTests
+    typealias Shape = ReplyWireContractTests.ShapeRow
+
+    struct SaveRow: CustomTestStringConvertible, Sendable {
+        let name: String
+        let admitted: Bool
+        let make: @Sendable () throws -> CKModifyRecordsOperation
+        var testDescription: String { name }
+    }
+
+    struct FetchRow: CustomTestStringConvertible, Sendable {
+        let name: String
+        let admitted: Bool
+        let make: @Sendable () -> CKFetchRecordsOperation
+        var testDescription: String { name }
+    }
+
+    static let slot = Records.slotID
+    static let hex = Records.slotHex
+    static let other = ReplySlotID(hex: "00000000000000000000000000000abc")!
+    static var stopID: CKRecord.ID { CloudKitReplyRecords.stopRecordID }
+
+    /// `n` distinct slots.
+    static func slots(_ n: Int) -> [ReplySlotID] {
+        (1...n).map { ReplySlotID(hex: String(repeating: "0", count: 30) + String($0 + 16, radix: 16))! }
+    }
+
+    static func id(_ name: String, zone: String = ReplyWire.zoneName, owner: String = CKCurrentUserDefaultName) -> CKRecord.ID {
+        CKRecord.ID(recordName: name, zoneID: CKRecordZone.ID(zoneName: zone, ownerName: owner))
+    }
+
+    static func replyID(_ slot: ReplySlotID) -> CKRecord.ID { id(slot.hex + "-reply") }
+
+    /// The records file's own save of `record`.
+    static func save(_ record: CKRecord?) throws -> CKModifyRecordsOperation {
+        CloudKitReplyRecords.makeCreateOperation(try #require(record)) { _ in }
+    }
+
+    /// `record`'s fields, each on its side, on a new record of `type` under
+    /// `id`, with `change` applied last.
+    static func moved(_ record: CKRecord?, type: ReplyWire.RecordType? = nil, to id: CKRecord.ID? = nil,
+                      _ change: (CKRecord) -> Void = { _ in }) throws -> CKRecord {
+        let record = try #require(record)
+        return copied(record, onto: CKRecord(recordType: type?.rawValue ?? record.recordType, recordID: id ?? record.recordID), change)
+    }
+
+    static func copied(_ record: CKRecord, onto copy: CKRecord, _ change: (CKRecord) -> Void = { _ in }) -> CKRecord {
+        let hidden = record.encryptedValues.allKeys()
+        for key in hidden { copy.encryptedValues[key] = record.encryptedValues[key] }
+        for key in record.allKeys() where !hidden.contains(key) { copy[key] = record[key] }
+        change(copy)
+        return copy
+    }
+
+    /// A deletion as a hand-built operation would carry it.
+    static func deletion(_ doomed: [CKRecord.ID], saving records: [CKRecord]? = nil) -> CKModifyRecordsOperation {
+        CKModifyRecordsOperation(recordsToSave: records, recordIDsToDelete: doomed)
+    }
+
+    static func fetch(_ ids: [CKRecord.ID]) -> CKFetchRecordsOperation { CKFetchRecordsOperation(recordIDs: ids) }
+
+    // MARK: The creations
+
+    static let creations: [SaveRow] = [
+        // Admitted: the writer's own two creations, as the wire spells them.
+        SaveRow(name: "a new offer", admitted: true) { try save(try Records.built(.offer)) },
+        SaveRow(name: "a new offer with no label", admitted: true) { try save(try Records.built(.offer, emptying: "label")) },
+        SaveRow(name: "a new offer with no context", admitted: true) { try save(try Records.built(.offer, emptying: "context")) },
+        SaveRow(name: "a new status", admitted: true) { try save(try Records.built(.status)) },
+        SaveRow(name: "a new status with no reply digest", admitted: true) { try save(try Records.built(.status, emptying: "reply")) },
+        // Refused: everything else, one change each.
+        SaveRow(name: "nothing at all", admitted: false) { CKModifyRecordsOperation(recordsToSave: nil, recordIDsToDelete: nil) },
+        SaveRow(name: "an offer and a status", admitted: false) {
+            let operation = try save(try Records.built(.offer))
+            operation.recordsToSave?.append(try #require(try Records.built(.status)))
+            return operation
+        },
+        SaveRow(name: "a new offer with a deletion", admitted: false) {
+            let operation = try save(try Records.built(.offer))
+            operation.recordIDsToDelete = [replyID(slot)]
+            return operation
+        },
+        SaveRow(name: "saved under allKeys", admitted: false) {
+            let operation = try save(try Records.built(.offer))
+            operation.savePolicy = .allKeys
+            return operation
+        },
+        SaveRow(name: "saved under changedKeys", admitted: false) {
+            let operation = try save(try Records.built(.status))
+            operation.savePolicy = .changedKeys
+            return operation
+        },
+        SaveRow(name: "an offer with a change tag", admitted: false) { try save(try tagged(.offer)) },
+        SaveRow(name: "a status with a change tag", admitted: false) { try save(try tagged(.status)) },
+        SaveRow(name: "an offer's type under a status's name", admitted: false) {
+            try save(try moved(try Records.built(.offer), to: id(hex + "-status"))) },
+        SaveRow(name: "an offer's type under a reply's name", admitted: false) {
+            try save(try moved(try Records.built(.offer), to: replyID(slot))) },
+        SaveRow(name: "an offer's type under the stop's name", admitted: false) {
+            try save(try moved(try Records.built(.offer), to: stopID)) },
+        SaveRow(name: "a status's type under an offer's name", admitted: false) {
+            try save(try moved(try Records.built(.status), to: id(hex))) },
+        SaveRow(name: "a status's type under the stop's name", admitted: false) {
+            try save(try moved(try Records.built(.status), to: stopID)) },
+        SaveRow(name: "a reply's type under an offer's name", admitted: false) {
+            try save(try moved(try Records.built(.offer), type: .reply)) },
+        SaveRow(name: "a prompt's type under an offer's name", admitted: false) {
+            try save(copied(try #require(try Records.built(.offer)),
+                            onto: CKRecord(recordType: ApprovalWire.RecordType.prompt.rawValue, recordID: id(hex)))) },
+        SaveRow(name: "a reply record", admitted: false) { try save(Records.replyRecord()) },
+        SaveRow(name: "the stop record", admitted: false) { try save(DecisionFetchScript.stopRecord()) },
+        SaveRow(name: "another zone", admitted: false) {
+            try save(try moved(try Records.built(.offer), to: id(hex, zone: "other-zone"))) },
+        SaveRow(name: "another owner", admitted: false) {
+            try save(try moved(try Records.built(.offer), to: id(hex, owner: "someone-else"))) },
+        SaveRow(name: "the default zone", admitted: false) {
+            try save(try moved(try Records.built(.offer), to: CKRecord.ID(recordName: hex))) },
+        SaveRow(name: "an uppercase name", admitted: false) { try save(try moved(try Records.built(.offer), to: id(hex.uppercased()))) },
+        SaveRow(name: "a name of 31 digits", admitted: false) {
+            try save(try moved(try Records.built(.offer), to: id(String(hex.dropLast())))) },
+        SaveRow(name: "a name of 33 digits", admitted: false) { try save(try moved(try Records.built(.offer), to: id(hex + "0"))) },
+        SaveRow(name: "a status's name with its suffix twice", admitted: false) {
+            try save(try moved(try Records.built(.status), to: id(hex + "-status-status"))) },
+        SaveRow(name: "an offer with a further key in the clear", admitted: false) {
+            try save(try moved(try Records.built(.offer)) { $0["note"] = "x" as NSString }) },
+        SaveRow(name: "an offer with a further key encrypted", admitted: false) {
+            try save(try moved(try Records.built(.offer)) { $0.encryptedValues["note"] = Data([1]) as NSData }) },
+        SaveRow(name: "a status with a further key in the clear", admitted: false) {
+            try save(try moved(try Records.built(.status)) { $0["note"] = "x" as NSString }) },
+        SaveRow(name: "a status with a further key encrypted", admitted: false) {
+            try save(try moved(try Records.built(.status)) { $0.encryptedValues["note"] = Data([1]) as NSData }) },
+        SaveRow(name: "a status holding an offer's context", admitted: false) {
+            try save(try moved(try Records.built(.status)) { $0.encryptedValues["context"] = Data([1]) as NSData }) },
+    ]
+
+    /// The writer's own record of `type`, whole, but with a change tag (an
+    /// existing record, not a new one).
+    static func tagged(_ type: ReplyWire.RecordType) throws -> CKRecord {
+        let record = try #require(try Records.built(type))
+        return copied(record, onto: try ApprovalRecordGuardTests.withChangeTag(record))
+    }
+
+    @Test(arguments: creations)
+    func theCheckAdmitsOnlyANewOfferOrANewStatus(_ row: SaveRow) throws {
+        #expect(ReplyRecordGuard.admits(try row.make()) == row.admitted)
+    }
+
+    /// Each field of an offer and of a status, row by row of the wire's
+    /// table: a record without it is admitted only where the table spells an
+    /// empty value by its absence, and one holding it on the other side,
+    /// encrypted or in the clear, never.
+    @Test(arguments: ReplyWireContractTests.recordShapes.filter { $0.record == .offer || $0.record == .status })
+    func theCheckHoldsEachFieldToItsSide(_ row: Shape) throws {
+        let whole = try Records.built(row.record)
+        let value = try #require(row.encrypted ? whole?.encryptedValues[row.field] : whole?[row.field])
+        func clear(_ record: CKRecord) {
+            if row.encrypted { record.encryptedValues[row.field] = nil } else { record[row.field] = nil }
+        }
+        #expect(ReplyRecordGuard.admits(try Self.save(try Self.moved(whole, clear))) == row.absentIsEmpty, "absent")
+        let flipped = try Self.moved(whole) { record in
+            clear(record)
+            if row.encrypted { record[row.field] = value } else { record.encryptedValues[row.field] = value }
+        }
+        #expect(!ReplyRecordGuard.admits(try Self.save(flipped)), "stored the other way")
+    }
+
+    /// Vacuity: each refused creation changes one thing from an admitted
+    /// one: the copies, unchanged, are admitted, and the tagged records
+    /// carry a tag and every field.
+    @Test func theCreationsAreWhatTheyClaim() throws {
+        for type in [ReplyWire.RecordType.offer, .status] {
+            let record = try #require(try Records.built(type))
+            #expect(ReplyRecordGuard.admits(try Self.save(try Self.moved(record))), "\(type.rawValue): the copy is admitted")
+            let tagged = try Self.tagged(type)
+            #expect(tagged.recordChangeTag != nil && record.recordChangeTag == nil, "\(type.rawValue)")
+            #expect(tagged.recordType == record.recordType && tagged.recordID == record.recordID, "\(type.rawValue)")
+            #expect(Set(tagged.allKeys()) == Set(record.allKeys())
+                    && Set(tagged.encryptedValues.allKeys()) == Set(record.encryptedValues.allKeys()), "\(type.rawValue): every field")
+        }
+        #expect(Self.creations.filter(\.admitted).count == 5 && Self.creations.count == 33)
+    }
+
+    // MARK: The deletions
+
+    static let deletions: [SaveRow] = [
+        // Admitted: one to three names of one slot.
+        SaveRow(name: "a slot's offer and reply names", admitted: true) {
+            CloudKitReplyRecords.makeSlotDeletionOperation(slot, andStatus: false) { _ in } },
+        SaveRow(name: "a slot's three names", admitted: true) {
+            CloudKitReplyRecords.makeSlotDeletionOperation(slot, andStatus: true) { _ in } },
+        SaveRow(name: "a slot's three names, the status first", admitted: true) { deletion([id(hex + "-status"), id(hex), replyID(slot)]) },
+        SaveRow(name: "an offer's name alone", admitted: true) { deletion([id(hex)]) },
+        SaveRow(name: "a reply's name alone", admitted: true) { deletion([replyID(slot)]) },
+        SaveRow(name: "a status's name alone", admitted: true) { deletion([id(hex + "-status")]) },
+        // Refused: everything else.
+        SaveRow(name: "no name", admitted: false) { deletion([]) },
+        SaveRow(name: "two slots' offers", admitted: false) { deletion([id(hex), id(other.hex)]) },
+        SaveRow(name: "one slot's offer and another's reply", admitted: false) { deletion([id(hex), replyID(other)]) },
+        SaveRow(name: "one slot's offer and reply and another's status", admitted: false) {
+            deletion([id(hex), replyID(slot), id(other.hex + "-status")]) },
+        SaveRow(name: "a slot's three names and another's offer", admitted: false) {
+            deletion([id(hex), replyID(slot), id(hex + "-status"), id(other.hex)]) },
+        SaveRow(name: "an offer's name twice", admitted: false) { deletion([id(hex), id(hex)]) },
+        SaveRow(name: "a slot's three names, one twice", admitted: false) {
+            deletion([id(hex), replyID(slot), id(hex + "-status"), id(hex)]) },
+        SaveRow(name: "a slot's names with a save", admitted: false) {
+            deletion([replyID(slot)], saving: [try #require(try Records.built(.offer))]) },
+        SaveRow(name: "the stop's name", admitted: false) { deletion([stopID]) },
+        SaveRow(name: "the stop's one deletion", admitted: false) { CloudKitReplyRecords.makeStopDeletionOperation { _ in } },
+        SaveRow(name: "the stop's name beside a slot's", admitted: false) { deletion([id(hex), stopID]) },
+        SaveRow(name: "a decision's name", admitted: false) { deletion([id(hex + "-decision")]) },
+        SaveRow(name: "a slot's name beside a decision's", admitted: false) { deletion([id(hex), id(hex + "-decision")]) },
+        SaveRow(name: "a pairing record's name (64 digits)", admitted: false) { deletion([id(hex + hex)]) },
+        SaveRow(name: "an uppercase name", admitted: false) { deletion([id(hex.uppercased())]) },
+        SaveRow(name: "a reply's name over 31 digits", admitted: false) { deletion([id(String(hex.dropLast()) + "-reply")]) },
+        SaveRow(name: "another zone", admitted: false) { deletion([id(hex, zone: "other-zone")]) },
+        SaveRow(name: "another owner", admitted: false) { deletion([id(hex, owner: "someone-else")]) },
+        SaveRow(name: "the default zone", admitted: false) { deletion([CKRecord.ID(recordName: hex)]) },
+        SaveRow(name: "a slot's name beside its reply's in another zone", admitted: false) {
+            deletion([id(hex), id(hex + "-reply", zone: "other-zone")]) },
+    ]
+
+    @Test(arguments: deletions)
+    func theCheckAdmitsOnlyOneSlotsDeletion(_ row: SaveRow) throws {
+        #expect(ReplyRecordGuard.admits(try row.make()) == row.admitted)
+    }
+
+    /// One slot's deletion as built: exactly that slot's offer and reply
+    /// names, and its status name only when asked for; nothing saved, NOT
+    /// ATOMIC (each name is answered on its own), not long-lived, the record
+    /// path's request ceiling. Nothing is run.
+    @Test func aSlotsDeletionIsOfItsOwnNamesAndNotAtomic() {
+        for (andStatus, names) in [(false, [Self.hex, Self.hex + "-reply"]),
+                                   (true, [Self.hex, Self.hex + "-reply", Self.hex + "-status"])] {
+            let removal = CloudKitReplyRecords.makeSlotDeletionOperation(Self.slot, andStatus: andStatus) { _ in }
+            #expect(!removal.isAtomic, "each name on its own")
+            #expect(removal.recordIDsToDelete == names.map { Self.id($0) }, "exactly the slot's names")
+            #expect(removal.recordsToSave?.isEmpty ?? true, "nothing saved")
+            #expect(removal.configuration.qualityOfService == .userInitiated && !removal.configuration.isLongLived)
+            #expect(removal.configuration.timeoutIntervalForRequest == LidGuardTuning.requestTimeout
+                    && removal.configuration.timeoutIntervalForResource == LidGuardTuning.requestTimeout)
+            #expect(!PairingRecordGuard.admits(removal), "the pairing check refuses it")
+        }
+        #expect(CKModifyRecordsOperation(recordsToSave: nil, recordIDsToDelete: []).isAtomic, "vacuity: atomic unless it says otherwise")
+    }
+
+    /// What a slot's deletion heard, played by `fire`.
+    static func confirmations(_ fire: (CKModifyRecordsOperation) -> Void) -> [Bool] {
+        let heard = ApprovalsInbox<Bool>()
+        fire(CloudKitReplyRecords.makeSlotDeletionOperation(slot, andStatus: true) { heard.put($0) })
+        return heard.all
+    }
+
+    /// A slot's deletion is confirmed, once, only when every name's own
+    /// result is deleted or already gone (`unknownItem`): any other result
+    /// for one name, or none, leaves it unconfirmed, whatever the other
+    /// names' results and the batch's say.
+    @Test func aDeletionIsConfirmedByEveryNamesOwnResult() {
+        let ck = { (code: CKError.Code) in ModifyOperationScript.ck(code) }
+        let rows: [(String, [ModifyOperationScript.Step], Bool)] = [
+            ("all three deleted", [.deleted(0), .deleted(1), .deleted(2), .batchSucceeded], true),
+            ("one already gone", [.deleted(0), .deleteFailed(1, ck(.unknownItem)), .deleted(2), .batchSucceeded], true),
+            ("all three already gone", [.deleteFailed(0, ck(.unknownItem)), .deleteFailed(1, ck(.unknownItem)),
+                                        .deleteFailed(2, ck(.unknownItem)), .batchFailed(ck(.partialFailure))], true),
+            ("all three deleted, the batch failed", [.deleted(0), .deleted(1), .deleted(2), .batchFailed(ck(.networkFailure))], true),
+            ("the batch answered twice", [.deleted(0), .deleted(1), .deleted(2), .batchSucceeded, .batchSucceeded], true),
+            ("the first name refused", [.deleteFailed(0, ck(.permissionFailure)), .deleted(1), .deleted(2), .batchSucceeded], false),
+            ("the last name refused", [.deleted(0), .deleted(1), .deleteFailed(2, ck(.serviceUnavailable)), .batchSucceeded], false),
+            ("one name unanswered", [.deleted(0), .deleted(1), .batchSucceeded], false),
+            ("no name answered, the batch succeeded", [.batchSucceeded], false),
+            ("no name answered, the batch says already gone", [.batchFailed(ck(.unknownItem))], false),
+            ("refused by the check", [.batchFailed(ck(.invalidArguments))], false),
+            ("a name refused, then deleted", [.deleteFailed(0, ck(.networkFailure)), .deleted(0), .deleted(1), .deleted(2),
+                                              .batchSucceeded], false),
+            ("a name deleted, then refused", [.deleted(0), .deleteFailed(0, ck(.networkFailure)), .deleted(1), .deleted(2),
+                                              .batchSucceeded], false),
+        ]
+        for (name, steps, confirmed) in rows {
+            #expect(Self.confirmations { ModifyOperationScript(steps).run(on: $0) } == [confirmed], "\(name)")
+        }
+        let names: [String] = [Self.hex, Self.hex + "-reply", Self.hex + "-status"]
+        let elsewhere: [Bool] = Self.confirmations {
+            for name in names { $0.perRecordDeleteBlock?(Self.id(name, zone: "other-zone"), .success(())) }
+            $0.modifyRecordsResultBlock?(.success(()))
+        }
+        #expect(elsewhere == [false], "the names in another zone are not the slot's")
+        #expect(Self.confirmations { _ in }.isEmpty, "nothing is said before the batch's result")
+    }
+
+    /// Every CloudKit code the framework defines, each in turn, as one
+    /// name's own error: only `unknownItem` leaves the deletion confirmed.
+    @Test func onlyAMissingRecordCountsAsDeleted() {
+        var checked = 0
+        for raw in 0...64 {
+            guard let code = CKError.Code(rawValue: raw) else { continue }
+            checked += 1
+            let heard = Self.confirmations {
+                ModifyOperationScript([.deleted(0), .deleteFailed(1, ModifyOperationScript.ck(code)), .deleted(2), .batchSucceeded]).run(on: $0)
+            }
+            #expect(heard == [code == .unknownItem], "CKError code \(raw)")
+        }
+        #expect(checked >= 36, "vacuity: the CloudKit code space was enumerated")
+    }
+
+    // MARK: The fetch
+
+    static let fetchRows: [FetchRow] = [
+        // Admitted: the stop, alone or with one to eight reply names.
+        FetchRow(name: "the stop alone", admitted: true) { CloudKitReplyRecords.makeRoundFetchOperation(replies: []) { _, _ in } },
+        FetchRow(name: "the stop and one reply", admitted: true) {
+            CloudKitReplyRecords.makeRoundFetchOperation(replies: [slot]) { _, _ in } },
+        FetchRow(name: "the stop and eight replies", admitted: true) {
+            CloudKitReplyRecords.makeRoundFetchOperation(replies: slots(8)) { _, _ in } },
+        FetchRow(name: "the stop after a reply", admitted: true) { fetch([replyID(slot), stopID]) },
+        // Refused: everything else.
+        FetchRow(name: "no IDs at all", admitted: false) { CKFetchRecordsOperation() },
+        FetchRow(name: "no ID", admitted: false) { fetch([]) },
+        FetchRow(name: "a reply without the stop", admitted: false) { fetch([replyID(slot)]) },
+        FetchRow(name: "the stop and nine replies", admitted: false) {
+            CloudKitReplyRecords.makeRoundFetchOperation(replies: slots(9)) { _, _ in } },
+        FetchRow(name: "the stop twice", admitted: false) { fetch([stopID, stopID]) },
+        FetchRow(name: "the stop twice beside a reply", admitted: false) { fetch([stopID, replyID(slot), stopID]) },
+        FetchRow(name: "a reply twice", admitted: false) {
+            CloudKitReplyRecords.makeRoundFetchOperation(replies: [slot, slot]) { _, _ in } },
+        FetchRow(name: "the stop's name in another zone", admitted: false) {
+            fetch([id(stopID.recordName, zone: "other-zone"), replyID(slot)]) },
+        FetchRow(name: "the stop's name under another owner", admitted: false) { fetch([id(stopID.recordName, owner: "someone-else")]) },
+        FetchRow(name: "the stop's name in the default zone", admitted: false) { fetch([CKRecord.ID(recordName: stopID.recordName)]) },
+        FetchRow(name: "a reply's name in another zone", admitted: false) { fetch([stopID, id(hex + "-reply", zone: "other-zone")]) },
+        FetchRow(name: "a reply's name under another owner", admitted: false) {
+            fetch([stopID, id(hex + "-reply", owner: "someone-else")]) },
+        FetchRow(name: "an offer's name", admitted: false) { fetch([stopID, id(hex)]) },
+        FetchRow(name: "a status's name", admitted: false) { fetch([stopID, id(hex + "-status")]) },
+        FetchRow(name: "a decision's name", admitted: false) { fetch([stopID, id(hex + "-decision")]) },
+        FetchRow(name: "a reply's name in uppercase", admitted: false) { fetch([stopID, id(hex.uppercased() + "-reply")]) },
+        FetchRow(name: "one bad name among good ones", admitted: false) { fetch([stopID, replyID(slot), id(other.hex)]) },
+    ]
+
+    @Test(arguments: fetchRows)
+    func theCheckAdmitsOnlyTheRoundsFetch(_ row: FetchRow) {
+        #expect(ReplyRecordGuard.admits(row.make()) == row.admitted)
+    }
+
+    /// Vacuity: the deletions and fetches the rows change are admitted, and
+    /// every slot the table can hold open fits one round.
+    @Test func theDeletionsAndFetchesAreWhatTheyClaim() {
+        #expect(Self.deletions.filter(\.admitted).count == 6 && Self.deletions.count == 26)
+        #expect(Self.fetchRows.filter(\.admitted).count == 4 && Self.fetchRows.count == 21)
+        #expect(ReplyRecordGuard.admits(Self.fetch([Self.stopID] + Self.slots(8).map { Self.replyID($0) })), "hand-built, eight replies")
+        #expect(Set(Self.slots(9)).count == 9, "nine distinct slots")
+        #expect(ReplyRecordGuard.replyFetchLimit == 8 && ReplySlotTable.maxSlots <= ReplyRecordGuard.replyFetchLimit)
+    }
+
+    /// The round's fetch as built: the stop first, then each slot's reply by
+    /// its one name, and nothing else; every field, the stop-only fetch's
+    /// configuration.
+    @Test func theRoundAsksForTheStopAndTheSlotsReplies() {
+        let round = CloudKitReplyRecords.makeRoundFetchOperation(replies: [Self.slot, Self.other]) { _, _ in }
+        #expect(round.recordIDs == [Self.stopID, Self.replyID(Self.slot), Self.replyID(Self.other)])
+        #expect(round.desiredKeys == nil)
+        #expect(round.configuration.qualityOfService == .userInitiated && !round.configuration.isLongLived)
+        #expect(round.configuration.timeoutIntervalForRequest == LidGuardTuning.requestTimeout
+                && round.configuration.timeoutIntervalForResource == LidGuardTuning.requestTimeout)
+        let stopAlone = CloudKitReplyRecords.makeRoundFetchOperation(replies: []) { _, _ in }
+        #expect(stopAlone.recordIDs == [Self.stopID])
+    }
+
+    /// What one round heard: the stop's presence, and each reading as a
+    /// word: the evidence's slot and text length, or the fault.
+    struct Heard: Equatable, Sendable {
+        let stop: StopPresence
+        let readings: [String: String]
+    }
+
+    static func heard(_ slots: [ReplySlotID], _ fire: (CKFetchRecordsOperation) -> Void) -> [Heard] {
+        let heard = ApprovalsInbox<Heard>()
+        fire(CloudKitReplyRecords.makeRoundFetchOperation(replies: slots) { stop, readings in
+            var words: [String: String] = [:]
+            for (slot, reading) in readings {
+                words[slot.hex] = switch reading {
+                case .evidence(let evidence): "evidence \(evidence.slot) \(evidence.text.count)"
+                case .malformed(let fault): "\(fault)"
+                }
+            }
+            heard.put(Heard(stop: stop, readings: words))
+        })
+        return heard.all
+    }
+
+    /// The stop is judged first: the reply records found are read only when
+    /// the stop's own result says it is absent, each under the slot it was
+    /// asked for; a reply not there, or not reached, has no reading. Once,
+    /// whatever the batch says.
+    @Test func theRoundReadsTheStopFirst() {
+        let ck = { (code: CKError.Code) in DecisionFetchScript.ck(code) }
+        let good = Records.replyRecord()
+        let odd = Records.replyRecord(name: Self.other.hex + "-reply") { $0["note"] = "x" as NSString }
+        let read = [Self.hex: "evidence \(Self.hex) 28"]
+        let rows: [(String, DecisionFetchScript.StopAnswer, [DecisionFetchScript.Step], Heard)] = [
+            ("absent, one reply there, one not", .absent, [.record(1, good), .failed(2, ck(.unknownItem)), .batchSucceeded],
+             Heard(stop: .absent, readings: read)),
+            ("absent, one reply there, one not reached", .absent, [.record(1, good), .failed(2, ck(.networkFailure)), .batchSucceeded],
+             Heard(stop: .absent, readings: read)),
+            ("absent, one reply there, one not a claim", .absent, [.record(1, good), .record(2, odd), .batchSucceeded],
+             Heard(stop: .absent, readings: [Self.hex: "evidence \(Self.hex) 28", Self.other.hex: "unknownField"])),
+            ("absent, no reply answered", .absent, [.batchSucceeded], Heard(stop: .absent, readings: [:])),
+            ("absent, the batch failed", .absent, [.record(1, good), .batchFailed(ck(.networkFailure))],
+             Heard(stop: .absent, readings: read)),
+            ("absent, the batch answered twice", .absent, [.record(1, good), .batchSucceeded, .batchSucceeded],
+             Heard(stop: .absent, readings: read)),
+            ("stopped", .stopped, [.record(1, good), .record(2, odd), .batchSucceeded], Heard(stop: .stopped, readings: [:])),
+            ("the stop not reached", .failed(ck(.networkFailure)), [.record(1, good), .batchSucceeded],
+             Heard(stop: .unreached, readings: [:])),
+            ("the stop unanswered", .silent, [.record(1, good), .batchSucceeded], Heard(stop: .unreached, readings: [:])),
+            ("refused by the check", .silent, [.batchFailed(ck(.invalidArguments))], Heard(stop: .unreached, readings: [:])),
+        ]
+        for (name, stop, steps, expected) in rows {
+            let heard: [Heard] = Self.heard([Self.slot, Self.other]) { DecisionFetchScript(steps, stop: stop).run(on: $0) }
+            #expect(heard == [expected], "\(name)")
+        }
+        // A reply record answered under an ID no slot asked for has no reading.
+        let nothingRead = Heard(stop: .absent, readings: [:])
+        let unasked: [Heard] = Self.heard([Self.other]) {
+            $0.perRecordResultBlock?(Self.replyID(Self.slot), .success(good))
+            $0.perRecordResultBlock?(Self.id(Self.other.hex + "-reply", zone: "other-zone"), .success(odd))
+            DecisionFetchScript([.batchSucceeded]).run(on: $0)
+        }
+        #expect(unasked == [nothingRead])
+    }
+
+    // MARK: A refusal
+
+    /// A refused operation is never run: its own result block is told
+    /// `invalidArguments`, once, which reads as a save that failed, a
+    /// deletion not confirmed and a stop not reached.
+    @Test func aRefusalReadsAsNothingDone() throws {
+        let saves = ReplySaveLog()
+        let offer = try #require(try Records.built(.offer))
+        let save = CloudKitReplyRecords.makeCreateOperation(offer) { saves.note($0) }
+        save.savePolicy = .allKeys
+        #expect(!ReplyRecordGuard.admits(save))
+        ReplyRecordGuard.refuse(save)
+        #expect(saves.all == [.failed])
+        #expect(Self.confirmations { ReplyRecordGuard.refuse($0) } == [false])
+        let notReached = Heard(stop: .unreached, readings: [:])
+        let refused: [Heard] = Self.heard(Self.slots(9)) { ReplyRecordGuard.refuse($0) }
+        #expect(refused == [notReached])
     }
 }

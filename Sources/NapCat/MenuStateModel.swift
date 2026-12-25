@@ -1800,12 +1800,13 @@ final class MenuStateModel: ObservableObject {
     /// The Settings switch's label.
     nonisolated static let repliesToggleTitle = "Preview: replies from your iPhone"
 
-    /// Under the Settings switch: that no offer is made yet (true while no
-    /// source asks the host for one), what on does, that off is at once, and
-    /// that no other place turns Replies on.
+    /// Under the Settings switch: that this version delivers no reply yet,
+    /// what on does on this Mac and what it sends through iCloud, that off is
+    /// at once, and that no other place turns Replies on.
     nonisolated static let repliesHint =
-        "This version does not offer replies yet. On, NapCat listens on this Mac for Claude Code sessions that take replies "
-        + "from your paired iPhone. Off ends every open reply at once. Only this switch, on this Mac, turns Replies on."
+        "This version does not deliver replies yet. While on, NapCat listens on this Mac for Claude Code sessions "
+        + "that take replies from your paired iPhone, and sends the end of Claude's last message to it through your iCloud. "
+        + "Off ends every open reply at once. Only this switch, on this Mac, turns Replies on."
 
     /// Where the switch stands: one line for each phase and each closed
     /// reason, in the words under the switch.

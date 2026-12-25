@@ -89,7 +89,7 @@ struct ReplyFramesStructureTests {
 
     /// AMENDED (#379, deliberate): the reply link host names the frames at
     /// these lines and no other, each as often as written: its reader's one
-    /// call, its four writes and the claim's one line, the values its writes
+    /// call, its five writes and the claim's one line, the values its writes
     /// build, its frame switch's head, `hello`'s reading and rule, a trip's
     /// code, a refusal's and a drop's codes, and the types of its own steps.
     static let hostFile = "ReplyLinkHost.swift"
@@ -101,6 +101,8 @@ struct ReplyFramesStructureTests {
         "let read = ReplyFrames.read(line, form: .link, sentBy: .session)": 1,
         "private func greet(_ read: ReplyFrames.Reading, on id: ReplyLinkID, at reading: ReplyClockReading) {": 1,
         "writable(id)?.send(ReplyFrames.line(.bye, form: .link))": 1,
+        // AMENDED (#388, deliberate): the tail request's write joins.
+        "writable(id)?.send(ReplyFrames.line(.tailRequest, form: .link))": 1,
         "static func admits(_ hello: ReplyFrames.Hello, lowest: [Int], refused: [[Int]]) -> Bool {": 1,
         "private func handle(_ frame: ReplyFrame, on id: ReplyLinkID, at reading: ReplyClockReading) {": 1,
         "private static func claimText(_ claim: ReplyFrames.SessionID) -> String {": 1,

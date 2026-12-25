@@ -20,7 +20,8 @@ import Security
 // UNPRIVILEGED — no sudo, no subprocess.
 
 /// The live `MacEnclave`: this Mac's Secure Enclave. Built by the app's
-/// pairing wiring alone.
+/// pairing wiring and on the Replies wiring's one signer line, nowhere else
+/// (lint-locked).
 struct MacEnclaveSigner: MacEnclave {
     /// When the key can be used: after the first unlock since the Mac
     /// started, on this Mac only.

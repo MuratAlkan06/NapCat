@@ -30,12 +30,13 @@ import Security
 /// not return an error in a process that lacks the iCloud entitlement — it
 /// TRAPS (SIGTRAP, exit 133). Ad-hoc `make` builds are unentitled by design
 /// (AMFI kills ad-hoc + restricted entitlements), so a container is built
-/// in exactly THREE places, all in this file and each behind
+/// in exactly FOUR places, all in this file and each behind
 /// `CloudKitEntitlementProbe.isEntitled`, which reads the running process's
 /// own entitlements and needs none itself: `makeLiveStore()` for the alert
 /// lane, since S-PAIR-C1.5 (#170) `makeLivePairingDatabase()` for the
-/// pairing record and, since #299, `makeLiveApprovalsDatabase()` for the
-/// record path. An unentitled process never constructs a container.
+/// pairing record, since #299 `makeLiveApprovalsDatabase()` for the record
+/// path and, since #388, `makeLiveReplyDatabase()` for the reply records.
+/// An unentitled process never constructs a container.
 ///
 /// OUTCOMES (frozen F3 ADR), in the shared `MessageSendOutcome` vocabulary:
 /// - save committed → `accepted` (durably in iCloud; the push is async) — and
@@ -75,6 +76,15 @@ import Security
 /// refuses anything else. It is asked for only on the record path's first
 /// save or retraction, which the host makes only for a prompt its arming
 /// check let through (#316).
+///
+/// THE REPLY RECORDS' DATABASE (#388): the same, for the Mac's reply records
+/// (`makeLiveReplyDatabase`, behind the same probe). It runs only the
+/// operations the reply records' file builds for its seam — one new offer or
+/// status record, saved create-only; a deletion of one to three names of one
+/// reply slot; and a fetch by ID of the stop record, alone or with one to
+/// eight reply records — once its own check (`ReplyRecordGuard`) has passed
+/// them, and refuses anything else. The Replies wiring asks for it on one
+/// line (lint-locked).
 ///
 /// UNPRIVILEGED — no sudo, no PLAN §4 command, no subprocess.
 final class CloudKitMessageSender: MessageSender, @unchecked Sendable {
@@ -119,11 +129,12 @@ final class CloudKitMessageSender: MessageSender, @unchecked Sendable {
         self.makeStore = makeStore
     }
 
-    /// One of the THREE places a CKContainer is constructed (the others are
-    /// `makeLivePairingDatabase()` and `makeLiveApprovalsDatabase()`, below)
-    /// — and only after the probe confirmed this process is entitled (an
-    /// unentitled construction traps). `PhoneTransportStructureTests` locks
-    /// the three sites and the guard in front of each.
+    /// One of the FOUR places a CKContainer is constructed (the others are
+    /// `makeLivePairingDatabase()`, `makeLiveApprovalsDatabase()` and
+    /// `makeLiveReplyDatabase()`, below) — and only after the probe confirmed
+    /// this process is entitled (an unentitled construction traps).
+    /// `PhoneTransportStructureTests` locks the four sites and the guard in
+    /// front of each.
     static func makeLiveStore() -> (any CloudKitAlertStore)? {
         guard CloudKitEntitlementProbe.isEntitled else { return nil }
         return LiveCloudKitAlertStore(container: CKContainer(identifier: AlertWire.containerIdentifier))
@@ -146,10 +157,20 @@ final class CloudKitMessageSender: MessageSender, @unchecked Sendable {
     /// submitted, and the prompt stays on the Mac). Named only by the
     /// toggle's production factory, as the closure the record path's writer
     /// asks on its first save or retraction (`PhoneTransportStructureTests`
-    /// locks the three factories alike).
+    /// locks the four factories alike).
     static func makeLiveApprovalsDatabase() -> (any ApprovalRecordDatabase)? {
         guard CloudKitEntitlementProbe.isEntitled else { return nil }
         return LivePromptRecordDatabase(container: CKContainer(identifier: ApprovalWire.containerIdentifier))
+    }
+
+    /// #388: the FOURTH place a CKContainer is constructed — for the reply
+    /// records' live database, behind the same probe guard (an unentitled
+    /// build gets nil: no reply operation is run). The Replies wiring asks for
+    /// it on one line (`PhoneTransportStructureTests` locks the four factories
+    /// alike).
+    static func makeLiveReplyDatabase() -> (any ReplyRecordDatabase)? {
+        guard CloudKitEntitlementProbe.isEntitled else { return nil }
+        return LiveReplyRecordDatabase(container: CKContainer(identifier: ApprovalWire.containerIdentifier))
     }
 
     // MARK: - Record construction (pure — unit-tested without iCloud)
@@ -703,6 +724,124 @@ enum ApprovalRecordGuard {
 
     static func isInApprovalsZone(_ id: CKRecord.ID) -> Bool {
         id.zoneID.zoneName == ApprovalWire.zoneName && id.zoneID.ownerName == CKCurrentUserDefaultName
+    }
+
+    static func refuse(_ operation: CKFetchRecordsOperation) {
+        operation.fetchRecordsResultBlock?(.failure(CKError(.invalidArguments)))
+    }
+
+    static func refuse(_ operation: CKModifyRecordsOperation) {
+        operation.modifyRecordsResultBlock?(.failure(CKError(.invalidArguments)))
+    }
+}
+
+/// The reply records' live database (#388): the owner's private database,
+/// running the operations the reply records' file builds for its seam — one
+/// new offer or status record saved, one slot's names deleted, or the stop
+/// record fetched, alone or with reply records — as handed (each already
+/// configured there), once its own check has passed them
+/// (`ReplyRecordGuard`). It builds no record and no operation of its own. The
+/// Replies wiring asks for it on one line (lint-locked).
+private final class LiveReplyRecordDatabase: ReplyRecordDatabase, @unchecked Sendable {
+    private let container: CKContainer
+    private let database: CKDatabase
+
+    init(container: CKContainer) {
+        self.container = container
+        self.database = container.privateCloudDatabase
+    }
+
+    func submit(_ operation: CKModifyRecordsOperation) {
+        guard ReplyRecordGuard.admits(operation) else { return ReplyRecordGuard.refuse(operation) }
+        database.add(operation)
+    }
+
+    func submit(_ operation: CKFetchRecordsOperation) {
+        guard ReplyRecordGuard.admits(operation) else { return ReplyRecordGuard.refuse(operation) }
+        database.add(operation)
+    }
+}
+
+/// The reply records' live database's own check (#388). Whatever hands it an
+/// operation, it runs only these:
+/// - a fetch of the stop record by its one ID, once, alone or with one to
+///   `replyFetchLimit` reply records, all distinct, each in this account's
+///   approvals zone and named by a reply name's one spelling;
+/// - an offer's or a status's creation: nothing to delete and exactly one
+///   record to save, under `.ifServerRecordUnchanged` (create-only: a record
+///   that exists is refused, never overwritten); NEW (no change tag), in
+///   this account's approvals zone, its type and its name's form together,
+///   and holding the wire's keys for that type, each on its side (encrypted
+///   or in the clear) as the wire lists it, and no other key; only a field
+///   whose empty value is spelled by leaving it out may be absent;
+/// - the deletion of one slot's names: nothing to save and one to three
+///   distinct names, each in this account's approvals zone and an offer's,
+///   a reply's or a status's name, all of one slot.
+/// Anything else is refused, the stop record's creation and its deletion
+/// among it: never added to the database, and its own result block is told
+/// `invalidArguments`, which the reply records' file reads as failed,
+/// unconfirmed or unreached. Pure — unit-tested over the real operations
+/// (CloudKitReplyRecordTests) — and pinned whole, with the two `submit`s
+/// that call it (PhoneTransportStructureTests).
+enum ReplyRecordGuard {
+    /// The most reply records one fetch may name: at least the slot table's
+    /// own cap, so every open slot fits one round.
+    static let replyFetchLimit = 8
+
+    static func admits(_ operation: CKFetchRecordsOperation) -> Bool {
+        guard let ids = operation.recordIDs, Set(ids).count == ids.count, ids.contains(where: isStopRecord) else { return false }
+        let others: [CKRecord.ID] = ids.filter { !isStopRecord($0) }
+        return others.count <= replyFetchLimit && others.allSatisfy(isReplyRecord)
+    }
+
+    static func admits(_ operation: CKModifyRecordsOperation) -> Bool {
+        let saving: [CKRecord] = operation.recordsToSave ?? []
+        let doomed: [CKRecord.ID] = operation.recordIDsToDelete ?? []
+        guard doomed.isEmpty else { return saving.isEmpty && isOneSlots(doomed) }
+        return saving.count == 1 && operation.savePolicy == .ifServerRecordUnchanged && isNewReplyRecord(saving[0])
+    }
+
+    /// The stop record's one ID, whole: this account's approvals zone and
+    /// the stop's name, compared whole.
+    static func isStopRecord(_ id: CKRecord.ID) -> Bool {
+        isInApprovalsZone(id) && id.recordName == CloudKitReplyRecords.stopRecordID.recordName
+    }
+
+    static func isReplyRecord(_ id: CKRecord.ID) -> Bool {
+        guard isInApprovalsZone(id), case .reply? = ReplyWire.readName(id.recordName) else { return false }
+        return true
+    }
+
+    /// One to three distinct names, all of one slot.
+    static func isOneSlots(_ doomed: [CKRecord.ID]) -> Bool {
+        let slots: [[UInt8]] = doomed.compactMap { slot(naming: $0) }
+        return doomed.count <= 3 && Set(doomed).count == doomed.count && slots.count == doomed.count && Set(slots).count == 1
+    }
+
+    /// The slot whose offer, reply or status `id` names; nil for any other
+    /// record, the stop's included.
+    static func slot(naming id: CKRecord.ID) -> [UInt8]? {
+        guard isInApprovalsZone(id) else { return nil }
+        switch ReplyWire.readName(id.recordName) {
+        case .offer(let slot)?, .reply(let slot)?, .status(let slot)?: return slot
+        case .remoteStop?, nil: return nil
+        }
+    }
+
+    /// A new offer under an offer's name, or a new status under a status's,
+    /// each of its own type with its own fields alone
+    /// (`CloudKitReplyRecords.isWhole`).
+    static func isNewReplyRecord(_ record: CKRecord) -> Bool {
+        guard record.recordChangeTag == nil, isInApprovalsZone(record.recordID) else { return false }
+        switch ReplyWire.readName(record.recordID.recordName) {
+        case .offer?: return CloudKitReplyRecords.isWhole(record, .offer)
+        case .status?: return CloudKitReplyRecords.isWhole(record, .status)
+        case .reply?, .remoteStop?, nil: return false
+        }
+    }
+
+    static func isInApprovalsZone(_ id: CKRecord.ID) -> Bool {
+        id.zoneID.zoneName == ReplyWire.zoneName && id.zoneID.ownerName == CKCurrentUserDefaultName
     }
 
     static func refuse(_ operation: CKFetchRecordsOperation) {
