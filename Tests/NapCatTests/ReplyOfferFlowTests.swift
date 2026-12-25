@@ -167,7 +167,8 @@ final class ReplyOfferWorld: @unchecked Sendable {
     /// the app's own three sinks, its own class of refusals and its own
     /// reading of the flow's codes. `stop`: the stopped fact and what a stop
     /// record there runs, the world's own when nil. `unpaired`: what a
-    /// refusal of that class runs. `offered`: what hears of an offer.
+    /// refusal of that class runs. `offered`: what hears of an offer, and of
+    /// a refusal that is not of that class where it counts.
     func makeHost(stop: (isStopped: @Sendable () -> Bool, isThere: @Sendable () -> Void)? = nil, unpaired: @escaping @Sendable () -> Void = {},
                   offered: @escaping @Sendable (RepliesOfferReport) -> Void = { _ in },
                   halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {
@@ -181,7 +182,7 @@ final class ReplyOfferWorld: @unchecked Sendable {
         let after: ReplyFlowTimer.After = { time.after($0, $1) }
         let refused: @Sendable (MacSignerRefusal) -> Void = {
             refusals.put(($0, DispatchQueue.getSpecific(key: key) == true))
-            if RepliesController.saysUnpaired($0) { unpaired() }
+            if RepliesController.saysUnpaired($0) { unpaired() } else if let report = RepliesController.refusalReport($0) { offered(report) }
         }
         let writer = ReplyRecordWriter(database: database)
         let signer = MacSigner(keys: slot.keys, enclave: InterruptedMacEnclave(inner: slot.enclave) { onSign.pass(()) }, audit: { _ in })
@@ -1564,9 +1565,14 @@ struct ReplyOfferWiringTests {
 
     // MARK: What a refused signature tells the policy
 
+    /// The three refusals that say this Mac's key did not sign.
+    nonisolated static let keyRefusals: [MacSignerRefusal] = [.restoreRefused, .keyMismatch, .signatureRefused]
+
     /// Each of the signer's refusals, over the app's own class of them: the
     /// offer is not written, the policy hears of it as the class says, once,
     /// and the stored switch stays.
+    // AMENDED (#425, deliberate): three more are told as a key that did not
+    // sign, and show the line with Replies on (was: the class alone).
     @Test(arguments: MacSignerRefusal.allCases)
     func eachRefusedOfferIsToldToThePolicyAsItsClassSays(_ refusal: MacSignerRefusal) async throws {
         let handedOver: Set<MacSignerRefusal> = [.noPairing, .unpairOutstanding, .notLive]
@@ -1581,6 +1587,10 @@ struct ReplyOfferWiringTests {
         #expect(world.told.all.count == (isHandedOver ? 1 : 0))
         if isHandedOver { await world.spin { world.controller.phase != .on } } else { await world.settle() }
         #expect(world.controller.phase == (isHandedOver ? .unavailable(.notPaired) : .on))
+        let isKeys: Bool = Self.keyRefusals.contains(refusal)
+        let reports: [RepliesOfferReport] = isKeys ? [.notSigned] : []
+        #expect(world.reports.all == reports, "\(world.reports.all)")
+        #expect(world.controller.trouble == (isKeys ? .key : nil))
         #expect(world.lines.last == (isHandedOver ? .ended(.pairingNotLive) : .listening), "\(world.lines)")
         #expect(world.writes == [true] && world.stored as? Bool == true, "the stored switch stays")
         #expect(world.offers.kept.all.isEmpty && world.offers.database.held.submitted.isEmpty)
@@ -1613,6 +1623,38 @@ struct ReplyOfferWiringTests {
         #expect(world.offers.deletions == [Names.offerAndReply(slot)])
         await world.settle()
         #expect(world.told.all.isEmpty && world.controller.phase == .on)
+        #expect(world.reports.all == [.published] && world.controller.trouble == nil, "\(world.reports.all)")
+        world.controller.shutdown()
+    }
+
+    /// A status this Mac's key did not sign shows the line as an offer does,
+    /// at the first; the next published offer takes it away.
+    @Test(arguments: keyRefusals)
+    func aRefusedStatusShowsTheLineAsARefusedOfferDoes(_ refusal: MacSignerRefusal) async throws {
+        let world = try World()
+        await world.turnOn()
+        let (session, _, slot) = try world.offers.published()
+        ReplyOfferFlowTests.refuse(refusal, in: world.offers)
+        #expect(session.say(.busy))
+        _ = try #require(world.link.statuses.next(where: { $0.slot == slot }))
+        world.offers.settle()
+        let reports: [RepliesOfferReport] = [.published, .notSigned]
+        #expect(world.reports.all == reports, "\(world.reports.all)")
+        #expect(world.offers.deskLines.all == [.refused], "\(world.offers.deskLines.all)")
+        await world.spin { world.controller.trouble != nil }
+        #expect(world.controller.trouble == .key && world.controller.phase == .on && world.told.all.isEmpty)
+        #expect(world.writes == [true], "the stored switch stays")
+        #expect(world.lines == [.listening], "\(world.lines)")
+        let enclave = world.offers.pairing.enclave
+        enclave.setRestoreFails(false)
+        enclave.setRestoresAs(nil)
+        enclave.setSignFails(false)
+        world.offers.advance(.seconds(30))
+        try world.offers.report(session)
+        _ = try world.offers.offer(session)
+        world.offers.answerSave(.saved, 1)
+        await world.spin { world.controller.trouble == nil }
+        #expect(world.controller.trouble == nil && world.controller.phase == .on)
         world.controller.shutdown()
     }
 

@@ -254,7 +254,9 @@ final class RepliesController {
     /// hand-over that never waits. Built with it, at the first start and not
     /// before, each on one line: the writer, the signer, the status desk, the
     /// reply rounds and the offer flow (lint-locked). The flow's code is
-    /// logged, then told to `offered` where it counts (`offerReport`).
+    /// logged, then told to `offered` where it counts (`offerReport`); a
+    /// refused signature is told as no pairing (`saysUnpaired`) or, when it
+    /// is not, to `offered` where it counts (`refusalReport`).
     nonisolated static func liveHost(socketPath: String, keys: PairedKeyStore, database: (any ReplyRecordDatabase)?, names: ReplyRecordNames?,
                                      queue: DispatchQueue, stop: (isStopped: @Sendable () -> Bool, isThere: @Sendable () -> Void),
                                      unpaired: @escaping @Sendable () -> Void, offered: @escaping @Sendable (RepliesOfferReport) -> Void,
@@ -262,7 +264,9 @@ final class RepliesController {
         let doors = ReplyOfferDoors()
         let flow: ReplyOfferFlow?
         if let database, let names {
-            let refused: @Sendable (MacSignerRefusal) -> Void = { if Self.saysUnpaired($0) { unpaired() } }
+            let refused: @Sendable (MacSignerRefusal) -> Void = {
+                if Self.saysUnpaired($0) { unpaired() } else if let report = Self.refusalReport($0) { offered(report) }
+            }
             let writer = ReplyRecordWriter(database: database)
             let signer = MacSigner(keys: keys, enclave: MacEnclaveSigner())
             let desk = ReplyStatusDesk(signer: signer, writer: writer, queue: queue, clock: ReplyClock.now,
@@ -357,6 +361,23 @@ final class RepliesController {
         case .restoreRefused: false
         case .keyMismatch: false
         case .signatureRefused: false
+        }
+    }
+
+    /// What a refused signature tells the policy of the offers (pinned
+    /// whole): one arm for each refusal, no `default`. The three that say this
+    /// Mac's key did not sign; none of them is told as no pairing. nil tells
+    /// it nothing.
+    nonisolated static func refusalReport(_ refusal: MacSignerRefusal) -> RepliesOfferReport? {
+        switch refusal {
+        case .noPairing: nil
+        case .unpairOutstanding: nil
+        case .notLive: nil
+        case .unreadable: nil
+        case .messageRefused: nil
+        case .restoreRefused: .notSigned
+        case .keyMismatch: .notSigned
+        case .signatureRefused: .notSigned
         }
     }
 

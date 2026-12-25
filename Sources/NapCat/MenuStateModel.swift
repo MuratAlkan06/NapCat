@@ -1919,6 +1919,7 @@ final class MenuStateModel: ObservableObject {
         switch trouble {
         case .iCloud: PanelLine(text: repliesICloudText, severity: .warning)
         case .sessions: PanelLine(text: repliesSessionsText, severity: .warning)
+        case .key: PanelLine(text: repliesKeyText, severity: .warning)
         }
     }
 
@@ -1928,6 +1929,7 @@ final class MenuStateModel: ObservableObject {
         switch trouble {
         case .iCloud: PanelLine(text: repliesICloudText, severity: .warning)
         case .sessions: PanelLine(text: repliesSessionsPanelText, severity: .warning)
+        case .key: PanelLine(text: repliesKeyPanelText, severity: .warning)
         }
     }
 
@@ -1937,6 +1939,10 @@ final class MenuStateModel: ObservableObject {
         "Replies cannot reach Claude Code sessions — turn Replies off and on here"
     nonisolated static let repliesSessionsPanelText =
         "Replies cannot reach Claude Code sessions — turn Replies off and on in Settings › Claude"
+    nonisolated static let repliesKeyText =
+        "Replies not getting through — this Mac's key did not sign; pair your iPhone again"
+    nonisolated static let repliesKeyPanelText =
+        "Replies not getting through — this Mac's key did not sign; pair your iPhone again in Settings › Claude"
 
     /// What the file tier of Claude Code's managed settings says about the
     /// per-session development flag (in user words, "the preview option") —

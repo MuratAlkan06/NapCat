@@ -926,6 +926,18 @@ struct RepliesControllerTests {
         #expect(ReplyOfferLine.allCases.count == 14)
     }
 
+    /// Which refusals of the signer tell the policy that this Mac's key did
+    /// not sign: three, and none of them is told as no pairing.
+    @Test func threeRefusalsSayTheKeyDidNotSignAndNoneOfThemSaysNoPairing() {
+        let signs: Set<MacSignerRefusal> = [.restoreRefused, .keyMismatch, .signatureRefused]
+        for refusal in MacSignerRefusal.allCases {
+            let expected: RepliesOfferReport? = signs.contains(refusal) ? .notSigned : nil
+            #expect(RepliesController.refusalReport(refusal) == expected, "\(refusal)")
+            #expect(expected == nil || !RepliesController.saysUnpaired(refusal), "\(refusal): one road alone")
+        }
+        #expect(MacSignerRefusal.allCases.count == 8)
+    }
+
     /// Whether `step`, run on another thread, returns while this one holds
     /// the main actor. One that waits for it is let go after 5 s.
     static func returnsWhileTheMainActorIsBusy(_ step: @escaping @Sendable () -> Void) -> Bool {

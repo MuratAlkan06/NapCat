@@ -435,6 +435,21 @@ struct RepliesPolicyTests {
         #expect(Self.on(after: [.notSaved]).trouble == .iCloud)
     }
 
+    /// A refusal of this Mac's key shows at the first too. It does not count
+    /// as an answer that did not come from iCloud, nor does such an answer
+    /// show it, and the next published offer takes it away.
+    @Test func aRefusalOfTheKeyShowsAtTheFirst() {
+        let rows: [([RepliesOfferReport], RepliesTrouble?)] = [
+            ([.notSigned], .key), ([.notSigned, .unanswered], .key), ([.unanswered, .notSigned], .key), ([.unanswered, .unanswered], .iCloud),
+            ([.notSigned, .notSaved], .iCloud), ([.notSaved, .notSigned], .key), ([.unanswered, .notSigned, .unanswered], .iCloud),
+            ([.notSigned, .published], nil), ([.unanswered, .notSigned, .published, .unanswered], nil),
+            ([.unanswered, .unanswered, .notSigned, .unanswered], .iCloud), ([.notSaved, .notSigned, .unanswered], .key),
+        ]
+        for (reports, trouble) in rows {
+            #expect(Self.on(after: reports).trouble == trouble, "\(reports)")
+        }
+    }
+
     /// An answer that did not come from iCloud shows at the second with no
     /// published offer in between: a stop that was not read and a save that
     /// was not confirmed count together, in either order.

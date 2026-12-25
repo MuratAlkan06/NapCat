@@ -220,13 +220,17 @@ struct RepliesStructureTests {
         "queue: DispatchQueue, stop: (isStopped: @Sendable () -> Bool, isThere: @Sendable () -> Void),",
         "unpaired: @escaping @Sendable () -> Void, offered: @escaping @Sendable (RepliesOfferReport) -> Void, halted: @escaping @Sendable (ReplyLinkHost.Halt) -> Void) -> ReplyLinkHost {",
         "let doors = ReplyOfferDoors() let flow: ReplyOfferFlow? if let database, let names {",
-        "let refused: @Sendable (MacSignerRefusal) -> Void = { if Self.saysUnpaired($0) { unpaired() } }",
+        // AMENDED (#425, deliberate): a refusal that is not told as no pairing
+        // is told to the offers' closure where it counts (was: the class
+        // alone).
+        "let refused: @Sendable (MacSignerRefusal) -> Void = { " + refusedLine + " }",
         writerLine, signerLine, deskLine,
         "noStatusCount: { doors.noStatusCount }, refused: refused, audit: { RepliesLog.record(.offerStatus($1)) })",
         roundsLine, flowLine, flowClockLine,
         "audit: { RepliesLog.record(.offer($0)) if let report = Self.offerReport($0) { offered(report) } })",
         "} else { flow = nil RepliesLog.record(.noOffers) }", Host.construction, "doors.host = host return host }",
     ].joined(separator: " ")
+    static let refusedLine = "if Self.saysUnpaired($0) { unpaired() } else if let report = Self.refusalReport($0) { offered(report) }"
     static let writerLine = "let writer = ReplyRecordWriter(database: database)"
     static let signerLine = "let signer = MacSigner(keys: keys, enclave: MacEnclaveSigner())"
     static let deskLine = "let desk = ReplyStatusDesk(signer: signer, writer: writer, queue: queue, clock: ReplyClock.now,"
@@ -355,20 +359,29 @@ struct RepliesStructureTests {
         + " case .published: .published case .replaced: nil case .overtaken: nil case .stopInForce: nil case .stopThere: nil"
         + " case .stopUnread: .unanswered case .noTail: nil case .nothingShown: nil case .notMinted: nil case .endedFirst: nil"
         + " case .notSigned: nil case .notConfirmed: .unanswered case .notSaved: .notSaved case .nameTaken: nil } }"
+    /// #425: and the reading of the signer's refusals for the same closure:
+    /// eight arms, no `default`.
+    static let refusalReportWhole = "nonisolated static func refusalReport(_ refusal: MacSignerRefusal) -> RepliesOfferReport? { switch refusal {"
+        + " case .noPairing: nil case .unpairOutstanding: nil case .notLive: nil case .unreadable: nil case .messageRefused: nil"
+        + " case .restoreRefused: .notSigned case .keyMismatch: .notSigned case .signatureRefused: .notSigned } }"
     /// #425: the line for offers that do not get through, and its twin at the
     /// panel's top level.
     static let troubleWhole = "nonisolated static func repliesTroubleLine(_ trouble: RepliesTrouble) -> PanelLine { switch trouble {"
         + " case .iCloud: PanelLine(text: repliesICloudText, severity: .warning)"
-        + " case .sessions: PanelLine(text: repliesSessionsText, severity: .warning) } }"
+        + " case .sessions: PanelLine(text: repliesSessionsText, severity: .warning)"
+        + " case .key: PanelLine(text: repliesKeyText, severity: .warning) } }"
     static let troublePanelWhole = "nonisolated static func repliesTroublePanelLine(_ trouble: RepliesTrouble) -> PanelLine { switch trouble {"
         + " case .iCloud: PanelLine(text: repliesICloudText, severity: .warning)"
-        + " case .sessions: PanelLine(text: repliesSessionsPanelText, severity: .warning) } }"
+        + " case .sessions: PanelLine(text: repliesSessionsPanelText, severity: .warning)"
+        + " case .key: PanelLine(text: repliesKeyPanelText, severity: .warning) } }"
     // AMENDED (#388, deliberate): the two above, the launch member and the
     // host's three sinks join (was: seventeen pins).
-    // AMENDED (#425, deliberate): twenty-seven, with the offers' closure, the
-    // reading of the flow's codes, the line and its twin (was: twenty-three).
+    // AMENDED (#425, deliberate): twenty-eight, with the offers' closure, the
+    // readings of the flow's codes and of the signer's refusals, the line and
+    // its twin (was: twenty-three).
     static let pins: [WholePin] = [
         (switchFile, #"\bfunc\s+offeredSink\b"#, offeredWhole), (switchFile, #"\bfunc\s+offerReport\b"#, reportWhole),
+        (switchFile, #"\bfunc\s+refusalReport\b"#, refusalReportWhole),
         ("MenuStateModel.swift", #"\bfunc\s+repliesTroubleLine\b"#, troubleWhole),
         ("MenuStateModel.swift", #"\bfunc\s+repliesTroublePanelLine\b"#, troublePanelWhole),
         (switchFile, #"\bfunc\s+idleSink\b"#, idleSinkWhole), (switchFile, #"\bfunc\s+tailSink\b"#, tailSinkWhole),
@@ -437,7 +450,14 @@ struct RepliesStructureTests {
             ("the rounds left out of the flow", Self.swapped(sources, "desk: desk, rounds: rounds, queue", "desk: desk, rounds: zzRounds, queue")),
             ("the host left out of the offers' doors", Self.swapped(sources, "        doors.host = host\n", "")),
             ("the start with no closure of no pairing", Self.swapped(sources, "makeHost(Self.unpairedSink(controller: self), Self", "makeHost({}, Self")),
-            ("a class of refusals of the host's own", Self.swapped(sources, "if Self.saysUnpaired($0) { unpaired() }", "unpaired()")),
+            // AMENDED (#425, deliberate): over the line as it is now (was: the
+            // class alone).
+            ("a class of refusals of the host's own", Self.swapped(sources, Self.refusedLine, "unpaired()")),
+            ("a refusal of the key told as no pairing", Self.swapped(sources, Self.refusedLine,
+                                                                    "if Self.saysUnpaired($0) || Self.refusalReport($0) != nil { unpaired() }")),
+            ("a refusal of the key told to nobody", Self.swapped(sources, Self.refusedLine, "if Self.saysUnpaired($0) { unpaired() }")),
+            ("a default arm in the reading of the refusals", Self.swapped(sources, "        case .signatureRefused: .notSigned\n", "        default: .notSigned\n")),
+            ("an unreadable key told as one that did not sign", Self.swapped(sources, "        case .unreadable: nil\n", "        case .unreadable: .notSigned\n")),
             // #425: what became of an offer: its hand-over, the reading of
             // the flow's codes, and the line's two functions.
             ("a hand-over of a report that waits", Self.swapped(sources, "report in Task { @MainActor in controller?.run(.offered(report)) } }",

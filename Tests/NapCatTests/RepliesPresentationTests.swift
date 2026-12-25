@@ -33,6 +33,8 @@ struct RepliesPresentationTests {
          "Replies not getting through iCloud — check this Mac's internet, iCloud sign-in and iCloud storage"),
         (.sessions, "Replies cannot reach Claude Code sessions — turn Replies off and on here",
          "Replies cannot reach Claude Code sessions — turn Replies off and on in Settings › Claude"),
+        (.key, "Replies not getting through — this Mac's key did not sign; pair your iPhone again",
+         "Replies not getting through — this Mac's key did not sign; pair your iPhone again in Settings › Claude"),
     ]
 
     /// The panel's two lines for Replies while a re-arm is out.
@@ -249,8 +251,9 @@ struct RepliesPresentationTests {
     /// so in place of the line that they listen, the switch still on; the
     /// panel says it once, and the gear has its badge. An opening leaves it
     /// there. The next published offer, and an off, take all of it away.
-    @Test(arguments: [true, false])
-    func anOfferThatDoesNotGetThroughShowsInBothPlaces(_ isPublished: Bool) async throws {
+    @Test(arguments: [(RepliesOfferReport.notSaved, RepliesTrouble.iCloud), (.notSigned, .key)], [true, false])
+    func anOfferThatDoesNotGetThroughShowsInBothPlaces(_ told: (RepliesOfferReport, RepliesTrouble), _ isPublished: Bool) async throws {
+        let (report, trouble) = told
         let world = try RepliesWorld()
         try await SettingsWindowTests.withClaudeModel(replies: world.controller) { model in
             world.controller.setChangeHandler { model.refresh() }
@@ -260,14 +263,14 @@ struct RepliesPresentationTests {
             await world.spin { model.repliesPhase == .on }
             let listening: PanelLine = MenuStateModel.repliesStatus(phase: .on)
             #expect(Self.row(model)?.lines == [listening] && model.repliesPanelStatus == listening && model.settingsBadge == calm)
-            world.tell(.notSaved)
+            world.tell(report)
             await world.spin { model.repliesTrouble != nil }
             world.controller.reconcile()
             await world.settle()
             model.refresh()
-            let line: PanelLine = MenuStateModel.repliesTroubleLine(.iCloud)
+            let line: PanelLine = MenuStateModel.repliesTroubleLine(trouble)
             #expect(Self.row(model)?.lines == [line] && Self.row(model)?.isOn == true && model.repliesPhase == .on)
-            #expect(model.repliesPanelStatus == MenuStateModel.repliesTroublePanelLine(.iCloud))
+            #expect(model.repliesPanelStatus == MenuStateModel.repliesTroublePanelLine(trouble))
             #expect(model.repliesNotePanelLine == nil && model.repliesRearmPanelLine == nil, "the panel says it once")
             let own: [PanelSeverity] = model.settingsResidentSeverities(.claude).filter { $0 == .warning }
             #expect(model.settingsBadge == .warning && own.count == 1, "\(own)")

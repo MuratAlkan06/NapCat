@@ -80,6 +80,9 @@ enum RepliesOfferReport: Equatable, CaseIterable, Sendable {
     /// iCloud did not answer: the stop was not read before it, or its save
     /// was not confirmed.
     case unanswered
+    /// This Mac did not sign it, or did not sign a status: its key was not
+    /// restored, was not the stored one, or gave no signature.
+    case notSigned
 }
 
 /// Why offers do not get through while Replies are on: each shown as one
@@ -89,6 +92,8 @@ enum RepliesTrouble: Equatable, CaseIterable, Sendable {
     case iCloud
     /// The armed file could not be made, so no session looks for the link.
     case sessions
+    /// This Mac's key did not sign.
+    case key
 }
 
 /// The Replies switch as stored, read twice: what the app's OWN persistent
@@ -278,9 +283,10 @@ struct RepliesState: Equatable, Sendable {
         return false
     }
 
-    /// What one offer came to, as the line shows it. A failed save shows at
-    /// the first; an answer that did not come from iCloud at the second with
-    /// no published offer in between. The newest reason shows.
+    /// What one offer came to, as the line shows it. A failed save and a
+    /// refusal of the key show at the first; an answer that did not come from
+    /// iCloud at the second with no published offer in between. The newest
+    /// reason shows.
     private mutating func take(_ report: RepliesOfferReport, stopped: Bool) {
         guard counts(stopped) else { return }
         switch report {
@@ -289,6 +295,7 @@ struct RepliesState: Equatable, Sendable {
         case .unanswered:
             if unanswered { trouble = .iCloud }
             unanswered = true
+        case .notSigned: trouble = .key
         }
     }
 

@@ -5081,9 +5081,10 @@ struct DecisionSinkStructureTests {
         // fetch and a record's way out of its answer among them (was: 2); and
         // three of the reply rounds': one reply's hand-over, the look and the
         // round's return (was: none).
-        // AMENDED (#425, deliberate): 27 of the Replies switch's, with the
-        // offers' closure, the reading of the flow's codes, the line for
-        // offers that do not get through and its twin (was: 23).
+        // AMENDED (#425, deliberate): 28 of the Replies switch's, with the
+        // offers' closure, the readings of the flow's codes and of the
+        // signer's refusals for it, the line for offers that do not get
+        // through and its twin (was: 23).
         let hostPins: Int = ReplyLinkHostStructureTests.pins.count
         let switchPins: Int = RepliesStructureTests.pins.count
         let recordPins: Int = CloudKitReplyRecordStructureTests.pins.count
@@ -5091,7 +5092,7 @@ struct DecisionSinkStructureTests {
         let road: Int = 12 + hostPins + switchPins + recordPins + roundPins
         #expect(Self.replyPins.count == road, "the reply road's pins: \(Self.replyPins.count)")
         #expect(hostPins == 32, "the reply road's pins, the link host's: \(hostPins)")
-        #expect(switchPins == 27, "the reply road's pins, the Replies switch's: \(switchPins)")
+        #expect(switchPins == 28, "the reply road's pins, the Replies switch's: \(switchPins)")
         #expect(recordPins == 4, "the reply road's pins, the reply records': \(recordPins)")
         #expect(roundPins == 3, "the reply road's pins, the reply rounds': \(roundPins)")
         for pin in Self.replyPins {
