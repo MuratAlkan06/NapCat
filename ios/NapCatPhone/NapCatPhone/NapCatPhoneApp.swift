@@ -35,7 +35,8 @@ struct NapCatPhoneApp: App {
 /// and each way in and each close goes through its one function
 /// (`RootSheet.next`). A push the owner taps opens its prompt, or the replies,
 /// only while nothing is up; otherwise the open sheet stays as it is, and
-/// nothing opens later.
+/// nothing opens later. As the app enters the background an open prompt's
+/// sheet closes, with no animation; every other sheet stays (#435).
 ///
 /// Settings opens from the gear in the main screen's header as a sheet: a
 /// self-contained task beside the alert list (which has no hierarchy for a
@@ -138,6 +139,7 @@ struct ReceiverRoot: View {
         .task { await inbox.replies?.sync(switchedOn: repliesOn) }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { inbox.replies?.enteredBackground() }
+            if phase == .background { withTransaction(\.disablesAnimations, true) { hear(.left) } }
             guard phase == .active else { return }
             Task { await feed.refresh() }
             Task { await inbox.syncPrompts(switchedOn: approvals) }

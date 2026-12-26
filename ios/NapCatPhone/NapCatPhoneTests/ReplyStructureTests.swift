@@ -1240,7 +1240,11 @@ import Testing
     static let sceneHead = ".onChange(of: scenePhase) { _, phase in"
     static let fixtureSceneBody = "switch phase { case .active: Task { await board.refresh() } case .background: board.enteredBackground() "
         + "default: break }"
-    static let liveSceneBody = "if phase == .background { inbox.replies?.enteredBackground() } guard phase == .active else { return } "
+    /// AMENDED (#435, deliberate): entering the background, the one sheet hears
+    /// of it once the verified values are dropped (was: the drop, the guard and
+    /// the three reads).
+    static let liveSceneBody = "if phase == .background { inbox.replies?.enteredBackground() } "
+        + #"if phase == .background { withTransaction(\.disablesAnimations, true) { hear(.left) } } guard phase == .active else { return } "#
         + "Task { await feed.refresh() } Task { await inbox.syncPrompts(switchedOn: approvals) } "
         + "Task { await inbox.replies?.sync(switchedOn: repliesOn) }"
     /// The live root's other triggers, each whole: a pairing changed in the

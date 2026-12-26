@@ -277,6 +277,12 @@ with one title style, and their section names are the main screen's.
   its prompt, or the replies, only while no sheet is open, and otherwise
   leaves the open one as it is. An open prompt, and the replies, say how
   many other prompts wait, by their number alone.
+- A prompt's sheet closes when the app goes to the background, for
+  example to the Home screen, to another app or when the iPhone locks.
+  Settings, pairing and the replies stay open, and so does a prompt's
+  sheet while the app is only inactive. The prompt stays under Waiting
+  while it waits and opens again as it stands: an answer under way goes
+  on to its end.
 - On a prompt the notes and the state stand below Allow and Deny, so both
   keep their place while the sheet is open, at every text size. An answer
   takes a touch only if the touch began on it, and only once it has stood
