@@ -900,8 +900,9 @@ silences both pushes, and the row says so.
   project: the last part of the session's folder name. The name is used only
   when it is 1 to 64 ASCII letters, digits, spaces and `. _ - ( ) & + ,` with
   at least one letter or digit (spaces at its ends are dropped, and several
-  in a row count as one). Any other name is left out, and so is one that is
-  too long for its alert; a name is never shortened. No other text from your
+  in a row count as one). Any other name is left out. So is one with a dot
+  between two letters or digits (`example.com`, `v1.2`), and one that is too
+  long for its alert; a name is never shortened. No other text from your
   session is in an alert.
   While the Remote approvals preview is switched on, a waiting push may add how
   many permission prompts wired sessions just opened, and their tool kind from

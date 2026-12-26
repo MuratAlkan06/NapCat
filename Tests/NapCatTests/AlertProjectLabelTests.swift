@@ -22,7 +22,7 @@ struct AlertProjectLabelTests {
 
     // MARK: The maker
 
-    static let labels: [String] = ["a", "7", "garden", "my garden", "garden-2.0_(old) & more, a+b", String(repeating: "a", count: 64)]
+    static let labels: [String] = ["a", "7", "garden", "my garden", "garden-2._(old) & more, a+b", String(repeating: "a", count: 64)]
 
     @Test(arguments: labels)
     func aLabelKeepsItsExactBytes(text: String) throws {
@@ -52,6 +52,60 @@ struct AlertProjectLabelTests {
         for row in Self.refused {
             #expect(AlertProjectLabel.make(row.text, topic: .absent) == nil, "\(row.name)")
             #expect(AlertProjectLabel.make(row.text, topic: Self.known) == nil, "\(row.name)")
+        }
+    }
+
+    /// Names with a dot between two ASCII letters or digits, wherever in the
+    /// name it stands: no alert names one. The last is 64 bytes long, with its
+    /// one dot next to its end.
+    static let dottedInside: [String] = [
+        "example.com", "socket.io", "v1.2", "a. b.c", "a.b. c", "foo+bar.com", "(example.com)", "EXAMPLE.COM",
+        String(repeating: "a", count: 62) + ".b",
+    ]
+    /// Names whose dots all stand elsewhere: named like any other.
+    static let dottedElsewhere: [String] = [".napcat", "napcat.", "my. app", "sample-.com"]
+
+    @Test func aDotBetweenTwoLettersOrDigitsGivesNoLabel() {
+        for topic in [ApprovalFloorTopic.absent, Self.known] {
+            for text in Self.dottedInside { #expect(AlertProjectLabel.make(text, topic: topic) == nil, "\(text)") }
+            for text in Self.dottedElsewhere { #expect(AlertProjectLabel.make(text, topic: topic)?.text == text, "\(text)") }
+        }
+    }
+
+    /// Every pair of characters the project label rule allows, around a dot
+    /// inside a name and around the dot of a three-character one: a label
+    /// comes out unless both are letters or digits.
+    @Test func eachPairOfCharactersAroundADotIsJudgedAlike() {
+        let lettersAndDigits: [Character] = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+        let others: [Character] = Array(" ._-()&+,")
+        var refused = 0, made = 0
+        for before in lettersAndDigits + others {
+            for after in lettersAndDigits + others {
+                let isBetween: Bool = lettersAndDigits.contains(before) && lettersAndDigits.contains(after)
+                for text in ["a-\(before).\(after)-a", "\(before).\(after)"] where ApprovalProjectLabel.admitsOnTheWire(text) {
+                    let label: String? = AlertProjectLabel.make(text, topic: .absent)?.text
+                    #expect(label == (isBetween ? nil : text), "\(text)")
+                    if label == nil { refused += 1 } else { made += 1 }
+                }
+            }
+        }
+        #expect(refused == 2 * 62 * 62 && made > 2_000, "non-vacuity: \(refused) refused, \(made) made")
+    }
+
+    /// The condition is an alert's alone: the project label rule, the label a
+    /// session's link states and an offer shows, and the untested name take
+    /// each of those names as they did.
+    @Test func theProjectLabelRuleAndAnOffersLabelTakeTheSameNames() throws {
+        let session = try #require(ReplyFrames.SessionID(Array("a4200001-0000-4abc-8def-000000000001".utf8)))
+        let claude = try #require(ReplyFrames.ClaudeVersion(major: 2, minor: 1, patch: 0))
+        let hello = ReplyFrames.Hello(kind: .terminal, session: session, claude: claude)
+        for text in Self.dottedInside + Self.dottedElsewhere {
+            let bytes = Array(text.utf8)
+            #expect(ApprovalProjectLabel.accepts(text) && ApprovalProjectLabel.admitsOnTheWire(text), "\(text)")
+            #expect(ApprovalProjectLabel.label(forProjectRoot: "/Users/someone/" + text) == text)
+            #expect(hello.stamped(label: text)?.label == text)
+            #expect(ReplyOfferContext.shown(label: bytes, tail: [])?.label == bytes, "\(text)")
+            #expect(UntestedProjectName(fileBytes: bytes)?.text == text)
         }
     }
 
