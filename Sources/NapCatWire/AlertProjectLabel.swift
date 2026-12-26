@@ -54,13 +54,34 @@ public struct AlertProjectLabel: Equatable, Sendable, CustomStringConvertible, C
     /// carry a name. Every condition must hold, or there is no label:
     /// - the text is not empty;
     /// - the project label rule admits it on the wire as it stands;
+    /// - no `.` in it stands between two ASCII letters or digits;
     /// - the alert topic is known not to be in it (`ApprovalFloor`): none is
     ///   set, or its bytes are known and the label does not hold them.
     static func make(_ text: String, topic: ApprovalFloorTopic) -> AlertProjectLabel? {
         guard !text.isEmpty else { return nil }
         guard ApprovalProjectLabel.admitsOnTheWire(text) else { return nil }
+        guard !hasDotBetweenLettersOrDigits(text) else { return nil }
         guard ApprovalFloor.isClear(ofTopic: topic, label: text) else { return nil }
         return AlertProjectLabel(tested: text)
+    }
+
+    /// Whether any `.` of `text` has an ASCII letter or digit directly before
+    /// it and directly after it.
+    private static func hasDotBetweenLettersOrDigits(_ text: String) -> Bool {
+        let bytes: [UInt8] = Array(text.utf8)
+        return bytes.indices.dropFirst().dropLast().contains { index in
+            bytes[index] == UInt8(ascii: ".") && isLetterOrDigit(bytes[index - 1]) && isLetterOrDigit(bytes[index + 1])
+        }
+    }
+
+    private static func isLetterOrDigit(_ byte: UInt8) -> Bool {
+        switch byte {
+        case UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "a")...UInt8(ascii: "z"),
+             UInt8(ascii: "0")...UInt8(ascii: "9"):
+            return true
+        default:
+            return false
+        }
     }
 
     public var description: String { "project label (redacted)" }

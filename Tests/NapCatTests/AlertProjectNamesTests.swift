@@ -228,6 +228,52 @@ struct AlertProjectNamesTests {
         }
     }
 
+    enum Road: String, CaseIterable, Sendable { case iCloud, ntfy }
+
+    /// A name with a dot between two letters or digits, by each road: one
+    /// alert, with the sentence and the fields of one that names no project.
+    /// A name whose dots all stand elsewhere is in both.
+    @Test(arguments: Road.allCases)
+    func aNameWithADotBetweenLettersOrDigitsIsLeftOut(road: Road) async throws {
+        let rows: [(project: String, name: String?)] = AlertProjectLabelTests.dottedInside.map { ($0, nil) }
+            + AlertProjectLabelTests.dottedElsewhere.map { ($0, $0) }
+        for row in rows {
+            let store = FakeAlertStore()
+            let ntfy = RecordingMessageSender()
+            let roads = ScratchDefaults()
+            defer { roads.discard() }
+            roads.set(road == .iCloud, forKey: DefaultsKey.phoneTransportEnabled)
+            let phone = CloudKitMessageSender(isEntitled: { true }, makeStore: { store })
+            let sender = CompositeMessageSender(ntfy: ntfy, phone: phone, defaults: roads, isEntitled: { true })
+            try await withNames(sender: sender) { h in
+                h.put(H.ids[0], project: row.project)
+                h.controller.reconcile()
+                h.finish(H.ids[0])
+                await h.settle()
+                await h.fire(after: FinishAlertTuning.batchWindowSeconds)
+                #expect(h.reads == [H.ids[0]], "its project file was read")
+            }
+            #expect(store.saved.count == (road == .iCloud ? 1 : 0), "\(row.project)")
+            #expect(ntfy.sends.count == (road == .ntfy ? 1 : 0), "\(row.project)")
+            let sentence: String = row.name.map { "A Claude session finished in “\($0)” after 10 min — none still working on this Mac" }
+                ?? "A Claude session finished after 10 min — none still working"
+            switch road {
+            case .iCloud:
+                let record = CloudKitMessageSender.makeRecord(try #require(store.saved.first))
+                let fields: Set<String> = row.name == nil ? ["body", "lane", "firedAt"] : ["body", "lane", "firedAt", "project"]
+                #expect(Set(record.allKeys()) == fields, "\(row.project)")
+                #expect(record["body"] as? String == sentence)
+                #expect(record["project"] as? String == row.name)
+            case .ntfy:
+                let sent = try #require(ntfy.sends.first)
+                #expect(sent.kind.project?.text == row.name, "\(row.project)")
+                let body = LidGuardPolicy.messageBody(kind: sent.kind, clockTime: "")
+                let request = try #require(NtfyMessageSender.makeRequest(destination: sent.destination, kind: sent.kind, body: body))
+                #expect(request.httpBody == Data(sentence.utf8))
+            }
+        }
+    }
+
     // MARK: The send door
 
     enum Wait: String, CaseIterable, Sendable { case queue, retry, hold, outage }
