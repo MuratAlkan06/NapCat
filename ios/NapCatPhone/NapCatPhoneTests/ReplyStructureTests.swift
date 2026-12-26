@@ -63,6 +63,12 @@ import Testing
 ///    and the part of the screen that draws it are each pinned whole. The
 ///    reply screens keep their one clock, and each draws the cards for that
 ///    clock's moment (lock 5's shapes).
+/// 12. (#415) What the page knows of the keyboard is pinned whole: told by an
+///    editable field's editing, its end and its removal, and by the one word
+///    of the system that the keyboard has gone, of which nothing is taken;
+///    it is made at one site and read at one, Send's second line. The draft's
+///    part of the card is pinned whole: Send comes after the preview and the
+///    verdict of the bytes it sends.
 ///
 /// AMENDED (#368): the board is built at two sites, the fixture's and the
 /// one live site (lock 6); the CloudKit reply writer and the stop writer
@@ -93,9 +99,12 @@ import Testing
     /// The reply path's own sources. AMENDED (#368): with the live reply
     /// source, the Replies switch and the stop, so none names a timer, a
     /// store or a log of its own. AMENDED (#413): with the haptic's file, which
-    /// is handed the cards.
-    static let replyFiles = [offerFile, signerFile, composerFile, screenFile, recordsFile, fixtureFile, sourceFile, switchFile, stopFile, feelFile]
+    /// is handed the cards. AMENDED (#415, deliberate): with the file of the
+    /// keyboard's row, eleven (was: ten, without it).
+    static let replyFiles = [offerFile, signerFile, composerFile, screenFile, recordsFile, fixtureFile, sourceFile, switchFile, stopFile, feelFile,
+                             fieldFile]
     static let feelFile = "\(appDir)/Screen/OutcomeFeel.swift"
+    static let fieldFile = "\(appDir)/Screen/ReplyFieldParts.swift"
 
     static func app() throws -> [Source] {
         try CloudKitStructureTests.swiftFiles(under: appDir)
@@ -662,12 +671,31 @@ import Testing
         ("func makeUIView(context: Context) -> UITextView {",
          "let view = UITextView() Self.configure(view) view.font = UIFont.preferredFont(forTextStyle: .body) "
             + "view.adjustsFontForContentSizeCategory = true view.backgroundColor = .clear view.delegate = context.coordinator "
+            // AMENDED (#415, deliberate): the keyboard's row, handed to a field
+            // that can be typed in alone (was: no row).
+            + "if editable { view.inputAccessoryView = KeyboardDoneBar(for: view, theme: context.environment.theme) } "
             + "context.coordinator.followKeyboard(for: view) return view", "the field's making"),
         ("func updateUIView(_ view: UITextView, context: Context) {",
+         // AMENDED (#415, deliberate): the page's word on the keyboard and
+         // the height of what stays with the field, read from the environment
+         // (was: neither read).
          "context.coordinator.changed = changed context.coordinator.margin = context.environment.theme.rowGap "
-            + "context.coordinator.reduceMotion = context.environment.accessibilityReduceMotion if view.text != text { view.text = text } "
+            + "context.coordinator.reduceMotion = context.environment.accessibilityReduceMotion "
+            + "context.coordinator.cover = context.environment.keyboardCover context.coordinator.part = context.environment.draftPart "
+            + "if view.text != text { view.text = text } "
             + "view.isEditable = editable view.textColor = UIColor(ink)", "the field's update"),
-        ("static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {", "coordinator.stopFollowingKeyboard()", "the field's removal"),
+        // AMENDED (#415, deliberate): the removal told to the page too (was:
+        // the keyboard let go of alone).
+        ("static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {",
+         "coordinator.stopFollowingKeyboard() coordinator.cover?.ends(view)", "the field's removal"),
+        // AMENDED (#415, deliberate): the beginning and the end of the editing
+        // are told to the page, the beginning by a field that can be typed in
+        // alone; and between them what is under the field is followed (was:
+        // neither read).
+        ("func textViewDidBeginEditing(_ textView: UITextView) {",
+         "if textView.isEditable { cover?.begins(textView) } part?.grown = { [weak self, weak textView] in DispatchQueue.main.async { "
+            + "guard let self, let textView else { return } self.reveal(textView, typing: true) } }", "the beginning of the editing told"),
+        ("func textViewDidEndEditing(_ textView: UITextView) {", "cover?.ends(textView) part?.grown = nil", "the end of the editing told"),
         ("func textViewDidChange(_ textView: UITextView) {", "changed(textView.text ?? \"\") reveal(textView, typing: true)", "a change handed on"),
         ("func followKeyboard(for view: UITextView, center: NotificationCenter = .default) {",
          "keyboard = center.publisher(for: UIResponder.keyboardDidShowNotification).receive(on: DispatchQueue.main) "
@@ -677,16 +705,27 @@ import Testing
          "guard view.isFirstResponder else { return } var parent = view.superview "
             + "while let next = parent, !(next is UIScrollView) { parent = next.superview } guard let page = parent as? UIScrollView else { return } "
             + "let caret = view.selectedTextRange.map { view.caretRect(for: $0.end) } ?? view.bounds "
+            // AMENDED (#415, deliberate): the height of what stays with the
+            // field handed on, and no animation over more than one page (was:
+            // the field alone, animated however far).
+            + "let visible = page.bounds.inset(by: page.adjustedContentInset) "
             + "guard let target = ReplyTextInput.target(field: view.convert(view.bounds, to: page), line: view.convert(caret, to: page), "
-            + "visible: page.bounds.inset(by: page.adjustedContentInset), margin: margin, typing: typing) else { return } "
-            + "page.scrollRectToVisible(target, animated: !reduceMotion)", "the page's one scroll"),
+            + "part: part?.height ?? 0, visible: visible, margin: margin, typing: typing) else { return } "
+            + "let isFar = max(visible.minY - target.minY, target.maxY - visible.maxY) > page.bounds.height "
+            + "page.scrollRectToVisible(target, animated: !reduceMotion && !isFar)", "the page's one scroll"),
     ]
     /// The app's one follower of the keyboard and its one scroll by code.
+    /// AMENDED (#415, deliberate): and the page's one reading of the word that
+    /// the keyboard has gone, in the turn it is said (was: the follower alone).
     static let keyboardSites: [String: Int] = CloudKitStructureTests.appSites(["Screen/ReplyScreen.swift": [
         "keyboard = center.publisher(for: UIResponder.keyboardDidShowNotification).receive(on: DispatchQueue.main)": 1,
+    ], "Screen/ReplyFieldParts.swift": [
+        "word = center.publisher(for: UIResponder.keyboardDidHideNotification).sink { [weak self] _ in self?.keyboardHasGone() }": 1,
     ]])
+    /// AMENDED (#415, deliberate): the one scroll, without animation where it
+    /// goes far too (was: under Reduce Motion alone).
     static let scrollSites: [String: Int] = CloudKitStructureTests.appSites(["Screen/ReplyScreen.swift": [
-        "page.scrollRectToVisible(target, animated: !reduceMotion)": 1,
+        "page.scrollRectToVisible(target, animated: !reduceMotion && !isFar)": 1,
     ]])
 
     /// The screen's title, in both roots under an inline bar, each offer's
@@ -730,7 +769,7 @@ import Testing
     static func layoutFailures(_ app: [Source]) -> [String] {
         var failures: [String] = keyboardPins.flatMap { pinned($0.head, $0.body, in: screenFile, app, what: $0.what) }
         failures += CloudKitStructureTests.appSiteFailures(#"\bkeyboard\w*Notification\b"#, in: code(app), allowed: keyboardSites,
-                                                           rule: "one field follows the keyboard")
+                                                           rule: "one field follows the keyboard up, and the page reads that it has gone")
         failures += CloudKitStructureTests.appSiteFailures(#"\b(?:scrollRectToVisible|setContentOffset|contentOffset|scrollTo)\b"#, in: code(app),
                                                            allowed: scrollSites, rule: "one scroll by code, without animation under Reduce Motion")
         let screen = SettingsReachabilityTests.flat(text(screenFile, in: app))
@@ -767,12 +806,28 @@ import Testing
         let title = "                            .foregroundStyle(theme.ink)\n                            .accessibilityAddTraits(.isHeader)\n"
         let mutants: [(String, [Source])] = [
             ("the focus not asked for", screen("            guard view.isFirstResponder else { return }\n", "")),
-            ("the page moved with animation under Reduce Motion", screen("animated: !reduceMotion)", "animated: true)")),
+            ("the page moved with animation under Reduce Motion", screen("animated: !reduceMotion && !isFar)", "animated: !isFar)")),
             ("Reduce Motion not read", screen("        context.coordinator.reduceMotion = context.environment.accessibilityReduceMotion\n", "")),
             ("the space around the field not the theme's", screen("context.environment.theme.rowGap", "0")),
             ("the line being typed not followed", screen("            reveal(textView, typing: true)\n", "")),
             ("the keyboard not followed", screen("        context.coordinator.followKeyboard(for: view)\n", "")),
             ("the keyboard followed past the field", screen("        coordinator.stopFollowingKeyboard()\n", "")),
+            // AMENDED (#415, deliberate): eleven new (was: none).
+            ("a long way with animation", screen("animated: !reduceMotion && !isFar)", "animated: !reduceMotion)")),
+            ("the verdict left out of the scroll", screen("part: part?.height ?? 0, ", "")),
+            ("the verdict followed past the focus", screen("            part?.grown = nil\n", "")),
+            ("the field held by the verdict's follower", screen("part?.grown = { [weak self, weak textView] in", "part?.grown = { [self, textView] in")),
+            ("the beginning of the editing not told", screen("            if textView.isEditable { cover?.begins(textView) }\n", "")),
+            ("the beginning told by a field that is read only", screen("if textView.isEditable { cover?.begins(textView) }", "cover?.begins(textView)")),
+            ("the removal not told", screen("        coordinator.cover?.ends(view)\n", "")),
+            ("the row handed to every field", screen("        if editable { view.inputAccessoryView = KeyboardDoneBar(for: view, theme: context.environment.theme) }\n",
+                                                     "        view.inputAccessoryView = KeyboardDoneBar(for: view, theme: context.environment.theme)\n")),
+            ("a second reading of the word that the keyboard has gone", Self.mutate(app, Self.screenFile) {
+                $0 + "\nlet spare = NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)" }),
+            ("the word that the keyboard has come up read by the page", Self.mutate(app, Self.fieldFile) {
+                $0 + "\nlet spare = NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)" }),
+            ("the word put off to a later turn", Self.mutate(app, Self.fieldFile) {
+                $0.replacingOccurrences(of: "keyboardDidHideNotification).sink", with: "keyboardDidHideNotification).receive(on: DispatchQueue.main).sink") }),
             ("the field held by its follower", screen("[weak self, weak view]", "[self, view]")),
             ("the page moved before it knows the keyboard's height", screen(".receive(on: DispatchQueue.main)\n", "\n")),
             ("a second follower of the keyboard", Self.mutate(app, Self.settingsFile) {
@@ -803,6 +858,89 @@ import Testing
         #expect(Self.layoutFailures(Self.mutate(app, Self.screenFile) {
             $0 + "\n/// never a second keyboardWillShowNotification, never setContentOffset\nlet spareKeyboard = 1"
         }).isEmpty)
+    }
+
+    // MARK: 5d. The keyboard over the page, and what stands above Send (#415)
+
+    /// What the page knows of the keyboard, whole: no frame, no time, no text
+    /// and no slot, and nothing taken from the system's word.
+    static let coverHead = "final class KeyboardCover {"
+    static let coverBody = "private(set) var isUp = false @ObservationIgnored private var edited: Set<ObjectIdentifier> = [] "
+        + "@ObservationIgnored private var word: AnyCancellable? init(center: NotificationCenter = .default) { "
+        + "word = center.publisher(for: UIResponder.keyboardDidHideNotification).sink { [weak self] _ in self?.keyboardHasGone() } } "
+        + "func begins(_ field: UITextView) { edited.insert(ObjectIdentifier(field)) isUp = true } "
+        + "func ends(_ field: UITextView) { edited.remove(ObjectIdentifier(field)) } "
+        + "private func keyboardHasGone() { if edited.isEmpty { isUp = false } }"
+    /// Where it is made, handed down and told outside its own file, each line
+    /// with how often it names it; and the one line that reads it, Send's
+    /// second.
+    static let coverSites: [String: [String: Int]] = ["Screen/ReplyScreen.swift": [
+        "@State var cover = KeyboardCover()": 2, ".environment(\\.keyboardCover, cover)": 2,
+        "@Environment(\\.keyboardCover) private var keyboardCover": 2, sendWaits: 1,
+        "context.coordinator.cover = context.environment.keyboardCover": 2, "var cover: KeyboardCover?": 2,
+        "coordinator.cover?.ends(view)": 1, "if textView.isEditable { cover?.begins(textView) }": 1, "cover?.ends(textView)": 1,
+    ]]
+    static let sendWaits = ".disabled(keyboardCover?.isUp != false)"
+    /// The draft's part of a card, whole: the field, the preview and the
+    /// verdict of one draft, measured together, at most the frozen line, and
+    /// then Send, handed that draft's bytes and on offer by two lines.
+    static let draftHead = "@ViewBuilder private func draft(_ composer: ReplyComposer) -> some View {"
+    static let draftBody = "header(ReplyScreen.draftHeader) VStack(alignment: .leading, spacing: theme.innerGap * 2) { written(composer) } "
+        + ".environment(\\.draftPart, part) .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { part.height = $0 } "
+        + "if composer.isFrozen { CaptionLine(line: ReplyScreen.frozenLine) .outcomeLines() } " + sendDrawn
+    static let writtenHead = "@ViewBuilder private func written(_ composer: ReplyComposer) -> some View {"
+    static let writtenBody = fieldNamed
+        + " .frame(minHeight: max(theme.minTouchTarget * 2, fieldHeight)) "
+        + ".background { ThemedSurface(fill: theme.surface, cornerRadius: theme.cornerRadius, castsShadow: false) } "
+        + "header(ReplyScreen.previewHeader) if !composer.text.isEmpty { marked(composer.text) } "
+        + "CaptionLine(line: ReplyScreen.verdictLine(composer.verdict))"
+    static let sendDrawn = "if case .available(let kind) = biometry { "
+        + "GatedButton(target: card.slot, bytes: composer.bytes, terms: terms, action: { send(card.slot) }) { "
+        + "Text(verbatim: ReplyScreen.sendTitle(kind, again: composer.isFrozen)) } .buttonStyle(RequestButtonStyle(emphasis: .accent)) "
+        + ".disabled(!card.canSend) " + sendWaits + " } else { "
+        + "CaptionLine(line: ReplyScreen.unavailableLine(biometry.kind)) }"
+
+    static func coverFailures(_ app: [Source]) -> [String] {
+        var failures: [String] = pinned(coverHead, coverBody, in: fieldFile, app, what: "what the page knows of the keyboard")
+        failures += sites(#"\b(?:KeyboardCover|keyboardCover|cover)\b"#, coverSites, app.filter { $0.path != fieldFile },
+                          rule: "the keyboard is told by its field")
+        failures += sites(#"\.\s*isUp\b"#, ["Screen/ReplyScreen.swift": [sendWaits: 1]], app, rule: "the keyboard is read by Send's one line")
+        failures += pinned(draftHead, draftBody, in: screenFile, app, what: "the draft's part of a card")
+        failures += pinned(writtenHead, writtenBody, in: screenFile, app, what: "what stays together over the keyboard")
+        let screen: String = code(app).first { $0.path == screenFile }?.text ?? ""
+        if CloudKitStructureTests.hits(#"\b(?:lineLimit|truncationMode|minimumScaleFactor|allowsTightening)\b"#, in: screen) {
+            failures.append("the reply screen cuts what is drawn")
+        }
+        return failures
+    }
+
+    @Test func sendWaitsForTheKeyboardUnderThePreviewAndTheVerdict() throws {
+        let app = try Self.app()
+        #expect(Self.coverFailures(app).isEmpty, "\(Self.coverFailures(app))")
+        func screen(_ old: String, _ new: String) -> [Source] {
+            Self.mutate(app, Self.screenFile) { $0.replacingOccurrences(of: old, with: new) }
+        }
+        func field(_ old: String, _ new: String) -> [Source] {
+            Self.mutate(app, Self.fieldFile) { $0.replacingOccurrences(of: old, with: new) }
+        }
+        let line = "            .disabled(keyboardCover?.isUp != false)\n"
+        let verdict = "        CaptionLine(line: ReplyScreen.verdictLine(composer.verdict))\n"
+        Self.checkCanaries([
+            ("Send on offer whatever the keyboard", screen(line, "")),
+            ("nothing known counts as gone", screen("keyboardCover?.isUp != false", "keyboardCover?.isUp == true")),
+            ("the keyboard told to the gate's terms", screen("isActive: scenePhase == .active", "isActive: scenePhase == .active && !cover.isUp")),
+            ("the keyboard read in a second place", Self.mutate(app, Self.settingsFile) { $0 + "\nfunc spare(c: KeyboardCover) -> Bool { c.isUp }" }),
+            ("away as the editing ends", field("        edited.remove(ObjectIdentifier(field))\n", "        edited.remove(ObjectIdentifier(field))\n        isUp = false\n")),
+            ("a word counted while a field is edited", field("if edited.isEmpty { isUp = false }", "isUp = false")),
+            ("the keyboard's frame read", field("{ [weak self] _ in self?.keyboardHasGone() }",
+                                                "{ [weak self] in if $0.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] != nil { self?.keyboardHasGone() } }")),
+            ("Send above the verdict", screen(verdict, "").map { $0.path == Self.screenFile
+                ? ($0.path, $0.text.replacingOccurrences(of: "            CaptionLine(line: ReplyScreen.unavailableLine(biometry.kind))\n        }\n",
+                                                         with: "            CaptionLine(line: ReplyScreen.unavailableLine(biometry.kind))\n        }\n" + verdict)) : $0 }),
+            ("the verdict of another draft", screen("verdictLine(composer.verdict)", "verdictLine(ReplyComposer().verdict)")),
+            ("a line limit on the preview", screen("            marked(composer.text)\n", "            marked(composer.text).lineLimit(3)\n")),
+        ], app, Self.coverFailures)
+        #expect(Self.coverFailures(Self.mutate(app, Self.screenFile) { $0 + "\n/// the keyboardCover, never read here\nlet coverless = 1" }).isEmpty)
     }
 
     // MARK: 6. The board, built in the fixtures alone
@@ -1113,6 +1251,10 @@ import Testing
         if code(app).filter({ replyFiles.contains($0.path) }).count != replyFiles.count {
             failures.append("a reply source is not read (the lock would be vacuous)")
         }
+        // AMENDED (#415, deliberate): every file named after replies is one of
+        // them (was: the list alone).
+        let named: [Source] = app.filter { CloudKitStructureTests.hits(#"Repl(?:y|ies)\w*\.swift$"#, in: $0.path) }
+        failures += named.filter { !replyFiles.contains($0.path) }.map { "\($0.path) is not read as a reply source" }
         return CloudKitStructureTests.unique(failures)
     }
 
@@ -1132,9 +1274,12 @@ import Testing
             (Self.screenFile, "let spare = Text(verbatim: \"x\").textSelection(.enabled)"),
             (Self.screenFile, "let spare = ShareLink(item: \"x\")"), (Self.sourceFile, "let spare = NSUserActivity(activityType: \"x\")"),
             (Self.composerFile, "let spare = CSSearchableItem()"), (Self.stopFile, "let spare = UNMutableNotificationContent()"),
+            (Self.fieldFile, "func spare(f: UITextView) { UserDefaults.standard.set(f.text, forKey: \"x\") }"),
+            (Self.fieldFile, "func spare() { DispatchQueue.main.asyncAfter(deadline: .now() + 1) {} }"),
         ]
         Self.checkCanaries(plants.map { path, plant in ("'\(plant)' in \(path)", Self.mutate(app, path) { $0 + "\n" + plant }) }, app,
                            Self.storeFailures)
+        #expect(!Self.storeFailures(app + [("\(Self.appDir)/Screen/ReplySpare.swift", "enum ReplySpare {}")]).isEmpty, "a reply source left out of the list")
         #expect(Self.storeFailures(Self.mutate(app, Self.composerFile) {
             $0 + "\n/// never UserDefaults, never a file\nlet spareWritten = 1, decodableCount = 2"
         }).isEmpty)

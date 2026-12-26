@@ -1860,7 +1860,11 @@ buttons, and its inbox refuses an answer before it asks for a match.
   Any move, or the app becoming active again, starts that time anew. A
   VoiceOver activation obeys the same clock. An activation that is
   refused asks for no match and writes nothing. A reply card's Send
-  obeys the same rule, for its own card and draft.
+  obeys the same rule, for its own card and draft. While a reply is
+  being typed in a field of the page, and after that until the system
+  says that the keyboard has gone, no Send of the page is on offer;
+  each Send's time starts anew from then (#415). Whatever is not known
+  counts as the keyboard being up.
 
 ## The gate's order (#253)
 
@@ -2815,6 +2819,15 @@ each reply offer. Both switches are off by default.
   go off. Remote control comes back at the Mac alone.
 - **The draft field** also runs with Writing Tools and inline prediction
   off.
+- **While a reply is typed (#415).** The field, the preview of exactly
+  what is sent and the line that says whether it can be stay over the
+  keyboard together where the three fit. That line is never brought
+  there without the preview above it. The page moves for the field with
+  the focus alone. Where the three do not fit, the page brings the line
+  being typed over the keyboard. Done over the keyboard puts the
+  keyboard away and does nothing else. Only Send sends, and the preview
+  and that line are drawn above it from the one bytes value. A frozen
+  draft has no Done: its field takes no typing and brings no keyboard.
 - **Plain text.** An offer's context and a draft's preview are drawn as
   plain text. Each run of the drawing carries the drawing's language, a
   whitespace mark also its color, and nothing else: no link, no
@@ -2834,7 +2847,8 @@ each reply offer. Both switches are off by default.
   link, a localized key, a URL opener, a data detector, a text view,
   text selection or a web view. No reply source names a store or a coder,
   the pasteboard, text selection, a share, an activity, a search index
-  or notification content.
+  or notification content. The keyboard's row is one of the reply
+  sources, and its one action is pinned whole (#415).
 
 ## Replies: the Mac's records (#365)
 
