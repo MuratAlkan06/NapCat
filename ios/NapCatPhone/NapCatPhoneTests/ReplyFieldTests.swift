@@ -166,6 +166,21 @@ import UIKit
 /// With a real keyboard over the page, one after the other with every screen
 /// that takes the focus.
 extension ReplyShieldTests {
+    /// Whether the screen is free of any keyboard, by the system's own words,
+    /// from the first page that asks on. A row that measures the page takes
+    /// the focus only then, so that the one keyboard over it is its own.
+    @MainActor final class Keyboard {
+        static let system = Keyboard()
+
+        private(set) var isAway = true
+        private var words: [AnyCancellable] = []
+
+        init() {
+            words = [NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification).sink { [weak self] _ in self?.isAway = false },
+                     NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification).sink { [weak self] _ in self?.isAway = true }]
+        }
+    }
+
     @MainActor @Suite struct ReplyOverKeyboardTests {
         /// The board's sheet on the whole screen, its field typed in, and what
         /// the system says of the keyboard's place.
@@ -174,6 +189,9 @@ extension ReplyShieldTests {
             let board: ReplyBoard
             let live: LiveView
             private(set) var keyboard: CGRect = .null
+            /// How long the page was waited for once the keyboard stood, until
+            /// it ended at the row: no turn where it did at the first look.
+            private(set) var turns = 0
             private var word: AnyCancellable?
 
             init(text: DynamicTypeSize) throws {
@@ -207,15 +225,43 @@ extension ReplyShieldTests {
                                line: field.convert(caret, to: page), part: coordinator.part?.height ?? 0, margin: coordinator.margin)
             }
 
-            /// Puts the focus into the field, and waits until the system says
-            /// that a keyboard stands. A software keyboard: taller than the row.
+            /// Where the keyboard's row is drawn on the screen: the upper edge of
+            /// all that stands over the page.
+            var row: CGRect { field?.inputAccessoryView.map { $0.convert($0.bounds, to: live.window.screen.coordinateSpace) } ?? .null }
+
+            /// Where the page ends over the keyboard, by its own measure.
+            func end() throws -> CGFloat {
+                let measure = try self.measure()
+                return measure.page.convert(measure.visible, to: nil).maxY
+            }
+
+            /// Where all of these stand, for a row that fails.
+            func places() throws -> String {
+                let (end, offset): (CGFloat, CGFloat) = (try self.end(), try self.measure().page.contentOffset.y)
+                let page = "the page ends at \(end) (waited for: \(turns) turns)"
+                return "\(page), its keyboard's row is at \(row), the keyboard was said to be at \(keyboard), the page is scrolled to \(offset)"
+            }
+
+            /// Puts the focus into the field once the keyboard before has gone,
+            /// and waits until the system says that a keyboard stands and the
+            /// page ends where its row begins. A software keyboard: taller than
+            /// the row.
             func begins() async throws {
-                _ = try await Accessible.wait(live) { self.field != nil }
+                _ = try await Accessible.wait(live) { self.field != nil && Keyboard.system.isAway }
+                try #require(Keyboard.system.isAway, "vacuity: the keyboard before has gone")
                 let field: UITextView = try #require(self.field)
                 try #require(field.becomeFirstResponder())
                 _ = try await Accessible.wait(live) { !self.keyboard.isNull }
-                let row: CGFloat = try #require(field.inputAccessoryView).bounds.height
-                try #require(!keyboard.isNull && keyboard.height > row, "vacuity: a software keyboard stood: \(keyboard), the row \(row) high")
+                let height: CGFloat = try #require(field.inputAccessoryView).bounds.height
+                try #require(!keyboard.isNull && keyboard.height > height, "vacuity: a software keyboard stood: \(keyboard), the row \(height) high")
+                var looks = 0
+                let isKnown: Bool = try await Accessible.wait(live) {
+                    looks += 1
+                    return AnswerPlacesTests.same(try self.end(), self.row.minY)
+                }
+                turns = looks - 1
+                let places: String = try self.places()
+                try #require(isKnown, "vacuity: the page ends where the keyboard's row begins: \(places)")
             }
 
             /// Types `text` in place of what stands, and waits until the page has
@@ -226,12 +272,14 @@ extension ReplyShieldTests {
                 field.insertText(text)
                 try #require(composer?.text == text, "vacuity: the board has the reply")
                 var (place, still) = (CGFloat.nan, 0)
-                _ = try await Accessible.wait(live) {
+                let isAtRest: Bool = try await Accessible.wait(live) {
                     let now: CGFloat = try self.measure().page.contentOffset.y
                     still = now == place ? still + 1 : 0
                     place = now
                     return still >= 4
                 }
+                let places: String = try self.places()
+                try #require(isAtRest, "vacuity: the page has come to rest: \(places)")
             }
         }
 
@@ -258,15 +306,16 @@ extension ReplyShieldTests {
                     let line: CGRect = measure.page.convert(measure.line, to: nil)
                     let isWhole: Bool = measure.part + 2 * measure.margin <= measure.visible.height
                     let name = "\(size), \(composer.verdict): \(isWhole ? "the three" : "the line being typed")"
-                    print("over the keyboard, \(Int(window.bounds.width)) points wide, \(name)")
+                    let places: String = try typing.places()
+                    print("over the keyboard, \(Int(window.bounds.width)) points wide, \(name); \(places)")
                     #expect(size != .large || isWhole, "\(name): the three fit at the default size")
-                    #expect(line.minY >= top && line.maxY <= over, "\(name): the line at \(line), the page from \(top) to \(over)")
+                    #expect(line.minY >= top && line.maxY <= over, "\(name): the line at \(line), the page from \(top); \(places)")
                     guard isWhole else { continue }
                     let preview: CGRect = try #require(Accessible.frame(of: text, in: window), "\(name): the preview")
                     let below: CGRect = try #require(Accessible.frame(of: verdict.spoken, in: window), "\(name): the verdict")
                     let field: CGRect = measure.page.convert(measure.field, to: nil)
                     #expect(field.minY >= top && field.maxY <= preview.minY && preview.maxY <= below.minY && below.maxY <= over,
-                            "\(name): the field \(field), the preview \(preview), the verdict \(below), the page from \(top) to \(over)")
+                            "\(name): the field \(field), the preview \(preview), the verdict \(below), the page from \(top); \(places)")
                 }
             }
         }
@@ -287,7 +336,8 @@ extension ReplyShieldTests {
                 try #require(measure.part + 2 * measure.margin > measure.visible.height, "vacuity: it is too long for the space")
                 let (top, over) = (measure.page.convert(measure.visible, to: nil).minY, typing.keyboard.minY)
                 let line: CGRect = measure.page.convert(measure.line, to: nil)
-                #expect(line.minY >= top && line.maxY <= over, "\(size): the line at \(line), the page from \(top) to \(over)")
+                let places: String = try typing.places()
+                #expect(line.minY >= top && line.maxY <= over, "\(size): the line at \(line), the page from \(top); \(places)")
                 let preview: CGRect = try #require(Accessible.frame(of: text, in: typing.live.window))
                 #expect(preview.height > 29 * one.height, "\(size): thirty lines, \(preview.height) high, and one is \(one.height)")
             }

@@ -36,6 +36,8 @@ extension ReplyShieldTests {
             let live: LiveView
 
             init(size: CGSize = ReplyShieldTests.page) throws {
+                // Hears of this page's keyboard too, for the pages after it.
+                _ = Keyboard.system
                 world = try ReplyWorld()
                 cover = KeyboardCover(center: words)
                 board = ReplyBoardTests.board(world, gate: gate, writer: writer)
