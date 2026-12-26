@@ -1841,6 +1841,14 @@ buttons, and its inbox refuses an answer before it asks for a match.
   only from nothing. Nothing is queued, and nothing opens by itself
   after a sheet closes. An open prompt and the replies say how many
   other prompts wait, by their number alone.
+- **A prompt's sheet and the background (#435).** As the app
+  enters the background, an open prompt's sheet closes: one more event
+  of the same function, with no animation. Settings, pairing and the
+  replies stay open, and while the app is only inactive the prompt's
+  sheet stays too. The close reads nothing. The prompt stays under
+  Waiting while it waits and opens again as it stands: an answer
+  under way goes on to its end. After such a close the app comes
+  back on the main screen, or on what a tapped push opens.
 - **The answers keep their place (#422).** From the first moment
   answers are on offer until the sheet closes, nothing above Allow and
   Deny comes, goes or changes height: the notes, the state line and the

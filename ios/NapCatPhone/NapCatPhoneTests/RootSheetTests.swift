@@ -57,6 +57,25 @@ import UIKit
         }
     }
 
+    /// As the app enters the background a prompt gives nothing, and every other
+    /// value itself. After that a prompt chosen again gives its sheet; a push
+    /// tapped gives its own from nothing, and changes nothing under a sheet
+    /// that stayed.
+    @Test func theBackgroundClosesAPromptAlone() {
+        let closing: [RootSheet] = [.prompt(F.id(1)), .prompt(F.id(2))]
+        let staying: [RootSheet] = [.settings, .pairing, .replies]
+        #expect(Set(closing + staying) == Set(Self.shown), "every value")
+        for up in closing + [nil] {
+            #expect(RootSheet.next(up, after: .left) == nil, "\(String(describing: up))")
+            for (event, sheet) in Self.asked { #expect(RootSheet.next(RootSheet.next(up, after: .left), after: event) == sheet, "\(event)") }
+            for prompt in closing { #expect(RootSheet.next(RootSheet.next(up, after: .left), after: .chosen(prompt)) == prompt) }
+        }
+        for up in staying {
+            #expect(RootSheet.next(up, after: .left) == up)
+            for (event, _) in Self.asked { #expect(RootSheet.next(RootSheet.next(up, after: .left), after: event) == up, "\(up) \(event)") }
+        }
+    }
+
     // MARK: Nothing waits
 
     /// A push tapped with a sheet up is over at once: its prompt, at hand or
@@ -120,24 +139,34 @@ import UIKit
 
     // MARK: The root
 
-    /// The main screen itself, both switches on, over scripted sources.
+    /// The main screen itself, both switches on, over scripted sources; its
+    /// scene phase is the test's.
     @MainActor final class Root {
-        let clock = TestClock(Date())
+        let clock: TestClock
         let requests: [PendingRequest]
         let source: ScriptedPromptSource
         let inbox: RequestInbox
         let live: LiveView
+        let phase = OutcomeFeelTests.Model(ScenePhase.active)
         private let name = "root-sheet-\(UUID().uuidString)"
 
-        init() throws {
-            let clock = clock
+        /// `now` is the clock's one moment. `answers` hold each match and each
+        /// save until the test lets it go; without them both come at once.
+        init(at now: Date = Date(), answers: Answers? = nil) throws {
+            let clock = TestClock(now)
+            self.clock = clock
             requests = [1, 2].map { F.request($0, createdAt: clock.now, preview: #"{"command":"make \#($0)"}"#) }
-            source = ScriptedPromptSource(snapshots: [[requests[0]], requests])
-            inbox = PromptSyncTests.inbox(clock, source)
+            let source = ScriptedPromptSource(snapshots: [[requests[0]], requests])
+            self.source = source
+            let inbox: RequestInbox = answers.map {
+                RequestInbox(writer: $0, biometrics: $0, keyring: RequestFixtures.pairedKeyring(), prompts: source, clock: { clock.now })
+            } ?? PromptSyncTests.inbox(clock, source)
+            self.inbox = inbox
             let defaults = try #require(UserDefaults(suiteName: name))
             defaults.set(true, forKey: ApprovalsSwitch.storageKey)
-            live = try LiveView(ReceiverRoot(feed: NotificationTapTests.feed(), inbox: inbox).defaultAppStorage(defaults).environment(\.scenePhase, .active),
-                                size: CGSize(width: 375, height: 667))
+            live = try LiveView(OutcomeFeelTests.Host(model: phase) { phase in
+                ReceiverRoot(feed: NotificationTapTests.feed(), inbox: inbox).defaultAppStorage(defaults).environment(\.scenePhase, phase)
+            }, size: CGSize(width: 375, height: 667))
         }
 
         func close() {
@@ -209,8 +238,10 @@ import UIKit
     static let modelFile = "\(CloudKitStructureTests.appDir)/Model/RootSheet.swift"
 
     static let nextHead = "static func next(_ shown: RootSheet?, after event: Event) -> RootSheet? {"
+    /// AMENDED (#435, deliberate): a sixth event, the app entering the
+    /// background, on which a prompt alone gives nothing (was: five events).
     static let nextBody = "switch event { case .launched(let first): first case .chosen(let chosen): chosen case .tapped(let asked): shown ?? asked "
-        + "case .read(let prompt): shown ?? .prompt(prompt) case .closed: nil }"
+        + "case .read(let prompt): shown ?? .prompt(prompt) case .closed: nil case .left: if case .prompt = shown { nil } else { shown } }"
     /// Each line of the root that names its value.
     static let valueSites: [String: [String: Int]] = ["NapCatPhoneApp.swift": [
         "@State private var sheet: RootSheet?": 1,
@@ -220,6 +251,8 @@ import UIKit
         ".onChange(of: sheet != nil, initial: true) { _, isUp in": 1,
     ]]
     /// Each way in, and the close.
+    /// AMENDED (#435, deliberate): eight lines, with the app entering the
+    /// background, there alone and with no animation (was: seven).
     static let events: [String: [String: Int]] = ["NapCatPhoneApp.swift": [
         "private func hear(_ event: RootSheet.Event) {": 1,
         "requests: inbox.pendingRequests, open: { hear(.chosen(.prompt($0.id))) },": 1,
@@ -228,7 +261,9 @@ import UIKit
         SettingsReachabilityTests.sheetLine: 1,
         "hear(.tapped(.replies))": 1,
         "if inbox.entries[id] != nil { hear(.read(id)) }": 1,
+        backgroundLine: 1,
     ]]
+    static let backgroundLine = #"if phase == .background { withTransaction(\.disablesAnimations, true) { hear(.left) } }"#
     static let waitHead = ".onChange(of: sheet != nil, initial: true) { _, isUp in"
     static let waitBody = "inbox.sheetIs(up: isUp) inbox.replies?.sheetIs(up: isUp)"
 
@@ -265,6 +300,13 @@ import UIKit
             ("a value kept for after the close", change(Self.rootFile, "    private func hear(", "    @State private var nextSheet: RootSheet?\n    private func hear(")
                 .map { $0.path == Self.rootFile ? ($0.path, $0.text.replacingOccurrences(of: "hear(.closed)", with: "sheet = nextSheet")) : $0 }),
             ("the wait left standing", change(Self.rootFile, "            inbox.sheetIs(up: isUp)\n", "")),
+            ("the background closes every sheet", change(Self.modelFile, "case .left: if case .prompt = shown { nil } else { shown }", "case .left: nil")),
+            ("the background heard while the app is only inactive",
+             change(Self.rootFile, Self.backgroundLine, Self.backgroundLine.replacingOccurrences(of: "== .background", with: "!= .active"))),
+            ("the background not heard", change(Self.rootFile, "            \(Self.backgroundLine)\n", "")),
+            ("the close animated", change(Self.rootFile, Self.backgroundLine, "if phase == .background { hear(.left) }")),
+            ("a prompt's sheet set to nothing past the function",
+             change(Self.rootFile, Self.backgroundLine, Self.backgroundLine.replacingOccurrences(of: "hear(.left)", with: "sheet = nil"))),
         ], app, Self.rootFailures)
     }
 }
