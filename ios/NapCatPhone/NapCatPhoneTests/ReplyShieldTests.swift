@@ -230,19 +230,33 @@ import UIKit
         let field = try #require(fields(live.window).first)
         let page = try #require(live.scrollView)
         // Once the keyboard is up the page brings the field with the focus into
-        // sight, with an animation, and a slow machine is long about both. So
-        // the field stands in the middle of what the page shows before it takes
-        // the focus, which leaves nothing to bring; and the offer waits until
-        // the keyboard is up, where one comes, and the turn after it, in which
-        // the page would move, is over. The page then stands where it is put
-        // here, however long that takes.
-        page.contentOffset.y += field.convert(field.bounds, to: page).midY - page.bounds.inset(by: page.adjustedContentInset).midY
+        // sight, and its preview and verdict with it, with an animation, and a
+        // slow machine is long about both. So the reply is typed first, and
+        // before the field takes the focus the page is put where the field's
+        // top, with the page's own margin over it, stands at the top of what
+        // the page shows, or at the page's end where that comes first. All
+        // three then stand over the keyboard, which leaves nothing to bring;
+        // and the offer waits until the keyboard is up, where one comes, and
+        // the turn after it, in which the page would move, is over. The page
+        // then stands where it is put here, however long that takes.
+        // AMENDED (#415, deliberate): the reply typed first and the field's
+        // top at the top of what the page shows (was: the field in the middle,
+        // typed with the focus).
+        let empty: CGFloat = page.contentSize.height
+        field.insertText("yes, do")
+        let typed: String? = board.cards(at: world.clock.now).first?.composer?.text
+        try #require(typed == "yes, do", "vacuity: the board has the reply")
+        _ = try await Accessible.wait(live) { page.contentSize.height > empty }
+        try await live.run()
+        let margin: CGFloat = try #require(field.delegate as? ReplyTextInput.Coordinator).margin
+        let shown: CGRect = page.bounds.inset(by: page.adjustedContentInset)
+        let toTop: CGFloat = field.convert(field.bounds, to: page).minY - margin - shown.minY
+        page.contentOffset.y += min(toTop, page.contentSize.height - shown.maxY)
         let offset: CGPoint = page.contentOffset
         var isUp = false
         let keyboard = NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification).sink { _ in isUp = true }
         defer { keyboard.cancel() }
         #expect(field.becomeFirstResponder())
-        field.insertText("yes, do")
         _ = try await Accessible.wait(live) { isUp }
         await ReplyScreenTests.turn()
         try await live.run()

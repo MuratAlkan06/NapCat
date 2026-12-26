@@ -281,12 +281,18 @@ with one title style, and their section names are the main screen's.
   keep their place while the sheet is open, at every text size. An answer
   takes a touch only if the touch began on it, and only once it has stood
   still, on offer for that prompt, for a short time. Send on a reply card
-  does the same, for its own card and draft.
+  does the same, for its own card and draft. While a reply is being
+  typed Send is off; once the keyboard has gone it is on again, and its
+  time starts anew.
 - While an answer is under way the prompt sheet's title says Confirming or
   Sending. While a line under the answers says why one did not go out, or
   that it may have, the title says that line's first word with its glyph.
   Whatever it says, the title keeps one frame, so nothing moves. VoiceOver
   is told that line as it comes, with its haptic.
+- While a reply is typed, the field stays over the keyboard together with
+  the preview of exactly what is sent and the line that says whether it can
+  be, where the three fit. Done over the keyboard puts the keyboard away and
+  does nothing else; only Send sends.
 
 ## Live alerts (device builds)
 
