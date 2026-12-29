@@ -126,13 +126,15 @@ struct ReplySheet: View {
 /// its preview (the same bytes, marked), the rule's verdict in fixed words
 /// and Send; then where the reply stands, and what became of the offer. An
 /// offer that has ended keeps its label, when it was offered and what became
-/// of it: no message, no draft and no Send. Each status line carries its
-/// severity (#381) and is drawn as the app's caption (`CaptionLine`), and
-/// VoiceOver hears each outcome as it comes. Every word reaches the screen as
-/// a stored string, through `Text(verbatim:)` or the mark drawing: nothing is
-/// read as markup, a link or a data pattern (lint-locked). The screen's
-/// title, each offer's label and each section's header are headings for
-/// VoiceOver (#392). Words are stand-ins until the UI pass.
+/// of it: no message, no draft and no Send. A card no reply can go out for
+/// any more lies flat in the secondary ink (`mutesCard`). Each status line
+/// carries its severity (#381) and is drawn as the app's caption
+/// (`CaptionLine`), and VoiceOver hears each outcome as it comes. Every word
+/// reaches the screen as a stored string, through `Text(verbatim:)` or the
+/// mark drawing: nothing is read as markup, a link or a data pattern
+/// (lint-locked). The screen's title, each offer's label and each section's
+/// header are headings for VoiceOver (#392). Words are stand-ins until the UI
+/// pass.
 struct ReplyScreen: View {
     nonisolated static let title = "Replies"
     nonisolated static let emptyLine = PhoneLine(text: "No reply is open.", severity: .nominal)
@@ -184,9 +186,9 @@ struct ReplyScreen: View {
 
     nonisolated static func unavailableLine(_ kind: BiometryKind?) -> PhoneLine {
         guard let kind else {
-            return PhoneLine(text: "Unavailable — this phone can't confirm a reply with biometrics", severity: .warning)
+            return PhoneLine(text: "Unavailable — this iPhone can't confirm a reply with biometrics", severity: .warning)
         }
-        return PhoneLine(text: "Unavailable — sending needs \(kind.name) turned on", severity: .warning)
+        return PhoneLine(text: "Unavailable — sending needs \(kind.name)", severity: .warning)
     }
 
     /// Where this phone's reply stands; nil before any send. A reply that
@@ -216,19 +218,30 @@ struct ReplyScreen: View {
 
     /// What became of the offer: the seven words, and one for a status that
     /// names a reply this phone did not send. A reply that did not arrive,
-    /// or was refused, is an error; one not confirmed a warning; an offer
-    /// that ended another way a note.
+    /// or was refused, is an error, and names the one step that is always
+    /// true: reply at the Mac. One not confirmed is a warning; an offer that
+    /// ended another way a note.
     nonisolated static func statusLine(_ word: ReplyStatusWord) -> PhoneLine {
         switch word {
         case .delivered: PhoneLine(text: "Delivered", severity: .nominal)
         case .sentNotConfirmed: PhoneLine(text: "Sent, not confirmed", severity: .warning)
-        case .notDelivered: PhoneLine(text: "Not delivered", severity: .error)
+        case .notDelivered: PhoneLine(text: "Not delivered — reply at your Mac", severity: .error)
         case .answeredAtMac: PhoneLine(text: "Answered at the Mac", severity: .info)
         case .expired: PhoneLine(text: "Expired", severity: .info)
-        case .refused: PhoneLine(text: "Refused", severity: .error)
+        case .refused: PhoneLine(text: "Refused — reply at your Mac", severity: .error)
         case .withdrawn: PhoneLine(text: "Withdrawn", severity: .info)
         case .ended: PhoneLine(text: "Ended", severity: .info)
         }
+    }
+
+    /// Whether a card is drawn as finished: flat, its label and its message
+    /// in the secondary ink. True once no reply from here can go out for it:
+    /// a verified status says what became of its offer, its reply is saved,
+    /// or its offer is past its end. A card that can no longer be answered
+    /// never looks like one that can (`PendingRequestScreen.mutesCard`).
+    nonisolated static func mutesCard(_ card: ReplyCard) -> Bool {
+        if case .ended = card.kind { return true }
+        return card.status != nil || card.write == .sent
     }
 
     /// The glyph of a good outcome's line, the request screen's for Sent: a
@@ -357,9 +370,9 @@ private struct ReplyCardView: View {
                     CaptionLine(line: ReplyScreen.suppressedLine)
                 case .cut:
                     CaptionLine(line: ReplyScreen.cutLine)
-                    marked(offer.contextText)
+                    marked(offer.contextText, muted: muted)
                 case .shown:
-                    marked(offer.contextText)
+                    marked(offer.contextText, muted: muted)
                 }
                 if let composer = card.composer {
                     draft(composer)
@@ -378,14 +391,16 @@ private struct ReplyCardView: View {
             .outcomeLines()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .themedCard()
+        .themedCard(castsShadow: !muted)
     }
+
+    private var muted: Bool { ReplyScreen.mutesCard(card) }
 
     /// Which session the offer is of, a heading, and when it was offered.
     @ViewBuilder private func heading(_ label: String, _ age: String) -> some View {
         Text(verbatim: label.isEmpty ? ReplyScreen.noLabel : label)
             .font(theme.metaFont)
-            .foregroundStyle(theme.ink)
+            .foregroundStyle(muted ? theme.inkSecondary : theme.ink)
             .accessibilityAddTraits(.isHeader)
         Text(verbatim: age)
             .font(theme.detailFont)
@@ -438,10 +453,11 @@ private struct ReplyCardView: View {
         CaptionLine(line: ReplyScreen.verdictLine(composer.verdict))
     }
 
-    /// `text` with its whitespace marked; VoiceOver reads it plain, without
-    /// the marks, and an empty one is no element.
-    private func marked(_ text: String) -> some View {
-        InputDrawing(input: text, muted: false).equatable()
+    /// `text` with its whitespace marked, in the ink unless `muted` (a
+    /// finished card's message); VoiceOver reads it plain, without the marks,
+    /// and an empty one is no element.
+    private func marked(_ text: String, muted: Bool = false) -> some View {
+        InputDrawing(input: text, muted: muted).equatable()
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: text))
             .accessibilityHidden(text.isEmpty)

@@ -5,7 +5,9 @@ import SwiftUI
 ///
 /// - Notifications shows whether the iPhone may buzz, with the way to this
 ///   app's page in the system's notification settings.
-/// - Pairing (F4 slice S-PAIR-C1.6, #172): Pair with Mac opens the pairing
+/// - Pairing (F4 slice S-PAIR-C1.6, #172): Status says whether this iPhone
+///   keeps a pairing key (`pairingStatus`), read as the screen draws, and
+///   never that the Mac still accepts it. Pair with Mac opens the pairing
 ///   screen as a sheet over Settings, a new ceremony each time, and only on
 ///   the owner's tap. Shown only when the launch has a live pairing (a
 ///   request fixture launch, and previews, have none).
@@ -45,13 +47,40 @@ struct SettingsScreen: View {
     nonisolated static let statusLabel = "Status"
     nonisolated static let pairingHeader = "Pairing"
     nonisolated static let pairTitle = PairingScreen.title
+
+    /// Where this iPhone's pairing stands, by the key it keeps and nothing
+    /// else: no claim about the Mac, and no date. A change of the enrolled
+    /// biometrics names the one this iPhone has.
+    nonisolated static func pairingStatus(_ keyHealth: PhoneKeyring.Health, _ biometric: BiometryKind?) -> PhoneLine {
+        let changed: String = biometric.map { "\($0.name) changed" } ?? "your biometrics changed"
+        switch keyHealth {
+        case .paired:
+            return PhoneLine(text: "Paired", severity: .nominal)
+        case .enrollmentChanged:
+            return PhoneLine(text: "Changed — \(changed) since pairing", severity: .warning)
+        case .unpaired(.neverPaired):
+            return PhoneLine(text: "Not paired", severity: .info)
+        case .unpaired(.enrollmentChanged):
+            return PhoneLine(text: "Unpaired — \(changed), so this iPhone's key stopped working", severity: .warning)
+        case .unpaired(.unreadable):
+            return PhoneLine(text: "Unreadable — this iPhone couldn't read its key", severity: .warning)
+        case .unpaired(.pairAgain):
+            return PhoneLine(text: "Unpaired — this iPhone's pairing can't be used anymore", severity: .warning)
+        }
+    }
+
+    /// What Paired means here, first in a paired phone's footer.
+    nonisolated static let pairedFooterLead = "This iPhone keeps the key it made when you paired. "
+        + "It can't tell whether your Mac still accepts it. "
     /// Names both of the Mac's buttons (a paired Mac shows Pair a New
     /// iPhone…), says the pane is NapCat's own, and names the biometric
     /// that comes with the scan: this phone's own (#175: a Touch ID phone
-    /// read Face ID), or, on a phone with none, biometrics.
-    nonisolated static func pairingFooter(_ biometric: BiometryKind?) -> String {
+    /// read Face ID), or, on a phone with none, biometrics. On a phone that
+    /// keeps a key it says first what that is worth.
+    nonisolated static func pairingFooter(_ biometric: BiometryKind?, for keyHealth: PhoneKeyring.Health) -> String {
         let name: String = biometric?.name ?? "biometrics"
-        return "On your Mac, choose Pair iPhone… or Pair a New iPhone… in NapCat's Settings › Claude, "
+        return (ApprovalsSwitch.isCommitted(keyHealth) ? pairedFooterLead : "")
+            + "On your Mac, choose Pair iPhone… or Pair a New iPhone… in NapCat's Settings › Claude, "
             + "then scan the code it shows and confirm with \(name)."
     }
     nonisolated static let approvalsHeader = "Remote approvals"
@@ -250,24 +279,8 @@ struct SettingsScreen: View {
     private var notificationsSection: some View {
         Section {
             BlockEdge()
-            LabeledContent {
-                HStack(spacing: theme.innerGap) {
-                    if let glyph = notifications.line.severity.symbol {
-                        Image(systemName: glyph)
-                            .fontWeight(theme.symbolWeight)
-                            .foregroundStyle(theme.tint(for: notifications.line.severity))
-                    }
-                    Text(notifications.line.text)
-                        .foregroundStyle(theme.inkSecondary)
-                }
-            } label: {
-                Text(Self.statusLabel)
-                    .foregroundStyle(theme.ink)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Self.statusLabel)
-            .accessibilityValue(notifications.line.spoken)
-            .blockRow(isLast: false, in: theme)
+            statusRow(notifications.line)
+                .blockRow(isLast: false, in: theme)
 
             NotificationSettingsButton(title: notifications.action)
                 .blockRow(isFirst: false, in: theme)
@@ -281,20 +294,45 @@ struct SettingsScreen: View {
         }
     }
 
-    /// One row: Pair with Mac, which opens a new ceremony's sheet.
+    /// Status: a line with its severity's glyph, and VoiceOver's one element.
+    private func statusRow(_ line: PhoneLine) -> some View {
+        LabeledContent {
+            HStack(spacing: theme.innerGap) {
+                if let glyph = line.severity.symbol {
+                    Image(systemName: glyph)
+                        .fontWeight(theme.symbolWeight)
+                        .foregroundStyle(theme.tint(for: line.severity))
+                }
+                Text(line.text)
+                    .foregroundStyle(theme.inkSecondary)
+            }
+        } label: {
+            Text(Self.statusLabel)
+                .foregroundStyle(theme.ink)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.statusLabel)
+        .accessibilityValue(line.spoken)
+    }
+
+    /// Two rows: where this iPhone's pairing stands, read as the screen draws,
+    /// and Pair with Mac, which opens a new ceremony's sheet.
     private func pairingSection(_ pairing: LivePairing) -> some View {
-        Section {
+        let keyHealth = pairing.health()
+        return Section {
             BlockEdge()
+            statusRow(Self.pairingStatus(keyHealth, pairing.biometric()))
+                .blockRow(isLast: false, in: theme)
             Button(Self.pairTitle) {
                 ceremony = pairing.makeCeremony()
             }
+            .blockRow(isFirst: false, in: theme)
             BlockEdge()
         } header: {
             header(Self.pairingHeader)
         } footer: {
-            footer(Self.pairingFooter(pairing.biometric()))
+            footer(Self.pairingFooter(pairing.biometric(), for: keyHealth))
         }
-        .blockRow(in: theme)
     }
 
     /// One switch: the phone's own (#194), under Pairing, following the

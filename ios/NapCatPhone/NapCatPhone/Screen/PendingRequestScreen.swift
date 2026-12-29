@@ -13,6 +13,8 @@ import SwiftUI
 /// each is behind the gate (`GatedButton`). While an answer is under way, and
 /// while a note stands, the sheet's title says that line's first word too
 /// (`titleLine`): in the bar, over the page, which does not move for it.
+/// VoiceOver reads the card, then every line that is a warning or an error,
+/// then the answers, then the rest; the order on the screen is another.
 /// An expired or withdrawn request says why and offers no answer; so does a
 /// read-only inbox, whose answers would go nowhere (#194: a live inbox
 /// with no live approvals database, or with the answer switch off), and
@@ -40,10 +42,10 @@ struct PendingRequestScreen: View {
     /// Why no answer is on offer, naming the biometric this phone has.
     nonisolated static func answersUnavailable(_ kind: BiometryKind?) -> PhoneLine {
         guard let kind else {
-            return PhoneLine(text: "Unavailable — this phone can't confirm answers with biometrics; answer on your Mac",
+            return PhoneLine(text: "Unavailable — this iPhone can't confirm answers with biometrics; answer on your Mac",
                              severity: .warning)
         }
-        return PhoneLine(text: "Unavailable — answering needs \(kind.name) turned on; answer on your Mac", severity: .warning)
+        return PhoneLine(text: "Unavailable — answering needs \(kind.name); answer on your Mac", severity: .warning)
     }
 
     /// Why no answer is on offer on an unpaired phone: every answer is
@@ -52,7 +54,8 @@ struct PendingRequestScreen: View {
     nonisolated static func unpaired(_ reason: PhoneKeyring.UnpairedReason, _ kind: BiometryKind?) -> PhoneLine {
         switch reason {
         case .neverPaired:
-            return PhoneLine(text: "Unpaired — pair this iPhone with your Mac to answer here; answer on your Mac", severity: .warning)
+            return PhoneLine(text: "Unpaired — answer this prompt on your Mac; pair this iPhone with your Mac to answer here",
+                             severity: .warning)
         case .enrollmentChanged:
             let what = kind.map { "\($0.name) changed" } ?? "your biometrics changed"
             return PhoneLine(text: "Unpaired — \(what), so this iPhone's key stopped working; pair again with your Mac",
@@ -73,6 +76,18 @@ struct PendingRequestScreen: View {
                   severity: .warning)
     }
 
+    /// Where a line under the answers stands for VoiceOver: a warning or an
+    /// error is read right after the card, before the answers it is about;
+    /// any other line where it is drawn.
+    nonisolated static func readingPriority(_ line: PhoneLine) -> Double {
+        switch line.severity {
+        case .warning, .error: return 1
+        case .nominal, .info: return 0
+        }
+    }
+    /// The prompt's card is read before everything else on the page.
+    nonisolated static let cardPriority: Double = 2
+
     /// How many prompts wait besides the open one (#422), by their number
     /// alone; nil when none does.
     nonisolated static func moreWaiting(_ count: Int) -> PhoneLine? {
@@ -80,8 +95,10 @@ struct PendingRequestScreen: View {
         return PhoneLine(text: count == 1 ? "1 more prompt is waiting" : "\(count) more prompts are waiting", severity: .info)
     }
 
-    /// What the answers say and show. Both name the biometric they ask for,
-    /// and carry its glyph: neither answer goes out without it.
+    /// What the answers say and show. Both name the biometric they ask for:
+    /// neither answer goes out without it. Each carries its own answer's
+    /// glyph, not the biometric's, so the two are told apart at a glance by
+    /// more than a tint: a wrong Allow runs a command.
     nonisolated static func allowTitle(_ kind: BiometryKind) -> String { "Allow with \(kind.name)" }
     nonisolated static func denyTitle(_ kind: BiometryKind) -> String { "Deny with \(kind.name)" }
     nonisolated static func answerHint(_ kind: BiometryKind) -> String { "Asks for \(kind.name) first." }
@@ -89,6 +106,16 @@ struct PendingRequestScreen: View {
     /// same answer, sent again, asking for the biometric again.
     nonisolated static func againTitle(_ verdict: ApprovalWire.Verdict, _ kind: BiometryKind) -> String {
         "Send \(RequestStatus.name(verdict)) again with \(kind.name)"
+    }
+
+    /// The glyph of `verdict`'s answer, however it is worded: read by the
+    /// answer on offer and by its place alike, so a place is measured with
+    /// what its answer draws.
+    nonisolated static func symbol(_ verdict: ApprovalWire.Verdict) -> String {
+        switch verdict {
+        case .allow: return "checkmark"
+        case .deny: return "xmark"
+        }
     }
 
     /// How an answer is worded: THE list of what one can say. The answer on
@@ -355,11 +382,14 @@ struct PendingRequestScreen: View {
                 VStack(alignment: .leading, spacing: theme.rowGap) {
                     if let note = status.note {
                         CaptionLine(line: note)
+                            .accessibilitySortPriority(Self.readingPriority(note))
                     }
                     stateLine
+                        .accessibilitySortPriority(Self.readingPriority(status.line(at: now, biometric: biometry.kind)))
                     if let caption = offer.caption {
                         CaptionLine(line: caption)
                             .outcomeLines(offer.answers == nil)
+                            .accessibilitySortPriority(Self.readingPriority(caption))
                     }
                     if let line = Self.moreWaiting(waiting) {
                         CaptionLine(line: line)
@@ -383,6 +413,9 @@ struct PendingRequestScreen: View {
             // line that comes never widens the answers.
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, theme.margin)
+            // One container, so VoiceOver reads by the priorities above: the
+            // card, the warnings and errors, the answers, then the rest.
+            .accessibilityElement(children: .contain)
             // Half the space over the card: the command starts no lower for
             // the larger name over it.
             .padding(.top, theme.innerGap)
@@ -443,6 +476,7 @@ struct PendingRequestScreen: View {
         .themedCard(castsShadow: !muted)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Self.spoken(request, decoded))
+        .accessibilitySortPriority(Self.cardPriority)
         .outcomeLines(false)
     }
 
@@ -515,20 +549,21 @@ struct PendingRequestScreen: View {
         }
     }
 
-    /// An answer's place: the button with each title its answer can carry, one
-    /// over the other, so it is as tall as the tallest needs; not drawn, not
-    /// touched and not read out.
+    /// An answer's place: the button with each title its answer can carry and
+    /// that answer's glyph, one over the other, so it is as tall as the tallest
+    /// needs; not drawn, not touched and not read out.
     private func place(_ verdict: ApprovalWire.Verdict, _ kind: BiometryKind) -> some View {
         ZStack {
             ForEach(Wording.allCases, id: \.self) { wording in
-                RequestButtonFace(label: Label(Self.title(verdict, kind, wording), systemImage: kind.symbol), isPressed: false, emphasis: .ink)
+                RequestButtonFace(label: Label(Self.title(verdict, kind, wording), systemImage: Self.symbol(verdict)), isPressed: false,
+                                  emphasis: .ink)
             }
         }
         .hidden()
     }
 
-    /// Allow in the accent, Deny in the ink, each with the biometric's
-    /// glyph and words, each only while on offer (after iCloud left an
+    /// Allow in the accent, Deny in the ink, each with its own glyph and the
+    /// biometric's name, each only while on offer (after iCloud left an
     /// answer unconfirmed, that one alone, sent again), each behind the gate
     /// for this prompt and the command drawn.
     @ViewBuilder private var offered: some View {
@@ -536,7 +571,7 @@ struct PendingRequestScreen: View {
         if let kind = offer.answers {
             if offer.offers(.allow) {
                 GatedButton(target: target, bytes: Array(decoded.command.utf8), terms: terms, action: allow) {
-                    Label(Self.title(.allow, kind, in: offer), systemImage: kind.symbol)
+                    Label(Self.title(.allow, kind, in: offer), systemImage: Self.symbol(.allow))
                 }
                 .buttonStyle(RequestButtonStyle(emphasis: .accent))
                 .accessibilityHint(Self.answerHint(kind))
@@ -544,7 +579,7 @@ struct PendingRequestScreen: View {
             }
             if offer.offers(.deny) {
                 GatedButton(target: target, bytes: Array(decoded.command.utf8), terms: terms, action: deny) {
-                    Label(Self.title(.deny, kind, in: offer), systemImage: kind.symbol)
+                    Label(Self.title(.deny, kind, in: offer), systemImage: Self.symbol(.deny))
                 }
                 .buttonStyle(RequestButtonStyle(emphasis: .ink))
                 .accessibilityHint(Self.answerHint(kind))

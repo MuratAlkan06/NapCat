@@ -40,6 +40,9 @@ import UIKit
     /// is NapCat's own, and names the Face ID that comes with the scan.
     /// AMENDED (#175): it names THIS phone's biometric (a Touch ID phone
     /// read Face ID), in otherwise the same words; with none, biometrics.
+    /// AMENDED (#442, deliberate): on a phone that keeps a key it says first
+    /// what that is worth; on every other phone the words are as they were
+    /// (was: the same words on every phone).
     @Test func thePairingRowSaysExactlyThis() throws {
         #expect(SettingsScreen.pairingHeader == "Pairing")
         #expect(SettingsScreen.pairTitle == "Pair with Mac")
@@ -48,11 +51,15 @@ import UIKit
         let faceID: String = lead + "then scan the code it shows and confirm with Face ID."
         let touchID: String = lead + "then scan the code it shows and confirm with Touch ID."
         let none: String = lead + "then scan the code it shows and confirm with biometrics."
-        #expect(SettingsScreen.pairingFooter(.faceID) == faceID)
-        #expect(SettingsScreen.pairingFooter(.touchID) == touchID)
-        #expect(SettingsScreen.pairingFooter(nil) == none)
+        let keeps: String = "This iPhone keeps the key it made when you paired. It can't tell whether your Mac still accepts it. "
+        for health in Self.healths {
+            let isKept: Bool = health == .paired || health == .enrollmentChanged
+            for (kind, words) in [(BiometryKind.faceID, faceID), (.touchID, touchID), (nil, none)] as [(BiometryKind?, String)] {
+                #expect(SettingsScreen.pairingFooter(kind, for: health) == (isKept ? keeps + words : words), "\(health)")
+            }
+        }
         for kind in BiometryKind.allCases {
-            let footer: String = SettingsScreen.pairingFooter(kind)
+            let footer: String = SettingsScreen.pairingFooter(kind, for: .unpaired(.neverPaired))
             for other in BiometryKind.allCases {
                 #expect(footer.contains(other.name) == (other == kind), "'\(footer)' and \(other.name)")
             }
@@ -67,10 +74,63 @@ import UIKit
         #expect(settings.contains("case .claude: return \"Claude\""), "the Mac's pane is still Claude")
     }
 
+    nonisolated static let healths: [PhoneKeyring.Health] = [.paired, .enrollmentChanged, .unpaired(.neverPaired), .unpaired(.enrollmentChanged),
+                                                             .unpaired(.unreadable), .unpaired(.pairAgain)]
+
+    /// #442: Pairing's Status says what this iPhone knows of the key it keeps,
+    /// for each reading of it, with its severity: plain while it is paired, a
+    /// note where it never was, a warning for the rest. It names the biometric
+    /// this phone has, and claims nothing of the Mac.
+    @Test func theStatusSaysWhatThisIPhoneKnowsOfItsPairing() {
+        for (kind, changed) in BiometryKind.allCases.map({ (Optional($0), "\($0.name) changed") }) + [(nil, "your biometrics changed")] {
+            let expected: [PhoneLine] = [
+                PhoneLine(text: "Paired", severity: .nominal),
+                PhoneLine(text: "Changed — \(changed) since pairing", severity: .warning),
+                PhoneLine(text: "Not paired", severity: .info),
+                PhoneLine(text: "Unpaired — \(changed), so this iPhone's key stopped working", severity: .warning),
+                PhoneLine(text: "Unreadable — this iPhone couldn't read its key", severity: .warning),
+                PhoneLine(text: "Unpaired — this iPhone's pairing can't be used anymore", severity: .warning),
+            ]
+            let lines: [PhoneLine] = Self.healths.map { SettingsScreen.pairingStatus($0, kind) }
+            #expect(lines == expected)
+            #expect(Set(lines.map(\.text)).count == Self.healths.count, "each reads differently in words alone")
+            #expect(lines.allSatisfy { !$0.text.contains("Mac") }, "nothing of the Mac")
+        }
+        #expect(SettingsScreen.pairingStatus(.enrollmentChanged, .faceID).spoken == "Warning: Changed — Face ID changed since pairing")
+    }
+
+    /// Status is drawn from the live pairing's own health, over the row that
+    /// pairs, as the Notifications status is.
+    static let statusShapes: [String] = [
+        "let keyHealth = pairing.health() return Section { BlockEdge() statusRow(Self.pairingStatus(keyHealth, pairing.biometric())) "
+            + ".blockRow(isLast: false, in: theme) Button(Self.pairTitle) {",
+        "statusRow(notifications.line) .blockRow(isLast: false, in: theme) NotificationSettingsButton(",
+        ".accessibilityElement(children: .ignore) .accessibilityLabel(Self.statusLabel) .accessibilityValue(line.spoken) }",
+    ]
+
+    static func statusFailures(_ screen: String) -> [String] {
+        let flat: String = SettingsReachabilityTests.flat(screen)
+        return statusShapes.filter { !flat.contains($0) }.map { "Settings lost '\($0)'" }
+    }
+
+    @Test func theStatusIsReadFromTheLivePairing() throws {
+        let screen: String = try #require(try Self.settingsSources().first { $0.path.hasSuffix("/SettingsScreen.swift") }).text
+        #expect(Self.statusFailures(screen).isEmpty, "\(Self.statusFailures(screen))")
+        for (name, old, new) in [("Paired on every phone", "Self.pairingStatus(keyHealth,", "Self.pairingStatus(.paired,"),
+                                 ("Face ID on every phone", "pairingStatus(keyHealth, pairing.biometric())", "pairingStatus(keyHealth, .faceID)"),
+                                 ("the severity not read out", ".accessibilityValue(line.spoken)", ".accessibilityValue(line.text)")] {
+            let mutant: String = screen.replacingOccurrences(of: old, with: new)
+            #expect(mutant != screen, "canary '\(name)' did not apply")
+            #expect(!Self.statusFailures(mutant).isEmpty, "canary '\(name)' must fail the check")
+        }
+    }
+
     /// #175: the footer names what the live pairing's own gate reads
     /// (`LivePairing.biometric()`: no context of Settings' own, as
     /// `MatchHygieneStructureTests` lock 1 requires), never a fixed one.
-    static let footerShape: String = "} footer: { footer(Self.pairingFooter(pairing.biometric())) }"
+    /// AMENDED (#442, deliberate): and follows the health the section read
+    /// (was: the biometric alone).
+    static let footerShape: String = "} footer: { footer(Self.pairingFooter(pairing.biometric(), for: keyHealth)) }"
 
     static func footerFailures(_ screen: String) -> [String] {
         let flat: String = SettingsReachabilityTests.flat(screen)
@@ -86,9 +146,14 @@ import UIKit
         let screen: String = try #require(try Self.settingsSources().first { $0.path.hasSuffix("/SettingsScreen.swift") }).text
         #expect(Self.footerFailures(screen).isEmpty, "\(Self.footerFailures(screen))")
         let mutants: [(String, String)] = [
-            ("the footer told Face ID", screen.replacingOccurrences(of: "pairingFooter(pairing.biometric())", with: "pairingFooter(.faceID)")),
+            // AMENDED (#442, deliberate): cut again on the call's new text (was:
+            // on the biometric alone).
+            ("the footer told Face ID", screen.replacingOccurrences(of: "pairingFooter(pairing.biometric(), for: keyHealth)",
+                                                                    with: "pairingFooter(.faceID, for: keyHealth)")),
+            ("the footer told the phone is paired", screen.replacingOccurrences(of: "pairingFooter(pairing.biometric(), for: keyHealth)",
+                                                                                with: "pairingFooter(pairing.biometric(), for: .paired)")),
             ("a second footer, fixed", screen.replacingOccurrences(of: "            header(Self.aboutHeader)\n",
-                                                                  with: "            header(Self.aboutHeader)\n            footer(Self.pairingFooter(.faceID))\n")),
+                                                                  with: "            header(Self.aboutHeader)\n            footer(Self.pairingFooter(.faceID, for: .paired))\n")),
         ]
         for (name, mutant) in mutants {
             #expect(mutant != screen, "canary '\(name)' did not apply")

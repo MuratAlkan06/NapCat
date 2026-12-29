@@ -81,12 +81,17 @@ import UIKit
         #expect(PendingRequestScreen.denyTitle(.faceID) == "Deny with Face ID")
         #expect(PendingRequestScreen.denyTitle(.opticID) == "Deny with Optic ID")
         #expect(PendingRequestScreen.answerHint(.faceID) == "Asks for Face ID first.")
+        // #442: each answer's own glyph, the pairing sheet's own pair.
+        #expect(ApprovalWire.Verdict.allCases.map(PendingRequestScreen.symbol) == ["checkmark", "xmark"])
+        #expect([PairingScreen.matchSymbol, PairingScreen.cancelSymbol] == ["checkmark", "xmark"])
         #expect(PendingRequestScreen.againTitle(.allow, .faceID) == "Send Allow again with Face ID")
         #expect(PendingRequestScreen.againTitle(.deny, .touchID) == "Send Deny again with Touch ID")
+        // AMENDED (#442, deliberate): words true for every cause, a lockout
+        // too, and "this iPhone" (was: "needs Face ID turned on"; "this phone").
         #expect(PendingRequestScreen.answersUnavailable(.faceID).text
-                == "Unavailable — answering needs Face ID turned on; answer on your Mac")
+                == "Unavailable — answering needs Face ID; answer on your Mac")
         #expect(PendingRequestScreen.answersUnavailable(nil).text
-                == "Unavailable — this phone can't confirm answers with biometrics; answer on your Mac")
+                == "Unavailable — this iPhone can't confirm answers with biometrics; answer on your Mac")
         #expect(RequestStatus.pending(until: Self.now, note: .notConfirmed).note?.text
                 == "Unverified — your answer wasn't confirmed, so nothing was sent")
         #expect(RequestStatus.pending(until: Self.now, note: .unsigned).note?.text
@@ -95,8 +100,10 @@ import UIKit
                 == "Unconfirmed — Allow may already have reached your Mac; only Allow can be sent again")
         #expect(RequestStatus.pending(until: Self.now, note: .unconfirmed(.deny)).note?.text
                 == "Unconfirmed — Deny may already have reached your Mac; only Deny can be sent again")
+        // AMENDED (#442, deliberate): what to do with this prompt, then how to
+        // answer here (was: the same two facts the other way round).
         #expect(PendingRequestScreen.unpaired(.neverPaired, .faceID).text
-                == "Unpaired — pair this iPhone with your Mac to answer here; answer on your Mac")
+                == "Unpaired — answer this prompt on your Mac; pair this iPhone with your Mac to answer here")
         #expect(PendingRequestScreen.unpaired(.enrollmentChanged, .faceID).text
                 == "Unpaired — Face ID changed, so this iPhone's key stopped working; pair again with your Mac")
         #expect(PendingRequestScreen.unpaired(.enrollmentChanged, nil).text
@@ -195,8 +202,11 @@ import UIKit
     }
 
     /// Warnings carry a glyph and are spoken as such; quiet states are not.
+    /// AMENDED (#442, deliberate): an answer this iPhone could not sign or
+    /// save is an error (was: a warning).
     @Test func severitiesMatchWhatHappened() {
-        #expect(RequestStatus.pending(until: Self.now, note: .unsent).note?.severity == .warning)
+        #expect(RequestStatus.pending(until: Self.now, note: .unsigned).note?.severity == .error)
+        #expect(RequestStatus.pending(until: Self.now, note: .unsent).note?.severity == .error)
         #expect(RequestStatus.pending(until: Self.now, note: .notConfirmed).note?.severity == .warning)
         #expect(RequestStatus.pending(until: Self.now, note: .unconfirmed(.allow)).note?.severity == .warning)
         #expect(RequestStatus.expired.line(at: Self.now).severity == .info)
@@ -1120,8 +1130,11 @@ import UIKit
     ///   baseline, so a tall glyph never moves the name;
     /// - Sent gets its confirmation glyph, and the change to Sent is
     ///   announced to VoiceOver at high priority;
-    /// - both answers carry the biometric's glyph and name (each asks for
-    ///   the match), and the unavailable line names this phone's biometric;
+    /// - both answers carry the biometric's name (each asks for the match),
+    ///   and the unavailable line names this phone's biometric;
+    ///   AMENDED (#442, deliberate): each carries its own answer's glyph, from
+    ///   the one function of the verdict that its place reads too (was: the
+    ///   biometric's glyph on both);
     ///   AMENDED (#154): each is titled through `title(_:_:in:)`, so the
     ///   one answer offered again after an unconfirmed save says so;
     /// - the answers' height comes from the theme's touch target;
@@ -1144,10 +1157,18 @@ import UIKit
     ///   height. The lines after the answers stand as one group, the last in
     ///   the page's stack, and the room it keeps is on it alone, written at
     ///   one site, in its own reading's action.
+    /// - AMENDED (#442, deliberate): the page is one container for VoiceOver,
+    ///   and the card, the note, the state line and the reason there are no
+    ///   answers each carry a reading priority; the lines' order on the screen
+    ///   is as it was (was: read in the order they are drawn).
     static let compositionShapes = [
         "VStack(alignment: .leading, spacing: theme.rowGap) { promptCard answers VStack(alignment: .leading, spacing: theme.rowGap) { "
-            + "if let note = status.note { CaptionLine(line: note) } "
-            + "stateLine if let caption = offer.caption { CaptionLine(line: caption) .outcomeLines(offer.answers == nil) } "
+            // AMENDED (#442, deliberate): each line with its reading priority
+            // (was: the lines alone).
+            + "if let note = status.note { CaptionLine(line: note) .accessibilitySortPriority(Self.readingPriority(note)) } "
+            + "stateLine .accessibilitySortPriority(Self.readingPriority(status.line(at: now, biometric: biometry.kind))) "
+            + "if let caption = offer.caption { CaptionLine(line: caption) .outcomeLines(offer.answers == nil) "
+            + ".accessibilitySortPriority(Self.readingPriority(caption)) } "
             + "if let line = Self.moreWaiting(waiting) { CaptionLine(line: line) .outcomeLines(false) } "
             + "if Self.showsFootnote(status, readOnly: readOnly) {",
         ".fixedSize(horizontal: false, vertical: true) } } .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading) "
@@ -1156,9 +1177,15 @@ import UIKit
             + "action: { linesRoom = Self.keptRoom(after: $0, before: linesRoom) } "
             + ".frame(minHeight: keptPlaces != nil && linesRoom?.textSize == textSize ? linesRoom?.height : nil, alignment: .top) } "
             + ".outcomeLines() .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading) .padding(.horizontal, theme.margin)",
+        // #442: the page one container, and the card's priority in it.
+        ".padding(.horizontal, theme.margin) .accessibilityElement(children: .contain) .padding(.top, theme.innerGap)",
+        ".accessibilityLabel(Self.spoken(request, decoded)) .accessibilitySortPriority(Self.cardPriority) .outcomeLines(false)",
         "if let kind = keptPlaces { EvenHeights(spacing: theme.rowGap) { place(.allow, kind) place(.deny, kind) if cardStands { offered } } }",
+        // AMENDED (#442, deliberate): measured with its own answer's glyph
+        // (was: the biometric's).
         "ZStack { ForEach(Wording.allCases, id: \\.self) { wording in "
-            + "RequestButtonFace(label: Label(Self.title(verdict, kind, wording), systemImage: kind.symbol), isPressed: false, emphasis: .ink) } } .hidden()",
+            + "RequestButtonFace(label: Label(Self.title(verdict, kind, wording), systemImage: Self.symbol(verdict)), isPressed: false, "
+            + "emphasis: .ink) } } .hidden()",
         "in offer: Offer) -> String { title(verdict, kind, offer.again == verdict ? .again : .usual) }",
         "Self.places(for: status, biometry: biometry, key: key, readOnly: readOnly)",
         "Self.cardStands(input: inputHeight, screen: screenHeight)",
@@ -1188,11 +1215,18 @@ import UIKit
         ".onChange(of: status) { old, new in guard let text = Self.announcement(from: old, to: new, at: now) else { return } "
             + "var spoken = AttributedString(text) spoken.accessibilitySpeechAnnouncementPriority = .high "
             + "AccessibilityNotification.Announcement(spoken).post() }",
-        "Label(Self.title(.allow, kind, in: offer), systemImage: kind.symbol) } .buttonStyle(RequestButtonStyle(emphasis: .accent))",
-        "Label(Self.title(.deny, kind, in: offer), systemImage: kind.symbol) } .buttonStyle(RequestButtonStyle(emphasis: .ink))",
+        // AMENDED (#442, deliberate): each answer with its own glyph (was: the
+        // biometric's on both).
+        "Label(Self.title(.allow, kind, in: offer), systemImage: Self.symbol(.allow)) } .buttonStyle(RequestButtonStyle(emphasis: .accent))",
+        "Label(Self.title(.deny, kind, in: offer), systemImage: Self.symbol(.deny)) } .buttonStyle(RequestButtonStyle(emphasis: .ink))",
         "guard case .available(let kind) = biometry else { return Offer(answers: nil, caption: answersUnavailable(biometry.kind)) }",
         footnoteShape,
     ]
+
+    /// The state line with its reading priority, and the note's priority.
+    static let stateRead = "                    stateLine\n"
+        + "                        .accessibilitySortPriority(Self.readingPriority(status.line(at: now, biometric: biometry.kind)))\n"
+    static let noteRead = "                            .accessibilitySortPriority(Self.readingPriority(note))\n"
 
     /// The room the lines after the answers keep, on their group.
     static let roomFrame = "                .frame(minHeight: keptPlaces != nil && linesRoom?.textSize == textSize ? linesRoom?.height : nil, alignment: .top)\n"
@@ -1260,11 +1294,15 @@ import UIKit
                 with: "        .scrollBounceBehavior(.basedOnSize)\n        answers\n"), style),
             // AMENDED (#422, deliberate): the state before the answers fails
             // now (was: the answers before the state).
-            ("the state before the answers", screen.replacingOccurrences(of: "                    stateLine\n", with: "")
+            // AMENDED (#442, deliberate): this canary and the next cut again on
+            // their lines, which carry a reading priority now (was: each line
+            // alone).
+            ("the state before the answers", screen.replacingOccurrences(of: Self.stateRead, with: "")
                 .replacingOccurrences(of: "                promptCard\n                answers\n",
                                       with: "                promptCard\n                stateLine\n                answers\n"), style),
             ("the note before the answers", screen.replacingOccurrences(
-                of: "                    if let note = status.note {\n                        CaptionLine(line: note)\n                    }\n", with: "")
+                of: "                    if let note = status.note {\n                        CaptionLine(line: note)\n" + Self.noteRead
+                    + "                    }\n", with: "")
                 .replacingOccurrences(of: "                promptCard\n                answers\n",
                                       with: "                promptCard\n                if let note = status.note { CaptionLine(line: note) }\n                answers\n"),
              style),
@@ -1280,9 +1318,11 @@ import UIKit
             ("the places read out", screen.replacingOccurrences(of: "        .hidden()\n", with: "        .opacity(0)\n"), style),
             ("a place measured by its usual words alone", screen.replacingOccurrences(of: "ForEach(Wording.allCases, id: \\.self) { wording in",
                                                                                       with: "ForEach([Wording.usual], id: \\.self) { wording in"), style),
+            // AMENDED (#442, deliberate): cut again on the answer's own glyph
+            // (was: on the biometric's).
             ("a longer title held to fewer lines", screen.replacingOccurrences(
-                of: "Label(Self.title(.allow, kind, in: offer), systemImage: kind.symbol)\n",
-                with: "Label(Self.title(.allow, kind, in: offer), systemImage: kind.symbol).lineLimit(3)\n"), style),
+                of: "Label(Self.title(.allow, kind, in: offer), systemImage: Self.symbol(.allow))\n",
+                with: "Label(Self.title(.allow, kind, in: offer), systemImage: Self.symbol(.allow)).lineLimit(3)\n"), style),
             ("a title the place does not measure", screen.replacingOccurrences(
                 of: "title(verdict, kind, offer.again == verdict ? .again : .usual)",
                 with: "offer.again == verdict ? \"\\(againTitle(verdict, kind)), once more\" : title(verdict, kind, .usual)"), style),
@@ -1301,13 +1341,29 @@ import UIKit
                 of: "AccessibilityNotification.Announcement(spoken).post()", with: ""), style),
             ("the unavailable line unnamed", screen.replacingOccurrences(
                 of: "answersUnavailable(biometry.kind)) }", with: "answersUnavailable(nil)) }"), style),
-            ("Deny without the biometric's glyph", screen.replacingOccurrences(
-                of: "Label(Self.title(.deny, kind, in: offer), systemImage: kind.symbol)",
-                with: "Label(Self.title(.deny, kind, in: offer), systemImage: \"xmark\")"), style),
+            // AMENDED (#442, deliberate): Deny with Allow's glyph fails now
+            // (was: Deny without the biometric's glyph).
+            ("Deny with Allow's glyph", screen.replacingOccurrences(
+                of: "Label(Self.title(.deny, kind, in: offer), systemImage: Self.symbol(.deny))",
+                with: "Label(Self.title(.deny, kind, in: offer), systemImage: Self.symbol(.allow))"), style),
+            ("a place measured with another glyph than its answer's", screen.replacingOccurrences(
+                of: "Label(Self.title(verdict, kind, wording), systemImage: Self.symbol(verdict))",
+                with: "Label(Self.title(verdict, kind, wording), systemImage: kind.symbol)"), style),
+            // #442: what VoiceOver reads first.
+            ("the priority left off the state line", screen.replacingOccurrences(of: Self.stateRead, with: "                    stateLine\n"), style),
+            ("the priority left off the note", screen.replacingOccurrences(of: Self.noteRead, with: ""), style),
+            ("the priority left off the reason", screen.replacingOccurrences(
+                of: "                            .accessibilitySortPriority(Self.readingPriority(caption))\n", with: ""), style),
+            ("the card read after the warnings", screen.replacingOccurrences(
+                of: "        .accessibilitySortPriority(Self.cardPriority)\n", with: ""), style),
+            ("the page no container", screen.replacingOccurrences(
+                of: "            .accessibilityElement(children: .contain)\n", with: ""), style),
             // #154: an answer sent again says so.
+            // AMENDED (#442, deliberate): cut again on the answer's own glyph
+            // (was: on the biometric's).
             ("a resend titled as a fresh answer", screen.replacingOccurrences(
-                of: "Label(Self.title(.allow, kind, in: offer), systemImage: kind.symbol)",
-                with: "Label(Self.allowTitle(kind), systemImage: kind.symbol)"), style),
+                of: "Label(Self.title(.allow, kind, in: offer), systemImage: Self.symbol(.allow))",
+                with: "Label(Self.allowTitle(kind), systemImage: Self.symbol(.allow))"), style),
             // #154 design review: the footnote's words follow the state.
             ("the footnote says the dialog stays open in every state", screen.replacingOccurrences(
                 of: "Text(Self.footnoteText(status))", with: "Text(Self.footnote)"), style),

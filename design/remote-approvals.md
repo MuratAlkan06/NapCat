@@ -951,8 +951,9 @@ arms anything.
     the key for exactly one signature and is invalidated right after it,
     before anything is written. Nothing keeps a match, a context or a key
     (lint-locked: three context sites, each a local, one evaluation, one
-    restore). Deny carries the same biometric glyph and words as Allow
-    ("Deny with Face ID"), and an unpaired phone offers no answer at all.
+    restore). Deny names the same biometric as Allow ("Deny with Face
+    ID"), each answer has a glyph of its own, and an unpaired phone offers
+    no answer at all.
     While the biometric prompt is up, the request's line names the answer
     the match will sign ("Confirming — Deny, waiting for Face ID").
   - *The signer* (`DecisionSigner`). It builds the decision message with
@@ -977,8 +978,8 @@ arms anything.
     for the code fails the pairing, and nothing of it is shown. The camera
     asks once, in the app's own words; turned off, the screen says so and
     links to Settings. A phone whose biometric match can't happen (none
-    enrolled, locked out) takes no scan: the screen names the cause and
-    where to set it up, with no retry to loop on. The comparison's hint
+    enrolled, locked out) takes no scan: the screen names the biometric
+    and where to check it, with no retry to loop on. The comparison's hint
     says what to do either way (codes that differ: cancel on both devices).
     A swipe down can't close the sheet while a ceremony is under way (Close
     cancels it), and VoiceOver hears the code appear and every end.
@@ -1857,10 +1858,14 @@ buttons, and its inbox refuses an answer before it asks for a match.
   with its answer left Unverified, Unsigned, Unsent or Unconfirmed
   keeps a line of its own: how the prompt ended, what became of the
   answer, and when the prompt came. An answer that may have reached
-  the Mac is never said to be unsent. A warning has its icon and its
-  words, and VoiceOver hears it first. The lines are read from the
-  inbox's entries: nothing new is stored, and the main screen gets no
-  new control.
+  the Mac is never said to be unsent. A line that says the answer may
+  have reached the Mac is a warning. One that says it was not sent is
+  a warning where the match was not given, and an error where this
+  iPhone could not sign or save it; a waiting prompt's note has the
+  sheet's own severity. Each has its icon and its words, and VoiceOver
+  hears the severity first. The lines are read from the inbox's
+  entries: nothing new is stored, and the main screen gets no new
+  control.
 - **The answers keep their place (#422).** From the first moment
   answers are on offer until the sheet closes, nothing above Allow and
   Deny comes, goes or changes height: the notes, the state line and the
@@ -1880,7 +1885,9 @@ buttons, and its inbox refuses an answer before it asks for a match.
   Any move, or the app becoming active again, starts that time anew. A
   VoiceOver activation obeys the same clock. An activation that is
   refused asks for no match and writes nothing. A reply card's Send
-  obeys the same rule, for its own card and draft. While a reply is
+  obeys the same rule, for its own card and draft, and so does Codes
+  Match on the pairing sheet, for the code shown there. Codes Don't
+  Match and Close take a touch at once. While a reply is
   being typed in a field of the page, and after that until the system
   says that the keyboard has gone, no Send of the page is on offer;
   each Send's time starts anew from then (#415). Whatever is not known
