@@ -1841,6 +1841,26 @@ buttons, and its inbox refuses an answer before it asks for a match.
   only from nothing. Nothing is queued, and nothing opens by itself
   after a sheet closes. An open prompt and the replies say how many
   other prompts wait, by their number alone.
+- **A prompt's sheet and the background (#435).** As the app
+  enters the background, an open prompt's sheet closes: one more event
+  of the same function, with no animation. Settings, pairing and the
+  replies stay open, and while the app is only inactive the prompt's
+  sheet stays too. The close reads nothing. The prompt stays under
+  Waiting while it waits and opens again as it stands: an answer
+  under way goes on to its end. After such a close the app comes
+  back on the main screen, with what it says of an answer
+  (#437), or on what a tapped push opens.
+- **What the main screen says of an answer (#437).** Under a
+  prompt that waits stands what its sheet says of this iPhone's
+  answer: the note (Unverified, Unsigned, Unsent, Unconfirmed) or the
+  state (Confirming, Sending, Sent, Answered). A prompt that has ended
+  with its answer left Unverified, Unsigned, Unsent or Unconfirmed
+  keeps a line of its own: how the prompt ended, what became of the
+  answer, and when the prompt came. An answer that may have reached
+  the Mac is never said to be unsent. A warning has its icon and its
+  words, and VoiceOver hears it first. The lines are read from the
+  inbox's entries: nothing new is stored, and the main screen gets no
+  new control.
 - **The answers keep their place (#422).** From the first moment
   answers are on offer until the sheet closes, nothing above Allow and
   Deny comes, goes or changes height: the notes, the state line and the
