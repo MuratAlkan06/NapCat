@@ -7,6 +7,8 @@ import NapCatWire
 ///
 /// A push the owner taps changes the value only from nothing. Nothing is kept
 /// for later: a close gives nothing, whatever came while the sheet was up.
+/// As the app enters the background a prompt gives nothing too, and every
+/// other value stays (#435).
 enum RootSheet: Hashable, Identifiable, Sendable {
     case settings
     case pairing
@@ -28,6 +30,8 @@ enum RootSheet: Hashable, Identifiable, Sendable {
         case read(PromptID)
         /// The sheet that was up is closed.
         case closed
+        /// The app entered the background.
+        case left
     }
 
     static func next(_ shown: RootSheet?, after event: Event) -> RootSheet? {
@@ -37,6 +41,7 @@ enum RootSheet: Hashable, Identifiable, Sendable {
         case .tapped(let asked): shown ?? asked
         case .read(let prompt): shown ?? .prompt(prompt)
         case .closed: nil
+        case .left: if case .prompt = shown { nil } else { shown }
         }
     }
 
