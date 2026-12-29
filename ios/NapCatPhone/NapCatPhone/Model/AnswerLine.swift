@@ -4,10 +4,10 @@ import NapCatWire
 /// What the main screen says of this phone's answer to one prompt (#437),
 /// in the caption register. Of a prompt that waits it is what the prompt's
 /// sheet says: the note, or else the state line once an answer is under way,
-/// saved or there already. Of a prompt that has ended it is a warning, as
-/// long as the answer did not go out or may have: how the prompt ended, and
-/// what became of the answer. An answer that may have reached the Mac is
-/// never said to be unsent.
+/// saved or there already. Of a prompt that has ended with its answer left
+/// Unverified, Unsigned, Unsent or Unconfirmed it is a warning: how the
+/// prompt ended, and what became of the answer. An answer that may have
+/// reached the Mac is never said to be unsent.
 struct AnswerLine: Identifiable, Equatable, Sendable {
     let request: PendingRequest
     let line: PhoneLine
@@ -32,8 +32,8 @@ struct AnswerLine: Identifiable, Equatable, Sendable {
 
     /// A saved answer, and one that was there already, leave nothing to say.
     /// Then an answer that may have reached the Mac says so, whatever a later
-    /// try came to, one under way included. Only then does one that did not
-    /// go out say that.
+    /// try came to, one under way included. Only then does one left
+    /// Unverified, Unsigned or Unsent say that it was not sent.
     private static func ended(_ how: String, answer: RequestAnswer, mayHaveLanded: ApprovalWire.Verdict?) -> PhoneLine? {
         switch (answer, mayHaveLanded) {
         case (.sent, _), (.answeredElsewhere, _): return nil

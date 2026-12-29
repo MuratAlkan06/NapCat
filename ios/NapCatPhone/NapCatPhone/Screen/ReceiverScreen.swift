@@ -7,11 +7,11 @@ import SwiftUI
 /// permission prompts waiting here (F4, #194: only while one is pending;
 /// each row, its whole card, opens its prompt, and under it stands what its
 /// sheet says of your answer, #437), the prompts that have ended with an
-/// answer that did not go out or may have (#437: a flat card each, a warning
-/// that is only read), the replies (F4.1, #368: only while the reply board
-/// has something to show; one card, which opens them), the no-push card
-/// (only while push is not confirmed; the header says so above), and the
-/// alerts. The cat sits on the first of these (#409).
+/// answer left Unverified, Unsigned, Unsent or Unconfirmed (#437: a flat
+/// card each, a warning that is only read), the replies (F4.1, #368: only
+/// while the reply board has something to show; one card, which opens them),
+/// the no-push card (only while push is not confirmed; the header says so
+/// above), and the alerts. The cat sits on the first of these (#409).
 /// The alerts stand in one block a day, each under its day's name
 /// (`AlertDays`). The hard shadow is only under what can be tapped: the
 /// prompts, and the replies' card.

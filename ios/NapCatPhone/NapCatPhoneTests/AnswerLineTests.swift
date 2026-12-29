@@ -178,7 +178,7 @@ import UIKit
 
         var lines: [AnswerLine] { inbox.answerLines(at: clock.now) }
 
-        /// Allow, answered so.
+        /// Allow, with the writer's outcome set first.
         func answer(_ outcome: DecisionWriteOutcome) async {
             writer.outcome = outcome
             await inbox.allow(request.id)
@@ -187,8 +187,10 @@ import UIKit
         func closeTheWindow() { clock.advance(PendingRequest.timeToLive) }
     }
 
-    /// Over the inbox, through each thing an answer can come to: the line is
-    /// the one its sheet shows, with the biometric this phone has.
+    /// Over the inbox, before an answer, while one is under way, and once it
+    /// is left Unverified, Unsigned, Unsent or Unconfirmed, is saved, or was
+    /// there already: the line is what its sheet says of it, with the
+    /// biometric this phone has.
     @Test(arguments: [BiometryKind.faceID, .touchID]) func overTheInboxTheLineIsTheSheets(_ kind: BiometryKind) async throws {
         var said: [String] = []
         func look(_ world: World) {
@@ -227,9 +229,9 @@ import UIKit
 
     // MARK: A prompt that has ended
 
-    /// Its window closed or its record gone, the prompt has the line for what
-    /// became of its answer, is no longer pending, and is not again when its
-    /// record is read again.
+    /// Its window closed or its record gone, the prompt keeps the warning of
+    /// an answer left Unsent or Unconfirmed, is no longer pending, and is not
+    /// again when its record is read again.
     @Test(arguments: [false, true]) func aPromptThatHasEndedKeepsItsWarning(_ isWithdrawn: Bool) async throws {
         let word: String = isWithdrawn ? "Withdrawn" : "Expired"
         let cases: [(outcomes: [DecisionWriteOutcome], says: String?)] = [
@@ -252,8 +254,8 @@ import UIKit
         }
     }
 
-    /// The window closes while an answer is under way: nothing is said of a
-    /// first one until it is done; one sent again may have reached the Mac
+    /// The window closes while an answer is being saved: nothing is said of a
+    /// first one until that is done; one sent again may have reached the Mac
     /// already, and the line says so meanwhile.
     @Test func aWindowThatClosesWhileAnAnswerIsUnderWay() async throws {
         let first = try World()

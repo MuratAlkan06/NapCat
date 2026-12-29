@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// A prompt that has ended with an answer that did not go out, or may have
-/// (#437): the warning, and under it, quieter, when the prompt came. It is
-/// only read. VoiceOver has it as one element and hears the warning first.
+/// A prompt that has ended with its answer left Unverified, Unsigned, Unsent
+/// or Unconfirmed (#437): the warning, and under it, quieter, when the prompt
+/// came. It is only read. VoiceOver has it as one element and hears the
+/// warning first.
 struct EndedPromptRow: View {
     let answer: AnswerLine
     let now: Date

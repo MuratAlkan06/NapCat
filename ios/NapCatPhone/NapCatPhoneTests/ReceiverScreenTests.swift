@@ -118,8 +118,8 @@ import UIKit
         // One shelf over each block, an unnamed one over either card, each
         // block under its own condition alone, in this order; the days last,
         // the cat on the first of them alone.
-        // AMENDED (#437, deliberate): one shelf more, over the prompts that
-        // have ended, between the waiting ones' and the replies' (was: five).
+        // AMENDED (#437, deliberate): one shelf more, over the ended prompts'
+        // lines, between the waiting ones' and the replies' (was: five).
         let shelves: [String] = ["if connection.showsPermissionRow { section(.permission) { PermissionRow()",
                                  "if !requests.isEmpty { section(.waiting, Self.waitingHeader)", "if !ended.isEmpty { section(.ended) {",
                                  "if replies > 0 { section(.replies, Self.repliesHeader)",
@@ -401,8 +401,8 @@ import UIKit
         // AMENDED (#409): and the no-push row's.
         // AMENDED (#411): an alert has none, and the two rows that are only
         // read lie flat.
-        // AMENDED (#437, deliberate): five cards, three of them flat: a prompt
-        // that has ended has one, only read (was: four, two of them flat).
+        // AMENDED (#437, deliberate): five cards, three of them flat: an ended
+        // prompt's line has one, only read (was: four, two of them flat).
         for (card, count) in [(".themedCard(", 5), (".themedCard(castsShadow: false)", 3), (".themedCard(fill: theme.accent)", 1), (".themedCard()", 1)]
             where CloudKitStructureTests.occurrences(of: card, in: code) != count {
             failures.append("five cards: the permission row, an ended prompt and the no-push row, flat, a waiting prompt and the replies (each inside its button)")
