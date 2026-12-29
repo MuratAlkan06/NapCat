@@ -138,7 +138,9 @@ import UIKit
             let across: Int = right - left - 4 * scale - 4
             rows.append(runs(block.filter { picture.count(line, x: left..<right, y: $0, slack: 6) >= across }).count + 1)
         }
-        #expect(rows == [2, 1, 1, 1, 1, 3, 2], "the rows of each block")
+        // AMENDED (#442, deliberate): Pairing's Status over Pair with Mac (was:
+        // one row).
+        #expect(rows == [2, 2, 1, 1, 1, 3, 2], "the rows of each block")
         for (above, below) in zip(blocks, blocks.dropFirst()) {
             #expect(below.lowerBound - above.upperBound >= Int(Self.theme.sectionGap) * scale)
         }
@@ -171,7 +173,8 @@ import UIKit
         let every = Self.rows(of: list)
         let rows = every.filter { $0.frame.height > 0 }
         let all: Int = (0..<list.numberOfSections).reduce(0) { $0 + list.numberOfItems(inSection: $1) }
-        #expect(rows.count == 11 && all == rows.count + 14, "eleven rows, and an empty one at each end of seven blocks")
+        // AMENDED (#442, deliberate): twelve, with Pairing's Status (was: eleven).
+        #expect(rows.count == 12 && all == rows.count + 14, "twelve rows, and an empty one at each end of seven blocks")
         for (path, frame) in rows {
             #expect(frame.height >= Self.theme.minTouchTarget, "\(path)")
             for y in [frame.minY + 1, frame.midY, frame.maxY - 1] {
@@ -187,7 +190,9 @@ import UIKit
         // What the list itself does with a touch: the rows that are buttons
         // answer it, the others and the empty ones do not.
         let answering = every.filter { delegate.collectionView?(list, shouldHighlightItemAt: $0.path) == true }.map(\.path)
-        #expect(answering == [IndexPath(item: 2, section: 0), IndexPath(item: 1, section: 1), IndexPath(item: 1, section: 4)]
+        // AMENDED (#442, deliberate): Pair with Mac is its block's second row,
+        // under Status, which answers no touch (was: the first).
+        #expect(answering == [IndexPath(item: 2, section: 0), IndexPath(item: 2, section: 1), IndexPath(item: 1, section: 4)]
             + (1...3).map { IndexPath(item: $0, section: 5) } + [IndexPath(item: 2, section: 6)], "\(answering)")
         for (section, read) in [(2, \Owner.approvals), (3, \Owner.replies)] {
             let row = try #require(list.cellForItem(at: IndexPath(item: 1, section: section)))
@@ -212,7 +217,9 @@ import UIKit
         for (paired, notifications) in [(true, NotificationPermission.on), (false, .off)] {
             let health = FixtureRequests.keyring(paired ? .pending : .unpaired).health()
             #expect(ApprovalsSwitch.isCommitted(health) == paired)
-            let words: [String?] = [notifications.detail, SettingsScreen.pairingFooter(.faceID), SettingsScreen.approvalsFooter(for: health),
+            // AMENDED (#442, deliberate): the pairing's for this health (was: one
+            // for every phone).
+            let words: [String?] = [notifications.detail, SettingsScreen.pairingFooter(.faceID, for: health), SettingsScreen.approvalsFooter(for: health),
                                     SettingsScreen.repliesFooter(for: health), SettingsScreen.stopFooter, SettingsScreen.paletteFooter, nil]
             let live = try LiveView(Self.settings(notifications: notifications, paired: paired), size: CGSize(width: width, height: 2400))
             defer { live.close() }

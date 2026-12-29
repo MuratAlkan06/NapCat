@@ -37,9 +37,14 @@ import UIKit
             (PairingScreen.settingsTitle, false,
              AnyView(Button(action: {}) { LinkOutLabel(title: PairingScreen.settingsTitle) }.buttonStyle(RequestButtonStyle(emphasis: .accent)))),
         ]
+        // AMENDED (#442, deliberate): each answer with its own glyph (was: the
+        // biometric's).
         for kind in [BiometryKind.faceID, .touchID] {
-            all += [label(PendingRequestScreen.allowTitle(kind), kind.symbol, .accent), label(PendingRequestScreen.denyTitle(kind), kind.symbol, .ink)]
-            for verdict in ApprovalWire.Verdict.allCases { all.append(label(PendingRequestScreen.againTitle(verdict, kind), kind.symbol, .accent)) }
+            all += [label(PendingRequestScreen.allowTitle(kind), PendingRequestScreen.symbol(.allow), .accent),
+                    label(PendingRequestScreen.denyTitle(kind), PendingRequestScreen.symbol(.deny), .ink)]
+            for verdict in ApprovalWire.Verdict.allCases {
+                all.append(label(PendingRequestScreen.againTitle(verdict, kind), PendingRequestScreen.symbol(verdict), .accent))
+            }
             for again in [false, true] {
                 let words = ReplyScreen.sendTitle(kind, again: again)
                 all.append((words, true, AnyView(Button(action: {}) { Text(verbatim: words) }.buttonStyle(RequestButtonStyle(emphasis: .accent)))))
@@ -112,9 +117,13 @@ import UIKit
     }
 
     /// The two answers as the screen holds them, with the words they have.
+    /// AMENDED (#442, deliberate): and each with its own glyph (was: the
+    /// biometric's).
     @ViewBuilder static func answers(_ kind: BiometryKind) -> some View {
-        Button(action: {}) { Label(PendingRequestScreen.allowTitle(kind), systemImage: kind.symbol) }.buttonStyle(RequestButtonStyle(emphasis: .accent))
-        Button(action: {}) { Label(PendingRequestScreen.denyTitle(kind), systemImage: kind.symbol) }.buttonStyle(RequestButtonStyle(emphasis: .ink))
+        Button(action: {}) { Label(PendingRequestScreen.allowTitle(kind), systemImage: PendingRequestScreen.symbol(.allow)) }
+            .buttonStyle(RequestButtonStyle(emphasis: .accent))
+        Button(action: {}) { Label(PendingRequestScreen.denyTitle(kind), systemImage: PendingRequestScreen.symbol(.deny)) }
+            .buttonStyle(RequestButtonStyle(emphasis: .ink))
     }
 
     /// Each framed block that spans `x`, from its top edge to its bottom one.

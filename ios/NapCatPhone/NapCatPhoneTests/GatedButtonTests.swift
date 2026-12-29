@@ -4,8 +4,8 @@ import SwiftUI
 import Testing
 import UIKit
 
-/// The gate in front of a prompt's answers and a reply's Send (#422), on a
-/// screen that is up: what starts the time anew there, a touch and a
+/// The gate in front of a prompt's answers, a reply's Send (#422) and the
+/// pairing's Codes Match (#442), on a screen that is up: what starts the time anew there, a touch and a
 /// VoiceOver activation alike, and that nothing goes around it. The clock is
 /// the test's.
 @MainActor @Suite(.serialized) struct GatedButtonTests {
@@ -220,6 +220,7 @@ import UIKit
     static let sheetFile = PendingRequestScreenTests.sheetFile
     static let screenFile = PendingRequestScreenTests.screenFile
     static let replyFile = "\(CloudKitStructureTests.appDir)/Screen/ReplyScreen.swift"
+    static let pairingFile = PairingScreenTests.screenFile
     static let fieldFile = ReplyStructureTests.fieldFile
 
     /// The gate's button, whole: its one action asks the gate first.
@@ -240,21 +241,38 @@ import UIKit
         + "let shown = drawn.convert(drawn.bounds, to: window.layer.presentation() ?? window.layer) "
         + "let laidOut = spot.convert(spot.bounds, to: window) "
         + "return abs(shown.midX - laidOut.midX) > 0.5 || abs(shown.midY - laidOut.midY) > 0.5"
+    /// Codes Match's gate: for this pairing's fingerprint, and the code as shown.
+    static let codesMatchGate = "GatedButton(target: Array(fingerprint.digits.utf8), bytes: Array(fingerprint.grouped.utf8), terms: terms, action: confirm)"
     /// Where a gate stands: the two answers and the replies' one Send.
+    /// AMENDED (#442, deliberate): and the pairing's Codes Match (was: those
+    /// three).
     static let gates: [String: [String: Int]] = [
         "Screen/GatedButton.swift": ["struct GatedButton<Words: View>: View {": 1],
         "Screen/PendingRequestScreen.swift": [
             "GatedButton(target: target, bytes: Array(decoded.command.utf8), terms: terms, action: allow) {": 1,
             "GatedButton(target: target, bytes: Array(decoded.command.utf8), terms: terms, action: deny) {": 1],
         "Screen/ReplyScreen.swift": ["GatedButton(target: card.slot, bytes: composer.bytes, terms: terms, action: { send(card.slot) }) {": 1],
+        "Screen/PairingScreen.swift": [codesMatchGate + " {": 1],
     ]
     /// The inbox's answers and the board's send are called where the sheets
     /// hand them to their screens, and nowhere else in the app.
     static let answers: [String: [String: Int]] = [
         "Screen/PendingRequestSheet.swift": ["allow: { Task { await inbox.allow(id) } },": 1, "deny: { Task { await inbox.deny(id) } })": 1]]
     static let sends: [String: [String: Int]] = ["Screen/ReplyScreen.swift": ["send: { slot in Task { await board.send(slot) } })": 2]]
+    /// The pairing's confirm (#442): declared by the ceremony, and called where
+    /// the pairing sheet hands it to its screen.
+    static let confirmCalls: [String: [String: Int]] = [
+        "Model/PairingCeremony.swift": ["func confirmCodesMatch() {": 1],
+        "Screen/PairingScreen.swift": ["confirm: { ceremony.confirmCodesMatch() },": 1]]
+    /// Every line of the pairing's screen that names what it was handed: its
+    /// declaration, the gate's, the sheet's argument and the preview's.
+    static let confirms: [String: [String: Int]] = ["Screen/PairingScreen.swift": [
+        "let confirm: () -> Void": 1, codesMatchGate + " {": 1, "confirm: { ceremony.confirmCodesMatch() },": 1,
+        "confirm: {}, cancel: {}, again: {})": 1]]
     /// What a control takes a touch on: the touches' clock, and the scene as
     /// each sheet reads it.
+    /// AMENDED (#442, deliberate): and the pairing's, for Codes Match (was: the
+    /// prompt's and the replies').
     static let terms: [String: [String: Int]] = [
         "Model/TouchShield.swift": ["struct TouchTerms: Sendable {": 1],
         "Screen/GatedButton.swift": ["init(target: [UInt8], bytes: [UInt8], terms: TouchTerms, action: @escaping () -> Void, @ViewBuilder words: () -> Words) {": 1],
@@ -262,6 +280,8 @@ import UIKit
         "Screen/PendingRequestSheet.swift": ["terms: TouchTerms(clock: touchClock, isActive: scenePhase == .active),": 1],
         "Screen/ReplyScreen.swift": ["let terms: TouchTerms": 2, "waiting: 0, terms: TouchTerms(clock: touchClock, isActive: scenePhase == .active),": 1,
                                      "waiting: waiting, terms: TouchTerms(clock: touchClock, isActive: scenePhase == .active),": 1],
+        "Screen/PairingScreen.swift": ["let terms: TouchTerms": 1, "terms: TouchTerms(clock: touchClock, isActive: scenePhase == .active),": 1,
+                                       "scanFailed: {}, askCamera: {}, now: .now, terms: TouchTerms(clock: .system, isActive: true),": 1],
     ]
     /// Every line of the two screens that names an answer or `send`.
     static let handedOn: [String: [String: Int]] = [
@@ -279,17 +299,22 @@ import UIKit
         failures += ReplyStructureTests.pinned("func touchBegan(_ finger: UITouch) {", touchBody, in: gateFile, app, what: "the gate's reading of a touch")
         failures += ReplyStructureTests.pinned("override func viewWillDisappear(_ animated: Bool) {", leavesBody, in: gateFile, app, what: "the gate as its sheet leaves")
         failures += ReplyStructureTests.pinned("private var isMoving: Bool {", movingBody, in: gateFile, app, what: "the gate's reading of a move")
-        failures += ReplyStructureTests.sites(#"\bGatedButton\b"#, gates, app, rule: "the gate stands before the three controls")
+        failures += ReplyStructureTests.sites(#"\bGatedButton\b"#, gates, app, rule: "the gate stands before the four controls")
         failures += ReplyStructureTests.sites(#"\binbox\s*\??\.\s*(?:allow|deny)\b"#, answers, app, rule: "a prompt is answered from its sheet alone")
         failures += ReplyStructureTests.sites(#"\bboard\s*\??\.\s*send\b"#, sends, app, rule: "a reply is sent from its screens alone")
+        failures += ReplyStructureTests.sites(#"\bconfirmCodesMatch\b"#, confirmCalls, app, rule: "a pairing is confirmed from its sheet alone")
+        failures += ReplyStructureTests.sites(#"\bconfirm\b"#, confirms, app.filter { $0.path == pairingFile },
+                                              rule: "the pairing's screen hands the confirm on through the gate alone")
         failures += ReplyStructureTests.sites(#"\bTouchTerms\b"#, terms, app, rule: "a control is told of the scene by its sheet")
         let screens: [Source] = app.filter { [screenFile, replyFile].contains($0.path) }
         failures += ReplyStructureTests.sites(#"(?<![.\w])(?:allow|deny|send)\b(?!:)|\bboard\.send\b|\bsend:"#, handedOn, screens,
                                               rule: "a screen hands an answer on through the gate alone")
         // AMENDED (#415, deliberate): the file of the keyboard's row, a fifth
         // (was: four).
-        let code: [Source] = ReplyStructureTests.code(app).filter { [screenFile, sheetFile, replyFile, gateFile, fieldFile].contains($0.path) }
-        if code.count != 5 { failures.append("a file with a button is not read (the search would be vacuous)") }
+        // AMENDED (#442, deliberate): the pairing's, a sixth (was: five).
+        let code: [Source] = ReplyStructureTests.code(app)
+            .filter { [screenFile, sheetFile, replyFile, gateFile, fieldFile, pairingFile].contains($0.path) }
+        if code.count != 6 { failures.append("a file with a button is not read (the search would be vacuous)") }
         for (path, text) in code {
             for pattern in [#"\baccessibilityAction\w*"#, #"\bkeyboardShortcut\b"#, #"\bonTapGesture\b"#, #"\bonSubmit\b"#, #"\bonLongPress\w*"#,
                             #"\bsimultaneousGesture\b"#, #"\bhighPriorityGesture\b"#] where CloudKitStructureTests.hits(pattern, in: text) {
@@ -324,6 +349,18 @@ import UIKit
                                                                  "waiting: waiting, terms: TouchTerms(clock: touchClock, isActive: true)")),
             ("an answer from the main screen", ReplyStructureTests.mutate(app, "\(CloudKitStructureTests.appDir)/Screen/ReceiverScreen.swift") {
                 $0 + "\n@MainActor func spare(inbox: RequestInbox, id: PromptID) async { await inbox.deny(id) }" }),
+            // #442: the pairing's Codes Match, and its way out.
+            ("Codes Match beside the gate", change(Self.pairingFile, Self.codesMatchGate, "Button(action: confirm)")),
+            ("Codes Match given a second way to activate", change(Self.pairingFile, "                    Label(Self.matchTitle, systemImage: Self.matchSymbol)\n                }\n",
+                                                                  "                    Label(Self.matchTitle, systemImage: Self.matchSymbol)\n                }\n"
+                                                                      + "                .keyboardShortcut(.defaultAction)\n")),
+            ("the pairing sheet told the app is always active", change(Self.pairingFile, "terms: TouchTerms(clock: touchClock, isActive: scenePhase == .active)",
+                                                                       "terms: TouchTerms(clock: touchClock, isActive: true)")),
+            ("Codes Don't Match behind the gate", change(Self.pairingFile, "Button(action: cancel) {",
+                                                         "GatedButton(target: [], bytes: [], terms: terms, action: cancel) {")),
+            ("the pairing confirmed from elsewhere", ReplyStructureTests.mutate(app, "\(CloudKitStructureTests.appDir)/Settings/SettingsScreen.swift") {
+                $0 + "\n@MainActor func spare(ceremony: PairingCeremony) { ceremony.confirmCodesMatch() }" }),
+            ("the confirm handed on a second time", change(Self.pairingFile, "Button(action: again) {", "Button(action: confirm) {")),
         ], app, Self.gateFailures)
     }
 

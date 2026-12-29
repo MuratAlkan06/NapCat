@@ -268,18 +268,20 @@ extension RootSheetTests {
 
     /// The line, to the letter: while the prompt waits its sheet's own note,
     /// and once it has ended how it ended and what became of the answer.
+    /// AMENDED (#442, deliberate): each with its own severity, an error's for an
+    /// answer that was not saved (was: a warning's for every one).
     nonisolated static func line(_ ending: Ending, _ standing: Standing) -> PhoneLine? {
-        let (note, became): (PhoneLine, String)
+        let (note, became): (PhoneLine, PhoneLine)
         switch ending {
-        case .notConfirmed: (note, became) = (AnswerLineTests.unverified, "your answer was not sent")
-        case .notSaved: (note, became) = (AnswerLineTests.unsent, "your answer was not sent")
-        case .leftUnconfirmed: (note, became) = (AnswerLineTests.maybeAllow, "Allow may have reached your Mac")
+        case .notConfirmed: (note, became) = (AnswerLineTests.unverified, AnswerLineTests.notConfirmedThen)
+        case .notSaved: (note, became) = (AnswerLineTests.unsent, AnswerLineTests.failedThen)
+        case .leftUnconfirmed: (note, became) = (AnswerLineTests.maybeAllow, AnswerLineTests.mayAllow)
         case .saved, .unconfirmedBefore: return nil
         }
         switch standing {
         case .waits: return note
-        case .takenBack: return PhoneLine(text: "Withdrawn — \(became)", severity: .warning)
-        case .windowClosed: return PhoneLine(text: "Expired — \(became)", severity: .warning)
+        case .takenBack: return PhoneLine(text: "Withdrawn — \(became.text)", severity: became.severity)
+        case .windowClosed: return PhoneLine(text: "Expired — \(became.text)", severity: became.severity)
         }
     }
 
@@ -295,7 +297,9 @@ extension RootSheetTests {
         let (id, window): (PromptID, UIWindow) = (root.requests[0].id, root.live.window)
 
         #expect(try await root.shows(nil))
-        #expect(try await root.warnings().isEmpty, "\(what): no warning before an answer")
+        for severity in [PhoneSeverity.warning, .error] {
+            #expect(try await root.glyph(severity).isEmpty, "\(what): no \(severity) before an answer")
+        }
         try await root.tap(root.requests[0])
         #expect(try await root.shows("1"))
         // A refused activation does nothing, so Allow is activated until it is taken.
@@ -349,12 +353,15 @@ extension RootSheetTests {
         let count: Int = switch standing { case .waits: 2; case .takenBack: 1; case .windowClosed: 0 }
         #expect(listed.count == count && root.inbox.pendingRequests.count == count, "\(what): the prompts under Waiting: \(words)")
         #expect(root.inbox.pendingRequests.contains { $0.id == id } == waits, "\(what)")
-        let warned: [NSObject] = listed.filter { ($0.accessibilityLabel ?? "").hasPrefix("Warning: ") }
+        // AMENDED (#442, deliberate): by the line's own severity word, and below
+        // by its own color (was: the warning's for every one).
+        let severityWord: String = line.severity == .error ? "Error: " : "Warning: "
+        let warned: [NSObject] = listed.filter { ($0.accessibilityLabel ?? "").hasPrefix(severityWord) }
         #expect(warned.count == (waits ? 1 : 0), "\(what): its own row alone: \(words)")
         if waits { #expect(root.inbox.status(of: id)?.note == line, "\(what): what its sheet says") }
 
-        // The warning's glyph is drawn, under the prompt's card while it waits.
-        let glyph: [CGFloat] = try await root.warnings()
+        // The line's glyph is drawn, under the prompt's card while it waits.
+        let glyph: [CGFloat] = try await root.glyph(line.severity)
         let card: CGFloat = warned.first?.accessibilityFrame.maxY ?? 0
         #expect(glyph.count > 50 && glyph.allSatisfy { $0 >= card - 1 }, "\(what): \(glyph.count) pixels, from \(glyph.min() ?? 0), the card to \(card)")
         #expect(answers.asked == 1 && answers.written.count == (ending == .notConfirmed ? 0 : 1), "\(what): one match asked for, one write at most")
@@ -362,7 +369,7 @@ extension RootSheetTests {
 
     /// An Allow under way as its sheet closes, by the background or by Close,
     /// which then ends not confirmed, not saved or left unconfirmed. Once the
-    /// app is active again the main screen says so, with the warning's glyph,
+    /// app is active again the main screen says so, with the line's own glyph,
     /// and VoiceOver hears it first: under the prompt's card while it waits,
     /// and on a line of its own once the prompt was taken back or its window
     /// has closed.
@@ -388,10 +395,11 @@ extension RootSheetTests.Root {
         try #require(isThere, "\(answer), not \(String(describing: inbox.entries[id]?.answer))")
     }
 
-    /// How far down the window, in points, each pixel of the warning's color
+    /// How far down the window, in points, each pixel of `severity`'s color
     /// stands.
-    func warnings() async throws -> [CGFloat] {
-        let color: UInt32 = PaletteLint.SRGB(ThemeID.fallback.theme.warning, .light).hex
+    /// AMENDED (#442, deliberate): any severity's (was: the warning's alone).
+    func glyph(_ severity: PhoneSeverity) async throws -> [CGFloat] {
+        let color: UInt32 = PaletteLint.SRGB(ThemeID.fallback.theme.tint(for: severity), .light).hex
         let picture: Picture = try await live.picture()
         return (0..<picture.height).flatMap { y in
             [CGFloat](repeating: CGFloat(y) / live.scale, count: picture.count(color, x: 0..<picture.width, y: y))

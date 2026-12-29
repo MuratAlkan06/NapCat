@@ -289,6 +289,12 @@ import Testing
             ("saved", ModifyOperationScript([.saved(0), .batchSucceeded]), .saved),
             ("the name taken", ModifyOperationScript([.saveFailed(0, ck(.serverRecordChanged)), .batchFailed(ck(.partialFailure))]), .taken),
             ("refused", ModifyOperationScript([.saveFailed(0, ck(.quotaExceeded)), .batchSucceeded]), .failed),
+            // #442: only a code that says so means nothing was saved, and a
+            // saved record is never said to be unsaved.
+            ("refused with another code", ModifyOperationScript([.saveFailed(0, ck(.internalError)), .batchSucceeded]), .unconfirmed),
+            ("refused over a timeout", ModifyOperationScript([.saveFailed(0, ModifyOperationScript.ck(
+                .networkFailure, underlying: ModifyOperationScript.url(.timedOut))), .batchSucceeded]), .unconfirmed),
+            ("saved, and the batch failed", ModifyOperationScript([.saved(0), .batchFailed(ck(.quotaExceeded))]), .unconfirmed),
             ("no answer for the record", ModifyOperationScript([.batchSucceeded]), .unconfirmed),
             ("a timeout", ModifyOperationScript([.batchFailed(ModifyOperationScript.ck(.networkFailure,
                                                                                       underlying: ModifyOperationScript.url(.timedOut)))]),
@@ -317,6 +323,11 @@ import Testing
             ("saved", ModifyOperationScript([.saved(0), .batchSucceeded]), .stopped),
             ("there already", ModifyOperationScript([.saveFailed(0, ck(.serverRecordChanged)), .batchFailed(ck(.partialFailure))]), .stopped),
             ("refused", ModifyOperationScript([.saveFailed(0, ck(.quotaExceeded)), .batchSucceeded]), .failed),
+            // #442: as the reply's.
+            ("refused with another code", ModifyOperationScript([.saveFailed(0, ck(.internalError)), .batchSucceeded]), .unconfirmed),
+            ("refused over a timeout", ModifyOperationScript([.saveFailed(0, ModifyOperationScript.ck(
+                .networkFailure, underlying: ModifyOperationScript.url(.timedOut))), .batchSucceeded]), .unconfirmed),
+            ("saved, and the batch failed", ModifyOperationScript([.saved(0), .batchFailed(ck(.quotaExceeded))]), .unconfirmed),
             ("no answer for the record", ModifyOperationScript([.batchSucceeded]), .unconfirmed),
         ]
         for (name, script, outcome) in rows {

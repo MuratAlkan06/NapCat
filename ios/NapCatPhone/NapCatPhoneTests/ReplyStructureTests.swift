@@ -527,7 +527,9 @@ import Testing
         ]
         var mutants: [(String, [Source])] = plants.map { plant in (plant, Self.mutate(app, Self.screenFile) { $0 + "\n" + plant }) }
         mutants.append(("the context through a localized key", Self.mutate(app, Self.screenFile) {
-            $0.replacingOccurrences(of: "marked(offer.contextText)\n                case .shown:",
+            // AMENDED (#442, deliberate): cut again on the call with its tone
+            // (was: on the text alone).
+            $0.replacingOccurrences(of: "marked(offer.contextText, muted: muted)\n                case .shown:",
                                     with: "Text(LocalizedStringKey(offer.contextText))\n                case .shown:") }))
         // AMENDED (#416, deliberate): the label's one drawing, in the heading
         // both kinds of card share (was: in the open card alone).
@@ -578,11 +580,14 @@ import Testing
 
     /// The message and the preview, marked, each read by VoiceOver as the
     /// plain text, and an empty one no element.
-    static let markedHead = "private func marked(_ text: String) -> some View {"
-    static let markedBody = "InputDrawing(input: text, muted: false).equatable() .accessibilityElement(children: .ignore) "
+    /// AMENDED (#442, deliberate): drawn in the tone it is handed, which the
+    /// message's two calls hand in, the card's own; the preview hands in none,
+    /// and is in the ink (was: in the ink for both).
+    static let markedHead = "private func marked(_ text: String, muted: Bool = false) -> some View {"
+    static let markedBody = "InputDrawing(input: text, muted: muted).equatable() .accessibilityElement(children: .ignore) "
         + ".accessibilityLabel(Text(verbatim: text)) .accessibilityHidden(text.isEmpty)"
     static let markedSites: [String: Int] = CloudKitStructureTests.appSites(["Screen/ReplyScreen.swift": [
-        "marked(offer.contextText)": 2, "marked(composer.text)": 1, markedHead: 1,
+        "marked(offer.contextText, muted: muted)": 2, "marked(composer.text)": 1, markedHead: 1,
     ]])
 
     static func statusLineFailures(_ app: [Source]) -> [String] {
@@ -759,8 +764,12 @@ import Testing
         // both kinds of card, and the open card's call of it with its offer's
         // own label and age (was: drawn in the open card alone). The ended
         // card's call is pinned in lock 11.
-        ("Text(verbatim: label.isEmpty ? ReplyScreen.noLabel : label) .font(theme.metaFont) .foregroundStyle(theme.ink) "
+        // AMENDED (#442, deliberate): in the secondary ink on a finished card
+        // (was: in the ink on every card).
+        ("Text(verbatim: label.isEmpty ? ReplyScreen.noLabel : label) .font(theme.metaFont) .foregroundStyle(muted ? theme.inkSecondary : theme.ink) "
             + ".accessibilityAddTraits(.isHeader)", 1),
+        // #442: and a finished card lies flat, by the one function.
+        (".themedCard(castsShadow: !muted) } private var muted: Bool { ReplyScreen.mutesCard(card) }", 1),
         ("case .open(let offer): heading(offer.labelText, ReplyScreen.ageLine(minted: offer.mintedAt, now: now)) "
             + "header(ReplyScreen.contextHeader)", 1),
         ("private func header(_ words: String) -> some View { Text(verbatim: words) .font(theme.shelfFont) "
@@ -865,8 +874,13 @@ import Testing
             ("the large title's band, in one root", sheet("                .navigationBarTitleDisplayMode(.inline)\n", "")),
             // AMENDED (#416, deliberate): the label in the shared heading
             // (was: in the open card).
-            ("the label no heading", screen("            .foregroundStyle(theme.ink)\n            .accessibilityAddTraits(.isHeader)\n",
-                                            "            .foregroundStyle(theme.ink)\n")),
+            // AMENDED (#442, deliberate): cut again on the label's two inks (was:
+            // on its one).
+            ("the label no heading", screen("            .foregroundStyle(muted ? theme.inkSecondary : theme.ink)\n            .accessibilityAddTraits(.isHeader)\n",
+                                            "            .foregroundStyle(muted ? theme.inkSecondary : theme.ink)\n")),
+            ("a finished card's label in the ink", screen(".foregroundStyle(muted ? theme.inkSecondary : theme.ink)", ".foregroundStyle(theme.ink)")),
+            ("a finished card still raised", screen(".themedCard(castsShadow: !muted)", ".themedCard()")),
+            ("every card finished", screen("private var muted: Bool { ReplyScreen.mutesCard(card) }", "private var muted: Bool { true }")),
             ("the open card named by its message", screen("heading(offer.labelText, ", "heading(offer.contextText, ")),
             ("a second heading on the open card, its label", secondHeading("offer.labelText")),
             ("a second heading on the open card, its message", secondHeading("offer.contextText")),

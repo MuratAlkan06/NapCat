@@ -117,8 +117,10 @@ import UIKit
 
     /// A title in an answer's button, alone at the width the page gives it: how
     /// tall the button is, and the words as they are laid out in it.
-    static func alone(_ title: String, _ kind: BiometryKind, _ width: CGFloat, _ size: DynamicTypeSize) throws -> (height: CGFloat, words: TextProbe.Drawn) {
-        let face = Button(action: {}) { Label(title, systemImage: kind.symbol) }.buttonStyle(RequestButtonStyle(emphasis: .ink))
+    /// AMENDED (#442, deliberate): drawn with its own answer's glyph, from the
+    /// function the screen reads (was: the biometric's).
+    static func alone(_ title: String, _ verdict: ApprovalWire.Verdict, _ width: CGFloat, _ size: DynamicTypeSize) throws -> (height: CGFloat, words: TextProbe.Drawn) {
+        let face = Button(action: {}) { Label(title, systemImage: PendingRequestScreen.symbol(verdict)) }.buttonStyle(RequestButtonStyle(emphasis: .ink))
         let host = UIHostingController(rootView: face.environment(\.dynamicTypeSize, size))
         let inside: CGFloat = width - 2 * ThemeID.fallback.theme.margin
         let height: CGFloat = host.sizeThatFits(in: CGSize(width: inside, height: 10_000)).height
@@ -150,8 +152,8 @@ import UIKit
                 let again: [String] = ["Send Allow again with \(kind.name)", "Send Deny again with \(kind.name)"]
                 let line: CGFloat = try Self.line(size)
                 var heights: [String: CGFloat] = [:]
-                for title in usual + again {
-                    let (height, words) = try Self.alone(title, kind, width, size)
+                for (title, verdict) in zip(usual + again, ApprovalWire.Verdict.allCases + ApprovalWire.Verdict.allCases) {
+                    let (height, words) = try Self.alone(title, verdict, width, size)
                     #expect(Self.isWhole(words, title, line), "\(name): \(title), alone, in \(words.lines.count) lines")
                     heights[title] = height
                 }
@@ -199,9 +201,11 @@ import UIKit
                 }
                 try #require(frame.maxY < 1400)
                 let shown: Int = inked(try await live.picture(), live.scale, frame)
+                // AMENDED (#442, deliberate): with the answer's own glyph (was:
+                // the biometric's).
                 @MainActor func alone(_ words: String) throws -> Int {
-                    let face = Button(action: {}) { Label(words, systemImage: BiometryKind.faceID.symbol) }.buttonStyle(RequestButtonStyle(emphasis: emphasis))
-                    let inside = CGRect(x: 0, y: 0, width: frame.width, height: try Self.alone(words, .faceID, width, size).height)
+                    let face = Button(action: {}) { Label(words, systemImage: PendingRequestScreen.symbol(verdict)) }.buttonStyle(RequestButtonStyle(emphasis: emphasis))
+                    let inside = CGRect(x: 0, y: 0, width: frame.width, height: try Self.alone(words, verdict, width, size).height)
                     return inked(try #require(TextProbe.picture(face, width: frame.width, size: size, scale: live.scale)), live.scale, inside)
                 }
                 let (whole, usual) = (try alone(title), try alone(PendingRequestScreen.title(verdict, .faceID, .usual)))
