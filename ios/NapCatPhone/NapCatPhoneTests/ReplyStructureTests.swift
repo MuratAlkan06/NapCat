@@ -47,9 +47,10 @@ import Testing
 ///    literal.
 /// 10. (#368) The live board, its switch and the stop: the Replies switch's
 ///    stored choice is read at one site and handed to the board at pinned
-///    triggers alone; the board reads at those triggers and drops what it
-///    verified in the background (the scene triggers pinned, the fixture
-///    root's and the live root's); the stop is written by Settings' one
+///    triggers alone; the board reads at those triggers (the scene triggers
+///    pinned, the fixture root's and the live root's) and drops what it
+///    verified in the background, as the live inbox tells it (#445), or the
+///    fixture root; the stop is written by Settings' one
 ///    routine, which turns the two switches off, with no biometric match and
 ///    no key; the Stop button opens its confirmation alone, the
 ///    confirmation's destructive button is the one place that runs the
@@ -999,7 +1000,12 @@ import Testing
         + "writer: CloudKitReplyWriter(database: database), pushes: source)"
     static let liveRepliesCall = "replies: database.map { liveReplies(keyring: keyring, biometrics: biometrics, database: $0) },"
     static let delegateReplyLine = "guard let board = inbox.replies else { return }"
-    static let rootShape = "WindowGroup { if let replies { ReplyRoot(board: replies) } else { ReceiverRoot("
+    // AMENDED (#445, deliberate): and the main screen's arguments, the
+    // delegate's own feed and inbox, on a line of their own, count 1 (was: up to
+    // `ReceiverRoot(`).
+    static let rootShape = "WindowGroup { if let replies { ReplyRoot(board: replies) } else { " + receiverLine + " } }"
+    static let receiverLine = "ReceiverRoot(feed: appDelegate.feed, inbox: appDelegate.inbox, pairing: pairing, opensSettings: opensSettings)"
+    static let previewLine = "ReceiverRoot(feed: AlertFeed.make(options: LaunchOptions(), now: .now, liveCapable: false),"
     /// The live factories that must name nothing of replies.
     static let liveFactories: [(path: String, head: String)] = [
         (inboxFile, SigningKeyStructureTests.makeHead),
@@ -1032,6 +1038,8 @@ import Testing
         if !SettingsReachabilityTests.flat(text(rootFile, in: app)).contains(rootShape) {
             failures.append("the root shows the reply screen for the fixture board alone, else the receiver")
         }
+        failures += sites(#"\bReceiverRoot\s*\("#, ["NapCatPhoneApp.swift": [receiverLine: 1, previewLine: 1]], app,
+                          rule: "the main screen is built over the delegate's feed and inbox")
         let reply = #"(?i)repl(?:y|ies)"#
         for (path, head) in liveFactories {
             guard var body = CloudKitStructureTests.body(after: head, in: text(path, in: app)) else {
@@ -1079,6 +1087,12 @@ import Testing
             ("the reply screen over the receiver", Self.mutate(app, Self.rootFile) {
                 $0.replacingOccurrences(of: "            if let replies {\n                ReplyRoot(board: replies)\n            } else {\n",
                                         with: "            if let replies {\n                ReplyRoot(board: replies)\n            }\n            do {\n") }),
+            // #445: the main screen over an inbox the delegate does not tell.
+            ("the main screen over another inbox", Self.mutate(app, Self.rootFile) {
+                $0.replacingOccurrences(of: "inbox: appDelegate.inbox, pairing",
+                                        with: "inbox: RequestInbox.make(options: LaunchOptions.fromLaunchArguments(), now: .now), pairing") }),
+            ("a second main screen", Self.mutate(app, Self.rootFile) {
+                $0 + "\n@MainActor func spare(f: AlertFeed, i: RequestInbox) -> some View { ReceiverRoot(feed: f, inbox: i) }" }),
             // #368: the live site widened: a fixture's keyring, no CloudKit
             // writer, a second live board, the live board without the live
             // database.
@@ -1136,22 +1150,37 @@ import Testing
     static let digestHead = "nonisolated static func textDigest(_ text: [UInt8]) -> [UInt8] {"
     static let digestBody = "Array(SHA256.hash(data: text))"
     static let sendHead = "func send(_ slot: [UInt8]) async {"
+    // AMENDED (#445, deliberate): the count of the app's backgrounds is read
+    // before the match is asked for and handed on, `deliver` compares it first of
+    // all after the `defer`, and a signed reply has its log line (was: no count
+    // in `sendBody`, `deliverHead` and `deliverBody`, no such line).
     static let sendBody = "guard let asked = answerable(slot, at: clock()), let draft = held[slot]?.composer, draft.canSend else { return } "
-        + "held[slot]?.write = .confirming guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason) else { "
-        + "held[slot]?.write = .notConfirmed log(.notConfirmed, 1) return } await deliver(slot, asked: asked, draft: draft.bytes, match: match)"
-    static let deliverHead = "private func deliver(_ slot: [UInt8], asked: VerifiedOffer, draft: [UInt8], match: any BiometricMatch) async {"
-    static let deliverBody = "defer { match.invalidate() } runChecks(slot) guard let entry = held[slot], let offer = entry.offer, offer == asked, "
+        + "let count = backgrounds held[slot]?.write = .confirming guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason) else { "
+        + "held[slot]?.write = .notConfirmed log(.notConfirmed, 1) return } "
+        + "await deliver(slot, asked: asked, draft: draft.bytes, count: count, match: match)"
+    static let deliverHead = "private func deliver(_ slot: [UInt8], asked: VerifiedOffer, draft: [UInt8], count: Int, match: any BiometricMatch) async {"
+    static let deliverBody = "defer { match.invalidate() } "
+        + "guard backgrounds == count else { held[slot]?.write = .notConfirmed log(.spent, 1) return } "
+        + "runChecks(slot) guard let entry = held[slot], let offer = entry.offer, offer == asked, "
         + "clock() < offer.expiresAt, entry.status == nil, entry.write == .confirming, entry.composer.bytes == draft, "
         + "entry.composer.canSend else { held[slot]?.write = .none log(.stale, 1) return } "
         + "let signing = ReplySigner.sign(draft, for: offer, at: clock(), with: keyring, match: match) "
         + "guard case .signed(let reply) = signing else { held[slot]?.write = signing == .notSigned ? .unsigned : .none log(.unsigned, 1) "
         + "if signing != .notSigned { await refresh() } "
-        + "return } held[slot]?.write = .sending let outcome = await writer.write(reply) log(ReplyLog.Code.written(outcome), 1) "
+        + "return } log(.signed, 1) held[slot]?.write = .sending let outcome = await writer.write(reply) log(ReplyLog.Code.written(outcome), 1) "
         + "switch outcome { case .saved: held[slot]?.write = .sent held[slot]?.sent = reply.textDigest case .taken, .unconfirmed: "
         + "held[slot]?.write = .mayHaveLanded held[slot]?.sent = reply.textDigest held[slot]?.composer.freeze() "
         + "case .failed: held[slot]?.write = .unsent }"
     static let backgroundHead = "func enteredBackground() {"
-    static let backgroundBody = "for slot in held.keys { held[slot]?.offer = nil held[slot]?.status = nil } log(.dropped, held.count)"
+    // AMENDED (#445, deliberate): the count moves, then the drop, then the log
+    // (was: the drop and the log).
+    static let backgroundBody = "backgrounds += 1 for slot in held.keys { held[slot]?.offer = nil held[slot]?.status = nil } log(.dropped, held.count)"
+    /// One read, whole (#445): the count read before it, and compared first of
+    /// all after it, so a read that ends once the count has moved is not taken.
+    static let readHead = "private func readAndReceive() async {"
+    static let readBody = "let count = backgrounds let claims = await source.read() "
+        + "guard backgrounds == count else { log(.readNotTaken, 1) return } guard readsNow else { refreshAgain = true return } "
+        + "guard let claims else { log(.readFailed, 1) checkAll() return } receive(claims)"
     static let runHead = "private func runChecks(_ slot: [UInt8]) {"
     static let runBody = "guard let entry = held[slot] else { return } let offer: VerifiedOffer? "
         + "switch ReplyOfferCheck.drawable(entry.claim, with: mac) { case .success(let drawn): offer = drawn "
@@ -1174,6 +1203,7 @@ import Testing
                                          (composerFile, deliverHead, deliverBody,
                                           "the send's check again, then one signature and one write, the match spent on every path"),
                                          (composerFile, backgroundHead, backgroundBody, "every verified value dropped in the background"),
+                                         (composerFile, readHead, readBody, "a read taken only where the count has not moved since it began"),
                                          (composerFile, runHead, runBody, "each run of the checks replaces what was held"),
                                          (composerFile, wordHead, wordBody, "Delivered needs the sent digest")] {
             failures += pinned(head, body, in: path, app, what: what)
@@ -1230,9 +1260,22 @@ import Testing
             ("the time with its fraction", Self.mutate(app, Self.signerFile) {
                 $0.replacingOccurrences(of: "let decided = DecisionSigner.wholeSecond(now)", with: "let decided = now") }),
             ("the match kept", Self.mutate(app, Self.composerFile) {
-                $0.replacingOccurrences(of: "        defer { match.invalidate() }\n        runChecks(slot)\n", with: "        runChecks(slot)\n") }),
+                $0.replacingOccurrences(of: "        defer { match.invalidate() }\n        guard backgrounds", with: "        guard backgrounds") }),
             ("no check before the signature", Self.mutate(app, Self.composerFile) {
-                $0.replacingOccurrences(of: "        defer { match.invalidate() }\n        runChecks(slot)\n", with: "        defer { match.invalidate() }\n") }),
+                $0.replacingOccurrences(of: "        runChecks(slot)\n        guard let entry", with: "        guard let entry") }),
+            // #445: the count, out of its place.
+            ("the count read after the match", Self.mutate(app, Self.composerFile) {
+                $0.replacingOccurrences(of: "        let count = backgrounds\n        held[slot]?.write = .confirming\n", with: "        held[slot]?.write = .confirming\n")
+                    .replacingOccurrences(of: "        await deliver(", with: "        let count = backgrounds\n        await deliver(") }),
+            ("the check before the count is compared", Self.mutate(app, Self.composerFile) {
+                $0.replacingOccurrences(of: "        defer { match.invalidate() }\n        guard backgrounds",
+                                        with: "        defer { match.invalidate() }\n        runChecks(slot)\n        guard backgrounds") }),
+            ("the count compared by the caller", Self.mutate(app, Self.composerFile) {
+                $0.replacingOccurrences(of: "        await deliver(", with: "        guard backgrounds == count else { return }\n        await deliver(") }),
+            ("the count not moved in the background", Self.mutate(app, Self.composerFile) {
+                $0.replacingOccurrences(of: "        backgrounds += 1\n", with: "") }),
+            ("a read taken whatever the count", Self.mutate(app, Self.composerFile) {
+                $0.replacingOccurrences(of: "        guard backgrounds == count else {\n            log(.readNotTaken, 1)\n            return\n        }\n", with: "") }),
             ("the gate asked twice", Self.mutate(app, Self.composerFile) {
                 $0.replacingOccurrences(of: "        held[slot]?.write = .confirming\n",
                                         with: "        held[slot]?.write = .confirming\n        _ = await biometrics.confirm(reason: Self.reason)\n") }),
@@ -1416,16 +1459,17 @@ import Testing
         "Settings/SettingsScreen.swift": ["Binding(get: { RepliesSwitch.effective(stored: stored.wrappedValue, keyHealth: keyHealth) },": 1],
     ])
     /// The scene triggers, the fixture root's and the live root's, each
-    /// pinned whole; the board dropped in the background and read at these
-    /// sites alone.
+    /// pinned whole; the board dropped in the background, by the inbox or the
+    /// fixture root, and read at these sites alone.
     static let sceneHead = ".onChange(of: scenePhase) { _, phase in"
     static let fixtureSceneBody = "switch phase { case .active: Task { await board.refresh() } case .background: board.enteredBackground() "
         + "default: break }"
     /// AMENDED (#435, deliberate): entering the background, the one sheet hears
     /// of it once the verified values are dropped (was: the drop, the guard and
     /// the three reads).
-    static let liveSceneBody = "if phase == .background { inbox.replies?.enteredBackground() } "
-        + #"if phase == .background { withTransaction(\.disablesAnimations, true) { hear(.left) } } guard phase == .active else { return } "#
+    // AMENDED (#445, deliberate): the inbox tells the board, so the root's
+    // handler does not (was: the board's line first).
+    static let liveSceneBody = #"if phase == .background { withTransaction(\.disablesAnimations, true) { hear(.left) } } guard phase == .active else { return } "#
         + "Task { await feed.refresh() } Task { await inbox.syncPrompts(switchedOn: approvals) } "
         + "Task { await inbox.replies?.sync(switchedOn: repliesOn) }"
     /// The live root's other triggers, each whole: a pairing changed in the
@@ -1442,10 +1486,14 @@ import Testing
         (".onChange(of: inbox.replies?.opening == true, initial: true) { _, opens in",
          "guard opens else { return } hear(.tapped(.replies)) inbox.replies?.opened()", "the replies opened for a tapped offer push, once"),
     ]
+    // AMENDED (#445, deliberate): the delegate's hearing tells the inbox, and
+    // the inbox the board, each on its one line; none in the root (was: the
+    // root's line for the board).
     static let backgroundSites: [String: Int] = CloudKitStructureTests.appSites([
         "Model/ReplyComposer.swift": ["func enteredBackground() {": 1],
         "Screen/ReplyScreen.swift": ["case .background: board.enteredBackground()": 1],
-        "NapCatPhoneApp.swift": ["if phase == .background { inbox.replies?.enteredBackground() }": 1],
+        "Model/RequestInbox.swift": ["func enteredBackground() {": 1, "replies?.enteredBackground()": 1],
+        "PhoneAppDelegate.swift": [PushWiringTests.hearingLine: 1],
     ])
     static let readSites: [String: Int] = CloudKitStructureTests.appSites([
         "Screen/ReplyScreen.swift": [".refreshable { await board.refresh() }": 2, ".task { await board.refresh() }": 1,
@@ -1522,7 +1570,7 @@ import Testing
             failures += pinned(head, body, in: head.hasPrefix("var ") ? PushWiringTests.sheetFile : rootFile, app, what: what)
         }
         failures += CloudKitStructureTests.appSiteFailures(#"\benteredBackground\b"#, in: code, allowed: backgroundSites,
-                                                           rule: "the board drops what it verified at the scene triggers alone")
+                                                           rule: "the background goes from the delegate to the inbox, and from the inbox to the board, alone")
         failures += CloudKitStructureTests.appSiteFailures(#"\b(?:board|replies\?)\s*\.\s*(?:refresh|sync)\b"#, in: code, allowed: readSites,
                                                            rule: "the board reads at its pinned triggers alone")
         failures += pinned(stopRoutineHead, stopRoutineBody, in: settingsFile, app, what: "the stop, then both switches off")
@@ -1569,8 +1617,15 @@ import Testing
             ("the switch's effect skipped by the board", Self.mutate(app, Self.composerFile) {
                 $0.replacingOccurrences(of: "pushes == nil || RepliesSwitch.effective(stored: switchedOn == true, keyHealth: keyring.health())",
                                         with: "pushes == nil || switchedOn == true") }),
-            ("the verified values kept in the background", Self.mutate(app, root) {
-                $0.replacingOccurrences(of: "            if phase == .background { inbox.replies?.enteredBackground() }\n", with: "") }),
+            // AMENDED (#445, deliberate): the inbox's call of the board, and
+            // the delegate's of the inbox (was: the root's line).
+            ("the verified values kept in the background", Self.mutate(app, Self.inboxFile) {
+                $0.replacingOccurrences(of: "        replies?.enteredBackground()\n", with: "") }),
+            ("the inbox not told of the background", Self.mutate(app, PushWiringTests.delegateFile) {
+                $0.replacingOccurrences(of: "inbox.enteredBackground()", with: "_ = inbox") }),
+            ("the board told by the root too", Self.mutate(app, root) {
+                $0.replacingOccurrences(of: "            if phase == .background {", with: "            if phase == .background { inbox.replies?.enteredBackground() }\n"
+                    + "            if phase == .background {") }),
             ("the fixture root's background drop left out", Self.mutate(app, Self.screenFile) {
                 $0.replacingOccurrences(of: "            case .background: board.enteredBackground()\n", with: "") }),
             ("no read on becoming active", Self.mutate(app, root) {

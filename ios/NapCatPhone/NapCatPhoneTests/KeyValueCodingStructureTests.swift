@@ -26,12 +26,13 @@ import Testing
 /// evaluates no key path; the sort key is the wire's own field). AMENDED
 /// (#194): the prompt subscription's predicate is the alert subscription's
 /// line, word for word, so that line counts twice. AMENDED (#368): and the
-/// offer subscription's, the same line again, so it counts three times. The
-/// phone
-/// has no other site: no notification observer, no setter by name. Before
-/// this lock the only phone ban on any of these words was the CloudKit
-/// file's own setter list (`RecordPathStructureTests` lock 5), which reads
-/// that file alone.
+/// offer subscription's, the same line again, so it counts three times.
+/// AMENDED (#445, deliberate): and one notification observer, the app
+/// delegate's hearing of the background, on its one line (was: no
+/// notification observer). The phone has no other site: no other observer, no
+/// setter by name. Before this lock the only phone ban on any of these words
+/// was the CloudKit file's own setter list (`RecordPathStructureTests` lock
+/// 5), which reads that file alone.
 @Suite struct KeyValueCodingStructureTests {
     typealias Source = CloudKitStructureTests.Source
     typealias Lookup = RuntimeLookupStructureTests
@@ -69,9 +70,20 @@ import Testing
     static let sortDescriptorSites: [String: Int] = CloudKitStructureTests.appSites([
         "Live/CloudKitAlertSource.swift": [sortLine: 1],
     ])
+    /// The one observer (#445): the app delegate's hearing of the background,
+    /// one whole statement on its line. It names the scene's one notification,
+    /// takes no queue, so it runs inside the post, and calls the inbox's one
+    /// function; it reads and writes no property by its name. The phone's lock
+    /// alone has this site: the Mac's twin has none and is as it was.
+    static let observerSites: [String: Int] = CloudKitStructureTests.appSites([
+        "PhoneAppDelegate.swift": [PushWiringTests.hearingLine: 1],
+    ])
+    // AMENDED (#445, deliberate): `addObserver` has the one pinned line in the
+    // delegate's file, count 1, and stays banned everywhere else (was: no site).
     static let keyValueCodingAppSites: [String: [String: Int]] = [
         predicatePattern: predicateSites,
         sortDescriptorPattern: sortDescriptorSites,
+        addObserverPattern: observerSites,
     ]
     static let rule: String = "nothing in the app reads, writes, evaluates or observes a property by its name as a string"
 
@@ -85,22 +97,33 @@ import Testing
     /// policy lock's word, `SigningKeyStructureTests`, cannot see — the
     /// gap); a read by name from a third file and from a fixture; N8's
     /// evaluator; a property set by name; an observer by key path and a
-    /// notification observer (the phone has none); and each pinned door
+    /// second notification observer; and each pinned door
     /// widened — a third predicate, a pinned line changed, a second sort
     /// descriptor on the pinned line, the pinned line in another file. Each
     /// is caught; the CloudKit file's own setter ban misses every one (the
     /// gap).
+    /// AMENDED (#445): and the observer's pinned line twice, in another file,
+    /// with a queue, with another notification, with its block changed, and an
+    /// observer by key path or by selector beside it.
     @Test func keyValueCodingIsBannedAppWide() throws {
         let app: [Source] = try Lookup.app()
         #expect(Self.keyValueCodingFailures(app).isEmpty, "\(Self.keyValueCodingFailures(app))")
-        let pinned: Int = Self.predicateSites.count + Self.sortDescriptorSites.count
-        #expect(pinned == 3, "vacuity: two predicate lines and one sort line are pinned")
+        // AMENDED (#445, deliberate): four pinned lines, the observer's among
+        // them, once (was: three).
+        let pinned: Int = Self.predicateSites.count + Self.sortDescriptorSites.count + Self.observerSites.count
+        #expect(pinned == 4, "vacuity: two predicate lines, one sort line and one observer are pinned")
+        #expect(Self.observerSites.values.reduce(0, +) == 1, "vacuity: one observer")
         #expect(Self.predicateSites.values.reduce(0, +) == 4, "vacuity: four predicates, the subscriptions' line three times (#368)")
         let ck: String = Self.cloudKitFile
         let file: String = app.first { $0.path == ck }?.text ?? ""
         let pinnedLines: [String] = [Self.subscriptionPredicate, Self.queryLine, Self.sortLine]
         for line in pinnedLines {
             #expect(file.contains(line), "vacuity: '\(line)' is in the scan")
+        }
+        let hearing: String = PushWiringTests.hearingLine
+        #expect(app.first { $0.path == Lookup.delegateFile }?.text.contains(hearing) == true, "vacuity: '\(hearing)' is in the scan")
+        func heard(_ old: String, _ new: String) -> [Source] {
+            Lookup.mutate(app, Lookup.delegateFile) { $0.replacingOccurrences(of: hearing, with: hearing.replacingOccurrences(of: old, with: new)) }
         }
         let reuseByKey: String = "\nfunc zz(_ c: NSObject) { c.setValue(300, forKey: \"touchIDAuthenticationAllowable\" + \"ReuseDuration\") }\n"
         let readByName: String = "\nfunc zzReadByName(_ o: NSObject) -> NSObject? {\n    o.value(forKey: \"private\" + \"CloudDatabase\") as? NSObject\n}\n"
@@ -109,6 +132,7 @@ import Testing
         let setByName: String = "\nfunc zz(_ o: NSObject) { o.setValue(nil, forKey: \"zz\") }\n"
         let keyPathObserver: String = "\nfunc zz(_ o: NSObject, _ c: NSObject) { c.addObserver(o, forKeyPath: \"zz\", options: [], context: nil) }\n"
         let notificationObserver: String = "\nlet zz = NotificationCenter.default.addObserver(forName: nil, object: nil, queue: nil) { _ in }\n"
+        let selectorObserver: String = "\nfunc zz(_ c: NotificationCenter, _ o: NSObject, _ s: Selector) { c.addObserver(o, selector: s, name: nil, object: nil) }\n"
         let thirdPredicate: String = "\nlet zz = NSPredicate(format: \"zz == 1\")\n"
         let changedPredicate: String = "predicate: NSPredicate(format: \"TRUEPREDICATE\"),"
         let secondSort: String = "ascending: false), NSSortDescriptor(key: \"zz\", ascending: true)]"
@@ -130,6 +154,15 @@ import Testing
             ("a second sort descriptor on the pinned line", Lookup.mutate(app, ck) {
                 $0.replacingOccurrences(of: "ascending: false)]", with: secondSort) }),
             ("the query's pinned line in another file", Lookup.appended(app, Lookup.feedFile, queryElsewhere)),
+            // #445: the observer's one line, widened.
+            ("the background heard twice", Lookup.mutate(app, Lookup.delegateFile) {
+                $0.replacingOccurrences(of: hearing, with: hearing + "\n        " + hearing) }),
+            ("the background heard in another file", Lookup.appended(app, Lookup.feedFile, "\n        " + hearing + "\n")),
+            ("the background heard on a queue", heard("queue: nil", "queue: .main")),
+            ("another notification heard", heard("UIScene.didEnterBackgroundNotification", "UIApplication.didEnterBackgroundNotification")),
+            ("the background heard, and more done", heard("inbox.enteredBackground() }", "inbox.enteredBackground(); inbox.tick() }")),
+            ("an observer by key path beside the hearing", Lookup.appended(app, Lookup.delegateFile, keyPathObserver)),
+            ("an observer by selector beside the hearing", Lookup.appended(app, Lookup.delegateFile, selectorObserver)),
         ]
         for (name, mutant) in mutants {
             #expect(mutant.map { $0.text } != app.map { $0.text }, "canary '\(name)' did not apply")

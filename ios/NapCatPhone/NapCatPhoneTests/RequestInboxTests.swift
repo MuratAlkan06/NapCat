@@ -363,9 +363,9 @@ final class ScriptedPromptSource: PromptSource, @unchecked Sendable {
     typealias F = RequestFixtures
 
     static func inbox(_ clock: TestClock, _ source: ScriptedPromptSource, paired: Bool = true,
-                      writer: any DecisionWriter = RecordingDecisionWriter()) -> RequestInbox {
+                      writer: any DecisionWriter = RecordingDecisionWriter(), replies: ReplyBoard? = nil) -> RequestInbox {
         RequestInbox(writer: writer, biometrics: ScriptedBiometricGate(),
-                     keyring: FixtureRequests.keyring(paired ? .pending : .unpaired), prompts: source, clock: { clock.now })
+                     keyring: FixtureRequests.keyring(paired ? .pending : .unpaired), replies: replies, prompts: source, clock: { clock.now })
     }
 
     /// Off (the default) means zero approval operations, however often it
