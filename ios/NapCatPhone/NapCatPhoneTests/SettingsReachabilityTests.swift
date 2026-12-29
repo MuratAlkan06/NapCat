@@ -28,8 +28,10 @@ import UIKit
     /// takes; the navigation bar, which held the gear, is not shown.
     /// AMENDED (#422, deliberate): each way is an event of the root's one
     /// function (was: a flag of its own set by each).
+    /// AMENDED (#437, deliberate): and what the screen says of each answer,
+    /// read for now (was: the prompts and the way to open one).
     static let stack = "NavigationStack { ReceiverScreen(alerts: feed.alerts, connection: feed.connection, fetch: feed.fetch, "
-        + "requests: inbox.pendingRequests, open: { hear(.chosen(.prompt($0.id))) }, "
+        + "requests: inbox.pendingRequests, open: { hear(.chosen(.prompt($0.id))) }, answerLines: inbox.answerLines(at: .now), "
         + "replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { hear(.chosen(.replies)) }, "
         + "openSettings: { hear(.chosen(.settings)) })"
     static let noBar = ".toolbar(.hidden, for: .navigationBar) }"

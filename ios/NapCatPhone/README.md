@@ -114,6 +114,15 @@ smaller where that keeps each of its parts on one line. A tool's name too long
 for a line at the smallest text size wraps there, and the page stays as wide
 as the iPhone.
 
+Under the card stands what the prompt's sheet says of your answer: a
+note (**Unverified**, **Unsigned**, **Unsent**, **Unconfirmed**) with a
+warning, or the state (**Confirming**, **Sending**, **Sent**,
+**Answered**). A prompt that has ended with your answer left Unverified,
+Unsigned, Unsent or Unconfirmed keeps a line of its own with a warning:
+how the prompt ended, what became of your answer, and when the prompt
+came. It stays while the app holds the prompt. VoiceOver hears a warning
+before the row.
+
 The **cat** is the one in the Mac's menu bar, solid, in one tint. On an
 empty list he sits large on a floor line, with the message under him. On a
 list he sits, 58 pt tall, on the top edge of the first card or block,
@@ -282,7 +291,7 @@ with one title style, and their section names are the main screen's.
   Settings, pairing and the replies stay open, and so does a prompt's
   sheet while the app is only inactive. The prompt stays under Waiting
   while it waits and opens again as it stands: an answer under way goes
-  on to its end.
+  on to its end, and the main screen keeps what it says of an answer.
 - On a prompt the notes and the state stand below Allow and Deny, so both
   keep their place while the sheet is open, at every text size. An answer
   takes a touch only if the touch began on it, and only once it has stood
@@ -403,9 +412,10 @@ the iPhone is paired:
    reaches the open app or is tapped; never on a timer. A prompt record is
    read strictly, and any other record is dropped after its type is
    checked. A failed read changes nothing.
-3. Lists the prompts under **Waiting** (tool, project and age). A row, or a
-   prompt push tapped while no sheet is open, opens the prompt: the tool,
-   the project and the command, with Allow and Deny.
+3. Lists the prompts under **Waiting** (tool, project and age). Under a row
+   stands what its sheet says of your answer. A row, or a prompt push tapped
+   while no sheet is open, opens the prompt: the tool, the project and the
+   command, with Allow and Deny.
 4. Sends an answer only after Face ID or Touch ID asked for that one
    answer, only while the prompt is in its window and not withdrawn, and
    signed by the paired key. It is saved once, create-only, as the

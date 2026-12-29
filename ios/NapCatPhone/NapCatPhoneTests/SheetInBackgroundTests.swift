@@ -210,10 +210,13 @@ extension RootSheetTests {
             root.phase.value = .active
             #expect(try await root.shows(nil), "\(ending): nothing opens by itself")
             #expect(root.inbox.pendingRequests.contains { $0.id == id })
+            // The row of the one that was answered begins with its line (#437).
+            let line: PhoneLine = try #require(root.inbox.answerLines(at: now).first { $0.id == id }).line
+            let rows: [String] = ["\(line.spoken). Bash permission prompt, ", "Bash permission prompt, "]
             let areListed: Bool = try await Accessible.wait(root.live) {
-                Accessible.buttons(root.live.window, "Bash permission prompt").count == root.requests.count
+                rows.allSatisfy { Accessible.buttons(root.live.window, $0).count == 1 }
             }
-            #expect(areListed, "\(ending): both prompts are listed")
+            #expect(areListed, "\(ending): both prompts are listed, each once: \(Accessible.words(root.live.window))")
             try await root.tap(root.requests[0])
             #expect(try await root.shows("1"), "\(ending): opened again")
         }
@@ -254,6 +257,121 @@ extension RootSheetTests {
             #expect(left.offered == offered, "\(ending): \(left.offered)")
         }
     }
+
+    // MARK: What the main screen says of an answer
+
+    /// What closes the sheet of an answer under way.
+    enum Closing: CaseIterable, Sendable { case theBackground, close }
+
+    /// How the prompt stands once it is read as the app is active again.
+    enum Standing: CaseIterable, Sendable { case waits, takenBack, windowClosed }
+
+    /// The line, to the letter: while the prompt waits its sheet's own note,
+    /// and once it has ended how it ended and what became of the answer.
+    nonisolated static func line(_ ending: Ending, _ standing: Standing) -> PhoneLine? {
+        let (note, became): (PhoneLine, String)
+        switch ending {
+        case .notConfirmed: (note, became) = (AnswerLineTests.unverified, "your answer was not sent")
+        case .notSaved: (note, became) = (AnswerLineTests.unsent, "your answer was not sent")
+        case .leftUnconfirmed: (note, became) = (AnswerLineTests.maybeAllow, "Allow may have reached your Mac")
+        case .saved, .unconfirmedBefore: return nil
+        }
+        switch standing {
+        case .waits: return note
+        case .takenBack: return PhoneLine(text: "Withdrawn — \(became)", severity: .warning)
+        case .windowClosed: return PhoneLine(text: "Expired — \(became)", severity: .warning)
+        }
+    }
+
+    /// One Allow whose sheet closes while it is under way, to its end and to
+    /// the read as the app is active again: what the main screen then says.
+    func whatIsSaid(_ ending: Ending, _ closing: Closing, _ standing: Standing) async throws {
+        let what = "\(ending), \(closing), \(standing)"
+        let line: PhoneLine = try #require(Self.line(ending, standing))
+        let answers = Answers()
+        defer { answers.desk.close() }
+        let root = try Root(answers: answers, isTakenBack: standing == .takenBack)
+        defer { root.close() }
+        let (id, window): (PromptID, UIWindow) = (root.requests[0].id, root.live.window)
+
+        #expect(try await root.shows(nil))
+        #expect(try await root.warnings().isEmpty, "\(what): no warning before an answer")
+        try await root.tap(root.requests[0])
+        #expect(try await root.shows("1"))
+        // A refused activation does nothing, so Allow is activated until it is taken.
+        let isAsked: Bool = try await Accessible.wait(root.live) {
+            if answers.asked == 0 { _ = Accessible.buttons(window, AnswerPlacesTests.allowTitle).first?.accessibilityActivate() }
+            return answers.asked > 0
+        }
+        try #require(isAsked && root.inbox.entries[id]?.answer == .confirming(.allow), "\(what): the match is asked for")
+        if ending != .notConfirmed {
+            answers.desk.matches(true)
+            try await root.comes(to: .sending(.allow))
+        }
+
+        switch closing {
+        case .theBackground:
+            root.phase.value = .inactive
+            try await root.live.run()
+            root.phase.value = .background
+        case .close: try await root.press(PendingRequestScreen.closeTitle)
+        }
+        let isGone: Bool = try await root.shows(nil)
+        try #require(isGone, "\(what): the sheet has closed")
+        switch ending {
+        case .notConfirmed:
+            answers.desk.matches(false)
+            try await root.comes(to: .notConfirmed)
+        case .leftUnconfirmed:
+            answers.desk.saves(.unconfirmed)
+            try await root.comes(to: .unconfirmed(.allow))
+        default:
+            answers.desk.saves(.failed)
+            try await root.comes(to: .unsent(.allow))
+        }
+
+        if standing == .windowClosed { root.clock.advance(PendingRequest.timeToLive) }
+        let reads: Int = root.source.calls.count
+        root.phase.value = .inactive
+        try await root.live.run()
+        root.phase.value = .active
+        #expect(try await root.hasRead(reads + 1), "\(what): read once as the app is active again")
+
+        // VoiceOver hears the line first: in the waiting row's own words, or
+        // in those of the line that is left once the prompt has ended.
+        let waits: Bool = standing == .waits
+        let begins: String = "\(line.spoken). \(waits ? "Bash permission prompt, " : "The prompt came ")"
+        let isSaid: Bool = try await Accessible.wait(root.live) { Accessible.words(window).contains { $0.hasPrefix(begins) } }
+        #expect(isSaid, "\(what): '\(begins)' in \(Accessible.words(window))")
+        let words: [String] = Accessible.words(window)
+        #expect(words.filter { $0.contains(line.text) }.count == 1, "\(what): said once: \(words)")
+        let listed: [NSObject] = Accessible.buttons(window).filter { ($0.accessibilityLabel ?? "").contains("Bash permission prompt, ") }
+        let count: Int = switch standing { case .waits: 2; case .takenBack: 1; case .windowClosed: 0 }
+        #expect(listed.count == count && root.inbox.pendingRequests.count == count, "\(what): the prompts under Waiting: \(words)")
+        #expect(root.inbox.pendingRequests.contains { $0.id == id } == waits, "\(what)")
+        let warned: [NSObject] = listed.filter { ($0.accessibilityLabel ?? "").hasPrefix("Warning: ") }
+        #expect(warned.count == (waits ? 1 : 0), "\(what): its own row alone: \(words)")
+        if waits { #expect(root.inbox.status(of: id)?.note == line, "\(what): what its sheet says") }
+
+        // The warning's glyph is drawn, under the prompt's card while it waits.
+        let glyph: [CGFloat] = try await root.warnings()
+        let card: CGFloat = warned.first?.accessibilityFrame.maxY ?? 0
+        #expect(glyph.count > 50 && glyph.allSatisfy { $0 >= card - 1 }, "\(what): \(glyph.count) pixels, from \(glyph.min() ?? 0), the card to \(card)")
+        #expect(answers.asked == 1 && answers.written.count == (ending == .notConfirmed ? 0 : 1), "\(what): one match asked for, one write at most")
+    }
+
+    /// An Allow under way as its sheet closes, by the background or by Close,
+    /// which then ends not confirmed, not saved or left unconfirmed. Once the
+    /// app is active again the main screen says so, with the warning's glyph,
+    /// and VoiceOver hears it first: under the prompt's card while it waits,
+    /// and on a line of its own once the prompt was taken back or its window
+    /// has closed.
+    @Test(arguments: [Ending.notConfirmed, .notSaved, .leftUnconfirmed], Closing.allCases)
+    func whatTheMainScreenSaysOfAnAnswerOnceItsSheetHasClosed(_ ending: Ending, _ closing: Closing) async throws {
+        try await Accessible.on {
+            for standing in Standing.allCases { try await whatIsSaid(ending, closing, standing) }
+        }
+    }
 }
 
 extension RootSheetTests.Root {
@@ -268,6 +386,16 @@ extension RootSheetTests.Root {
         let id: PromptID = requests[0].id
         let isThere: Bool = try await Accessible.wait(live) { inbox.entries[id]?.answer == answer }
         try #require(isThere, "\(answer), not \(String(describing: inbox.entries[id]?.answer))")
+    }
+
+    /// How far down the window, in points, each pixel of the warning's color
+    /// stands.
+    func warnings() async throws -> [CGFloat] {
+        let color: UInt32 = PaletteLint.SRGB(ThemeID.fallback.theme.warning, .light).hex
+        let picture: Picture = try await live.picture()
+        return (0..<picture.height).flatMap { y in
+            [CGFloat](repeating: CGFloat(y) / live.scale, count: picture.count(color, x: 0..<picture.width, y: y))
+        }
     }
 
     /// Whether a sheet is up, as the main screen last told the inbox.
