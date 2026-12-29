@@ -5,11 +5,13 @@ import SwiftUI
 /// connection, the way to Settings) while what is under it scrolls: the
 /// notification-permission row (only while notifications are off), the
 /// permission prompts waiting here (F4, #194: only while one is pending;
-/// each row, its whole card, opens its prompt), the replies (F4.1, #368:
-/// only while the reply board has something to show; one card, which opens
-/// them), the no-push card (only while push is not confirmed; the header
-/// says so above), and the alerts. The cat sits on the first of these
-/// (#409).
+/// each row, its whole card, opens its prompt, and under it stands what its
+/// sheet says of your answer, #437), the prompts that have ended with an
+/// answer that did not go out or may have (#437: a flat card each, a warning
+/// that is only read), the replies (F4.1, #368: only while the reply board
+/// has something to show; one card, which opens them), the no-push card
+/// (only while push is not confirmed; the header says so above), and the
+/// alerts. The cat sits on the first of these (#409).
 /// The alerts stand in one block a day, each under its day's name
 /// (`AlertDays`). The hard shadow is only under what can be tapped: the
 /// prompts, and the replies' card.
@@ -37,14 +39,29 @@ struct ReceiverScreen: View {
         count == 1 ? "1 reply to see" : "\(count) replies to see"
     }
 
-    /// What VoiceOver reads for a waiting row: the tool and the project (when
-    /// there is one), as the prompt's own card begins
+    /// What VoiceOver reads for a waiting row: the line under its card first
+    /// (when there is one, #437), then the tool and the project (when there
+    /// is one), as the prompt's own card begins
     /// (`PendingRequestScreen.spoken`), then how long ago it came, without
     /// the input, which the prompt shows in full.
-    nonisolated static func spoken(_ request: PendingRequest, at now: Date) -> String {
+    nonisolated static func spoken(_ request: PendingRequest, line: PhoneLine? = nil, at now: Date) -> String {
+        let answer: String = line.map { "\($0.spoken). " } ?? ""
         let age: String = Self.age(of: request, at: now, style: .full)
-        guard !request.projectLabel.isEmpty else { return "\(request.toolName) permission prompt, \(age)" }
-        return "\(request.toolName) permission prompt, project \(request.projectLabel), \(age)"
+        guard !request.projectLabel.isEmpty else { return "\(answer)\(request.toolName) permission prompt, \(age)" }
+        return "\(answer)\(request.toolName) permission prompt, project \(request.projectLabel), \(age)"
+    }
+
+    /// The line under a waiting prompt's card: its own, and only one that was
+    /// read while it waits (#437).
+    nonisolated static func line(for request: PendingRequest, in answerLines: [AnswerLine]) -> PhoneLine? {
+        answerLines.first { $0.id == request.id && !$0.hasEnded }?.line
+    }
+
+    /// The prompts that have ended and have a line of their own, in their
+    /// order: none that is still among the waiting ones (#437).
+    nonisolated static func ended(_ answerLines: [AnswerLine], beside requests: [PendingRequest]) -> [AnswerLine] {
+        let waiting: Set<PromptID> = Set(requests.map(\.id))
+        return answerLines.filter { $0.hasEnded && !waiting.contains($0.id) }
     }
 
     /// How long ago the Mac raised the prompt, in the alert rows' words
@@ -56,7 +73,7 @@ struct ReceiverScreen: View {
 
     /// What can stand on the screen, top to bottom.
     enum Block: Sendable {
-        case permission, waiting, replies, noPush, days
+        case permission, waiting, ended, replies, noPush, days
     }
 
     /// Where the cat sits: on the first block there is. An empty list has
@@ -65,16 +82,17 @@ struct ReceiverScreen: View {
         if case .empty = list { return nil }
         if connection.showsPermissionRow { return .permission }
         if !requests.isEmpty { return .waiting }
+        if !ended.isEmpty { return .ended }
         if replies > 0 { return .replies }
         return connection.showsNoPushRow ? .noPush : .days
     }
 
     /// Whether all is well: he may groom. In any other state, before the
-    /// first check is done, and while a prompt waits, he sits and looks at
-    /// you.
+    /// first check is done, while a prompt waits, and while one that has ended
+    /// has a line, he sits and looks at you.
     var allIsWell: Bool {
         let checked = list == .rows || list == .empty(.noAlerts)
-        return checked && connection == .connected && requests.isEmpty
+        return checked && connection == .connected && requests.isEmpty && ended.isEmpty
     }
 
     let alerts: [PhoneAlert]
@@ -84,6 +102,9 @@ struct ReceiverScreen: View {
     var requests: [PendingRequest] = []
     /// Opens one of them.
     var open: (PendingRequest) -> Void = { _ in }
+    /// What there is to say of this phone's answer to each prompt it holds,
+    /// newest first (#437).
+    var answerLines: [AnswerLine] = []
     /// How many replies the reply board shows now (#368).
     var replies: Int = 0
     /// Opens the replies.
@@ -100,6 +121,8 @@ struct ReceiverScreen: View {
     @State private var scrolled = false
     /// Whether the cat has groomed: once, wherever he sat.
     @State private var hasGroomed = false
+
+    private var ended: [AnswerLine] { Self.ended(answerLines, beside: requests) }
 
     /// What the screen says about its list (`ListState`).
     var list: ListState {
@@ -161,15 +184,34 @@ struct ReceiverScreen: View {
                     if !requests.isEmpty {
                         section(.waiting, Self.waitingHeader) {
                             ForEach(requests) { request in
-                                // Periodic from now, as the alerts' clock
-                                // (their ages read the same).
+                                let line: PhoneLine? = Self.line(for: request, in: answerLines)
+                                VStack(alignment: .leading, spacing: theme.innerGap) {
+                                    // Periodic from now, as the alerts' clock
+                                    // (their ages read the same).
+                                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                                        Button { open(request) } label: { WaitingCard(request: request, now: context.date) }
+                                            .buttonStyle(.plain)
+                                            .accessibilityElement(children: .ignore)
+                                            .accessibilityLabel(Self.spoken(request, line: line, at: context.date))
+                                            .accessibilityHint(Self.openHint)
+                                            .accessibilityAddTraits(.isButton)
+                                    }
+                                    // On the page, not on the card, and not
+                                    // the button's. The row's own label says it.
+                                    if let line {
+                                        CaptionLine(line: line)
+                                            .outcomeLines()
+                                            .accessibilityHidden(true)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !ended.isEmpty {
+                        section(.ended) {
+                            ForEach(ended) { answer in
                                 TimelineView(.periodic(from: .now, by: 60)) { context in
-                                    Button { open(request) } label: { WaitingCard(request: request, now: context.date) }
-                                        .buttonStyle(.plain)
-                                        .accessibilityElement(children: .ignore)
-                                        .accessibilityLabel(Self.spoken(request, at: context.date))
-                                        .accessibilityHint(Self.openHint)
-                                        .accessibilityAddTraits(.isButton)
+                                    EndedPromptRow(answer: answer, now: context.date).themedCard(castsShadow: false)
                                 }
                             }
                         }
@@ -353,6 +395,27 @@ private struct ToolTile: View {
 #Preview("A prompt waiting") {
     ReceiverScreen(alerts: FixtureSet.populated.alerts(now: .now), connection: .connected, fetch: .fetched,
                    requests: [FixtureRequests.request(createdAt: .now.addingTimeInterval(-120))])
+}
+
+/// Lines for the previews: the fixture prompt, `minutes` old, and what is
+/// said of an answer to it.
+private func previewLines(_ phase: RequestPhase, _ answer: RequestAnswer, minutes: Double) -> [AnswerLine] {
+    let request = FixtureRequests.request(createdAt: .now.addingTimeInterval(-minutes * 60))
+    let line = AnswerLine.line(phase: phase, answer: answer, mayHaveLanded: nil, at: .now, biometric: .faceID)
+    return line.map { [AnswerLine(request: request, line: $0, hasEnded: !phase.isPending)] } ?? []
+}
+
+/// A prompt waiting whose answer was not saved (#437).
+#Preview("A prompt waiting, its answer unsent") {
+    let lines = previewLines(.pending(until: .now.addingTimeInterval(180)), .unsent(.allow), minutes: 2)
+    ReceiverScreen(alerts: FixtureSet.populated.alerts(now: .now), connection: .connected, fetch: .fetched,
+                   requests: lines.map(\.request), answerLines: lines)
+}
+
+/// A prompt that has ended, its answer left unconfirmed (#437).
+#Preview("A prompt ended, its answer unconfirmed") {
+    ReceiverScreen(alerts: FixtureSet.populated.alerts(now: .now), connection: .connected, fetch: .fetched,
+                   answerLines: previewLines(.expired, .unconfirmed(.allow), minutes: 12))
 }
 
 /// A live launch's first frame (no fixture launch can show it).

@@ -102,6 +102,7 @@ struct ReceiverRoot: View {
         NavigationStack {
             ReceiverScreen(alerts: feed.alerts, connection: feed.connection, fetch: feed.fetch,
                            requests: inbox.pendingRequests, open: { hear(.chosen(.prompt($0.id))) },
+                           answerLines: inbox.answerLines(at: .now),
                            replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { hear(.chosen(.replies)) },
                            openSettings: { hear(.chosen(.settings)) })
                 .refreshable {

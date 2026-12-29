@@ -59,9 +59,10 @@ import UIKit
     // MARK: Where the cat sits, and when he may groom (#409)
 
     @MainActor static func screen(_ connection: ConnectionState, _ fetch: FetchStatus = .fetched, listed: Bool = true,
-                                  waiting: Bool = false, replies: Int = 0) -> ReceiverScreen {
+                                  waiting: Bool = false, ended: Bool = false, replies: Int = 0) -> ReceiverScreen {
         ReceiverScreen(alerts: listed ? [ListStateTests.row] : [], connection: connection, fetch: fetch,
-                       requests: waiting ? [Self.waiting("Bash", project: "napcat", minutesAgo: 2)] : [], replies: replies)
+                       requests: waiting ? [Self.waiting("Bash", project: "napcat", minutesAgo: 2)] : [],
+                       answerLines: ended ? [AnswerLineTests.ended(Self.waiting("Write", project: "napcat", minutesAgo: 12))] : [], replies: replies)
     }
 
     /// On the first block there is, in the order they stand in; on none
@@ -69,23 +70,27 @@ import UIKit
     @Test @MainActor func theCatSitsOnTheFirstBlock() {
         for connection in ConnectionState.allCases {
             let last: ReceiverScreen.Block = connection == .pushNotSetUp ? .noPush : .days
-            for waiting in [false, true] {
+            for (waiting, ended) in [(false, false), (true, false), (false, true), (true, true)] {
                 for replies in [0, 2] {
-                    let want: ReceiverScreen.Block = connection == .notificationsOff ? .permission : waiting ? .waiting : replies > 0 ? .replies : last
-                    #expect(Self.screen(connection, waiting: waiting, replies: replies).seat == want, "\(connection) \(waiting) \(replies)")
-                    #expect(Self.screen(connection, listed: false, waiting: waiting, replies: replies).seat == nil)
+                    let below: ReceiverScreen.Block = ended ? .ended : replies > 0 ? .replies : last
+                    let want: ReceiverScreen.Block = connection == .notificationsOff ? .permission : waiting ? .waiting : below
+                    let what = "\(connection) \(waiting) \(ended) \(replies)"
+                    #expect(Self.screen(connection, waiting: waiting, ended: ended, replies: replies).seat == want, "\(what)")
+                    #expect(Self.screen(connection, listed: false, waiting: waiting, ended: ended, replies: replies).seat == nil, "\(what)")
                 }
             }
         }
     }
 
-    /// He grooms only while all is well: connected, no failed query, and no
-    /// prompt waiting. While checking and in every state of trouble he sits.
+    /// He grooms only while all is well: connected, no failed query, no
+    /// prompt waiting, and no line of one that has ended (#437). While checking
+    /// and in every state of trouble he sits.
     @Test @MainActor func theCatGroomsOnlyWhileAllIsWell() {
         for listed in [false, true] {
             #expect(Self.screen(.connected, listed: listed).allIsWell)
             #expect(Self.screen(.connected, listed: listed, replies: 2).allIsWell)
             #expect(!Self.screen(.connected, listed: listed, waiting: true).allIsWell, "a prompt waits")
+            #expect(!Self.screen(.connected, listed: listed, ended: true).allIsWell, "a prompt's answer did not go out")
             #expect(!Self.screen(.connected, .failed, listed: listed).allIsWell, "the query failed")
             for connection in ConnectionState.allCases where connection != .connected {
                 for fetch in FetchStatus.allCases { #expect(!Self.screen(connection, fetch, listed: listed).allIsWell, "\(connection) \(fetch)") }
@@ -113,8 +118,11 @@ import UIKit
         // One shelf over each block, an unnamed one over either card, each
         // block under its own condition alone, in this order; the days last,
         // the cat on the first of them alone.
+        // AMENDED (#437, deliberate): one shelf more, over the prompts that
+        // have ended, between the waiting ones' and the replies' (was: five).
         let shelves: [String] = ["if connection.showsPermissionRow { section(.permission) { PermissionRow()",
-                                 "if !requests.isEmpty { section(.waiting, Self.waitingHeader)", "if replies > 0 { section(.replies, Self.repliesHeader)",
+                                 "if !requests.isEmpty { section(.waiting, Self.waitingHeader)", "if !ended.isEmpty { section(.ended) {",
+                                 "if replies > 0 { section(.replies, Self.repliesHeader)",
                                  "if connection.showsNoPushRow { section(.noPush) { NoPushRow()",
                                  "case .rows, .staleRows: AlertDays(alerts: alerts) { day, isFirst in shelf(day, holdsCat: isFirst && seat == .days) }"]
         for shelf in shelves { #expect(CloudKitStructureTests.occurrences(of: shelf, in: screen) == 1, "\(shelf)") }
@@ -285,8 +293,10 @@ import UIKit
     /// last, with the owner's Replies switch.
     /// AMENDED (#422, deliberate): each way to open one is an event of the
     /// root's one function (was: a flag of its own set by each).
+    /// AMENDED (#437, deliberate): the screen is handed what it says of each
+    /// answer, read for now (was: the prompts and the way to open one).
     static let pull = "ReceiverScreen(alerts: feed.alerts, connection: feed.connection, fetch: feed.fetch, "
-        + "requests: inbox.pendingRequests, open: { hear(.chosen(.prompt($0.id))) }, "
+        + "requests: inbox.pendingRequests, open: { hear(.chosen(.prompt($0.id))) }, answerLines: inbox.answerLines(at: .now), "
         + "replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { hear(.chosen(.replies)) }, "
         + "openSettings: { hear(.chosen(.settings)) }) .refreshable { await feed.pullToRefresh() await inbox.syncPrompts(switchedOn: approvals) "
         + "await inbox.replies?.sync(switchedOn: repliesOn) }"
@@ -368,10 +378,12 @@ import UIKit
     /// card; VoiceOver hears the row with its age, under the minute's redraw
     /// the alerts use. AMENDED (#411): the card is the accent's, and its words
     /// are measured as drawn (`AlertRowTests`).
+    /// AMENDED (#437, deliberate): the row's label takes the line under its
+    /// card, which it says first (was: the request and the time alone).
     static let waitingShapes: [String] = [
         "TimelineView(.periodic(from: .now, by: 60)) { context in Button { open(request) } label: { "
             + "WaitingCard(request: request, now: context.date) } .buttonStyle(.plain) .accessibilityElement(children: .ignore) "
-            + ".accessibilityLabel(Self.spoken(request, at: context.date)) .accessibilityHint(Self.openHint) "
+            + ".accessibilityLabel(Self.spoken(request, line: line, at: context.date)) .accessibilityHint(Self.openHint) "
             + ".accessibilityAddTraits(.isButton) }",
         "var body: some View { HStack(alignment: .center, spacing: theme.innerGap) { Group { if typeSize.isAccessibilitySize { "
             + "VStack(alignment: .leading, spacing: theme.innerGap) { tile whole(tool, theme.toolFont) project whole(age, theme.bodyFont) } } else {",
@@ -389,9 +401,11 @@ import UIKit
         // AMENDED (#409): and the no-push row's.
         // AMENDED (#411): an alert has none, and the two rows that are only
         // read lie flat.
-        for (card, count) in [(".themedCard(", 4), (".themedCard(castsShadow: false)", 2), (".themedCard(fill: theme.accent)", 1), (".themedCard()", 1)]
+        // AMENDED (#437, deliberate): five cards, three of them flat: a prompt
+        // that has ended has one, only read (was: four, two of them flat).
+        for (card, count) in [(".themedCard(", 5), (".themedCard(castsShadow: false)", 3), (".themedCard(fill: theme.accent)", 1), (".themedCard()", 1)]
             where CloudKitStructureTests.occurrences(of: card, in: code) != count {
-            failures.append("four cards: the permission and the no-push row, flat, a waiting prompt and the replies (each inside its button)")
+            failures.append("five cards: the permission row, an ended prompt and the no-push row, flat, a waiting prompt and the replies (each inside its button)")
         }
         return failures
     }
@@ -416,7 +430,8 @@ import UIKit
                 with: "HStack(alignment: .firstTextBaseline, spacing: theme.innerGap) {\n            Group {")),
             ("no age", screen.replacingOccurrences(of: "                                    Text(verbatim: age).font(theme.bodyFont)\n", with: "")),
             ("VoiceOver without the age", screen.replacingOccurrences(
-                of: ".accessibilityLabel(Self.spoken(request, at: context.date))", with: ".accessibilityLabel(request.toolName)")),
+                of: ".accessibilityLabel(Self.spoken(request, line: line, at: context.date))", with: ".accessibilityLabel(request.toolName)")),
+            ("VoiceOver without the line", screen.replacingOccurrences(of: "Self.spoken(request, line: line, at:", with: "Self.spoken(request, at:")),
             ("the age frozen at launch", screen.replacingOccurrences(
                 of: "TimelineView(.periodic(from: .now, by: 60)) { context in", with: "Group {")),
         ]
