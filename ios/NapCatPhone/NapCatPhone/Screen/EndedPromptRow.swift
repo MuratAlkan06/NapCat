@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// A prompt that has ended with its answer left Unverified, Unsigned, Unsent
-/// or Unconfirmed (#437): the warning, and under it, quieter, when the prompt
-/// came. It is only read. VoiceOver has it as one element and hears the
-/// warning first.
+/// or Unconfirmed (#437): its line, a warning or an error, and under it,
+/// quieter, when the prompt came. It is only read. VoiceOver has it as one
+/// element and hears the line's severity first.
 struct EndedPromptRow: View {
     let answer: AnswerLine
     let now: Date

@@ -10,6 +10,9 @@ import UIKit
 struct PairingScreen: View {
     nonisolated static let title = "Pair with Mac"
     nonisolated static let closeTitle = "Close"
+    /// Close's word once this iPhone has kept its key: it has finished, and
+    /// says nothing of the Mac.
+    nonisolated static let doneTitle = "Done"
     nonisolated static let codeHeader = "This iPhone's code"
     /// The comparison is what catches a code that isn't the owner's Mac's,
     /// so the hint says what to do either way (the Mac's words, deixis
@@ -43,12 +46,12 @@ struct PairingScreen: View {
 
     /// Why no scan is offered on a phone whose biometric match can't
     /// happen: the pairing needs one, so the line names the biometric and
-    /// where it is set up, not a retry.
+    /// where to check it, whatever the cause, and not a retry.
     nonisolated static func matchUnavailable(_ kind: BiometryKind?) -> PhoneLine {
         guard let kind else {
             return PhoneLine(text: "Unavailable — this iPhone can't confirm a pairing with biometrics", severity: .warning)
         }
-        return PhoneLine(text: "Unavailable — pairing needs \(kind.name) turned on; set it up in Settings › \(kind.name) & Passcode",
+        return PhoneLine(text: "Unavailable — pairing needs \(kind.name); check Settings › \(kind.name) & Passcode",
                          severity: .warning)
     }
 
@@ -100,7 +103,25 @@ struct PairingScreen: View {
         case .notKept: "Unsaved — this iPhone couldn't keep its new key; start again on your Mac"
         case .noCamera: "Unavailable — the camera couldn't scan; nothing was saved"
         }
-        return PhoneLine(text: text, severity: .warning)
+        return PhoneLine(text: text, severity: severity(of: failure))
+    }
+
+    /// An attempt that certainly put nothing out, or a pairing that can't
+    /// work from here, is an error. A match that wasn't given, a save that
+    /// may have gone out, and a camera that couldn't start are warnings.
+    nonisolated static func severity(of failure: PairingCeremony.Failure) -> PhoneSeverity {
+        switch failure {
+        case .noKey, .notSigned, .alreadyAnswered, .unsent, .notKept: return .error
+        case .notConfirmed, .unconfirmed, .noCamera: return .warning
+        }
+    }
+
+    /// How long the code stays up to be compared: whole minutes, rounded down,
+    /// and plain to the end. Letting the code run out is always safe, so the
+    /// line never hurries the comparison.
+    nonisolated static func timeLeft(until: Date, now: Date) -> PhoneLine {
+        let minutes: Int = RequestStatus.minutesLeft(until: until, now: now)
+        return PhoneLine(text: minutes >= 1 ? "Time left — \(minutes) min" : "Time left — under a minute", severity: .nominal)
     }
 
     /// What the screen offers in each phase.
@@ -119,7 +140,7 @@ struct PairingScreen: View {
     }
 
     /// Before the scan, nothing while the match can't happen (the line says
-    /// where to set it up; Close leaves), then by the camera.
+    /// what to check; Close leaves), then by the camera.
     nonisolated static func offer(for phase: PairingCeremony.Phase, camera: CameraState,
                                   biometry: BiometricAvailability) -> Offer {
         switch phase {
@@ -146,10 +167,14 @@ struct PairingScreen: View {
     }
 
     /// The pair-in-private note, while a code is or may be on the Mac's
-    /// screen.
-    nonisolated static func showsPrivateNote(_ phase: PairingCeremony.Phase) -> Bool {
+    /// screen. Before the scan it goes only where this iPhone can offer
+    /// nothing at all: by the same reading that makes the line say
+    /// "Unavailable".
+    nonisolated static func showsPrivateNote(_ phase: PairingCeremony.Phase, camera: CameraState,
+                                             biometry: BiometricAvailability) -> Bool {
         switch phase {
-        case .scanning, .confirming, .saving, .waiting: return true
+        case .scanning: return offer(for: phase, camera: camera, biometry: biometry) != Offer.none
+        case .confirming, .saving, .waiting: return true
         case .refused, .paired, .failed, .cancelled, .expired: return false
         }
     }
@@ -204,6 +229,10 @@ struct PairingScreen: View {
     /// The live scanner would not start.
     let scanFailed: @MainActor () -> Void
     let askCamera: () -> Void
+    /// The moment the screen is drawn for: the comparison's time left.
+    let now: Date
+    /// What Codes Match takes a touch on (#422).
+    let terms: TouchTerms
     let confirm: () -> Void
     let cancel: () -> Void
     let again: () -> Void
@@ -224,13 +253,15 @@ struct PairingScreen: View {
                 stateLine
                     .outcomeLines()
                 if case .waiting = phase {
+                    // As large as the line over it: while the codes are
+                    // compared no other text stands out more.
                     Text(Self.compareHint)
-                        .font(theme.detailFont)
+                        .font(theme.bodyFont)
                         .foregroundStyle(theme.ink)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 actions
-                if Self.showsPrivateNote(phase) {
+                if Self.showsPrivateNote(phase, camera: camera, biometry: biometry) {
                     Text(Self.privateNote)
                         .font(theme.detailFont)
                         .foregroundStyle(theme.inkSecondary)
@@ -258,8 +289,9 @@ struct PairingScreen: View {
     /// This iPhone's code in a card, drawn as the Mac draws its own: plain,
     /// in the code's monospaced face, the groups set apart by wide gaps, on
     /// one line (at text sizes too large for one, it breaks between groups,
-    /// never inside one); once kept, the card lies flat. VoiceOver spells
-    /// the code out one character at a time, pausing at the groups.
+    /// never inside one); once kept, the card lies flat, and the code stays
+    /// in the ink. VoiceOver spells the code out one character at a time,
+    /// pausing at the groups.
     private func codeCard(_ fingerprint: KeyFingerprint, muted: Bool) -> some View {
         VStack(alignment: .leading, spacing: theme.innerGap) {
             Text(Self.codeHeader)
@@ -269,7 +301,7 @@ struct PairingScreen: View {
                 codeText(fingerprint).lineLimit(1)
                 codeText(fingerprint).fixedSize(horizontal: false, vertical: true)
             }
-            .foregroundStyle(muted ? theme.inkSecondary : theme.ink)
+            .foregroundStyle(theme.ink)
         }
         .themedCard(castsShadow: !muted)
         .accessibilityElement(children: .ignore)
@@ -330,6 +362,10 @@ struct PairingScreen: View {
         }
     }
 
+    /// While the codes are compared: Codes Match behind the gate, for this
+    /// code as it is shown; Codes Don't Match, a way out, which takes every
+    /// touch at once; and under both, where a new minute moves neither, the
+    /// time left.
     @ViewBuilder private var actions: some View {
         switch Self.offer(for: phase, camera: camera, biometry: biometry) {
         case .askCamera:
@@ -345,14 +381,17 @@ struct PairingScreen: View {
             }
             .buttonStyle(RequestButtonStyle(emphasis: .accent))
         case .compare:
-            Button(action: confirm) {
-                Label(Self.matchTitle, systemImage: Self.matchSymbol)
+            if case .waiting(let fingerprint, let until) = phase {
+                GatedButton(target: Array(fingerprint.digits.utf8), bytes: Array(fingerprint.grouped.utf8), terms: terms, action: confirm) {
+                    Label(Self.matchTitle, systemImage: Self.matchSymbol)
+                }
+                .buttonStyle(RequestButtonStyle(emphasis: .accent))
+                Button(action: cancel) {
+                    Label(Self.mismatchTitle, systemImage: Self.cancelSymbol)
+                }
+                .buttonStyle(RequestButtonStyle(emphasis: .ink))
+                CaptionLine(line: Self.timeLeft(until: until, now: now))
             }
-            .buttonStyle(RequestButtonStyle(emphasis: .accent))
-            Button(action: cancel) {
-                Label(Self.mismatchTitle, systemImage: Self.cancelSymbol)
-            }
-            .buttonStyle(RequestButtonStyle(emphasis: .ink))
         case .again:
             Button(action: again) {
                 Label(Self.againTitle, systemImage: Self.scanSymbol)
@@ -364,29 +403,38 @@ struct PairingScreen: View {
     }
 }
 
-/// The pairing screen over its ceremony, as a sheet with Close. Close or
-/// the window's end cancels a ceremony under way (its provisional key goes;
-/// the committed one stays). A swipe down does not close it while the
-/// ceremony is under way (a stray swipe during the code comparison would
-/// cancel it), only once it has ended; a sheet closed any other way still
-/// cancels. It re-reads the camera and the biometrics as it appears and
-/// as the app returns to the foreground (the owner may have turned either
-/// on in Settings). Nothing animates.
+/// The pairing screen over its ceremony, as a sheet with Close, which reads
+/// Done once this iPhone has kept its key. Close or the window's end cancels a
+/// ceremony under way (its provisional key goes; the committed one stays).
+/// Done closes the sheet and changes nothing. A swipe down is blocked in every
+/// phase that is not final, the scan before anything is under way included (a
+/// stray swipe during the code comparison would cancel it); a sheet closed any
+/// other way still cancels. It re-reads the camera and the biometrics as it
+/// appears and as the app returns to the foreground (the owner may have turned
+/// either on in Settings), and redraws at each minute of the ceremony's time
+/// left. It hands the screen what Codes Match takes a touch on (#422): the
+/// touches' clock and whether the app is active. Nothing animates.
 struct PairingSheet: View {
     let ceremony: PairingCeremony
     let camera: any CameraAccess
     let clock: SheetClock
+    let touchClock: TouchClock
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.theme) private var theme
     @Environment(\.scenePhase) private var scenePhase
     @State private var cameraState: CameraState
+    /// The moment the screen is drawn for, kept current while there is a
+    /// deadline.
+    @State private var now: Date
 
-    init(ceremony: PairingCeremony, camera: any CameraAccess, clock: SheetClock = .system) {
+    init(ceremony: PairingCeremony, camera: any CameraAccess, clock: SheetClock = .system, touchClock: TouchClock = .system) {
         self.ceremony = ceremony
         self.camera = camera
         self.clock = clock
+        self.touchClock = touchClock
         _cameraState = State(initialValue: camera.state())
+        _now = State(initialValue: clock.now())
     }
 
     /// Waits past the ceremony's deadline, then lets it end itself; returns
@@ -404,16 +452,24 @@ struct PairingSheet: View {
                           scanned: { code in Task { await ceremony.scanned(code) } },
                           scanFailed: { ceremony.scannerFailed() },
                           askCamera: { Task { cameraState = await camera.request() } },
+                          now: now,
+                          terms: TouchTerms(clock: touchClock, isActive: scenePhase == .active),
                           confirm: { ceremony.confirmCodesMatch() },
                           cancel: { ceremony.cancel() },
                           again: { ceremony.restart() })
                 .navigationTitle(PairingScreen.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button(PairingScreen.closeTitle) {
-                            ceremony.cancel()
-                            dismiss()
+                    if case .paired = ceremony.phase {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(PairingScreen.doneTitle) { dismiss() }
+                        }
+                    } else {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(PairingScreen.closeTitle) {
+                                ceremony.cancel()
+                                dismiss()
+                            }
                         }
                     }
                     ToolbarItem(placement: .principal) { SheetTitle(title: PairingScreen.title) }
@@ -430,10 +486,15 @@ struct PairingSheet: View {
             ceremony.tick()
         }
         .task(id: ceremony.deadline) { await Self.follow(ceremony, clock: clock) }
+        .task(id: ceremony.deadline) {
+            await PendingRequestSheet.follow(clock: clock, closes: { _ in ceremony.phase.isFinal ? nil : ceremony.deadline },
+                                              redraw: { now = $0 })
+        }
     }
 }
 
 #Preview("Scanning") {
     PairingScreen(phase: .scanning, camera: .ready, biometry: .available(.faceID), liveCamera: false, scanned: { _ in },
-                  scanFailed: {}, askCamera: {}, confirm: {}, cancel: {}, again: {})
+                  scanFailed: {}, askCamera: {}, now: .now, terms: TouchTerms(clock: .system, isActive: true),
+                  confirm: {}, cancel: {}, again: {})
 }

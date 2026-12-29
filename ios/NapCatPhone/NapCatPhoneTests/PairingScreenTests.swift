@@ -77,10 +77,12 @@ import UIKit
         #expect(text(.expired) == "Expired — the code's five minutes ran out; start again on your Mac")
         #expect(PairingScreen.privateNote == "Pair in private: the code on your Mac is a secret while it's on screen.")
         #expect(PairingCeremony.reason == "Confirm it's you to pair this iPhone with your Mac.")
+        // AMENDED (#442, deliberate): words true for every cause, a lockout
+        // too (was: "turned on; set it up in").
         #expect(PairingScreen.matchUnavailable(.faceID).text
-                == "Unavailable — pairing needs Face ID turned on; set it up in Settings › Face ID & Passcode")
+                == "Unavailable — pairing needs Face ID; check Settings › Face ID & Passcode")
         #expect(PairingScreen.matchUnavailable(.touchID).text
-                == "Unavailable — pairing needs Touch ID turned on; set it up in Settings › Touch ID & Passcode")
+                == "Unavailable — pairing needs Touch ID; check Settings › Touch ID & Passcode")
         #expect(PairingScreen.matchUnavailable(nil).text == "Unavailable — this iPhone can't confirm a pairing with biometrics")
     }
 
@@ -233,10 +235,18 @@ import UIKit
         }
     }
 
-    /// Failures are warnings; a cancel or the window's end is said quietly.
+    /// A cancel or the window's end is said quietly.
+    /// AMENDED (#442, deliberate): a failure has its own severity: an error
+    /// where the attempt certainly put nothing out or pairing can't work from
+    /// here, a warning where the match wasn't given, the save may have gone
+    /// out, or the camera couldn't scan (was: a warning for each).
     @Test func severitiesMatchWhatHappened() {
+        let severities: [PairingCeremony.Failure: PhoneSeverity] = [
+            .noKey: .error, .notSigned: .error, .alreadyAnswered: .error, .unsent: .error, .notKept: .error,
+            .notConfirmed: .warning, .unconfirmed: .warning, .noCamera: .warning]
+        #expect(severities.count == PairingCeremony.Failure.allCases.count)
         for failure in PairingCeremony.Failure.allCases {
-            #expect(PairingScreen.failureLine(failure).severity == .warning)
+            #expect(PairingScreen.failureLine(failure).severity == severities[failure], "\(failure)")
         }
         #expect(Self.line(.cancelled).severity == .info)
         #expect(Self.line(.expired).severity == .info)
@@ -296,7 +306,7 @@ import UIKit
     // MARK: What VoiceOver hears
 
     /// The code appearing and every end are announced, once, in their own
-    /// line's words (a failure as a warning); the steps under way are not
+    /// line's words, its severity first; the steps under way are not
     /// (the system's biometric prompt speaks for itself), and nothing is
     /// announced without a change.
     @Test func theCodeAndEveryEndAreAnnounced() {
@@ -308,6 +318,7 @@ import UIKit
         #expect(announced(waiting, .paired(Self.fingerprint)) == "Paired — this iPhone signs its answers with this key")
         #expect(announced(.confirming, .failed(.notConfirmed))
                 == "Warning: Unverified — pairing wasn't confirmed, so nothing was saved")
+        #expect(announced(.saving, .failed(.unsent)) == "Error: Unsent — couldn't save to iCloud; start again on your Mac")
         #expect(announced(.scanning, .refused) == "Warning: Refused — that isn't a NapCat pairing code; nothing was saved")
         for old in Self.everyPhase {
             for new in Self.everyPhase {
@@ -338,14 +349,31 @@ import UIKit
                 == Self.fingerprint.grouped)
     }
 
+    /// AMENDED (#442, deliberate): before the scan the note goes where this
+    /// iPhone can offer nothing at all, no match possible or no code to be
+    /// scanned; in every other phase it is as it was, whatever the camera and
+    /// the biometrics read (was: said in every state before the end).
     @Test func theNoteIsSaidWhileACodeMayBeOnScreen() {
+        let biometries: [BiometricAvailability] = BiometryKind.allCases.map { .available($0) } + Self.everyUnavailable
+        var hidden = 0
         for phase in Self.everyPhase {
-            let expected: Bool = switch phase {
-            case .scanning, .confirming, .saving, .waiting: true
-            default: false
+            for camera in CameraState.allCases {
+                for biometry in biometries {
+                    let offersNothing: Bool = Self.everyUnavailable.contains(biometry) || camera == .unsupported
+                    let expected: Bool = switch phase {
+                    case .scanning: !offersNothing
+                    case .confirming, .saving, .waiting: true
+                    default: false
+                    }
+                    #expect(PairingScreen.showsPrivateNote(phase, camera: camera, biometry: biometry) == expected, "\(phase) \(camera) \(biometry)")
+                    if phase == .scanning, !expected {
+                        hidden += 1
+                        #expect(Self.line(phase, camera, biometry).text.hasPrefix("Unavailable — "), "it goes with the line that says so")
+                    }
+                }
             }
-            #expect(PairingScreen.showsPrivateNote(phase) == expected, "\(phase)")
         }
+        #expect(hidden > 0 && hidden < CameraState.allCases.count * biometries.count, "\(hidden)")
     }
 
     @Test func theGlyphsAreSystemSymbols() {
@@ -384,13 +412,18 @@ import UIKit
     /// itself (no keyring, writer, gate or ceremony call); the live scanner
     /// is drawn only for a live camera and only while the offer is the
     /// viewfinder (which a match that can't happen withholds); Codes Match
-    /// and Cancel are offered together, only while comparing; the code and
-    /// every end are announced at high priority. The sheet routes each
+    /// and Codes Don't Match are offered together, only while comparing; the
+    /// code and every end are announced at high priority. The sheet routes each
     /// closure to its ceremony call, hands the screen the ceremony's own
     /// reading of the biometrics and re-reads them as it appears and on
     /// every return; Close, the window's end or a sheet closed any other way
     /// cancel, and a swipe down can't close it while the ceremony is under
     /// way. The root opens it for the fixture launch only, in the palette.
+    /// AMENDED (#442, deliberate): Codes Match stands behind the gate, for this
+    /// pairing's fingerprint and the code as shown; Codes Don't Match and Close
+    /// do not; the time left stands under both; and once this iPhone has kept
+    /// its key, Done takes Close's place and only closes the sheet (was: two
+    /// plain buttons, no time, and Close in every phase).
     static func wiringFailures(screen: String, root: String) -> [String] {
         let flat = SettingsReachabilityTests.flat(screen)
         var failures: [String] = []
@@ -403,8 +436,7 @@ import UIKit
         for shape in ["} .frame(maxWidth: .infinity, alignment: .leading) .padding(.horizontal, theme.margin)",
                       "if Self.offer(for: phase, camera: camera, biometry: biometry) == .viewfinder { viewfinder }",
                       "if liveCamera { QRScannerView(scanned: scanned, failed: scanFailed) } else {",
-                      "case .compare: Button(action: confirm) { Label(Self.matchTitle, systemImage: Self.matchSymbol) } "
-                        + ".buttonStyle(RequestButtonStyle(emphasis: .accent)) Button(action: cancel) {",
+                      Self.compareShape,
                       ".onChange(of: phase) { old, new in "
                         + "guard let text = Self.announcement(from: old, to: new, camera: camera, biometry: biometry) else { return } "
                         + "var spoken = AttributedString(text) spoken.accessibilitySpeechAnnouncementPriority = .high "
@@ -412,11 +444,14 @@ import UIKit
                       "PairingScreen(phase: ceremony.phase, camera: cameraState, biometry: ceremony.biometry,",
                       "scanned: { code in Task { await ceremony.scanned(code) } }",
                       "confirm: { ceremony.confirmCodesMatch() }", "cancel: { ceremony.cancel() }", "again: { ceremony.restart() }",
-                      "Button(PairingScreen.closeTitle) { ceremony.cancel() dismiss() }",
+                      Self.closeShape,
                       ".interactiveDismissDisabled(!ceremony.phase.isFinal) .onAppear { ceremony.refreshBiometry() } "
                         + ".onDisappear { ceremony.cancel() }",
                       "guard phase == .active else { return } cameraState = camera.state() ceremony.refreshBiometry() ceremony.tick()",
-                      ".task(id: ceremony.deadline) { await Self.follow(ceremony, clock: clock) }"]
+                      ".task(id: ceremony.deadline) { await Self.follow(ceremony, clock: clock) }",
+                      // #442: and the minutes, from the same clock.
+                      ".task(id: ceremony.deadline) { await PendingRequestSheet.follow(clock: clock, "
+                        + "closes: { _ in ceremony.phase.isFinal ? nil : ceremony.deadline }, redraw: { now = $0 }) }"]
         where !flat.contains(shape) {
             failures.append("the pairing screen lost '\(shape)'")
         }
@@ -444,6 +479,15 @@ import UIKit
         }
         return failures
     }
+
+    static let compareShape: String = "case .compare: if case .waiting(let fingerprint, let until) = phase { "
+        + GatedButtonTests.codesMatchGate + " { Label(Self.matchTitle, systemImage: Self.matchSymbol) } "
+        + ".buttonStyle(RequestButtonStyle(emphasis: .accent)) Button(action: cancel) { "
+        + "Label(Self.mismatchTitle, systemImage: Self.cancelSymbol) } .buttonStyle(RequestButtonStyle(emphasis: .ink)) "
+        + "CaptionLine(line: Self.timeLeft(until: until, now: now)) } case .again:"
+    static let closeShape: String = "if case .paired = ceremony.phase { ToolbarItem(placement: .confirmationAction) { "
+        + "Button(PairingScreen.doneTitle) { dismiss() } } } else { ToolbarItem(placement: .cancellationAction) { "
+        + "Button(PairingScreen.closeTitle) { ceremony.cancel() dismiss() } } }"
 
     @Test func thePairingScreenIsWiredThroughItsCeremonyOnly() throws {
         let app = try CloudKitStructureTests.swiftFiles(under: Self.appDir)
@@ -473,8 +517,23 @@ import UIKit
                                                                        with: "confirm: { ceremony.cancel() }"), root),
             ("the screen commits the key", screen.replacingOccurrences(of: "    @Environment(\\.openURL) private var openURL\n",
                                                                       with: "    @Environment(\\.openURL) private var openURL\n    let keyring: PhoneKeyring\n"), root),
-            ("Close keeps the ceremony", screen.replacingOccurrences(of: "                            ceremony.cancel()\n                            dismiss()",
-                                                                    with: "                            dismiss()"), root),
+            // AMENDED (#442, deliberate): cut again on Close's new lines, inside
+            // the phases that are not Paired (was: on its lines in every phase).
+            ("Close keeps the ceremony", screen.replacingOccurrences(of: "                                ceremony.cancel()\n                                dismiss()",
+                                                                    with: "                                dismiss()"), root),
+            ("Close behind the gate", screen.replacingOccurrences(
+                of: "Button(PairingScreen.closeTitle) {",
+                with: "GatedButton(target: [], bytes: [], terms: TouchTerms(clock: touchClock, isActive: true), action: { dismiss() }) {"), root),
+            ("Done that does more than close", screen.replacingOccurrences(of: "Button(PairingScreen.doneTitle) { dismiss() }",
+                                                                           with: "Button(PairingScreen.doneTitle) { ceremony.restart(); dismiss() }"), root),
+            ("Done before the key is kept", screen.replacingOccurrences(of: "if case .paired = ceremony.phase {",
+                                                                        with: "if ceremony.phase != .scanning {"), root),
+            ("the time over the buttons", screen.replacingOccurrences(of: Self.timeLine, with: "")
+                .replacingOccurrences(of: "                GatedButton(target:", with: Self.timeLine + "                GatedButton(target:"), root),
+            ("no time left", screen.replacingOccurrences(of: Self.timeLine, with: ""), root),
+            ("Codes Don't Match behind the gate", screen.replacingOccurrences(
+                of: "Button(action: cancel) {", with: "GatedButton(target: [], bytes: [], terms: terms, action: cancel) {"), root),
+            ("the minutes read once", screen.replacingOccurrences(of: "redraw: { now = $0 })", with: "redraw: { _ in })"), root),
             ("a swipe keeps the ceremony", screen.replacingOccurrences(of: ".onDisappear { ceremony.cancel() }", with: ""), root),
             ("no window clock", screen.replacingOccurrences(of: "        .task(id: ceremony.deadline) { await Self.follow(ceremony, clock: clock) }\n",
                                                            with: ""), root),
@@ -489,6 +548,9 @@ import UIKit
             #expect(!Self.wiringFailures(screen: mutantScreen, root: mutantRoot).isEmpty, "canary '\(name)' was NOT caught")
         }
     }
+
+    /// The time left's line, as written (the canaries' anchor).
+    static let timeLine: String = "                CaptionLine(line: Self.timeLeft(until: until, now: now))\n"
 
     // MARK: A scanner that won't start, or stops mid-scan
 

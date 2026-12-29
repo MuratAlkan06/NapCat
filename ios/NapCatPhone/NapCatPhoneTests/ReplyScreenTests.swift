@@ -61,9 +61,13 @@ import UIKit
 
     /// The seven status words of the design, and one for a status that
     /// names a reply this phone did not send.
+    /// AMENDED (#442, deliberate): the two that failed name the step that is
+    /// always true (was: "Not delivered" and "Refused" alone).
     @Test func theStatusWordsAreTheDesigns() {
         let words: [String] = ReplyStatusWord.allCases.map { ReplyScreen.statusLine($0).text }
-        #expect(words == ["Delivered", "Sent, not confirmed", "Not delivered", "Answered at the Mac", "Expired", "Refused", "Withdrawn", "Ended"])
+        let expected: [String] = ["Delivered", "Sent, not confirmed", "Not delivered — reply at your Mac", "Answered at the Mac", "Expired",
+                                  "Refused — reply at your Mac", "Withdrawn", "Ended"]
+        #expect(words == expected)
         #expect(Set(words).count == words.count)
     }
 
@@ -77,7 +81,10 @@ import UIKit
         #expect(Set(verdicts).count == ReplyComposer.Verdict.allCases.count)
         #expect(ReplyScreen.sendTitle(.faceID, again: false) == "Send with Face ID")
         #expect(ReplyScreen.sendTitle(.touchID, again: true) == "Send again with Touch ID")
-        #expect(ReplyScreen.unavailableLine(nil) != ReplyScreen.unavailableLine(.faceID))
+        // #442: words true for every cause, a lockout too.
+        #expect(ReplyScreen.unavailableLine(.faceID).text == "Unavailable — sending needs Face ID")
+        #expect(ReplyScreen.unavailableLine(.touchID).text == "Unavailable — sending needs Touch ID")
+        #expect(ReplyScreen.unavailableLine(nil).text == "Unavailable — this iPhone can't confirm a reply with biometrics")
     }
 
     /// Every status line's severity (#381), over every case of each set, in
@@ -187,8 +194,11 @@ import UIKit
         #expect(writes == [nil, nil, nil, "Sent", "Warning: Not sent — not confirmed", "Error: Not sent — the paired key signed nothing",
                            "Error: Not sent — nothing was saved", "Warning: Not confirmed by iCloud"])
         let statuses: [String?] = ReplyStatusWord.allCases.map { ReplyScreen.announcement(from: [Self.card(write: .sent)], to: [Self.card(status: $0)]) }
-        #expect(statuses == ["Delivered", "Warning: Sent, not confirmed", "Error: Not delivered", "Note: Answered at the Mac", "Note: Expired",
-                             "Error: Refused", "Note: Withdrawn", "Note: Ended"])
+        // AMENDED (#442, deliberate): the two failures' new words, as below (was:
+        // "Error: Not delivered" and "Error: Refused").
+        let expected: [String?] = ["Delivered", "Warning: Sent, not confirmed", "Error: Not delivered — reply at your Mac",
+                                   "Note: Answered at the Mac", "Note: Expired", "Error: Refused — reply at your Mac", "Note: Withdrawn", "Note: Ended"]
+        #expect(statuses == expected)
     }
 
     /// An outcome already heard is not said again while its card stays; a
@@ -201,7 +211,7 @@ import UIKit
         #expect(ReplyScreen.announcement(from: [Self.card(write: .sending)], to: failed) == "Error: Not sent — nothing was saved")
         let sent: [ReplyCard] = [Self.card("a", write: .sent), Self.card("b", write: .sent), Self.card("c", write: .sent)]
         let ended: [ReplyCard] = [Self.card("b", status: .notDelivered), Self.card("a", write: .sent), Self.card("c", status: .delivered)]
-        #expect(ReplyScreen.announcement(from: sent, to: ended) == "Error: Not delivered. Delivered")
+        #expect(ReplyScreen.announcement(from: sent, to: ended) == "Error: Not delivered — reply at your Mac. Delivered")
         #expect(ReplyScreen.announcement(from: ended, to: []) == nil)
     }
 
@@ -221,7 +231,67 @@ import UIKit
         let away = board.cards(at: clock.now)
         #expect(away.isEmpty && ReplyScreen.announcement(from: sent, to: away) == nil)
         await board.refresh()
-        #expect(ReplyScreen.announcement(from: away, to: board.cards(at: clock.now)) == "Error: Not delivered")
+        #expect(ReplyScreen.announcement(from: away, to: board.cards(at: clock.now)) == "Error: Not delivered — reply at your Mac")
+    }
+
+    // MARK: A finished card looks finished (#442)
+
+    /// A card is drawn as finished once no reply from here can go out for it:
+    /// by a status, by a reply that is saved, or by its offer's end, each
+    /// alone; and an open card with none of them is not, whatever else its
+    /// reply came to.
+    @Test func aCardNoReplyCanGoOutForIsFinished() {
+        for word in ReplyStatusWord.allCases {
+            #expect(ReplyScreen.mutesCard(Self.card(status: word)), "\(word)")
+            #expect(ReplyScreen.mutesCard(Self.endedCard(word)), "\(word), past its end")
+        }
+        for write in ReplyWrite.allCases {
+            #expect(ReplyScreen.mutesCard(Self.card(write: write)) == (write == .sent), "\(write)")
+        }
+        // Past its end with no status: the board gives no such card.
+        let over = ReplyCard(id: "a", slot: ReplyWorld.slot, kind: .ended(ReplyCard.Ended(Self.offer)), composer: nil, canSend: false, write: .none, status: nil)
+        #expect(ReplyScreen.mutesCard(over))
+    }
+
+    /// Through the board: a card that holds a draft is never a finished one, so
+    /// what is sent is never previewed in the quiet ink.
+    @Test func aFinishedCardHoldsNoDraft() async throws {
+        var finished = 0
+        for state in FixtureReplyState.allCases {
+            let (board, clock) = FixtureRepliesTests.board(state)
+            @MainActor func look() {
+                for card in board.cards(at: clock.now) where ReplyScreen.mutesCard(card) {
+                    finished += 1
+                    #expect(card.composer == nil && !card.canSend, "\(state)")
+                }
+            }
+            await board.refresh()
+            look()
+            if let slot = board.cards(at: clock.now).first?.slot {
+                board.edit(slot, text: "Run the tests again, please.")
+                look()
+                await board.send(slot)
+                look()
+                await board.refresh()
+                look()
+            }
+        }
+        #expect(finished > 0, "vacuity: a finished card")
+    }
+
+    /// On screen a finished card has no shadow, and its label and its message
+    /// are in the secondary ink; an open one is raised, and both are in the ink.
+    @Test func aFinishedCardIsDrawnFlatAndQuiet() async throws {
+        func look(_ card: ReplyCard) async throws -> CardLook {
+            try await CardLook.read(ReplyScreen(cards: [card], now: Self.offer.mintedAt.addingTimeInterval(60), biometry: .available(.faceID),
+                                                waiting: 0, terms: Accessible.terms, edit: { _, _ in }, send: { _ in }))
+        }
+        let open = try await look(Self.card())
+        #expect(open.shadow > 50 && open.ink > 50, "vacuity: \(open)")
+        let (status, sent) = (try await look(Self.card(status: .expired)), try await look(Self.card(write: .sent)))
+        #expect(status.shadow == 0 && sent.shadow == 0, "\(status) \(sent)")
+        // What is left in the ink is the one line of what became of it.
+        #expect(status.ink < open.ink && sent.ink < open.ink, "\(open) \(status) \(sent)")
     }
 
     /// A card draws only what the board's verified values hold.

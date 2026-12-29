@@ -5,9 +5,10 @@ import NapCatWire
 /// in the caption register. Of a prompt that waits it is what the prompt's
 /// sheet says: the note, or else the state line once an answer is under way,
 /// saved or there already. Of a prompt that has ended with its answer left
-/// Unverified, Unsigned, Unsent or Unconfirmed it is a warning: how the
-/// prompt ended, and what became of the answer. An answer that may have
-/// reached the Mac is never said to be unsent.
+/// Unverified, Unsigned, Unsent or Unconfirmed it says how the prompt ended,
+/// and what became of the answer, with the severity that answer's note has
+/// while its prompt waits. An answer that may have reached the Mac is a
+/// warning, and is never said to be unsent.
 struct AnswerLine: Identifiable, Equatable, Sendable {
     let request: PendingRequest
     let line: PhoneLine
@@ -33,16 +34,22 @@ struct AnswerLine: Identifiable, Equatable, Sendable {
     /// A saved answer, and one that was there already, leave nothing to say.
     /// Then an answer that may have reached the Mac says so, whatever a later
     /// try came to, one under way included. Only then does one left
-    /// Unverified, Unsigned or Unsent say that it was not sent.
+    /// Unverified, Unsigned or Unsent say that it was not sent: a warning
+    /// where it was not confirmed, an error where this iPhone could not sign
+    /// or save it.
     private static func ended(_ how: String, answer: RequestAnswer, mayHaveLanded: ApprovalWire.Verdict?) -> PhoneLine? {
         switch (answer, mayHaveLanded) {
         case (.sent, _), (.answeredElsewhere, _): return nil
         case (_, let verdict?), (.unconfirmed(let verdict), nil):
             return PhoneLine(text: "\(how) — \(RequestStatus.name(verdict)) may have reached your Mac", severity: .warning)
-        case (.notConfirmed, nil), (.unsigned, nil), (.unsent, nil):
-            return PhoneLine(text: "\(how) — your answer was not sent", severity: .warning)
+        case (.notConfirmed, nil): return notSent(how, severity: .warning)
+        case (.unsigned, nil), (.unsent, nil): return notSent(how, severity: .error)
         case (.none, nil), (.confirming, nil), (.sending, nil): return nil
         }
+    }
+
+    private static func notSent(_ how: String, severity: PhoneSeverity) -> PhoneLine {
+        PhoneLine(text: "\(how) — your answer was not sent", severity: severity)
     }
 }
 

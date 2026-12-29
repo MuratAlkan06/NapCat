@@ -119,6 +119,14 @@ import Testing
             expected: .failed),
         Row(name: "refused (unknown record type) + batch success", steps: [.saveFailed(0, ck(.serverRejectedRequest)), .batchSucceeded],
             expected: .failed),
+        // #442: only a code that says so means nothing was saved, and a saved
+        // record is never said to be unsaved.
+        Row(name: "refused (internalError) + batch success", steps: [.saveFailed(0, ck(.internalError)), .batchSucceeded],
+            expected: .unconfirmed),
+        Row(name: "refused (networkFailure over a timeout) + batch success",
+            steps: [.saveFailed(0, ck(.networkFailure, ModifyOperationScript.url(.timedOut))), .batchSucceeded], expected: .unconfirmed),
+        Row(name: "saved + batch failure (quotaExceeded)", steps: [.saved(0), .batchFailed(ck(.quotaExceeded))],
+            expected: .unconfirmed),
         Row(name: "batch success with no per-record result", steps: [.batchSucceeded], expected: .unconfirmed),
         Row(name: "batch failure (networkUnavailable)", steps: [.batchFailed(ck(.networkUnavailable))], expected: .failed),
         Row(name: "batch failure (notAuthenticated)", steps: [.batchFailed(ck(.notAuthenticated))], expected: .failed),

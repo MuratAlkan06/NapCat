@@ -29,6 +29,8 @@ import UIKit
     /// severity as it comes, and nothing the app does not announce.
     /// AMENDED (#422, deliberate): of any note (was: a warning, as iCloud leaves
     /// the answer unconfirmed).
+    /// AMENDED (#442, deliberate): an error for an answer that was not signed
+    /// or not saved (was: no error at all).
     @Test func aRequestsHapticIsItsAnnouncements() {
         var felt: [OutcomeFeel: Int] = [:]
         let statuses: [RequestStatus] = Self.statuses() + PendingRequestScreenTests.everyNoteToAnotherEnd
@@ -41,7 +43,7 @@ import UIKit
                 if let feel { felt[feel, default: 0] += 1 }
             }
         }
-        #expect((felt[.success] ?? 0) > 0 && (felt[.warning] ?? 0) > 0 && felt[.error] == nil, "\(felt)")
+        #expect((felt[.success] ?? 0) > 0 && (felt[.warning] ?? 0) > 0 && (felt[.error] ?? 0) > 0, "\(felt)")
     }
 
     static func phases() throws -> [PairingCeremony.Phase] {
@@ -52,8 +54,10 @@ import UIKit
     }
 
     /// A pairing: a success as it is Paired and never otherwise, a warning as
-    /// it is refused or fails, none for one that was cancelled or ran out nor
-    /// for the code to compare.
+    /// it is refused, none for one that was cancelled or ran out nor for the
+    /// code to compare.
+    /// AMENDED (#442, deliberate): a failure's own severity (was: a warning for
+    /// each).
     @Test func aPairingsHapticIsItsEnds() throws {
         for old in try Self.phases() {
             for new in try Self.phases() {
@@ -61,7 +65,10 @@ import UIKit
                 let said = PairingScreen.announcement(from: old, to: new, camera: Self.camera, biometry: Self.faceID)
                 switch new {
                 case .paired: #expect(feel == (said == nil ? nil : .success))
-                case .refused, .failed: #expect(feel == (said == nil ? nil : .warning), "\(new)")
+                case .refused: #expect(feel == (said == nil ? nil : .warning), "\(new)")
+                case .failed(let failure):
+                    let isError: Bool = [.noKey, .notSigned, .alreadyAnswered, .unsent, .notKept].contains(failure)
+                    #expect(feel == (said == nil ? nil : isError ? .error : .warning), "\(new)")
                 case .scanning, .confirming, .saving, .waiting, .cancelled, .expired: #expect(feel == nil, "\(new)")
                 }
             }
@@ -179,11 +186,13 @@ import UIKit
         #expect(try await Self.play(unsure, on: Self.request) == [[], [], [.warning], [], [.warning]])
         let refused: RequestStatus = .pending(until: until, note: .notConfirmed), failed: RequestStatus = .pending(until: until, note: .unsent)
         let later: RequestStatus = .pending(until: until.addingTimeInterval(-60), note: .unsent)
-        for (note, way) in [(refused, RequestStatus.confirming(.deny)), (failed, .sending(.allow))] {
+        // AMENDED (#442, deliberate): an answer that was not saved plays an error
+        // (was: a warning).
+        for (note, way, feel) in [(refused, RequestStatus.confirming(.deny), OutcomeFeel.warning), (failed, .sending(.allow), .error)] {
             let steps: [RequestStatus] = [.pending(until: until, note: nil), way, note, way, note]
-            #expect(try await Self.play(steps, on: Self.request) == [[], [], [.warning], [], [.warning]], "\(note)")
+            #expect(try await Self.play(steps, on: Self.request) == [[], [], [feel], [], [feel]], "\(note)")
         }
-        #expect(try await Self.play([.sending(.allow), failed, later, failed], on: Self.request) == [[], [.warning], [], []], "while it stands")
+        #expect(try await Self.play([.sending(.allow), failed, later, failed], on: Self.request) == [[], [.error], [], []], "while it stands")
         let notes: [RequestStatus] = [RequestNote.notConfirmed, .unsigned, .unsent, .unconfirmed(.deny)].map { .pending(until: until, note: $0) }
         for finished in [RequestStatus.sent(.allow), .answered, .expired, .withdrawn] + notes {
             #expect(try await Self.play([finished], on: Self.request) == [[]], "\(finished)")
@@ -192,7 +201,7 @@ import UIKit
 
     static func pairing(_ phase: PairingCeremony.Phase) -> some View {
         PairingScreen(phase: phase, camera: camera, biometry: faceID, liveCamera: false, scanned: { _ in }, scanFailed: {}, askCamera: {},
-                      confirm: {}, cancel: {}, again: {})
+                      now: now, terms: Accessible.terms, confirm: {}, cancel: {}, again: {})
     }
 
     @Test func aPairingPlaysOneAtItsEnd() async throws {
@@ -200,6 +209,7 @@ import UIKit
         let (waiting, paired) = (phases[4], phases[5])
         #expect(try await Self.play([.scanning, .confirming, .saving, waiting, paired], on: Self.pairing) == [[], [], [], [], [.success]])
         #expect(try await Self.play([.scanning, .confirming, .failed(.unconfirmed)], on: Self.pairing) == [[], [], [.warning]])
+        #expect(try await Self.play([.scanning, .confirming, .saving, .failed(.unsent)], on: Self.pairing) == [[], [], [], [.error]])
         #expect(try await Self.play([.scanning, .cancelled], on: Self.pairing) == [[], []], "closed before anything was scanned")
         #expect(try await Self.play([waiting, .expired], on: Self.pairing) == [[], []])
         for finished in [paired, .refused, .expired, .cancelled, .failed(.unsent)] {
