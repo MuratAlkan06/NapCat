@@ -205,6 +205,8 @@ import UIKit
     /// severity's word first, and the title where nothing is said of the
     /// request and once it is Sent; and the haptic of a note is played once
     /// each time it comes, and none for a state under way.
+    /// AMENDED (#442, deliberate): each note's own severity word is read first
+    /// (was: "Warning" before every one).
     @Test(arguments: layouts) func theTitleIsReadAsItsWholeLine(_ phone: CGSize, _ size: DynamicTypeSize) async throws {
         try await Accessible.on {
             let stage = try Stage(phone, size)
@@ -220,7 +222,8 @@ import UIKit
                 #expect(PromptTitle.word(of: line) == word && line == stage.status?.note ?? line, "\(step)")
                 let isRead: Bool = try await reads(line.spoken)
                 try #require(isRead, "\(word): \(Accessible.headings(stage.live.window).map(\.accessibilityLabel))")
-                #expect(line.severity == .nominal || line.spoken.hasPrefix("Warning: \(word) — "), "\(line.spoken)")
+                let first: [String: String] = ["Unverified": "Warning: ", "Unconfirmed": "Warning: ", "Unsigned": "Error: ", "Unsent": "Error: "]
+                #expect(line.spoken.hasPrefix("\(first[word] ?? "")\(word) — "), "\(line.spoken)")
                 try await stage.live.run()
                 #expect(stage.played.feels == [OutcomeFeel(line, isConfirmation: false)].compactMap { $0 }, "\(word)")
             }

@@ -115,13 +115,16 @@ for a line at the smallest text size wraps there, and the page stays as wide
 as the iPhone.
 
 Under the card stands what the prompt's sheet says of your answer: a
-note (**Unverified**, **Unsigned**, **Unsent**, **Unconfirmed**) with a
-warning, or the state (**Confirming**, **Sending**, **Sent**,
-**Answered**). A prompt that has ended with your answer left Unverified,
-Unsigned, Unsent or Unconfirmed keeps a line of its own with a warning:
-how the prompt ended, what became of your answer, and when the prompt
-came. It stays while the app holds the prompt. VoiceOver hears a warning
-before the row.
+note (**Unverified**, **Unsigned**, **Unsent**, **Unconfirmed**) with the
+sheet's own warning or error, or the state (**Confirming**, **Sending**,
+**Sent**, **Answered**). A prompt that has ended with your answer left
+Unverified, Unsigned, Unsent or Unconfirmed keeps a line of its own: how
+the prompt ended, what became of your answer, and when the prompt came.
+A line that says your answer may have reached the Mac is a warning. One
+that says it was not sent is a warning where you did not confirm it, and
+an error where this iPhone could not sign or save it. The line stays
+while the app holds the prompt. VoiceOver hears the severity before the
+row.
 
 The **cat** is the one in the Mac's menu bar, solid, in one tint. On an
 empty list he sits large on a floor line, with the message under him. On a
@@ -230,7 +233,9 @@ of the main screen's bordered blocks (`blockRow`):
   **Checking…**), and a button to this app's page in the system's
   notification settings. It shares its words and that button with the main
   screen's permission row.
-- **Pairing** (slice S-PAIR-C1.6): **Pair with Mac** opens the pairing
+- **Pairing** (slice S-PAIR-C1.6): **Status** says whether this iPhone
+  keeps a pairing key; it can't tell whether your Mac still accepts it.
+  **Pair with Mac** opens the pairing
   screen over Settings, a new pairing each time, only when you tap it. On
   your Mac, choose **Pair iPhone…** (a Mac never paired) or **Pair a New
   iPhone…** (a Mac already paired) in NapCat's Settings › Claude, then scan
@@ -296,7 +301,8 @@ with one title style, and their section names are the main screen's.
   keep their place while the sheet is open, at every text size. An answer
   takes a touch only if the touch began on it, and only once it has stood
   still, on offer for that prompt, for a short time. Send on a reply card
-  does the same, for its own card and draft. While a reply is being
+  does the same, for its own card and draft, and so does Codes Match, for
+  the code shown. While a reply is being
   typed Send is off; once the keyboard has gone it is on again, and its
   time starts anew.
 - While an answer is under way the prompt sheet's title says Confirming or

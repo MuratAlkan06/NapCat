@@ -1,18 +1,19 @@
 import SwiftUI
 import UIKit
 
-/// THE gate in front of every control that asks for a match with no further
-/// step (#422): a prompt's Allow and Deny, and a reply card's Send. The button
-/// hands its action on only if the gate takes the activation: the control
+/// THE gate in front of every control that does its work with no further step
+/// (#422): a prompt's Allow and Deny and a reply card's Send, which ask for a
+/// match, and the pairing sheet's Codes Match, which keeps this iPhone's new
+/// key. The button hands its action on only if the gate takes the activation: the control
 /// must have stood at one place on the screen, on offer, for the same target
 /// and the same bytes, with the app active, for the whole shield time before
 /// the touch began, and the touch must have begun on the control itself
 /// (`TouchShield`). Every activation is the button's one action, VoiceOver's
 /// and a key's too, so each passes here. One that is refused does nothing.
 struct GatedButton<Words: View>: View {
-    /// The prompt's ID, or the reply card's slot.
+    /// The prompt's ID, the reply card's slot, or the pairing's fingerprint.
     let target: [UInt8]
-    /// The command as it is drawn, or the draft.
+    /// The command as it is drawn, the draft, or the code as it is shown.
     let bytes: [UInt8]
     let isActive: Bool
     let action: () -> Void

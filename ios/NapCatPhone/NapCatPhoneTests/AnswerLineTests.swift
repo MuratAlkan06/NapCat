@@ -19,10 +19,12 @@ import UIKit
 
     // MARK: The table
 
+    /// AMENDED (#442, deliberate): an answer this iPhone could not sign or save
+    /// is an error (was: a warning, as Unverified).
     nonisolated static let unverified = PhoneLine(text: "Unverified — your answer wasn't confirmed, so nothing was sent", severity: .warning)
     nonisolated static let unsigned = PhoneLine(text: "Unsigned — this iPhone couldn't sign your answer, so nothing was sent; try again",
-                                                severity: .warning)
-    nonisolated static let unsent = PhoneLine(text: "Unsent — couldn't save your answer to iCloud; try again", severity: .warning)
+                                                severity: .error)
+    nonisolated static let unsent = PhoneLine(text: "Unsent — couldn't save your answer to iCloud; try again", severity: .error)
     nonisolated static let maybeAllow = PhoneLine(text: "Unconfirmed — Allow may already have reached your Mac; only Allow can be sent again",
                                                   severity: .warning)
     nonisolated static let maybeDeny = PhoneLine(text: "Unconfirmed — Deny may already have reached your Mac; only Deny can be sent again",
@@ -31,34 +33,43 @@ import UIKit
 
     nonisolated static func plain(_ text: String) -> PhoneLine { PhoneLine(text: text, severity: .nominal) }
 
+    /// What is said of an answer once its prompt has ended, after the word that
+    /// says how: one that was not sent has its note's severity.
+    nonisolated static let notConfirmedThen = PhoneLine(text: "your answer was not sent", severity: .warning)
+    nonisolated static let failedThen = PhoneLine(text: "your answer was not sent", severity: .error)
+    nonisolated static let mayAllow = PhoneLine(text: "Allow may have reached your Mac", severity: .warning)
+    nonisolated static let mayDeny = PhoneLine(text: "Deny may have reached your Mac", severity: .warning)
+
     /// Every answer: what is said while the prompt waits, and what of the
     /// answer once it has ended, each with no answer left unconfirmed before,
     /// with an Allow, and with a Deny.
-    nonisolated static let table: [(answer: RequestAnswer, waits: [PhoneLine?], ended: [String?])] = [
-        (.none, [nil, maybeAllow, maybeDeny], [nil, "Allow may have reached your Mac", "Deny may have reached your Mac"]),
+    /// AMENDED (#442, deliberate): what is said of an ended prompt's answer
+    /// carries its severity (was: its words alone, each a warning).
+    nonisolated static let table: [(answer: RequestAnswer, waits: [PhoneLine?], ended: [PhoneLine?])] = [
+        (.none, [nil, maybeAllow, maybeDeny], [nil, mayAllow, mayDeny]),
         (.confirming(.allow), Array(repeating: plain("Confirming — Allow, waiting for Face ID"), count: 3),
-         [nil, "Allow may have reached your Mac", "Deny may have reached your Mac"]),
+         [nil, mayAllow, mayDeny]),
         (.confirming(.deny), Array(repeating: plain("Confirming — Deny, waiting for Face ID"), count: 3),
-         [nil, "Allow may have reached your Mac", "Deny may have reached your Mac"]),
+         [nil, mayAllow, mayDeny]),
         (.sending(.allow), Array(repeating: plain("Sending — saving Allow to iCloud"), count: 3),
-         [nil, "Allow may have reached your Mac", "Deny may have reached your Mac"]),
+         [nil, mayAllow, mayDeny]),
         (.sending(.deny), Array(repeating: plain("Sending — saving Deny to iCloud"), count: 3),
-         [nil, "Allow may have reached your Mac", "Deny may have reached your Mac"]),
+         [nil, mayAllow, mayDeny]),
         (.sent(.allow), Array(repeating: plain("Sent — Allow is saved; your Mac hasn't confirmed it"), count: 3), [nil, nil, nil]),
         (.sent(.deny), Array(repeating: plain("Sent — Deny is saved; your Mac hasn't confirmed it"), count: 3), [nil, nil, nil]),
         (.answeredElsewhere, [answered, answered, answered], [nil, nil, nil]),
         (.notConfirmed, [unverified, maybeAllow, maybeDeny],
-         ["your answer was not sent", "Allow may have reached your Mac", "Deny may have reached your Mac"]),
+         [notConfirmedThen, mayAllow, mayDeny]),
         (.unsigned, [unsigned, maybeAllow, maybeDeny],
-         ["your answer was not sent", "Allow may have reached your Mac", "Deny may have reached your Mac"]),
+         [failedThen, mayAllow, mayDeny]),
         (.unsent(.allow), [unsent, maybeAllow, maybeDeny],
-         ["your answer was not sent", "Allow may have reached your Mac", "Deny may have reached your Mac"]),
+         [failedThen, mayAllow, mayDeny]),
         (.unsent(.deny), [unsent, maybeAllow, maybeDeny],
-         ["your answer was not sent", "Allow may have reached your Mac", "Deny may have reached your Mac"]),
+         [failedThen, mayAllow, mayDeny]),
         (.unconfirmed(.allow), [maybeAllow, maybeAllow, maybeDeny],
-         ["Allow may have reached your Mac", "Allow may have reached your Mac", "Deny may have reached your Mac"]),
+         [mayAllow, mayAllow, mayDeny]),
         (.unconfirmed(.deny), [maybeDeny, maybeAllow, maybeDeny],
-         ["Deny may have reached your Mac", "Allow may have reached your Mac", "Deny may have reached your Mac"]),
+         [mayDeny, mayAllow, mayDeny]),
     ]
 
     nonisolated static func line(_ phase: RequestPhase, _ answer: RequestAnswer, _ landed: ApprovalWire.Verdict?,
@@ -87,7 +98,7 @@ import UIKit
                 let waits: PhoneLine? = Self.line(Self.pending, row.answer, landed)
                 #expect(waits == row.waits[at], "waiting, \(row.answer), \(String(describing: landed))")
                 for (phase, word) in Self.ends {
-                    let want: PhoneLine? = row.ended[at].map { PhoneLine(text: "\(word) — \($0)", severity: .warning) }
+                    let want: PhoneLine? = row.ended[at].map { PhoneLine(text: "\(word) — \($0.text)", severity: $0.severity) }
                     #expect(Self.line(phase, row.answer, landed) == want, "\(word), \(row.answer), \(String(describing: landed))")
                 }
             }
@@ -95,6 +106,25 @@ import UIKit
         #expect(Self.all.count == 126)
         for line in Self.all.compactMap(\.line) {
             #expect(ListStateTests.captionRegisterFailures(line.text).isEmpty, "\(ListStateTests.captionRegisterFailures(line.text))")
+        }
+    }
+
+    /// #442: an answer left Unverified, Unsigned or Unsent, with none left
+    /// unconfirmed before it, has one severity: its note's while the prompt
+    /// waits, and its line's once the prompt has ended. A match that was not
+    /// given is a warning; an answer that was not signed or not saved an error.
+    @Test func anEndedPromptsLineHasItsNotesSeverity() throws {
+        let severities: [(answer: RequestAnswer, severity: PhoneSeverity)] = [
+            (.notConfirmed, .warning), (.unsigned, .error), (.unsent(.allow), .error), (.unsent(.deny), .error)]
+        for (answer, severity) in severities {
+            let note: PhoneLine = try #require(Self.line(Self.pending, answer, nil))
+            #expect(note.severity == severity, "\(answer)")
+            for (phase, word) in Self.ends {
+                #expect(Self.line(phase, answer, nil) == PhoneLine(text: "\(word) — your answer was not sent", severity: severity), "\(answer)")
+                for landed in ApprovalWire.Verdict.allCases {
+                    #expect(Self.line(phase, answer, landed)?.severity == .warning, "\(answer): one that may have reached the Mac stands over it")
+                }
+            }
         }
     }
 
@@ -229,14 +259,16 @@ import UIKit
 
     // MARK: A prompt that has ended
 
-    /// Its window closed or its record gone, the prompt keeps the warning of
-    /// an answer left Unsent or Unconfirmed, is no longer pending, and is not
+    /// Its window closed or its record gone, the prompt keeps the line of an
+    /// answer left Unsent or Unconfirmed, is no longer pending, and is not
     /// again when its record is read again.
+    /// AMENDED (#442, deliberate): the line of one that was not saved is an
+    /// error (was: a warning, as one that may have reached the Mac still is).
     @Test(arguments: [false, true]) func aPromptThatHasEndedKeepsItsWarning(_ isWithdrawn: Bool) async throws {
         let word: String = isWithdrawn ? "Withdrawn" : "Expired"
-        let cases: [(outcomes: [DecisionWriteOutcome], says: String?)] = [
-            ([], nil), ([.failed], "your answer was not sent"), ([.unconfirmed], "Allow may have reached your Mac"),
-            ([.unconfirmed, .failed], "Allow may have reached your Mac"), ([.saved], nil), ([.alreadyAnswered], nil),
+        let cases: [(outcomes: [DecisionWriteOutcome], says: PhoneLine?)] = [
+            ([], nil), ([.failed], Self.failedThen), ([.unconfirmed], Self.mayAllow),
+            ([.unconfirmed, .failed], Self.mayAllow), ([.saved], nil), ([.alreadyAnswered], nil),
         ]
         for (outcomes, says) in cases {
             let world = try World()
@@ -245,7 +277,7 @@ import UIKit
             #expect(world.lines.allSatisfy { !$0.hasEnded }, "\(outcomes): it still waits")
             if isWithdrawn { world.inbox.receive([]) } else { world.closeTheWindow() }
             let want: [AnswerLine] = says.map {
-                [AnswerLine(request: world.request, line: PhoneLine(text: "\(word) — \($0)", severity: .warning), hasEnded: true)]
+                [AnswerLine(request: world.request, line: PhoneLine(text: "\(word) — \($0.text)", severity: $0.severity), hasEnded: true)]
             } ?? []
             #expect(world.lines == want, "\(outcomes)")
             #expect(world.inbox.pendingRequests.isEmpty, "\(outcomes)")
@@ -310,12 +342,17 @@ import UIKit
 
     // MARK: The words spoken
 
+    /// AMENDED (#442, deliberate): each line begins with its own severity's
+    /// word, an error's for an answer that was not saved, and Unverified's is
+    /// asserted beside it (was: "Warning" before each).
     @Test func voiceOverHearsTheLineBeforeTheRow() {
         let bash: PendingRequest = ReceiverScreenTests.waiting("Bash", project: "napcat", minutesAgo: 2)
         let row: String = ReceiverScreen.spoken(bash, at: Self.now)
         #expect(ReceiverScreen.spoken(bash, line: nil, at: Self.now) == row)
         #expect(ReceiverScreen.spoken(bash, line: Self.unsent, at: Self.now)
-                == "Warning: Unsent — couldn't save your answer to iCloud; try again. \(row)")
+                == "Error: Unsent — couldn't save your answer to iCloud; try again. \(row)")
+        #expect(ReceiverScreen.spoken(bash, line: Self.unverified, at: Self.now)
+                == "Warning: Unverified — your answer wasn't confirmed, so nothing was sent. \(row)")
         #expect(ReceiverScreen.spoken(bash, line: Self.plain("Sending — saving Allow to iCloud"), at: Self.now)
                 == "Sending — saving Allow to iCloud. \(row)")
         #expect(ReceiverScreen.spoken(bash, line: Self.answered, at: Self.now)
@@ -324,11 +361,13 @@ import UIKit
         #expect(ReceiverScreen.spoken(unnamed, line: Self.unsent, at: Self.now) == "\(Self.unsent.spoken). \(ReceiverScreen.spoken(unnamed, at: Self.now))")
         let old: PendingRequest = ReceiverScreenTests.waiting("Bash", project: "napcat", minutesAgo: 12)
         let full: String = ReceiverScreen.age(of: old, at: Self.now, style: .full)
-        #expect(EndedPromptRow.spoken(Self.ended(old), at: Self.now) == "Warning: Expired — your answer was not sent. The prompt came \(full)")
+        #expect(EndedPromptRow.spoken(Self.ended(old), at: Self.now) == "Error: Expired — your answer was not sent. The prompt came \(full)")
+        #expect(EndedPromptRow.spoken(Self.ended(old, .notConfirmed), at: Self.now)
+                == "Warning: Expired — your answer was not sent. The prompt came \(full)")
         #expect(EndedPromptRow.came(old, at: Self.now, style: .short) == "The prompt came \(ReceiverScreen.age(of: old, at: Self.now, style: .short))")
         if Locale.current.language.languageCode == .english {
             #expect(row == "Bash permission prompt, project napcat, 2 minutes ago")
-            #expect(EndedPromptRow.spoken(Self.ended(old), at: Self.now) == "Warning: Expired — your answer was not sent. The prompt came 12 minutes ago")
+            #expect(EndedPromptRow.spoken(Self.ended(old), at: Self.now) == "Error: Expired — your answer was not sent. The prompt came 12 minutes ago")
         }
     }
 
@@ -365,21 +404,25 @@ import UIKit
 
     /// The main screen itself, with a waiting prompt whose answer was not
     /// saved and one that has ended: VoiceOver hears both, in their places,
-    /// and has no more buttons than before; and each warning's glyph is drawn.
-    @Test func theLinesStandInTheirPlaces() async throws {
+    /// and has no more buttons than before; and each line's glyph is drawn.
+    /// AMENDED (#442, deliberate): each in its own severity's color, an error's
+    /// for an answer that was not saved, and a warning's for one that was not
+    /// confirmed, asserted beside it (was: a warning's for each).
+    @Test(arguments: [RequestAnswer.unsent(.allow), .notConfirmed]) func theLinesStandInTheirPlaces(_ answer: RequestAnswer) async throws {
         let theme: Theme = ThemeID.fallback.theme
         let created: Date = .now.addingTimeInterval(-120)
         let (one, two) = (F.request(1, createdAt: created), F.request(2, createdAt: created))
         func screen(_ lines: [AnswerLine]) -> ReceiverScreen {
             ReceiverScreen(alerts: [], connection: .connected, fetch: .fetched, requests: [one], answerLines: lines, replies: 2)
         }
-        let (waiting, ended) = (Self.waiting(one), Self.ended(two))
-        let warning: UInt32 = PaletteLint.SRGB(theme.warning, .light).hex
+        let (waiting, ended) = (Self.waiting(one, answer), Self.ended(two, answer))
+        #expect(waiting.line.severity == ended.line.severity && ended.line.severity == (answer == .notConfirmed ? .warning : .error))
+        let color: UInt32 = PaletteLint.SRGB(theme.tint(for: ended.line.severity), .light).hex
         func tinted(_ lines: [AnswerLine]) async throws -> Int {
             let live = try LiveView(screen(lines), size: CGSize(width: 375, height: 900))
             defer { live.close() }
             let picture = try await live.picture()
-            return (0..<picture.height).reduce(0) { $0 + picture.count(warning, x: 0..<picture.width, y: $1) }
+            return (0..<picture.height).reduce(0) { $0 + picture.count(color, x: 0..<picture.width, y: $1) }
         }
         let (none, first, both) = (try await tinted([]), try await tinted([waiting]), try await tinted([waiting, ended]))
         #expect(none == 0 && first > 50 && both > first + 50, "the glyphs: \(none), \(first), \(both)")

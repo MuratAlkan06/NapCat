@@ -32,9 +32,10 @@ struct TouchShield: Equatable, Sendable {
 
     /// What the control is for, and whether it can be used.
     struct Use: Equatable, Sendable {
-        /// The prompt's ID, or the reply card's slot.
+        /// The prompt's ID, the reply card's slot, or the pairing's
+        /// fingerprint.
         let target: [UInt8]
-        /// The command as it is drawn, or the draft.
+        /// The command as it is drawn, the draft, or the code as it is shown.
         let bytes: [UInt8]
         let isOffered: Bool
         /// Whether the app's scene is active.

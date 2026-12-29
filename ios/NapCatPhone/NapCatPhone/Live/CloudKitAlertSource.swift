@@ -326,35 +326,34 @@ actor CloudKitAlertSource: AlertSource {
 
     /// The record's OWN result first (CloudKit hands a refused record to the
     /// result block as a batch success; the Mac's issue #139):
-    /// - refused because a decision for this prompt is saved already
-    ///   (`serverRecordChanged`) → `alreadyAnswered`;
-    /// - refused for any other reason → `failed`;
+    /// - refused → by its own error, as below, whatever the batch says;
     /// - reported saved, and the batch agreed → `saved`;
-    /// - the batch succeeded with no per-record result → `unconfirmed`;
-    /// - the batch failed: a timeout-class transport error underneath →
-    ///   `unconfirmed`; a code that means nothing was saved → `failed`;
-    ///   anything else → `unconfirmed`.
+    /// - reported saved, and the batch failed → `unconfirmed`, whatever the
+    ///   batch's code;
+    /// - no per-record result: the batch succeeded → `unconfirmed`; it failed
+    ///   → by its error, as below.
+    /// An error, the record's own and the batch's alike, in this order:
+    /// - a timeout-class transport error underneath → `unconfirmed`, whatever
+    ///   code carries it;
+    /// - `serverRecordChanged`: a decision for this prompt is saved already →
+    ///   `alreadyAnswered`;
+    /// - a code that means nothing was saved (`nothingSavedCodes`) → `failed`;
+    /// - anything else → `unconfirmed`.
     static func decisionOutcome(record: Result<Void, any Error>?, batch: Result<Void, any Error>) -> DecisionWriteOutcome {
-        if case .failure(let error)? = record {
-            let nsError = error as NSError
-            let collided = nsError.domain == CKErrorDomain && nsError.code == CKError.Code.serverRecordChanged.rawValue
-            return collided ? .alreadyAnswered : .failed
-        }
-        switch batch {
-        case .success:
-            return record == nil ? .unconfirmed : .saved
-        case .failure(let error):
-            let nsError = recordLevelError(error as NSError)
-            if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError,
+        func outcome(of error: NSError) -> DecisionWriteOutcome {
+            if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError,
                underlying.domain == NSURLErrorDomain, unconfirmedTransportCodes.contains(underlying.code) {
                 return .unconfirmed
             }
-            if nsError.domain == CKErrorDomain, nsError.code == CKError.Code.serverRecordChanged.rawValue {
-                return .alreadyAnswered
-            }
-            guard nsError.domain == CKErrorDomain, let code = CKError.Code(rawValue: nsError.code),
-                  nothingSavedCodes.contains(code) else { return .unconfirmed }
-            return .failed
+            guard error.domain == CKErrorDomain, let code = CKError.Code(rawValue: error.code) else { return .unconfirmed }
+            if code == .serverRecordChanged { return .alreadyAnswered }
+            return nothingSavedCodes.contains(code) ? .failed : .unconfirmed
+        }
+        switch (record, batch) {
+        case (.failure(let refusal)?, _): return outcome(of: refusal as NSError)
+        case (.success?, .success): return .saved
+        case (.success?, .failure), (nil, .success): return .unconfirmed
+        case (nil, .failure(let error)): return outcome(of: recordLevelError(error as NSError))
         }
     }
 

@@ -123,7 +123,9 @@ enum RequestStatus: Equatable, Sendable {
     }
 
     /// Why the last answer did not go out, or that one may have, over the
-    /// state line; nil when there is nothing to say.
+    /// state line; nil when there is nothing to say. An answer this iPhone
+    /// could not sign or save is an error: nothing went out. One that was not
+    /// confirmed, and one that may have gone out, is a warning.
     var note: PhoneLine? {
         guard case .pending(_, let note?) = self else { return nil }
         switch note {
@@ -131,9 +133,9 @@ enum RequestStatus: Equatable, Sendable {
             return PhoneLine(text: "Unverified — your answer wasn't confirmed, so nothing was sent", severity: .warning)
         case .unsigned:
             return PhoneLine(text: "Unsigned — this iPhone couldn't sign your answer, so nothing was sent; try again",
-                             severity: .warning)
+                             severity: .error)
         case .unsent:
-            return PhoneLine(text: "Unsent — couldn't save your answer to iCloud; try again", severity: .warning)
+            return PhoneLine(text: "Unsent — couldn't save your answer to iCloud; try again", severity: .error)
         case .unconfirmed(let verdict):
             let name: String = Self.name(verdict)
             return PhoneLine(text: "Unconfirmed — \(name) may already have reached your Mac; only \(name) can be sent again",
