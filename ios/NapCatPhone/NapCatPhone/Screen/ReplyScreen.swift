@@ -482,8 +482,11 @@ struct ReplyTextInput: UIViewRepresentable {
     let changed: (String) -> Void
 
     /// The field's input traits, each off; one element for VoiceOver, read
-    /// only too (a frozen draft), so its name is read with its text; and as
-    /// much room beside the text as a card has.
+    /// only too (a frozen draft), so its name is read with its text; as much
+    /// room beside the text as a card has; and the text laid out whole, so
+    /// that the height the field scrolls over is the text's own, down to the
+    /// line being typed, and no estimate (#439): the system lays a text out so
+    /// where a path is kept free of it, and this one is empty.
     static func configure(_ view: UITextView) {
         view.autocorrectionType = .no
         view.autocapitalizationType = .none
@@ -496,6 +499,7 @@ struct ReplyTextInput: UIViewRepresentable {
         view.isAccessibilityElement = true
         let theme = ThemeID.fallback.theme
         view.textContainer.lineFragmentPadding = 0
+        view.textContainer.exclusionPaths = [UIBezierPath()]
         view.textContainerInset = UIEdgeInsets(top: theme.innerGap, left: theme.rowPadding, bottom: theme.innerGap, right: theme.rowPadding)
     }
 
