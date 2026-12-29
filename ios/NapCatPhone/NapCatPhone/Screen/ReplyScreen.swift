@@ -291,6 +291,9 @@ struct ReplyScreen: View {
     let terms: TouchTerms
     let edit: ([UInt8], String) -> Void
     let send: ([UInt8]) -> Void
+    /// Whether a keyboard may stand over the page (#415): made with it, and
+    /// kept for as long as it is up.
+    @State var cover = KeyboardCover()
 
     @Environment(\.theme) private var theme
 
@@ -322,6 +325,7 @@ struct ReplyScreen: View {
             AccessibilityNotification.Announcement(outcome: text).post()
         }
         .outcomeFeel(of: cards) { Self.feel(from: $0, to: $1) }
+        .environment(\.keyboardCover, cover)
     }
 }
 
@@ -335,9 +339,12 @@ private struct ReplyCardView: View {
     let send: ([UInt8]) -> Void
 
     @Environment(\.theme) private var theme
+    @Environment(\.keyboardCover) private var keyboardCover
     /// The reply field's least height at the default text size, two touch
     /// targets; it grows with the text size (#392), and is never lower.
     @ScaledMetric(relativeTo: .body) private var fieldHeight: CGFloat = 88
+    /// What stays together over the keyboard, as tall as it is laid out.
+    @State private var part = DraftPart()
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.innerGap * 2) {
@@ -385,20 +392,20 @@ private struct ReplyCardView: View {
             .foregroundStyle(theme.inkSecondary)
     }
 
-    /// The draft's field, its preview (the same bytes, marked), the rule's
-    /// verdict and Send, on only while the board says a reply can go, and
-    /// behind the gate for this card and this draft (#422).
+    /// The draft's field, its preview (the same bytes, marked) and the rule's
+    /// verdict, their height measured with the draft they are drawn from; and
+    /// Send, on only while the board says a reply can go and no keyboard may
+    /// stand over the page (#415), and behind the gate for this card and this
+    /// draft (#422). Where this phone cannot send, the line that says so stands
+    /// in Send's place in no less than Send's least height: the touch target
+    /// and the space over and under it of `RequestButtonFace`.
     @ViewBuilder private func draft(_ composer: ReplyComposer) -> some View {
         header(ReplyScreen.draftHeader)
-        ReplyTextInput(text: composer.text, editable: !composer.isFrozen, ink: theme.ink, changed: { edit(card.slot, $0) })
-            .accessibilityLabel(Text(verbatim: ReplyScreen.draftHeader))
-            .frame(minHeight: max(theme.minTouchTarget * 2, fieldHeight))
-            .background { ThemedSurface(fill: theme.surface, cornerRadius: theme.cornerRadius, castsShadow: false) }
-        header(ReplyScreen.previewHeader)
-        if !composer.text.isEmpty {
-            marked(composer.text)
-        }
-        CaptionLine(line: ReplyScreen.verdictLine(composer.verdict))
+        VStack(alignment: .leading, spacing: theme.innerGap * 2) { written(composer) }
+            .environment(\.draftPart, part)
+            .onGeometryChange(for: DraftPart.Measure.self) { [text = composer.text] three in
+                DraftPart.Measure(height: three.size.height, draft: text)
+            } action: { part.measure = $0 }
         if composer.isFrozen {
             CaptionLine(line: ReplyScreen.frozenLine)
                 .outcomeLines()
@@ -409,9 +416,26 @@ private struct ReplyCardView: View {
             }
             .buttonStyle(RequestButtonStyle(emphasis: .accent))
             .disabled(!card.canSend)
+            .disabled(keyboardCover?.isUp != false)
         } else {
             CaptionLine(line: ReplyScreen.unavailableLine(biometry.kind))
+                .frame(minHeight: theme.minTouchTarget)
+                .padding(.vertical, theme.innerGap)
         }
+    }
+
+    /// The field, the preview and the verdict: what stays together over the
+    /// keyboard (`DraftPart`).
+    @ViewBuilder private func written(_ composer: ReplyComposer) -> some View {
+        ReplyTextInput(text: composer.text, editable: !composer.isFrozen, ink: theme.ink, changed: { edit(card.slot, $0) })
+            .accessibilityLabel(Text(verbatim: ReplyScreen.draftHeader))
+            .frame(minHeight: max(theme.minTouchTarget * 2, fieldHeight))
+            .background { ThemedSurface(fill: theme.surface, cornerRadius: theme.cornerRadius, castsShadow: false) }
+        header(ReplyScreen.previewHeader)
+        if !composer.text.isEmpty {
+            marked(composer.text)
+        }
+        CaptionLine(line: ReplyScreen.verdictLine(composer.verdict))
     }
 
     /// `text` with its whitespace marked; VoiceOver reads it plain, without
@@ -440,9 +464,17 @@ private struct ReplyCardView: View {
 ///
 /// Its height is its row's: a longer reply scrolls inside it, so the line
 /// being typed stays in the field. The field itself is brought above the
-/// keyboard (#392, `target`): as the keyboard comes up, and as the reply is
-/// typed if the line being typed has left the screen; only while it has the
-/// focus, and without animation under Reduce Motion.
+/// keyboard (#392, `target`), with the preview and the verdict under it where
+/// the three fit (#415): as the keyboard comes up, and as the reply is typed
+/// and what is under the field grows with it, if the line being typed or the
+/// verdict has left the screen; only while it has the focus, and without
+/// animation under Reduce Motion or over more than one page. Over the page, the
+/// keyboard's own row is where the page ends: what fits and what is in sight
+/// are judged above that row's upper edge.
+///
+/// While it can be typed in, the keyboard's own row with Done stands over the
+/// keyboard, and the page is told as its editing begins and ends (#415). A
+/// frozen draft's field has no row and tells nothing.
 struct ReplyTextInput: UIViewRepresentable {
     let text: String
     let editable: Bool
@@ -468,21 +500,53 @@ struct ReplyTextInput: UIViewRepresentable {
     }
 
     /// What the page scrolls into its `visible` part, all in the page's
-    /// coordinates; nil when nothing has to move. The whole `field` with
-    /// `margin` above and below it, or, where that is taller than the
-    /// visible part, the `line` being typed with the same margin. While the
-    /// reply is being typed (`typing`), nothing moves as long as that line
-    /// is visible. The line is read as within the field, which scrolls its
-    /// own text to it.
-    nonisolated static func target(field: CGRect, line: CGRect, visible: CGRect, margin: CGFloat, typing: Bool) -> CGRect? {
-        func shown(_ part: CGRect) -> Bool { part.minY >= visible.minY && part.maxY <= visible.maxY }
+    /// coordinates; nil when nothing has to move. The `field` and all that is
+    /// under it down to the verdict, `part` high from the field's top (none
+    /// where it is not known), with `margin` above and below. Where that is
+    /// taller than the visible part, the first of these that fits: from the
+    /// `line` being typed down to the verdict, which takes the whole preview
+    /// with it; the whole field; that line alone. While the reply is being
+    /// typed (`typing`), nothing moves as long as that line is visible, and
+    /// the verdict with it where both fit. The line is read as within the
+    /// field, which scrolls its own text to it.
+    nonisolated static func target(field: CGRect, line: CGRect, part: CGFloat = 0, visible: CGRect, margin: CGFloat, typing: Bool) -> CGRect? {
+        func shown(_ rect: CGRect) -> Bool { rect.minY >= visible.minY && rect.maxY <= visible.maxY }
+        func fits(_ rect: CGRect) -> Bool { rect.height <= visible.height }
         var typed = line.isNull || line.isInfinite ? field : line
         typed.origin.y = max(field.minY, min(typed.minY, field.maxY - typed.height))
         typed = typed.insetBy(dx: 0, dy: -margin)
-        if typing && shown(typed) { return nil }
         let whole = field.insetBy(dx: 0, dy: -margin)
-        let target = whole.height <= visible.height ? whole : typed
+        var toVerdict = whole
+        toVerdict.size.height = max(whole.height, part + margin * 2)
+        var typedToVerdict = typed
+        typedToVerdict.size.height = toVerdict.maxY - typed.minY
+        if typing && shown(part > 0 && fits(typedToVerdict) ? typedToVerdict : typed) { return nil }
+        let wanted = part > 0 ? [toVerdict, typedToVerdict, whole] : [whole]
+        let target = wanted.first(where: fits) ?? typed
         return shown(target) ? nil : target
+    }
+
+    /// What the page shows over the keyboard, and `past`: how far under the
+    /// upper edge of the keyboard's own row (`row`, in the page's coordinates)
+    /// the page's inset has the page end, less than nought where it ends
+    /// above. Where a row stands over the page, what the page shows ends at
+    /// that edge. With no row, or one whose upper edge is at or under the
+    /// page's lower edge, it ends where the inset says and `past` is nought.
+    nonisolated static func space(page: CGRect, shown: CGRect, row: CGFloat?) -> (visible: CGRect, past: CGFloat) {
+        guard let row else { return (shown, 0) }
+        let past = row < page.maxY ? shown.maxY - row : 0
+        var visible = shown
+        visible.size.height = max(0, shown.height - past)
+        return (visible, past)
+    }
+
+    /// What the system's scroll is asked for so that `target` comes to stand
+    /// in what the page shows: as much more below as the inset ends `past` the
+    /// row, never less than one point high.
+    nonisolated static func asked(_ target: CGRect, past: CGFloat) -> CGRect {
+        var asked = target
+        asked.size.height = max(1, target.height + past)
+        return asked
     }
 
     func makeUIView(context: Context) -> UITextView {
@@ -492,6 +556,7 @@ struct ReplyTextInput: UIViewRepresentable {
         view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear
         view.delegate = context.coordinator
+        if editable { view.inputAccessoryView = KeyboardDoneBar(for: view, theme: context.environment.theme) }
         context.coordinator.followKeyboard(for: view)
         return view
     }
@@ -500,6 +565,8 @@ struct ReplyTextInput: UIViewRepresentable {
         context.coordinator.changed = changed
         context.coordinator.margin = context.environment.theme.rowGap
         context.coordinator.reduceMotion = context.environment.accessibilityReduceMotion
+        context.coordinator.cover = context.environment.keyboardCover
+        context.coordinator.part = context.environment.draftPart
         if view.text != text { view.text = text }
         view.isEditable = editable
         view.textColor = UIColor(ink)
@@ -507,20 +574,25 @@ struct ReplyTextInput: UIViewRepresentable {
 
     static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {
         coordinator.stopFollowingKeyboard()
+        coordinator.cover?.ends(view)
     }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(changed: changed)
     }
 
-    /// Hands each change on, as typed, and keeps the field above the
-    /// keyboard.
+    /// Hands each change on, as typed, keeps the field above the keyboard,
+    /// and tells the page as its editing begins and ends.
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
         var changed: (String) -> Void
         /// The space kept around the field: the theme's, between cards.
         var margin: CGFloat = 0
         var reduceMotion = false
+        /// The page's own (#415); this field's removal is told to it too.
+        var cover: KeyboardCover?
+        /// What stays together over the keyboard with the field.
+        var part: DraftPart?
         /// Held from the field's making to its removal, never longer.
         private var keyboard: AnyCancellable?
 
@@ -531,6 +603,24 @@ struct ReplyTextInput: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             changed(textView.text ?? "")
             reveal(textView, typing: true)
+        }
+
+        /// While the field is edited, what is under it is followed as it grows
+        /// (a preview with a line more, a verdict that wraps): a turn of the
+        /// main queue later, once the page has it.
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if textView.isEditable { cover?.begins(textView) }
+            part?.grown = { [weak self, weak textView] in
+                DispatchQueue.main.async {
+                    guard let self, let textView else { return }
+                    self.reveal(textView, typing: true)
+                }
+            }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            cover?.ends(textView)
+            part?.grown = nil
         }
 
         /// The system says so each time the keyboard has come up, and again
@@ -551,17 +641,28 @@ struct ReplyTextInput: UIViewRepresentable {
             keyboard = nil
         }
 
-        /// Scrolls the page to `target`, while the field has the focus.
+        /// Scrolls the page to `target`, while the field has the focus: in one
+        /// step under Reduce Motion, and where the page has further to go than
+        /// it shows. The system's scroll goes by the page's inset, so it is
+        /// asked for as much more than the target as that inset ends under the
+        /// row.
         private func reveal(_ view: UITextView, typing: Bool) {
             guard view.isFirstResponder else { return }
             var parent = view.superview
             while let next = parent, !(next is UIScrollView) { parent = next.superview }
             guard let page = parent as? UIScrollView else { return }
             let caret = view.selectedTextRange.map { view.caretRect(for: $0.end) } ?? view.bounds
-            guard let target = ReplyTextInput.target(field: view.convert(view.bounds, to: page), line: view.convert(caret, to: page),
-                                                     visible: page.bounds.inset(by: page.adjustedContentInset), margin: margin,
-                                                     typing: typing) else { return }
-            page.scrollRectToVisible(target, animated: !reduceMotion)
+            let shown = page.bounds.inset(by: page.adjustedContentInset)
+            var edge: CGFloat?
+            if let row = view.inputAccessoryView, let screen = row.window?.screen {
+                edge = page.convert(row.convert(row.bounds, to: screen.coordinateSpace), from: screen.coordinateSpace).minY
+            }
+            let (visible, past) = ReplyTextInput.space(page: page.bounds, shown: shown, row: edge)
+            guard var target = ReplyTextInput.target(field: view.convert(view.bounds, to: page), line: view.convert(caret, to: page),
+                                                     part: part?.height ?? 0, visible: visible, margin: margin, typing: typing) else { return }
+            let isFar = max(visible.minY - target.minY, target.maxY - visible.maxY) > page.bounds.height
+            target = ReplyTextInput.asked(target, past: past)
+            page.scrollRectToVisible(target, animated: !reduceMotion && !isFar)
         }
     }
 }

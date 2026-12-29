@@ -220,6 +220,7 @@ import UIKit
     static let sheetFile = PendingRequestScreenTests.sheetFile
     static let screenFile = PendingRequestScreenTests.screenFile
     static let replyFile = "\(CloudKitStructureTests.appDir)/Screen/ReplyScreen.swift"
+    static let fieldFile = ReplyStructureTests.fieldFile
 
     /// The gate's button, whole: its one action asks the gate first.
     static let gateBody = "let use = TouchShield.Use(target: target, bytes: bytes, isOffered: isEnabled, isActive: isActive) "
@@ -285,7 +286,10 @@ import UIKit
         let screens: [Source] = app.filter { [screenFile, replyFile].contains($0.path) }
         failures += ReplyStructureTests.sites(#"(?<![.\w])(?:allow|deny|send)\b(?!:)|\bboard\.send\b|\bsend:"#, handedOn, screens,
                                               rule: "a screen hands an answer on through the gate alone")
-        let code: [Source] = ReplyStructureTests.code(app).filter { [screenFile, sheetFile, replyFile, gateFile].contains($0.path) }
+        // AMENDED (#415, deliberate): the file of the keyboard's row, a fifth
+        // (was: four).
+        let code: [Source] = ReplyStructureTests.code(app).filter { [screenFile, sheetFile, replyFile, gateFile, fieldFile].contains($0.path) }
+        if code.count != 5 { failures.append("a file with a button is not read (the search would be vacuous)") }
         for (path, text) in code {
             for pattern in [#"\baccessibilityAction\w*"#, #"\bkeyboardShortcut\b"#, #"\bonTapGesture\b"#, #"\bonSubmit\b"#, #"\bonLongPress\w*"#,
                             #"\bsimultaneousGesture\b"#, #"\bhighPriorityGesture\b"#] where CloudKitStructureTests.hits(pattern, in: text) {
@@ -321,5 +325,59 @@ import UIKit
             ("an answer from the main screen", ReplyStructureTests.mutate(app, "\(CloudKitStructureTests.appDir)/Screen/ReceiverScreen.swift") {
                 $0 + "\n@MainActor func spare(inbox: RequestInbox, id: PromptID) async { await inbox.deny(id) }" }),
         ], app, Self.gateFailures)
+    }
+
+    // MARK: The keyboard's row (#415)
+
+    /// Done's one action, whole, and the app's one site that puts a keyboard
+    /// away.
+    static let doneLine = "done = UIButton(type: .system, primaryAction: UIAction(title: Self.title) { [weak field] _ in field?.resignFirstResponder() })"
+    /// What the field tells its coordinator: that its text changed, and that
+    /// its editing began and ended.
+    static let fieldMethods: [String: [String: Int]] = ["Screen/ReplyScreen.swift": [
+        "func textViewDidChange(_ textView: UITextView) {": 1, "func textViewDidBeginEditing(_ textView: UITextView) {": 1,
+        "func textViewDidEndEditing(_ textView: UITextView) {": 1,
+    ]]
+    /// UIKit's other ways to act on a touch, a key or an accessibility action.
+    static let wayWords: [String] = [
+        #"\baddTarget\b"#, #"\baddAction\b"#, #"\b(?:UI)?\w*GestureRecognizer\w*"#, #"\b(?:UIKeyCommand|keyCommands|addKeyCommand)\b"#,
+        #"\b(?:presses|touches)(?:Began|Changed|Ended|Cancelled)\b"#, #"\b(?:accessibilityCustomActions|UIAccessibilityCustomAction)\b"#,
+        #"\baccessibilityActivate\b"#, #"\bsendActions?\b"#, #"\b(?:UIMenu|menu|UIContextMenuInteraction|UIEditMenuInteraction)\b"#,
+    ]
+    /// What the keyboard's file never names: nothing of it can send.
+    static let sendingWords = #"\b(?:send\w*|board|composer|gate|signer|terms|Reply(?:Board|Composer|Signer|Writer|Card)\w*|GatedButton|TouchGate|TouchShield|TouchTerms)\b"#
+
+    static func rowFailures(_ app: [Source]) -> [String] {
+        let code: [Source] = ReplyStructureTests.code(app)
+        let done: [String: [String: Int]] = ["Screen/ReplyFieldParts.swift": [doneLine: 1]]
+        var failures: [String] = ReplyStructureTests.sites(#"\bUIAction\b"#, done, app, rule: "the keyboard's row has one action")
+        failures += ReplyStructureTests.sites(#"\b(?:resignFirstResponder|endEditing)\b"#, done, app, rule: "Done alone puts the keyboard away")
+        failures += ReplyStructureTests.sites(#"\bfunc\s+(?:textView|scrollView)\w*"#, fieldMethods, app, rule: "the field tells three things")
+        for (path, text) in code where [replyFile, fieldFile].contains(path) {
+            failures += wayWords.filter { CloudKitStructureTests.hits($0, in: text) }.map { "\(path) acts another way: \($0)" }
+        }
+        let row: String = code.first { $0.path == fieldFile }?.text ?? ""
+        if row.isEmpty || CloudKitStructureTests.hits(sendingWords, in: row) { failures.append("the keyboard's file names what sends") }
+        return failures
+    }
+
+    @Test func theKeyboardsDoneIsTheRowsOneWayToAct() throws {
+        let app: [Source] = try CloudKitStructureTests.swiftFiles(under: CloudKitStructureTests.appDir)
+        #expect(Self.rowFailures(app).isEmpty, "\(Self.rowFailures(app))")
+        func plant(_ path: String, _ text: String) -> [Source] { ReplyStructureTests.mutate(app, path) { $0 + "\n" + text } }
+        func change(_ old: String, _ new: String) -> [Source] {
+            ReplyStructureTests.mutate(app, Self.fieldFile) { $0.replacingOccurrences(of: old, with: new) }
+        }
+        ReplyStructureTests.checkCanaries([
+            ("a second action", plant(Self.fieldFile, "@MainActor let spare = UIAction { _ in }")),
+            ("Done that types", change("field?.resignFirstResponder() })", "field?.resignFirstResponder(); field?.insertText(\"\\n\") })")),
+            ("Done that leaves the keyboard", change("field?.resignFirstResponder() })", "_ = field })")),
+            ("a tap on the row", plant(Self.fieldFile, "@MainActor func spare(v: UIView) { v.addGestureRecognizer(UITapGestureRecognizer()) }")),
+            ("a fourth thing the field tells", ReplyStructureTests.mutate(app, Self.replyFile) {
+                $0.replacingOccurrences(of: "        func textViewDidEndEditing(", with: "        func textViewDidChangeSelection(_ textView: UITextView) {}\n\n        func textViewDidEndEditing(") }),
+            ("send named beside Done", plant(Self.fieldFile, "@MainActor func spare(send: () -> Void) { send() }")),
+            ("a second site that puts the keyboard away", plant(PendingRequestScreenTests.screenFile, "@MainActor func spare(v: UIView) { v.endEditing(true) }")),
+        ], app, Self.rowFailures)
+        #expect(Self.rowFailures(plant(Self.fieldFile, "/// never a UIMenu, never a send\nlet spareSender = 1")).isEmpty)
     }
 }

@@ -291,8 +291,10 @@ import UIKit
 
     static func band(_ top: CGFloat, _ height: CGFloat) -> CGRect { CGRect(x: 32, y: top, width: 336, height: height) }
 
-    static func target(_ field: CGRect, line: CGRect, typing: Bool = false) -> CGRect? {
-        ReplyTextInput.target(field: field, line: line, visible: visible, margin: space, typing: typing)
+    /// AMENDED (#415, deliberate): with the height of what stays with the
+    /// field, none unless told (was: the field alone, as it is with none).
+    static func target(_ field: CGRect, line: CGRect, part: CGFloat = 0, typing: Bool = false) -> CGRect? {
+        ReplyTextInput.target(field: field, line: line, part: part, visible: visible, margin: space, typing: typing)
     }
 
     /// As the keyboard comes up, the whole field and its space are brought
@@ -368,13 +370,15 @@ import UIKit
 
     /// Fields on a page 600 points tall, its last 260 under the keyboard,
     /// each as the screen makes it, over a notification centre of its own.
+    /// AMENDED (#415, deliberate): with what stays with the first of them,
+    /// where a test gives one (was: the fields alone).
     @MainActor struct World {
         let page = Page(frame: CGRect(x: 0, y: 0, width: 400, height: 600))
         let center = NotificationCenter()
         let fields: [Field]
         let coordinators: [ReplyTextInput.Coordinator]
 
-        init(tops: [CGFloat]) {
+        init(tops: [CGFloat], part: DraftPart? = nil) {
             page.contentInsetAdjustmentBehavior = .never
             page.contentSize = CGSize(width: 400, height: 2000)
             page.contentInset.bottom = 260
@@ -394,6 +398,7 @@ import UIKit
                 coordinator.margin = ReplyScreenTests.space
                 coordinator.followKeyboard(for: field, center: center)
             }
+            coordinators.first?.part = part
         }
 
         func keyboardShown() { center.post(name: UIResponder.keyboardDidShowNotification, object: nil) }

@@ -42,6 +42,12 @@ import UIKit
             .sorted { $0.accessibilityFrame.minY < $1.accessibilityFrame.minY }
     }
 
+    /// Where what VoiceOver reads as `words` is on the screen: the last, where
+    /// more than one is.
+    static func frame(of words: String, in window: UIWindow) -> CGRect? {
+        elements(window).last { $0.accessibilityLabel == words }?.accessibilityFrame
+    }
+
     /// Where the lowest thing VoiceOver finds in `view` ends, in the window.
     static func lowest(in view: UIView) -> CGFloat? {
         elements(view).map(\.accessibilityFrame.maxY).max()
