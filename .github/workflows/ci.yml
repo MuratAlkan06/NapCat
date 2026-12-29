@@ -42,13 +42,24 @@ jobs:
         run: make
 
   ios-tests:
-    # A separate job, not a matrix leg: the leg names above are status-check
-    # contexts the ruleset matches. Builds the committed NapCatPhone.xcodeproj
-    # unsigned and runs its unit tests on a simulator picked at run time.
-    name: iOS tests
+    # Not legs of the matrix above: those names are status-check contexts the
+    # ruleset matches. Builds the committed NapCatPhone.xcodeproj unsigned and
+    # runs its unit tests on a simulator picked at run time.
+    # Two jobs side by side, each with its own build: the first runs the
+    # suites in SUITES below, the second every other suite.
+    name: ${{ matrix.name }}
     runs-on: macos-26
-    # At least 30% headroom: the slowest run took 38 min 43 s (#431).
-    timeout-minutes: 55
+    # At least 30% headroom over the 28 minutes the longer job should take:
+    # as one job it took 47 min 44 s (#434), 7 of them before the first test.
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: iOS tests (1 of 2)
+            filter: -only-testing
+          - name: iOS tests (2 of 2)
+            filter: -skip-testing
     steps:
       - name: Print runner inventory
         run: |
@@ -100,7 +111,23 @@ jobs:
       - name: Run iOS unit tests
         env:
           UDID: ${{ steps.sim.outputs.udid }}
+          FILTER: ${{ matrix.filter }}
+          # The five slowest suites, about half of the test time. This is the
+          # only list: one job runs these, the other skips exactly these, so a
+          # suite not named here, a new one included, runs in the second job.
+          SUITES: >-
+            AlertRowTests
+            LongNameTests
+            RecordPathStructureTests
+            RootSheetTests
+            CloudKitStructureTests
         run: |
+          set -euo pipefail
+          log=$RUNNER_TEMP/ios-tests.log
+          filters=()
+          for suite in $SUITES; do
+            filters+=("$FILTER:NapCatPhoneTests/$suite")
+          done
           xcodebuild \
             -project ios/NapCatPhone/NapCatPhone.xcodeproj \
             -scheme NapCatPhone \
@@ -108,4 +135,10 @@ jobs:
             -destination "id=$UDID" \
             -derivedDataPath "$RUNNER_TEMP/dd" \
             CODE_SIGNING_ALLOWED=NO \
-            test
+            "${filters[@]}" \
+            test 2>&1 | tee "$log"
+          # xcodebuild also exits 0 when its filters leave no test to run.
+          if ! grep -Eq 'Test run with [1-9][0-9]* tests? .*passed' "$log"; then
+            echo "::error title=No iOS test ran::xcodebuild exited 0 but reported no test run (no \"Test run with N tests ... passed\" line with N >= 1)"
+            exit 1
+          fi
