@@ -182,37 +182,51 @@ extension ReplyShieldTests {
     }
 
     @MainActor @Suite struct ReplyOverKeyboardTests {
-        /// The board's sheet on the whole screen, its field typed in, and what
-        /// the system says of the keyboard's place.
+        /// The board's sheet on the whole screen, a field of it typed in, and
+        /// what the system says of the keyboard's place.
         @MainActor final class Typing {
             let world: ReplyWorld
             let board: ReplyBoard
             let live: LiveView
             private(set) var keyboard: CGRect = .null
-            /// How long the page was waited for once the keyboard stood, until
-            /// it ended at the row: no turn where it did at the first look.
-            private(set) var turns = 0
+            /// How often the system has said that a keyboard stands.
+            private(set) var words = 0
             private var word: AnyCancellable?
+            private let cards: Int
 
-            init(text: DynamicTypeSize) throws {
+            /// With one card on the sheet, or two: a row reads the lower.
+            init(text: DynamicTypeSize, cards: Int = 1) throws {
+                self.cards = cards
                 world = try ReplyWorld()
                 board = ReplyBoardTests.board(world)
-                board.receive(ReplyClaims(offers: [try world.offer()], statuses: []))
+                let offers = [try world.offer(), try world.offer(slot: ReplyWorld.otherSlot, minted: ReplyWorld.minted + 30)]
+                board.receive(ReplyClaims(offers: Array(offers.prefix(cards)), statuses: []))
                 let screen: CGSize = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first).screen.bounds.size
                 live = try LiveView(ReplyShieldTests.sheet(board, world, TestUptime()), size: screen, text: text)
                 word = NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification).sink { [weak self] said in
                     self?.keyboard = (said.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .null
+                    self?.words += 1
                 }
                 live.window.makeKeyAndVisible()
             }
 
             func close() {
-                field?.resignFirstResponder()
+                fields.forEach { $0.resignFirstResponder() }
                 live.close()
             }
 
-            var field: UITextView? { ReplyFieldTests.field(in: live.view) }
-            var composer: ReplyComposer? { board.cards(at: world.clock.now).first?.composer }
+            /// The fields, from the top: the board's cards stand in that order.
+            var fields: [UITextView] {
+                func all(_ view: UIView) -> [UITextView] { ((view as? UITextView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
+                return all(live.view).sorted { $0.convert($0.bounds, to: nil).minY < $1.convert($1.bounds, to: nil).minY }
+            }
+            func composer(of field: UITextView) -> ReplyComposer? {
+                zip(fields, board.cards(at: world.clock.now)).first { $0.0 === field }?.1.composer
+            }
+
+            /// The lowest card's, which a row reads.
+            var field: UITextView? { fields.last }
+            var composer: ReplyComposer? { field.flatMap(composer) }
 
             /// The place the page shows, and what its field is told of the part
             /// that stays together: the page's own measure.
@@ -225,52 +239,111 @@ extension ReplyShieldTests {
                                line: field.convert(caret, to: page), part: coordinator.part?.height ?? 0, margin: coordinator.margin)
             }
 
-            /// Where the keyboard's row is drawn on the screen: the upper edge of
-            /// all that stands over the page.
-            var row: CGRect { field?.inputAccessoryView.map { $0.convert($0.bounds, to: live.window.screen.coordinateSpace) } ?? .null }
-
-            /// Where the page ends over the keyboard, by its own measure.
-            func end() throws -> CGFloat {
-                let measure = try self.measure()
-                return measure.page.convert(measure.visible, to: nil).maxY
+            /// Where the keyboard's row is drawn on the screen, over the keyboard.
+            var row: CGRect {
+                guard let row = field?.inputAccessoryView, row.window != nil else { return .null }
+                return row.convert(row.bounds, to: live.window.screen.coordinateSpace)
             }
 
-            /// Where all of these stand, for a row that fails.
+            /// Where all of these stand, for the line a row prints and for one
+            /// that fails. `past` is how far under the row's upper edge the page
+            /// ends by its own inset: no row asks for it.
             func places() throws -> String {
-                let (end, offset): (CGFloat, CGFloat) = (try self.end(), try self.measure().page.contentOffset.y)
-                let page = "the page ends at \(end) (waited for: \(turns) turns)"
-                return "\(page), its keyboard's row is at \(row), the keyboard was said to be at \(keyboard), the page is scrolled to \(offset)"
+                let measure = try self.measure()
+                let end: CGFloat = measure.page.convert(measure.visible, to: nil).maxY
+                let page = "past \(String(format: "%.1f", end - row.minY)): the page's inset ends at \(end)"
+                return "\(page), its keyboard's row is at \(row), the keyboard was said to be at \(keyboard), the page is scrolled to \(measure.page.contentOffset.y)"
             }
 
-            /// Puts the focus into the field once the keyboard before has gone,
-            /// and waits until the system says that a keyboard stands and the
-            /// page ends where its row begins. A software keyboard: taller than
-            /// the row.
-            func begins() async throws {
-                _ = try await Accessible.wait(live) { self.field != nil && Keyboard.system.isAway }
+            /// The room on the screen, from the top of what the page shows down
+            /// to the upper edge of what stands over it: the keyboard's row as it
+            /// is drawn, or the keyboard as the system said it, where that is
+            /// higher. The row has to stand.
+            func room() throws -> (top: CGFloat, over: CGFloat) {
+                let (measure, row, places) = (try self.measure(), self.row, try self.places())
+                let stands: Bool = !row.isNull && row.width == live.window.bounds.width && row.minY < live.window.screen.bounds.maxY
+                try #require(stands, "vacuity: the keyboard's row stands: \(places)")
+                return (measure.page.convert(measure.visible, to: nil).minY, min(row.minY, keyboard.minY))
+            }
+
+            /// Puts the focus into the lowest field, or the one given, once the
+            /// keyboard before has gone.
+            func begins(_ given: UITextView? = nil) async throws {
+                _ = try await Accessible.wait(live) { self.fields.count == self.cards && Keyboard.system.isAway }
                 try #require(Keyboard.system.isAway, "vacuity: the keyboard before has gone")
-                let field: UITextView = try #require(self.field)
+                let field: UITextView = try #require(given ?? self.field)
+                let isSaid: Bool = try await takes(field)
+                try hasKeyboard(field, isSaid)
+            }
+
+            /// Puts the focus into `field`, wherever it was, and waits for the
+            /// keyboard. Whether the system said that one stands.
+            func takes(_ field: UITextView) async throws -> Bool {
+                let before: Int = words
                 try #require(field.becomeFirstResponder())
-                _ = try await Accessible.wait(live) { !self.keyboard.isNull }
+                return try await settles(after: before)
+            }
+
+            /// Until the system says once more that a keyboard stands, for the
+            /// turn after it, in which the page moves, and until the page has come
+            /// to rest.
+            private func settles(after before: Int) async throws -> Bool {
+                let isSaid: Bool = try await Accessible.wait(live) { self.words > before }
+                await ReplyScreenTests.turn()
+                try await rests()
+                return isSaid
+            }
+
+            /// A software keyboard: taller than the row.
+            private func hasKeyboard(_ field: UITextView, _ isSaid: Bool) throws {
                 let height: CGFloat = try #require(field.inputAccessoryView).bounds.height
-                try #require(!keyboard.isNull && keyboard.height > height, "vacuity: a software keyboard stood: \(keyboard), the row \(height) high")
-                var looks = 0
-                let isKnown: Bool = try await Accessible.wait(live) {
-                    looks += 1
-                    return AnswerPlacesTests.same(try self.end(), self.row.minY)
+                try #require(isSaid && !keyboard.isNull && keyboard.height > height, "vacuity: a software keyboard stood: \(keyboard), the row \(height) high")
+            }
+
+            /// Done over the keyboard.
+            func done() throws {
+                KeyboardDoneTests.tap(try KeyboardDoneTests.bar(of: try #require(field)))
+            }
+
+            /// Done; and in the turn of the main queue after the system says that
+            /// the keyboard will go, the same field takes the focus again.
+            func doneAndAgain() async throws {
+                let (field, before): (UITextView, Int) = (try #require(self.field), words)
+                var hadGone: Bool?
+                let word = NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification).first().receive(on: DispatchQueue.main).sink { _ in
+                    hadGone = Keyboard.system.isAway
+                    field.becomeFirstResponder()
                 }
-                turns = looks - 1
-                let places: String = try self.places()
-                try #require(isKnown, "vacuity: the page ends where the keyboard's row begins: \(places)")
+                defer { word.cancel() }
+                try done()
+                _ = try await Accessible.wait(live) { hadGone != nil }
+                try #require(hadGone == false, "vacuity: the system says that the keyboard will go, and not yet that it has gone")
+                try #require(field.isFirstResponder)
+                let isSaid: Bool = try await settles(after: before)
+                try hasKeyboard(field, isSaid)
             }
 
             /// Types `text` in place of what stands, and waits until the page has
             /// it and has come to rest.
-            func types(_ text: String) async throws {
-                let field: UITextView = try #require(self.field)
+            func types(_ text: String, in given: UITextView? = nil) async throws {
+                let field: UITextView = try #require(given ?? self.field)
                 field.selectedTextRange = field.textRange(from: field.beginningOfDocument, to: field.endOfDocument)
                 field.insertText(text)
+                try #require(composer(of: field)?.text == text, "vacuity: the board has the reply")
+                try await rests()
+            }
+
+            /// Types one character more, at the end of what stands.
+            func typesOneMore() async throws {
+                let field: UITextView = try #require(self.field)
+                let text: String = field.text + "s"
+                field.insertText("s")
                 try #require(composer?.text == text, "vacuity: the board has the reply")
+                try await rests()
+            }
+
+            /// Until the page has come to rest.
+            private func rests() async throws {
                 var (place, still) = (CGFloat.nan, 0)
                 let isAtRest: Bool = try await Accessible.wait(live) {
                     let now: CGFloat = try self.measure().page.contentOffset.y
@@ -287,10 +360,35 @@ extension ReplyShieldTests {
         static let wrapped = "Run the tests again, and tell me which of them fail and why."
         static let refused = "/yes"
 
+        /// Reads the page as it stands: the line being typed in the room over the
+        /// keyboard; and wherever the three fit there, the field, the whole
+        /// preview and the verdict in it, in that order. At the default text size
+        /// they fit. Whether they do is the height that stays together, by the
+        /// page's own measure, against the room as it is on the screen.
+        static func reads(_ typing: Typing, _ size: DynamicTypeSize, _ state: String) throws {
+            let (measure, window) = (try typing.measure(), typing.live.window)
+            let composer: ReplyComposer = try #require(typing.composer)
+            let verdict: PhoneLine = ReplyScreen.verdictLine(composer.verdict)
+            let (top, over): (CGFloat, CGFloat) = try typing.room()
+            let line: CGRect = measure.page.convert(measure.line, to: nil)
+            let isWhole: Bool = measure.part + 2 * measure.margin <= over - top
+            let name = "\(state), \(size), \(composer.verdict): \(isWhole ? "the three" : "the line being typed")"
+            let places: String = try typing.places()
+            print("over the keyboard, \(Int(window.bounds.width)) points wide, \(name); \(places)")
+            #expect(size != .large || isWhole, "\(name): the three fit at the default size")
+            #expect(line.minY >= top && line.maxY <= over, "\(name): the line at \(line), the page from \(top); \(places)")
+            guard isWhole else { return }
+            let preview: CGRect = try #require(Accessible.frame(of: composer.text, in: window), "\(name): the preview")
+            let below: CGRect = try #require(Accessible.frame(of: verdict.spoken, in: window), "\(name): the verdict")
+            let field: CGRect = measure.page.convert(measure.field, to: nil)
+            #expect(field.minY >= top && field.maxY <= preview.minY && preview.maxY <= below.minY && below.maxY <= over,
+                    "\(name): the field \(field), the preview \(preview), the verdict \(below), the page from \(top); \(places)")
+        }
+
         /// Over a real keyboard: a short, a wrapped and a refused reply keep the
         /// field, the whole preview and the verdict over it, wherever the three
-        /// fit by the page's own measure; where they do not, the page brings the
-        /// line being typed there. At the default text size they fit.
+        /// fit; where they do not, the page brings the line being typed there. At
+        /// the default text size they fit.
         @Test(arguments: DynamicTypeSize.allCases.filter { $0 >= .large }) func thePreviewAndTheVerdictStayOverTheKeyboard(_ size: DynamicTypeSize) async throws {
             try await Accessible.on {
                 let typing = try Typing(text: size)
@@ -298,24 +396,7 @@ extension ReplyShieldTests {
                 try await typing.begins()
                 for text in [Self.short, Self.wrapped, Self.refused] {
                     try await typing.types(text)
-                    let (measure, window) = (try typing.measure(), typing.live.window)
-                    let composer: ReplyComposer = try #require(typing.composer)
-                    let verdict: PhoneLine = ReplyScreen.verdictLine(composer.verdict)
-                    let over: CGFloat = typing.keyboard.minY
-                    let top: CGFloat = measure.page.convert(measure.visible, to: nil).minY
-                    let line: CGRect = measure.page.convert(measure.line, to: nil)
-                    let isWhole: Bool = measure.part + 2 * measure.margin <= measure.visible.height
-                    let name = "\(size), \(composer.verdict): \(isWhole ? "the three" : "the line being typed")"
-                    let places: String = try typing.places()
-                    print("over the keyboard, \(Int(window.bounds.width)) points wide, \(name); \(places)")
-                    #expect(size != .large || isWhole, "\(name): the three fit at the default size")
-                    #expect(line.minY >= top && line.maxY <= over, "\(name): the line at \(line), the page from \(top); \(places)")
-                    guard isWhole else { continue }
-                    let preview: CGRect = try #require(Accessible.frame(of: text, in: window), "\(name): the preview")
-                    let below: CGRect = try #require(Accessible.frame(of: verdict.spoken, in: window), "\(name): the verdict")
-                    let field: CGRect = measure.page.convert(measure.field, to: nil)
-                    #expect(field.minY >= top && field.maxY <= preview.minY && preview.maxY <= below.minY && below.maxY <= over,
-                            "\(name): the field \(field), the preview \(preview), the verdict \(below), the page from \(top); \(places)")
+                    try Self.reads(typing, size, "one card's first keyboard")
                 }
             }
         }
@@ -333,13 +414,80 @@ extension ReplyShieldTests {
                 let text: String = (1...30).map { "line \($0)" }.joined(separator: "\n")
                 try await typing.types(text)
                 let measure = try typing.measure()
-                try #require(measure.part + 2 * measure.margin > measure.visible.height, "vacuity: it is too long for the space")
-                let (top, over) = (measure.page.convert(measure.visible, to: nil).minY, typing.keyboard.minY)
+                let (top, over): (CGFloat, CGFloat) = try typing.room()
+                try #require(measure.part + 2 * measure.margin > over - top, "vacuity: it is too long for the space")
                 let line: CGRect = measure.page.convert(measure.line, to: nil)
                 let places: String = try typing.places()
+                print("over the keyboard, \(Int(typing.live.window.bounds.width)) points wide, one card's thirty lines, \(size): the line being typed; \(places)")
                 #expect(line.minY >= top && line.maxY <= over, "\(size): the line at \(line), the page from \(top); \(places)")
                 let preview: CGRect = try #require(Accessible.frame(of: text, in: typing.live.window))
                 #expect(preview.height > 29 * one.height, "\(size): thirty lines, \(preview.height) high, and one is \(one.height)")
+            }
+        }
+
+        // MARK: A keyboard after the first
+
+        /// The same field again after Done, on one page: its second and its third
+        /// keyboard, each once the one before has gone, find the reply over the
+        /// keyboard as the first did, and with one character more.
+        @Test(arguments: [DynamicTypeSize.large, .xLarge, .accessibility5]) func theSameFieldAfterDoneIsBroughtOverTheKeyboardAgain(_ size: DynamicTypeSize) async throws {
+            try await Accessible.on {
+                let typing = try Typing(text: size, cards: 2)
+                defer { typing.close() }
+                try await typing.begins()
+                try await typing.types(Self.wrapped)
+                try Self.reads(typing, size, "the same field after Done, keyboard 1")
+                for keyboard in 2...3 {
+                    try typing.done()
+                    try await typing.begins()
+                    try Self.reads(typing, size, "the same field after Done, keyboard \(keyboard)")
+                    try await typing.typesOneMore()
+                    try Self.reads(typing, size, "the same field after Done, keyboard \(keyboard), a character more")
+                }
+            }
+        }
+
+        /// The focus goes straight from the upper card's field to the lower one's,
+        /// which holds a reply, on the page's first keyboard and on the one that
+        /// comes up after a Done: the lower one's reply is brought over the
+        /// keyboard each time.
+        @Test(arguments: [DynamicTypeSize.large, .xLarge]) func anotherCardsFieldIsBroughtOverTheKeyboard(_ size: DynamicTypeSize) async throws {
+            try await Accessible.on {
+                let typing = try Typing(text: size, cards: 2)
+                defer { typing.close() }
+                typing.board.edit(ReplyWorld.slot, text: Self.wrapped)
+                let isThere: Bool = try await Accessible.wait(typing.live) { typing.fields.count == 2 && typing.field?.text == Self.wrapped }
+                try #require(isThere, "vacuity: the lower card holds the reply")
+                let (upper, lower) = (typing.fields[0], typing.fields[1])
+                try await typing.begins(upper)
+                try await typing.types(Self.short, in: upper)
+                for time in 1...2 {
+                    if time > 1 {
+                        try typing.done()
+                        try await typing.begins(upper)
+                    }
+                    let isSaid: Bool = try await typing.takes(lower)
+                    let state = "another card's field, time \(time), \(isSaid ? "said" : "not said") to stand again"
+                    try Self.reads(typing, size, state)
+                    try await typing.typesOneMore()
+                    try Self.reads(typing, size, state + ", a character more")
+                }
+            }
+        }
+
+        /// Done, and the same field again while its keyboard leaves: the reply is
+        /// brought over the keyboard that comes back.
+        @Test(arguments: [DynamicTypeSize.large, .xLarge]) func theFieldAgainAsItsKeyboardLeavesIsBroughtOverIt(_ size: DynamicTypeSize) async throws {
+            try await Accessible.on {
+                let typing = try Typing(text: size, cards: 2)
+                defer { typing.close() }
+                try await typing.begins()
+                try await typing.types(Self.wrapped)
+                try Self.reads(typing, size, "the field as its keyboard leaves, before")
+                try await typing.doneAndAgain()
+                try Self.reads(typing, size, "the field as its keyboard leaves, again")
+                try await typing.typesOneMore()
+                try Self.reads(typing, size, "the field as its keyboard leaves, again, a character more")
             }
         }
 
