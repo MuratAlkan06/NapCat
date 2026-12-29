@@ -461,7 +461,9 @@ private struct ReplyCardView: View {
 /// the three fit (#415): as the keyboard comes up, and as the reply is typed
 /// or what is under the field grows, if the line being typed or the verdict
 /// has left the screen; only while it has the focus, and without animation
-/// under Reduce Motion or over more than one page.
+/// under Reduce Motion or over more than one page. Over the page, the
+/// keyboard's own row is where the page ends: what fits and what is in sight
+/// are judged above that row's upper edge.
 ///
 /// While it can be typed in, the keyboard's own row with Done stands over the
 /// keyboard, and the page is told as its editing begins and ends (#415). A
@@ -515,6 +517,29 @@ struct ReplyTextInput: UIViewRepresentable {
         let wanted = part > 0 ? [toVerdict, typedToVerdict, whole] : [whole]
         let target = wanted.first(where: fits) ?? typed
         return shown(target) ? nil : target
+    }
+
+    /// What the page shows over the keyboard, and `past`: how far under the
+    /// upper edge of the keyboard's own row (`row`, in the page's coordinates)
+    /// the page's inset has the page end, less than nought where it ends
+    /// above. Where a row stands over the page, what the page shows ends at
+    /// that edge. With no row, or one whose upper edge is at or under the
+    /// page's lower edge, it ends where the inset says and `past` is nought.
+    nonisolated static func space(page: CGRect, shown: CGRect, row: CGFloat?) -> (visible: CGRect, past: CGFloat) {
+        guard let row else { return (shown, 0) }
+        let past = row < page.maxY ? shown.maxY - row : 0
+        var visible = shown
+        visible.size.height = max(0, shown.height - past)
+        return (visible, past)
+    }
+
+    /// What the system's scroll is asked for so that `target` comes to stand
+    /// in what the page shows: as much more below as the inset ends `past` the
+    /// row, never less than one point high.
+    nonisolated static func asked(_ target: CGRect, past: CGFloat) -> CGRect {
+        var asked = target
+        asked.size.height = max(1, target.height + past)
+        return asked
     }
 
     func makeUIView(context: Context) -> UITextView {
@@ -611,17 +636,25 @@ struct ReplyTextInput: UIViewRepresentable {
 
         /// Scrolls the page to `target`, while the field has the focus: in one
         /// step under Reduce Motion, and where the page has further to go than
-        /// it shows.
+        /// it shows. The system's scroll goes by the page's inset, so it is
+        /// asked for as much more than the target as that inset ends under the
+        /// row.
         private func reveal(_ view: UITextView, typing: Bool) {
             guard view.isFirstResponder else { return }
             var parent = view.superview
             while let next = parent, !(next is UIScrollView) { parent = next.superview }
             guard let page = parent as? UIScrollView else { return }
             let caret = view.selectedTextRange.map { view.caretRect(for: $0.end) } ?? view.bounds
-            let visible = page.bounds.inset(by: page.adjustedContentInset)
-            guard let target = ReplyTextInput.target(field: view.convert(view.bounds, to: page), line: view.convert(caret, to: page),
+            let shown = page.bounds.inset(by: page.adjustedContentInset)
+            var edge: CGFloat?
+            if let row = view.inputAccessoryView, let screen = row.window?.screen {
+                edge = page.convert(row.convert(row.bounds, to: screen.coordinateSpace), from: screen.coordinateSpace).minY
+            }
+            let (visible, past) = ReplyTextInput.space(page: page.bounds, shown: shown, row: edge)
+            guard var target = ReplyTextInput.target(field: view.convert(view.bounds, to: page), line: view.convert(caret, to: page),
                                                      part: part?.height ?? 0, visible: visible, margin: margin, typing: typing) else { return }
             let isFar = max(visible.minY - target.minY, target.maxY - visible.maxY) > page.bounds.height
+            target = ReplyTextInput.asked(target, past: past)
             page.scrollRectToVisible(target, animated: !reduceMotion && !isFar)
         }
     }

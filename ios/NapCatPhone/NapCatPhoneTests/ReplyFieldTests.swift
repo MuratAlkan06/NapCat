@@ -81,6 +81,89 @@ import UIKit
         }
     }
 
+    /// With no row over the keyboard, or one that begins at the page's lower
+    /// edge or under it, the page ends where its inset says, however much that
+    /// is, and what is brought into sight is asked for as it is.
+    @Test func withNoRowOverThePageItEndsWhereItsInsetSays() throws {
+        let page = CGRect(x: 0, y: 300, width: 400, height: 800)
+        for top: CGFloat in [0, 60] {
+            for bottom in stride(from: CGFloat(0), through: 700, by: 20) {
+                let shown: CGRect = page.inset(by: UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0))
+                for row: CGFloat? in [nil, page.maxY, page.maxY + 0.5, page.maxY + 44, page.maxY + 400] {
+                    let (visible, past) = ReplyTextInput.space(page: page, shown: shown, row: row)
+                    let name = "\(top) \(bottom) \(String(describing: row))"
+                    #expect(visible == shown && past == 0, "\(name): \(visible), \(past)")
+                    let found: CGRect? = ReplyTextInput.target(field: Self.band(1_300, 88), line: Self.band(1_308, 20), part: 200, visible: visible,
+                                                               margin: ReplyScreenTests.space, typing: false)
+                    let target: CGRect = try #require(found, "vacuity: it is out of sight")
+                    #expect(ReplyTextInput.asked(target, past: past) == target, "\(name): \(target)")
+                }
+            }
+        }
+    }
+
+    /// Where the row stands over the page, what the page shows ends at the
+    /// row's upper edge, whether the inset has the page end over that edge, at
+    /// it or under it; `past` is the one less the other. It is never less than
+    /// nought high.
+    @Test func thePageEndsAtTheRowOverTheKeyboard() {
+        let (page, top): (CGRect, CGFloat) = (CGRect(x: 0, y: 300, width: 400, height: 800), 360)
+        for row in stride(from: CGFloat(340), to: page.maxY, by: 20) {
+            for wanted in stride(from: CGFloat(-120), through: 120, by: 10) where row + wanted >= top && row + wanted <= page.maxY {
+                let shown = CGRect(x: 0, y: top, width: 400, height: row + wanted - top)
+                let (visible, past) = ReplyTextInput.space(page: page, shown: shown, row: row)
+                #expect(past == wanted, "\(row) \(wanted): \(past)")
+                #expect(visible == CGRect(x: 0, y: top, width: 400, height: max(0, row - top)), "\(row) \(wanted): \(visible)")
+            }
+        }
+    }
+
+    /// The system's scroll, as its page has it: nothing where the rectangle is
+    /// inside what the inset shows, else the least way that puts it there. A
+    /// model, the test's own; the tests over a real keyboard have the real one.
+    static func way(to asked: CGRect, in shown: CGRect) -> CGFloat {
+        if asked.minY >= shown.minY && asked.maxY <= shown.maxY { return 0 }
+        return asked.maxY > shown.maxY ? asked.maxY - shown.maxY : asked.minY - shown.minY
+    }
+
+    /// Over many heights of the field, of what is under it and of the room over
+    /// the row, with the page's inset ending up to 120 points over the row and
+    /// under it: what the system is asked for leaves what has to come into
+    /// sight in the room over the row. Where the inset ends at the row, that is
+    /// asked for as it is.
+    @Test func whatTheSystemIsAskedForStandsOverTheRow() {
+        let (space, page): (CGFloat, CGRect) = (ReplyScreenTests.space, CGRect(x: 0, y: 40, width: 400, height: 1_000))
+        var brought: [CGFloat: Int] = [:]
+        for room: CGFloat in [180, 260, 440, 700] {
+            let row: CGFloat = 100 + room
+            for past: CGFloat in [-120, -78, -44, -34, -1, 0, 1, 34, 44, 78, 120] {
+                let shown = CGRect(x: 0, y: 100, width: 400, height: room + past)
+                let over = ReplyTextInput.space(page: page, shown: shown, row: row)
+                for (top, height): (CGFloat, CGFloat) in [900, 240, -800].flatMap({ top in [88, 180, 409].map { (top, $0) } }) {
+                    for part in stride(from: height + 40, through: 1_000, by: 20) {
+                        for offset in stride(from: CGFloat(8), through: height - 28, by: 20) {
+                            for typing in [false, true] {
+                                let found: CGRect? = ReplyTextInput.target(field: Self.band(top, height), line: Self.band(top + offset, 20), part: part,
+                                                                           visible: over.visible, margin: space, typing: typing)
+                                guard let target = found else { continue }
+                                func name() -> String { "\(room) \(past) \(top) \(height) \(part) \(offset) \(typing)" }
+                                let asked: CGRect = ReplyTextInput.asked(target, past: over.past)
+                                let way: CGFloat = Self.way(to: asked, in: shown)
+                                guard target.minY - way >= 100, target.maxY - way <= row else {
+                                    Issue.record("\(name()): \(target), asked for as \(asked) and moved by \(way), is not between 100 and \(row)")
+                                    return
+                                }
+                                guard past != 0 || asked == target else { Issue.record("\(name()): \(asked), not \(target)"); return }
+                                brought[past, default: 0] += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #expect(brought.count == 11 && brought.values.allSatisfy { $0 > 1_000 }, "vacuity: something was brought at each: \(brought)")
+    }
+
     // MARK: When the page moves
 
     /// While the field is edited, a verdict that moved (a preview with a line

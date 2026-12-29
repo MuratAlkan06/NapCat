@@ -665,8 +665,8 @@ import Testing
     /// keyboard followed for this view alone, one turn of the main queue
     /// after the system says it is up, and let go of with it; the space
     /// around it from the theme and Reduce Motion from the environment, read
-    /// at every update; the focus asked for first; one scroll, the system's
-    /// own.
+    /// at every update; the focus asked for first; the page's end over the
+    /// keyboard reckoned in one place; one scroll, the system's own.
     static let keyboardPins: [(head: String, body: String, what: String)] = [
         ("func makeUIView(context: Context) -> UITextView {",
          "let view = UITextView() Self.configure(view) view.font = UIFont.preferredFont(forTextStyle: .body) "
@@ -708,12 +708,31 @@ import Testing
             // AMENDED (#415, deliberate): the height of what stays with the
             // field handed on, and no animation over more than one page (was:
             // the field alone, animated however far).
-            + "let visible = page.bounds.inset(by: page.adjustedContentInset) "
-            + "guard let target = ReplyTextInput.target(field: view.convert(view.bounds, to: page), line: view.convert(caret, to: page), "
+            // AMENDED (#415, deliberate): the page's end taken from the
+            // keyboard's own row where it stands over the page, and as much
+            // more asked of the system (was: the inset's end, and the target
+            // as it is).
+            + "let shown = page.bounds.inset(by: page.adjustedContentInset) var edge: CGFloat? if let row = view.inputAccessoryView, let screen = row.window?.screen { "
+            + "edge = page.convert(row.convert(row.bounds, to: screen.coordinateSpace), from: screen.coordinateSpace).minY } "
+            + "let (visible, past) = ReplyTextInput.space(page: page.bounds, shown: shown, row: edge) "
+            + "guard var target = ReplyTextInput.target(field: view.convert(view.bounds, to: page), line: view.convert(caret, to: page), "
             + "part: part?.height ?? 0, visible: visible, margin: margin, typing: typing) else { return } "
             + "let isFar = max(visible.minY - target.minY, target.maxY - visible.maxY) > page.bounds.height "
+            + "target = ReplyTextInput.asked(target, past: past) "
             + "page.scrollRectToVisible(target, animated: !reduceMotion && !isFar)", "the page's one scroll"),
+        // #415: the page's end over the keyboard, whole.
+        ("nonisolated static func space(page: CGRect, shown: CGRect, row: CGFloat?) -> (visible: CGRect, past: CGFloat) {",
+         "guard let row else { return (shown, 0) } let past = row < page.maxY ? shown.maxY - row : 0 var visible = shown "
+            + "visible.size.height = max(0, shown.height - past) return (visible, past)", "the page's end over the keyboard"),
+        ("nonisolated static func asked(_ target: CGRect, past: CGFloat) -> CGRect {",
+         "var asked = target asked.size.height = max(1, target.height + past) return asked", "the page's end over the keyboard, asked of the system"),
     ]
+    /// The keyboard's row is named twice in the app (#415): where it is handed
+    /// to its field, and where the page's one scroll reads its place.
+    static let rowSites: [String: Int] = CloudKitStructureTests.appSites(["Screen/ReplyScreen.swift": [
+        "if editable { view.inputAccessoryView = KeyboardDoneBar(for: view, theme: context.environment.theme) }": 1,
+        "if let row = view.inputAccessoryView, let screen = row.window?.screen {": 1,
+    ]])
     /// The app's one follower of the keyboard and its one scroll by code.
     /// AMENDED (#415, deliberate): and the page's one reading of the word that
     /// the keyboard has gone, in the turn it is said (was: the follower alone).
@@ -772,6 +791,8 @@ import Testing
                                                            rule: "one field follows the keyboard up, and the page reads that it has gone")
         failures += CloudKitStructureTests.appSiteFailures(#"\b(?:scrollRectToVisible|setContentOffset|contentOffset|scrollTo)\b"#, in: code(app),
                                                            allowed: scrollSites, rule: "one scroll by code, without animation under Reduce Motion")
+        failures += CloudKitStructureTests.appSiteFailures(#"\binputAccessoryView\b"#, in: code(app), allowed: rowSites,
+                                                           rule: "the keyboard's row is handed to its field, and its place is read by the one scroll")
         let screen = SettingsReachabilityTests.flat(text(screenFile, in: app))
         for (shape, count) in screenShapes where CloudKitStructureTests.occurrences(of: shape, in: screen) != count {
             failures.append("the reply screen holds '\(shape)' \(count) times")
@@ -812,7 +833,7 @@ import Testing
             ("the line being typed not followed", screen("            reveal(textView, typing: true)\n", "")),
             ("the keyboard not followed", screen("        context.coordinator.followKeyboard(for: view)\n", "")),
             ("the keyboard followed past the field", screen("        coordinator.stopFollowingKeyboard()\n", "")),
-            // AMENDED (#415, deliberate): eleven new (was: none).
+            // AMENDED (#415, deliberate): sixteen new (was: none).
             ("a long way with animation", screen("animated: !reduceMotion && !isFar)", "animated: !reduceMotion)")),
             ("the verdict left out of the scroll", screen("part: part?.height ?? 0, ", "")),
             ("the verdict followed past the focus", screen("            part?.grown = nil\n", "")),
@@ -822,6 +843,12 @@ import Testing
             ("the removal not told", screen("        coordinator.cover?.ends(view)\n", "")),
             ("the row handed to every field", screen("        if editable { view.inputAccessoryView = KeyboardDoneBar(for: view, theme: context.environment.theme) }\n",
                                                      "        view.inputAccessoryView = KeyboardDoneBar(for: view, theme: context.environment.theme)\n")),
+            ("the page's end left to the inset", screen("shown: shown, row: edge)", "shown: shown, row: nil)")),
+            ("the row counted where it stands under the page", screen("row < page.maxY ? shown.maxY - row : 0", "shown.maxY - row")),
+            ("what is asked of the system not made longer", screen("            target = ReplyTextInput.asked(target, past: past)\n", "")),
+            ("the three judged to fit by the inset", screen("visible: visible, margin: margin", "visible: shown, margin: margin")),
+            ("the row's place read in a second place", Self.mutate(app, Self.settingsFile) {
+                $0 + "\nfunc spare(v: UITextView) -> CGFloat? { v.inputAccessoryView?.frame.minY }" }),
             ("a second reading of the word that the keyboard has gone", Self.mutate(app, Self.screenFile) {
                 $0 + "\nlet spare = NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)" }),
             ("the word that the keyboard has come up read by the page", Self.mutate(app, Self.fieldFile) {
