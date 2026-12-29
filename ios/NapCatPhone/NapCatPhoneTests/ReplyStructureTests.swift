@@ -911,6 +911,8 @@ import Testing
     /// The draft's part of a card, whole: the field, the preview and the
     /// verdict of one draft, measured together, at most the frozen line, and
     /// then Send, handed that draft's bytes and on offer by two lines.
+    /// AMENDED (#415, deliberate): the line in Send's place in Send's least
+    /// height (was: at its own height).
     static let draftHead = "@ViewBuilder private func draft(_ composer: ReplyComposer) -> some View {"
     static let draftBody = "header(ReplyScreen.draftHeader) VStack(alignment: .leading, spacing: theme.innerGap * 2) { written(composer) } "
         + ".environment(\\.draftPart, part) .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { part.height = $0 } "
@@ -925,7 +927,7 @@ import Testing
         + "GatedButton(target: card.slot, bytes: composer.bytes, terms: terms, action: { send(card.slot) }) { "
         + "Text(verbatim: ReplyScreen.sendTitle(kind, again: composer.isFrozen)) } .buttonStyle(RequestButtonStyle(emphasis: .accent)) "
         + ".disabled(!card.canSend) " + sendWaits + " } else { "
-        + "CaptionLine(line: ReplyScreen.unavailableLine(biometry.kind)) }"
+        + "CaptionLine(line: ReplyScreen.unavailableLine(biometry.kind)) .frame(minHeight: theme.minTouchTarget) .padding(.vertical, theme.innerGap) }"
 
     static func coverFailures(_ app: [Source]) -> [String] {
         var failures: [String] = pinned(coverHead, coverBody, in: fieldFile, app, what: "what the page knows of the keyboard")
@@ -952,6 +954,10 @@ import Testing
         }
         let line = "            .disabled(keyboardCover?.isUp != false)\n"
         let verdict = "        CaptionLine(line: ReplyScreen.verdictLine(composer.verdict))\n"
+        /// The room of the line in Send's place, and the end of the branch it
+        /// stands in.
+        let room = "                .frame(minHeight: theme.minTouchTarget)\n                .padding(.vertical, theme.innerGap)\n"
+        let end = room + "        }\n"
         Self.checkCanaries([
             ("Send on offer whatever the keyboard", screen(line, "")),
             ("nothing known counts as gone", screen("keyboardCover?.isUp != false", "keyboardCover?.isUp == true")),
@@ -962,10 +968,10 @@ import Testing
             ("the keyboard's frame read", field("{ [weak self] _ in self?.keyboardHasGone() }",
                                                 "{ [weak self] in if $0.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] != nil { self?.keyboardHasGone() } }")),
             ("Send above the verdict", screen(verdict, "").map { $0.path == Self.screenFile
-                ? ($0.path, $0.text.replacingOccurrences(of: "            CaptionLine(line: ReplyScreen.unavailableLine(biometry.kind))\n        }\n",
-                                                         with: "            CaptionLine(line: ReplyScreen.unavailableLine(biometry.kind))\n        }\n" + verdict)) : $0 }),
+                ? ($0.path, $0.text.replacingOccurrences(of: end, with: end + verdict)) : $0 }),
             ("the verdict of another draft", screen("verdictLine(composer.verdict)", "verdictLine(ReplyComposer().verdict)")),
             ("a line limit on the preview", screen("            marked(composer.text)\n", "            marked(composer.text).lineLimit(3)\n")),
+            ("the line in Send's place at its own height", screen(room, "")),
         ], app, Self.coverFailures)
         #expect(Self.coverFailures(Self.mutate(app, Self.screenFile) { $0 + "\n/// the keyboardCover, never read here\nlet coverless = 1" }).isEmpty)
     }

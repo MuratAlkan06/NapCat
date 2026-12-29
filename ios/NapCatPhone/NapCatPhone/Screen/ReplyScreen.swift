@@ -395,7 +395,9 @@ private struct ReplyCardView: View {
     /// The draft's field, its preview (the same bytes, marked), the rule's
     /// verdict and Send, on only while the board says a reply can go and no
     /// keyboard may stand over the page (#415), and behind the gate for this
-    /// card and this draft (#422).
+    /// card and this draft (#422). Where this phone cannot send, the line that
+    /// says so stands in Send's place in no less than Send's least height: the
+    /// touch target and the space over and under it of `RequestButtonFace`.
     @ViewBuilder private func draft(_ composer: ReplyComposer) -> some View {
         header(ReplyScreen.draftHeader)
         VStack(alignment: .leading, spacing: theme.innerGap * 2) { written(composer) }
@@ -414,6 +416,8 @@ private struct ReplyCardView: View {
             .disabled(keyboardCover?.isUp != false)
         } else {
             CaptionLine(line: ReplyScreen.unavailableLine(biometry.kind))
+                .frame(minHeight: theme.minTouchTarget)
+                .padding(.vertical, theme.innerGap)
         }
     }
 

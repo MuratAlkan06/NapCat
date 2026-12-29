@@ -243,6 +243,29 @@ import UIKit
         #expect(heights == heights.sorted() && Set(heights).count == 3, "\(heights)")
     }
 
+    /// Where a card cannot send, the line that says so stands in Send's place
+    /// in no less room than Send has there: in each of its forms the page is no
+    /// lower than with Send, with all that is over it as tall.
+    @Test(arguments: [DynamicTypeSize.large, .xLarge]) func theLineInSendsPlaceTakesSendsRoom(_ size: DynamicTypeSize) async throws {
+        func laidOut(_ biometry: BiometricAvailability) async throws -> (page: CGFloat, part: CGFloat) {
+            let live = try LiveView(ReplyScreen(cards: [ReplyShieldTests.card(1)], now: .now, biometry: biometry, waiting: 0, terms: Accessible.terms,
+                                                edit: { _, _ in }, send: { _ in }), size: CGSize(width: 375, height: 667), text: size)
+            defer { live.close() }
+            let field: UITextView? = Self.field(in: live.view)
+            let coordinator = try #require(field?.delegate as? ReplyTextInput.Coordinator)
+            _ = try await Accessible.wait(live) { (coordinator.part?.height ?? 0) > 0 }
+            try await live.run()
+            return (try #require(live.scrollView).contentSize.height, try #require(coordinator.part).height)
+        }
+        let send: (page: CGFloat, part: CGFloat) = try await laidOut(.available(.faceID))
+        for kind: BiometryKind? in [nil, .faceID, .touchID] {
+            let line: (page: CGFloat, part: CGFloat) = try await laidOut(.unavailable(kind))
+            let name = "\(ReplyScreen.unavailableLine(kind).text), \(size)"
+            #expect(line.part == send.part && send.part > 0, "vacuity: \(name): the field, the preview and the verdict are \(line.part) high, not \(send.part)")
+            #expect(line.page >= send.page, "\(name): the page is \(line.page) high, with Send \(send.page)")
+        }
+    }
+
     static func field(in view: UIView) -> UITextView? { (view as? UITextView) ?? view.subviews.lazy.compactMap(field).first }
 }
 
@@ -277,11 +300,12 @@ extension ReplyShieldTests {
             private var word: AnyCancellable?
             private let cards: Int
 
-            /// With one card on the sheet, or two: a row reads the lower.
-            init(text: DynamicTypeSize, cards: Int = 1) throws {
+            /// With one card on the sheet, or two: a row reads the lower. `gate`
+            /// says whether they can send; unless told otherwise, they can.
+            init(text: DynamicTypeSize, cards: Int = 1, gate: (any BiometricGate)? = nil) throws {
                 self.cards = cards
                 world = try ReplyWorld()
-                board = ReplyBoardTests.board(world)
+                board = ReplyBoardTests.board(world, gate: gate)
                 let offers = [try world.offer(), try world.offer(slot: ReplyWorld.otherSlot, minted: ReplyWorld.minted + 30)]
                 board.receive(ReplyClaims(offers: Array(offers.prefix(cards)), statuses: []))
                 let screen: CGSize = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first).screen.bounds.size
@@ -526,6 +550,40 @@ extension ReplyShieldTests {
                     try Self.reads(typing, size, "the same field after Done, keyboard \(keyboard)")
                     try await typing.typesOneMore()
                     try Self.reads(typing, size, "the same field after Done, keyboard \(keyboard), a character more")
+                }
+            }
+        }
+
+        /// The same on a card that cannot send, where a line stands in Send's
+        /// place: and the page stays within its own end, or at its top where all
+        /// of it fits.
+        @Test(arguments: [DynamicTypeSize.large, .xLarge]) func aCardThatCannotSendIsBroughtOverTheKeyboardAgain(_ size: DynamicTypeSize) async throws {
+            try await Accessible.on {
+                let typing = try Typing(text: size, gate: ScriptedBiometricGate(available: .unavailable(.faceID)))
+                defer { typing.close() }
+                @MainActor func reads(_ state: String) throws {
+                    try Self.reads(typing, size, state)
+                    let measure = try typing.measure()
+                    let (page, inset): (UIScrollView, UIEdgeInsets) = (measure.page, measure.page.adjustedContentInset)
+                    let (place, height): (CGFloat, CGFloat) = (page.contentOffset.y, page.contentSize.height)
+                    let end: CGFloat = max(-inset.top, height + inset.bottom - page.bounds.height)
+                    let under: CGFloat = height - measure.field.minY - measure.part
+                    let its = "the page at \(place), its own end at \(end): \(height) high, \(under) of it under the verdict, in \(page.bounds.height) with \(inset)"
+                    print("the page's own end, \(state), \(size): \(its)")
+                    let places: String = try typing.places()
+                    #expect(place <= end || AnswerPlacesTests.same(place, end), "\(state), \(size): \(its); \(places)")
+                }
+                try await typing.begins()
+                let line: String = ReplyScreen.unavailableLine(.faceID).spoken
+                try #require(Accessible.frame(of: line, in: typing.live.window) != nil, "vacuity: the card cannot send, and says so")
+                try await typing.types(Self.wrapped)
+                try reads("a card that cannot send, keyboard 1")
+                for keyboard in 2...3 {
+                    try typing.done()
+                    try await typing.begins()
+                    try reads("a card that cannot send, keyboard \(keyboard)")
+                    try await typing.typesOneMore()
+                    try reads("a card that cannot send, keyboard \(keyboard), a character more")
                 }
             }
         }
