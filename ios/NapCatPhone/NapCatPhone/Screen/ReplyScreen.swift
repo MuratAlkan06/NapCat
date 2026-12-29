@@ -485,8 +485,10 @@ struct ReplyTextInput: UIViewRepresentable {
     /// only too (a frozen draft), so its name is read with its text; as much
     /// room beside the text as a card has; and the text laid out whole, so
     /// that the height the field scrolls over is the text's own, down to the
-    /// line being typed, and no estimate (#439): the system lays a text out so
-    /// where a path is kept free of it, and this one is empty.
+    /// line being typed, and no estimate (#439). The system documents that it
+    /// fills a container from the top where that is no plain rectangle, so this
+    /// one has a hole: a point wide and high, far under any reply within its
+    /// limits. An empty path is not enough: iOS 27.3 takes it for none.
     static func configure(_ view: UITextView) {
         view.autocorrectionType = .no
         view.autocapitalizationType = .none
@@ -499,7 +501,7 @@ struct ReplyTextInput: UIViewRepresentable {
         view.isAccessibilityElement = true
         let theme = ThemeID.fallback.theme
         view.textContainer.lineFragmentPadding = 0
-        view.textContainer.exclusionPaths = [UIBezierPath()]
+        view.textContainer.exclusionPaths = [UIBezierPath(rect: CGRect(x: 0, y: 1_000_000, width: 1, height: 1))]
         view.textContainerInset = UIEdgeInsets(top: theme.innerGap, left: theme.rowPadding, bottom: theme.innerGap, right: theme.rowPadding)
     }
 

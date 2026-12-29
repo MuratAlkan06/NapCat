@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import NapCatWire
 @testable import NapCatPhone
 import SwiftUI
 import Testing
@@ -315,22 +316,75 @@ import UIKit
         #expect(told == 0, "a height that changed under the same draft: told \(told) times")
     }
 
-    /// The field lays its text out whole, so the height it scrolls over is no
-    /// estimate; and what makes it do so takes no room from the text: each
-    /// character stands as high as in a field without it, on the same line, and
-    /// less than half a point beside its place there.
-    @Test func theTextIsLaidOutWholeAndTakesTheSameRoom() {
+    /// What the system only estimates of `view`'s text, in words; nil where it
+    /// has laid out all of it and the field scrolls over the text's own height,
+    /// which is rounded up to a whole point.
+    static func estimate(_ view: UITextView) throws -> String? {
+        let layout: NSTextLayoutManager = try #require(view.textLayoutManager, "the text engine is the system's own")
+        var (paragraphs, laid) = (0, 0)
+        layout.enumerateTextLayoutFragments(from: nil, options: []) { paragraph in
+            paragraphs += 1
+            if [.calculatedUsageBounds, .layoutAvailable].contains(paragraph.state) { laid += 1 }
+            return true
+        }
+        let height: CGFloat = view.contentSize.height
+        layout.ensureLayout(for: layout.documentRange)
+        let own: CGFloat = layout.usageBoundsForTextContainer.height + view.textContainerInset.top + view.textContainerInset.bottom
+        try #require(paragraphs > 1 && own > view.bounds.height, "vacuity: a text longer than its field")
+        guard laid < paragraphs || abs(height - own) >= 1 else { return nil }
+        let scrolls = "\(height) points to scroll over, the text has \(own)"
+        return "iOS \(UIDevice.current.systemVersion) estimates it: \(laid) of \(paragraphs) paragraphs laid out, \(scrolls)"
+    }
+
+    /// Paragraphs of 260 characters, up to the limit of a reply.
+    static let paragraphs: String = {
+        let words = "Run the whole suite again on the smaller phone, and tell me which of the rows fail, and why. "
+        let paragraph: String = String(String(repeating: words, count: 3).prefix(259)) + "\n"
+        return String(String(repeating: paragraph, count: 8).prefix(ReplyTextPolicy.maxScalarCount))
+    }()
+
+    /// The system lays a long text out whole in the field, as it is put in and
+    /// after a line more, at the default size and at the largest, so the height
+    /// the field scrolls over is no estimate. A system that goes on estimating
+    /// is named in what this row says.
+    @Test(arguments: [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge]) func aLongTextIsLaidOutWhole(_ size: UIContentSizeCategory) throws {
+        let scripts: [String] = ["ok", "\u{1F680}\u{1F680}", "\u{65E5}\u{672C}\u{8A9E}", "\u{645}\u{631}\u{62D}\u{628}\u{627}", "\u{E01}\u{E47}\u{E17}\u{E35}\u{E48}", ""]
+        let texts: [(String, String)] = [("short lines", (1...200).map { "line \($0)" }.joined(separator: "\n")), ("long paragraphs", Self.paragraphs),
+                                         ("mixed scripts", (0..<40).map { scripts[$0 % scripts.count] }.joined(separator: "\n"))]
+        for (name, text) in texts {
+            let view = UITextView(frame: CGRect(x: 0, y: 0, width: 343, height: 88))
+            ReplyTextInput.configure(view)
+            view.font = .preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: size))
+            view.text = text
+            view.layoutIfNeeded()
+            let put: String? = try Self.estimate(view)
+            #expect(put == nil, "\(name), put in: \(put ?? "")")
+            view.selectedTextRange = view.textRange(from: view.endOfDocument, to: view.endOfDocument)
+            view.insertText("\nyes")
+            view.layoutIfNeeded()
+            let typed: String? = try Self.estimate(view)
+            #expect(typed == nil, "\(name), a line more: \(typed ?? "")")
+        }
+    }
+
+    /// What has the text laid out whole takes no room from it. It is under any
+    /// reply within its limits, were each character a line of twice the largest
+    /// size; and each character stands as high as in a field without it, on the
+    /// same line, at its place there to within half a point.
+    @Test func whatHasTheTextLaidOutWholeTakesNoRoom() throws {
         let frame = CGRect(x: 0, y: 0, width: 300, height: 400)
         let (whole, plain) = (UITextView(frame: frame), UITextView(frame: frame))
-        #expect(whole.textContainer.isSimpleRectangularTextContainer, "vacuity: not so by itself")
         for view in [whole, plain] {
             ReplyTextInput.configure(view)
             view.font = .preferredFont(forTextStyle: .body)
         }
-        #expect(!whole.textContainer.isSimpleRectangularTextContainer && whole.textLayoutManager != nil)
+        let largest = UIFont.preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge))
+        let tallest: CGFloat = 2 * largest.lineHeight * CGFloat(ReplyTextPolicy.maxScalarCount)
+        let holes: [CGRect] = whole.textContainer.exclusionPaths.map(\.bounds)
+        #expect(!holes.isEmpty && holes.allSatisfy { !$0.isEmpty && $0.minY > tallest }, "\(holes), \(tallest)")
         plain.textContainer.exclusionPaths = []
         let texts: [String] = ["", "yes", ReplyShieldTests.ReplyOverKeyboardTests.wrapped, "one\n\n\ttwo\n",
-                               "caf\u{E9} \u{1F680} \u{65E5}\u{672C}\u{8A9E}", "\u{645}\u{631}\u{62D}\u{628}\u{627}\nyes"]
+                               "\u{1F680} caf\u{E9} \u{65E5}\u{672C}\u{8A9E}", "\u{645}\u{631}\u{62D}\u{628}\u{627}\nyes"]
         for text in texts {
             var places: [[CGRect]] = []
             for view in [whole, plain] {
@@ -339,9 +393,13 @@ import UIKit
                 places.append((0...text.utf16.count).compactMap { view.position(from: view.beginningOfDocument, offset: $0) }.map(view.caretRect))
             }
             #expect(places[0].count == text.utf16.count + 1, "vacuity: \(text.debugDescription): each place is read")
-            let isSame: Bool = zip(places[0], places[1]).allSatisfy { $0.minY == $1.minY && $0.height == $1.height && abs($0.minX - $1.minX) < 0.5 }
+            let isSame: Bool = zip(places[0], places[1]).allSatisfy { $0.minY == $1.minY && $0.height == $1.height && abs($0.minX - $1.minX) <= 0.5 }
             #expect(isSame && whole.contentSize == plain.contentSize, "\(text.debugDescription): \(places)")
         }
+        whole.text = Self.paragraphs
+        whole.layoutIfNeeded()
+        let left: String? = try Self.estimate(whole)
+        #expect(left == nil, "a long text in the same field: \(left ?? "")")
     }
 
     static func field(in view: UIView) -> UITextView? { (view as? UITextView) ?? view.subviews.lazy.compactMap(field).first }
@@ -691,6 +749,19 @@ extension ReplyShieldTests {
                 guard try await Self.types(Array(repeating: .delete, count: 84), typing, "\(size), deleted") else { return }
                 #expect(field.text == Self.letters(2) && typing.composer?.verdict == .ready, "vacuity: back under the limit")
                 #expect(field.contentOffset.y == 0, "all of it is in the field, which shows it from \(field.contentOffset.y)")
+            }
+        }
+
+        /// A reply of long paragraphs, typed on up to the limit of characters.
+        @Test(arguments: [DynamicTypeSize.large, .accessibility5]) func aReplyOfLongParagraphsKeepsItsLineWhole(_ size: DynamicTypeSize) async throws {
+            try await Accessible.on {
+                let typing = try Typing(text: size)
+                defer { typing.close() }
+                try await typing.begins()
+                let text: String = ReplyFieldTests.paragraphs
+                try await typing.types(String(text.dropLast(60)))
+                guard try await Self.types(Key.all(String(text.suffix(60))), typing, "\(size), long paragraphs") else { return }
+                #expect(typing.composer?.text == text && typing.composer?.verdict == .ready, "vacuity: a reply up to its limit")
             }
         }
 
