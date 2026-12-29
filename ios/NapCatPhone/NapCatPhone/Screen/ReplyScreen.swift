@@ -392,17 +392,20 @@ private struct ReplyCardView: View {
             .foregroundStyle(theme.inkSecondary)
     }
 
-    /// The draft's field, its preview (the same bytes, marked), the rule's
-    /// verdict and Send, on only while the board says a reply can go and no
-    /// keyboard may stand over the page (#415), and behind the gate for this
-    /// card and this draft (#422). Where this phone cannot send, the line that
-    /// says so stands in Send's place in no less than Send's least height: the
-    /// touch target and the space over and under it of `RequestButtonFace`.
+    /// The draft's field, its preview (the same bytes, marked) and the rule's
+    /// verdict, their height measured with the draft they are drawn from; and
+    /// Send, on only while the board says a reply can go and no keyboard may
+    /// stand over the page (#415), and behind the gate for this card and this
+    /// draft (#422). Where this phone cannot send, the line that says so stands
+    /// in Send's place in no less than Send's least height: the touch target
+    /// and the space over and under it of `RequestButtonFace`.
     @ViewBuilder private func draft(_ composer: ReplyComposer) -> some View {
         header(ReplyScreen.draftHeader)
         VStack(alignment: .leading, spacing: theme.innerGap * 2) { written(composer) }
             .environment(\.draftPart, part)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { part.height = $0 }
+            .onGeometryChange(for: DraftPart.Measure.self) { [text = composer.text] three in
+                DraftPart.Measure(height: three.size.height, draft: text)
+            } action: { part.measure = $0 }
         if composer.isFrozen {
             CaptionLine(line: ReplyScreen.frozenLine)
                 .outcomeLines()
@@ -463,9 +466,9 @@ private struct ReplyCardView: View {
 /// being typed stays in the field. The field itself is brought above the
 /// keyboard (#392, `target`), with the preview and the verdict under it where
 /// the three fit (#415): as the keyboard comes up, and as the reply is typed
-/// or what is under the field grows, if the line being typed or the verdict
-/// has left the screen; only while it has the focus, and without animation
-/// under Reduce Motion or over more than one page. Over the page, the
+/// and what is under the field grows with it, if the line being typed or the
+/// verdict has left the screen; only while it has the focus, and without
+/// animation under Reduce Motion or over more than one page. Over the page, the
 /// keyboard's own row is where the page ends: what fits and what is in sight
 /// are judged above that row's upper edge.
 ///

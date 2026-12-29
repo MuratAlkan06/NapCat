@@ -166,38 +166,50 @@ import UIKit
 
     // MARK: When the page moves
 
-    /// While the field is edited, a verdict that moved (a preview with a line
-    /// more, a longer warning) is followed; not before the field has the
-    /// focus, and not after.
+    /// While the field is edited, a verdict that moved with the draft (a
+    /// preview with a line more, a longer warning) is followed; a height that
+    /// changes while the draft stays, and a draft that leaves the height, move
+    /// nothing, in either order. Not before the field has the focus, and not
+    /// after.
+    /// AMENDED (#415, deliberate): followed where the height changed together
+    /// with the draft (was: where the height changed).
     @Test func theVerdictIsFollowedWithTheFocusAlone() async {
         let part = DraftPart()
+        func told(_ height: CGFloat, _ draft: String) async {
+            part.measure = DraftPart.Measure(height: height, draft: draft)
+            await ReplyScreenTests.turn()
+        }
         let world = ReplyScreenTests.World(tops: [700], part: part)
         let (field, coordinator) = (world.fields[0], world.coordinators[0])
         coordinator.reduceMotion = true
-        part.height = 180
-        await ReplyScreenTests.turn()
+        await told(180, "a")
         #expect(world.page.asked.isEmpty, "no focus yet")
         field.hasFocus = true
         coordinator.textViewDidBeginEditing(field)
         await world.keyboardSettled()
         #expect(world.page.asked.map(\.target) == [Self.band(684, 212)])
         #expect(world.page.contentOffset.y == 556, "700 + 180 + 16 - 340")
-        part.height = 220
+        part.measure = DraftPart.Measure(height: 220, draft: "ab")
         #expect(world.page.asked.count == 1, "nothing before the turn")
         await ReplyScreenTests.turn()
         #expect(world.page.asked.map(\.target) == [Self.band(684, 212), Self.band(684, 252)])
-        part.height = 220
-        await ReplyScreenTests.turn()
+        await told(220, "ab")
         #expect(world.page.asked.count == 2, "the same place again")
+        await told(230, "ab")
+        #expect(world.page.asked.count == 2, "a new height for the same draft")
+        await told(230, "abc")
+        #expect(world.page.asked.count == 2, "a new draft at the same height")
+        await told(240, "abc")
+        #expect(world.page.asked.count == 2, "then a new height for that draft")
+        await told(300, "abcd")
+        #expect(world.page.asked.map(\.target) == [Self.band(684, 212), Self.band(684, 252), Self.band(684, 332)], "both again")
         coordinator.textViewDidEndEditing(field)
-        part.height = 260
-        await ReplyScreenTests.turn()
-        #expect(world.page.asked.count == 2, "the focus gone")
+        await told(308, "abcde")
+        #expect(world.page.asked.count == 3, "the focus gone")
         field.hasFocus = false
         coordinator.textViewDidBeginEditing(field)
-        part.height = 300
-        await ReplyScreenTests.turn()
-        #expect(world.page.asked.count == 2)
+        await told(304, "abcdef")
+        #expect(world.page.asked.count == 3)
     }
 
     /// The page goes a long way in one step, and a short one with the
@@ -264,6 +276,43 @@ import UIKit
             #expect(line.part == send.part && send.part > 0, "vacuity: \(name): the field, the preview and the verdict are \(line.part) high, not \(send.part)")
             #expect(line.page >= send.page, "\(name): the page is \(line.page) high, with Send \(send.page)")
         }
+    }
+
+    /// The card measures that height with the draft it is drawn from: a reply
+    /// that changes both is told once; another as long, which leaves the height,
+    /// is not; and then not the height alone, as the page becomes narrower under
+    /// the same reply.
+    @Test func aHeightIsToldWhereTheDraftChangedIt() async throws {
+        let model = OutcomeFeelTests.Model(ReplyShieldTests.card(1))
+        let live = try LiveView(OutcomeFeelTests.Host(model: model) { card in
+            ReplyScreen(cards: [card], now: .now, biometry: .available(.faceID), waiting: 0, terms: Accessible.terms, edit: { _, _ in }, send: { _ in })
+        }, size: CGSize(width: 375, height: 667))
+        defer { live.close() }
+        let field: UITextView = try #require(Self.field(in: live.view))
+        let part: DraftPart = try #require((field.delegate as? ReplyTextInput.Coordinator)?.part)
+        _ = try await Accessible.wait(live) { part.height > 0 }
+        try await live.run()
+        var (told, height): (Int, CGFloat) = (0, part.height)
+        part.grown = { told += 1 }
+        let wrapped: String = ReplyShieldTests.ReplyOverKeyboardTests.wrapped
+        func shows(_ text: String) async throws {
+            model.value = ReplyShieldTests.card(1, text)
+            let isThere: Bool = try await Accessible.wait(live) { field.text == text }
+            try #require(isThere, "vacuity: the field has the reply")
+            try await live.run()
+        }
+        try await shows(wrapped)
+        try #require(part.height > height, "vacuity: a line more: \(part.height), from \(height)")
+        #expect(told == 1, "a height that changed with the draft: told \(told) times")
+        (told, height) = (0, part.height)
+        try await shows(wrapped.dropLast() + "!")
+        try #require(part.height == height, "vacuity: as high as before: \(part.height), not \(height)")
+        #expect(told == 0, "a draft that left the height: told \(told) times")
+        live.window.frame.size.width = 240
+        let isHigher: Bool = try await Accessible.wait(live) { part.height > height }
+        try #require(isHigher, "vacuity: narrower, it is higher: \(part.height), from \(height)")
+        try await live.run()
+        #expect(told == 0, "a height that changed under the same draft: told \(told) times")
     }
 
     static func field(in view: UIView) -> UITextView? { (view as? UITextView) ?? view.subviews.lazy.compactMap(field).first }

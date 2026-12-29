@@ -912,10 +912,12 @@ import Testing
     /// verdict of one draft, measured together, at most the frozen line, and
     /// then Send, handed that draft's bytes and on offer by two lines.
     /// AMENDED (#415, deliberate): the line in Send's place in Send's least
-    /// height (was: at its own height).
+    /// height (was: at its own height), and the height measured with the draft
+    /// it is of (was: the height alone).
     static let draftHead = "@ViewBuilder private func draft(_ composer: ReplyComposer) -> some View {"
     static let draftBody = "header(ReplyScreen.draftHeader) VStack(alignment: .leading, spacing: theme.innerGap * 2) { written(composer) } "
-        + ".environment(\\.draftPart, part) .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { part.height = $0 } "
+        + ".environment(\\.draftPart, part) .onGeometryChange(for: DraftPart.Measure.self) { [text = composer.text] three in "
+        + "DraftPart.Measure(height: three.size.height, draft: text) } action: { part.measure = $0 } "
         + "if composer.isFrozen { CaptionLine(line: ReplyScreen.frozenLine) .outcomeLines() } " + sendDrawn
     static let writtenHead = "@ViewBuilder private func written(_ composer: ReplyComposer) -> some View {"
     static let writtenBody = fieldNamed
@@ -972,6 +974,7 @@ import Testing
             ("the verdict of another draft", screen("verdictLine(composer.verdict)", "verdictLine(ReplyComposer().verdict)")),
             ("a line limit on the preview", screen("            marked(composer.text)\n", "            marked(composer.text).lineLimit(3)\n")),
             ("the line in Send's place at its own height", screen(room, "")),
+            ("the height measured without its draft", screen("draft: text)", "draft: \"\")")),
         ], app, Self.coverFailures)
         #expect(Self.coverFailures(Self.mutate(app, Self.screenFile) { $0 + "\n/// the keyboardCover, never read here\nlet coverless = 1" }).isEmpty)
     }

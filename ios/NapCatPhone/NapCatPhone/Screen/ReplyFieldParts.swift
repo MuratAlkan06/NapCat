@@ -90,13 +90,23 @@ final class KeyboardDoneBar: UIView {
 
 /// The part of a reply's card that stays together over the keyboard (#415):
 /// from the field's top, over the preview, to the lower edge of the line that
-/// says what the rule makes of the draft. Its height, as laid out; the field's
-/// coordinator reads it. A class: a new height draws nothing again.
+/// says what the rule makes of the draft. Its height, as laid out, and the
+/// draft it is drawn from, as one value; the field's coordinator reads the
+/// height. The draft's text is kept to be compared with the next one's, and
+/// goes nowhere else. A class: a new measure draws nothing again.
 @MainActor final class DraftPart {
-    var height: CGFloat = 0 {
-        didSet { if height != oldValue { grown?() } }
+    struct Measure: Equatable, Sendable {
+        var height: CGFloat = 0
+        var draft = ""
     }
-    /// Told of a new height, while the field is edited.
+
+    /// As last told.
+    var measure = Measure() {
+        didSet { if measure.height != oldValue.height && measure.draft != oldValue.draft { grown?() } }
+    }
+    var height: CGFloat { measure.height }
+    /// Told where the height changed together with the draft, while the field
+    /// is edited; of a height or a draft that changed alone it is told nothing.
     var grown: (() -> Void)?
 }
 
