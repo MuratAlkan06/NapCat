@@ -324,54 +324,102 @@ actor CloudKitAlertSource: AlertSource {
         return operation
     }
 
-    /// The record's OWN result first (CloudKit hands a refused record to the
-    /// result block as a batch success; the Mac's issue #139):
-    /// - refused → by its own error, as below, whatever the batch says;
-    /// - reported saved, and the batch agreed → `saved`;
-    /// - reported saved, and the batch failed → `unconfirmed`, whatever the
-    ///   batch's code;
-    /// - no per-record result: the batch succeeded → `unconfirmed`; it failed
-    ///   → by its error, as below.
-    /// An error, the record's own and the batch's alike, in this order:
-    /// - a timeout-class transport error underneath → `unconfirmed`, whatever
-    ///   code carries it;
-    /// - `serverRecordChanged`: a decision for this prompt is saved already →
-    ///   `alreadyAnswered`;
-    /// - a code that means nothing was saved (`nothingSavedCodes`) → `failed`;
-    /// - anything else → `unconfirmed`.
+    /// What a save of one new record came to, read from CloudKit's two
+    /// answers: the record's own result and the batch's (CloudKit hands a
+    /// refused record to the result block as a batch success; the Mac's
+    /// issue #139). `failed`, nothing was saved, only where one of the two
+    /// says so (`errorOutcome`, `batchErrorOutcome`) and the other says
+    /// nothing else:
+    /// - the record saved → `saved` where the batch succeeded, else
+    ///   `unconfirmed`: a saved record is never said to be unsaved;
+    /// - no result of its own → `unconfirmed` where the batch succeeded,
+    ///   else as the batch's error reads;
+    /// - its own error reads `alreadyAnswered` → that, whatever the batch
+    ///   says;
+    /// - its own error reads `failed` → that, where the batch succeeded or
+    ///   its error reads `failed` too, else `unconfirmed`;
+    /// - its own error reads `unconfirmed` → that, whatever the batch says.
+    /// The Mac reads its record saves by the same table, but there a network
+    /// answer never reads as not saved (`SaveReadingTests` holds the two).
     static func decisionOutcome(record: Result<Void, any Error>?, batch: Result<Void, any Error>) -> DecisionWriteOutcome {
-        func outcome(of error: NSError) -> DecisionWriteOutcome {
-            if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError,
-               underlying.domain == NSURLErrorDomain, unconfirmedTransportCodes.contains(underlying.code) {
-                return .unconfirmed
-            }
-            guard error.domain == CKErrorDomain, let code = CKError.Code(rawValue: error.code) else { return .unconfirmed }
-            if code == .serverRecordChanged { return .alreadyAnswered }
-            return nothingSavedCodes.contains(code) ? .failed : .unconfirmed
-        }
         switch (record, batch) {
-        case (.failure(let refusal)?, _): return outcome(of: refusal as NSError)
         case (.success?, .success): return .saved
         case (.success?, .failure), (nil, .success): return .unconfirmed
-        case (nil, .failure(let error)): return outcome(of: recordLevelError(error as NSError))
+        case (nil, .failure(let failure)): return batchErrorOutcome(failure as NSError)
+        case (.failure(let refusal)?, _):
+            let own = errorOutcome(refusal as NSError)
+            guard own == .failed, case .failure(let failure) = batch else { return own }
+            return batchErrorOutcome(failure as NSError) == .failed ? .failed : .unconfirmed
         }
     }
 
-    /// Transport errors after which a save may still have landed (the Mac's
-    /// `LidGuardPolicy.unconfirmedTransportErrorCodes`).
-    static let unconfirmedTransportCodes: Set<Int> = [
-        URLError.timedOut.rawValue, URLError.cancelled.rawValue, URLError.networkConnectionLost.rawValue,
+    /// One error's reading, by the first line that holds. A transport error
+    /// is one of the URL loading system's domain, at any level under it:
+    /// - not CloudKit's own, or one that cannot be read whole (`chain`) →
+    ///   `unconfirmed`;
+    /// - over a transport error that does not say that no connection was made
+    ///   (`noConnectionCodes`) → `unconfirmed`, whatever code carries it;
+    /// - `serverRecordChanged`, a record is there under the name →
+    ///   `alreadyAnswered`, but `unconfirmed` over a transport error;
+    /// - a refusal (`nothingSavedCodes`) → `failed`;
+    /// - a network code (`networkCodes`) over a transport error, each one
+    ///   under it saying that no connection was made → `failed`;
+    /// - anything else → `unconfirmed`.
+    static func errorOutcome(_ error: NSError) -> DecisionWriteOutcome {
+        guard error.domain == CKErrorDomain, let code = CKError.Code(rawValue: error.code),
+              let under = chain(under: error) else { return .unconfirmed }
+        let transport = under.filter { $0.domain == NSURLErrorDomain }.map(\.code)
+        guard transport.allSatisfy(noConnectionCodes.contains) else { return .unconfirmed }
+        if code == .serverRecordChanged { return transport.isEmpty ? .alreadyAnswered : .unconfirmed }
+        if nothingSavedCodes.contains(code) { return .failed }
+        return networkCodes.contains(code) && !transport.isEmpty ? .failed : .unconfirmed
+    }
+
+    /// The batch's error: a partial failure of exactly one item, with nothing
+    /// under the partial failure itself, reads as that item's error; any
+    /// other error reads as it stands.
+    static func batchErrorOutcome(_ error: NSError) -> DecisionWriteOutcome {
+        errorOutcome(chain(under: error)?.isEmpty == true ? recordLevelError(error) : error)
+    }
+
+    /// The errors under `error`, each the underlying error of the one above
+    /// it; nil where they cannot be read whole: more than `chainDepth` of
+    /// them, an underlying entry that is not an error, or, on `error` or on
+    /// any of them, anything but an empty list as several underlying errors.
+    static func chain(under error: NSError) -> [NSError]? {
+        var chain: [NSError] = []
+        var node = error
+        while true {
+            if let several = node.userInfo[NSMultipleUnderlyingErrorsKey], (several as? [Any])?.isEmpty != true { return nil }
+            guard let entry = node.userInfo[NSUnderlyingErrorKey] else { return chain }
+            guard chain.count < chainDepth, let next = entry as? NSError else { return nil }
+            chain.append(next)
+            node = next
+        }
+    }
+
+    /// How many levels under an error are read.
+    static let chainDepth = 8
+
+    /// The transport errors that say that no connection was made: no name,
+    /// no host, no internet, or a cellular network that refuses.
+    static let noConnectionCodes: Set<Int> = [
+        URLError.cannotFindHost.rawValue, URLError.cannotConnectToHost.rawValue, URLError.dnsLookupFailed.rawValue,
+        URLError.notConnectedToInternet.rawValue, URLError.internationalRoamingOff.rawValue,
+        URLError.callIsActive.rawValue, URLError.dataNotAllowed.rawValue,
     ]
 
-    /// CloudKit codes that mean nothing was saved (the Mac's definitive
-    /// table, plus the two that say the approvals zone is not there, and
-    /// `invalidArguments`: the live approvals database's refusal of an
-    /// operation it does not run, which never reached CloudKit).
+    /// The refusals: iCloud, or the account, said no, so nothing was saved.
+    /// `invalidArguments` is also the live approvals database's refusal of an
+    /// operation it does not run, which never reached CloudKit.
     static let nothingSavedCodes: Set<CKError.Code> = [
-        .networkUnavailable, .networkFailure, .notAuthenticated, .accountTemporarilyUnavailable, .badContainer,
-        .missingEntitlement, .requestRateLimited, .serviceUnavailable, .quotaExceeded, .serverRejectedRequest,
-        .permissionFailure, .zoneNotFound, .userDeletedZone, .invalidArguments,
+        .badContainer, .requestRateLimited, .missingEntitlement, .notAuthenticated, .permissionFailure,
+        .invalidArguments, .quotaExceeded, .zoneNotFound, .userDeletedZone, .accountTemporarilyUnavailable,
     ]
+
+    /// The network codes: they say that nothing was saved only over a
+    /// transport error that does (`errorOutcome`).
+    static let networkCodes: Set<CKError.Code> = [.networkUnavailable, .networkFailure]
 
     /// A batch `partialFailure` around exactly one record error is that
     /// record's error; anything else is returned unchanged.
@@ -450,8 +498,8 @@ actor CloudKitAlertSource: AlertSource {
     /// The pairing response's outcome: a decision's table, case for case
     /// (`decisionOutcome`; both are create-only saves of one new record). A
     /// response for this code saved already is `alreadyAnswered`, judged by
-    /// the error's code alone: the record the server holds is never read,
-    /// adopted or shown (S-PAIR amendment 1).
+    /// the error alone: the record the server holds is never read, adopted
+    /// or shown (S-PAIR amendment 1).
     static func pairingOutcome(_ outcome: DecisionWriteOutcome) -> PairingWriteOutcome {
         switch outcome {
         case .saved: return .saved

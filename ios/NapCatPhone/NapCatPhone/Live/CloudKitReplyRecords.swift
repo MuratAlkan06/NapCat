@@ -205,7 +205,7 @@ enum CloudKitReplyRecords {
     }
 
     /// A reply's outcome: a reply for this offer saved already (the name
-    /// taken) is `taken`, judged by the error's code alone.
+    /// taken) is `taken`, judged by the error alone.
     static func replyOutcome(_ outcome: DecisionWriteOutcome) -> ReplyWriteOutcome {
         switch outcome {
         case .saved: return .saved
