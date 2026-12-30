@@ -583,6 +583,10 @@ struct ReplyTextInput: UIViewRepresentable {
         return view
     }
 
+    /// The ink is written on the whole text, so the system drops the layout of
+    /// all of it, at every update and so after every key. Left to itself it
+    /// then places the lines shown by an estimate of the height of those above
+    /// them; so the whole text is laid out here, before it is drawn (#439).
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.changed = changed
         context.coordinator.margin = context.environment.theme.rowGap
@@ -592,6 +596,7 @@ struct ReplyTextInput: UIViewRepresentable {
         if view.text != text { view.text = text }
         view.isEditable = editable
         view.textColor = UIColor(ink)
+        if let layout = view.textLayoutManager { layout.ensureLayout(for: layout.documentRange) }
     }
 
     static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {

@@ -688,7 +688,10 @@ import Testing
             + "context.coordinator.reduceMotion = context.environment.accessibilityReduceMotion "
             + "context.coordinator.cover = context.environment.keyboardCover context.coordinator.part = context.environment.draftPart "
             + "if view.text != text { view.text = text } "
-            + "view.isEditable = editable view.textColor = UIColor(ink)", "the field's update"),
+            // AMENDED (#439, deliberate): the whole text laid out once the ink
+            // is written on it (was: the ink last).
+            + "view.isEditable = editable view.textColor = UIColor(ink) "
+            + "if let layout = view.textLayoutManager { layout.ensureLayout(for: layout.documentRange) }", "the field's update"),
         // AMENDED (#415, deliberate): the removal told to the page too (was:
         // the keyboard let go of alone).
         ("static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {",
