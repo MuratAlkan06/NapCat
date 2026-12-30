@@ -48,9 +48,8 @@ struct SettingsWindowTests {
         remoteApprovals: RemoteApprovalsController? = nil,
         _ body: (MenuStateModel, UserDefaults) throws -> Void
     ) rethrows {
-        let suite = "com.muratalkan.napcat.tests.settings.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         let power = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true)
         let limiter = ChargeLimiter(power: power, isAppleSilicon: true, defaults: defaults)
         let model = MenuStateModel(power: power, sleep: SleepStateController(), limiter: limiter,
@@ -72,9 +71,8 @@ struct SettingsWindowTests {
     @MainActor
     static func withClaudePane(replies: RepliesController?, approvals: RemoteApprovalsController? = nil,
                                _ body: @MainActor (MenuStateModel, UserDefaults) async throws -> Void) async throws {
-        let suite = "com.muratalkan.napcat.tests.settings.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("napcat-settings-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -116,9 +114,8 @@ struct SettingsWindowTests {
     /// isolated defaults) with recording window hooks.
     @MainActor
     private func withMenuContent(_ body: (MenuContentView, HookLog) async throws -> Void) async rethrows {
-        let suite = "com.muratalkan.napcat.tests.settings.menu.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         let simulator = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true)
         let limiter = ChargeLimiter(power: simulator, isAppleSilicon: true, defaults: defaults)
         let log = HookLog()
@@ -486,9 +483,8 @@ struct SettingsWindowTests {
     /// Through the model: the group follows the controller — checking, then
     /// the answer — and both controls reach it.
     @Test @MainActor func theModelComposesTheUpdatesGroupFromItsController() async throws {
-        let suite = "com.muratalkan.napcat.tests.settings.update.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         let checker = ScriptedReleaseChecker()
         let running = try #require(ReleaseVersion(bundleVersion: "1.6.0"))
         let update = UpdateCheckController(running: running, defaults: defaults, checker: checker,
@@ -1117,9 +1113,8 @@ struct SettingsWindowTests {
     /// — and the window takes the new pane's height (fixed width). A stored
     /// pane is where the next window opens.
     @Test @MainActor func pickingAPaneRetitlesResizesAndStoresIt() throws {
-        let suite = "com.muratalkan.napcat.tests.settings.lid.\(UUID().uuidString)"
-        let lidDefaults = UserDefaults(suiteName: suite)!
-        defer { lidDefaults.removePersistentDomain(forName: suite) }
+        let lidDefaults = ScratchDefaults()
+        defer { lidDefaults.discard() }
         let lid = LidGuardHarness(defaults: lidDefaults, sender: RecordingMessageSender())
         lid.arm()
         do {
@@ -1676,9 +1671,8 @@ struct SettingsWindowTests {
         withModel { model, _ in
             #expect(model.settingsBadge == .nominal)
         }
-        let suite = "com.muratalkan.napcat.tests.settings.badge.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         let power = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true)
         // Intel: the charge-limit caption is info — panel-resident.
         let intel = ChargeLimiter(power: power, isAppleSilicon: false, defaults: defaults)
@@ -1823,9 +1817,8 @@ struct SettingsWindowTests {
         }
 
         withModel { model, _ in check(model, .nominal, "debugBattery wiring") }
-        let suite = "com.muratalkan.napcat.tests.settings.agree.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         let power = DebugPowerSimulator(batteryPercent: 80, adapterConnected: true)
         let limiter = ChargeLimiter(power: power, isAppleSilicon: true, defaults: defaults)
         check(MenuStateModel(power: power, sleep: SleepStateController(), limiter: limiter), .warning, "no lock API")
@@ -1910,9 +1903,8 @@ struct SettingsWindowTests {
             (nil, .latest(ReleaseVersion(tag: "v2.0.0")!), PanelLine(text: "Update available — v2.0.0", severity: .info)),
             (nil, .latest(ReleaseVersion(tag: "v1.6.0")!), nil),
         ] {
-            let suite = "com.muratalkan.napcat.tests.settings.updatebadge.\(UUID().uuidString)"
-            let defaults = try #require(UserDefaults(suiteName: suite))
-            defer { defaults.removePersistentDomain(forName: suite) }
+            let defaults = ScratchDefaults()
+            defer { defaults.discard() }
             if let stored { defaults.set(stored, forKey: DefaultsKey.updateCheckLatestTag) }
             let checker = ScriptedReleaseChecker()
             let update = UpdateCheckController(running: try #require(ReleaseVersion(bundleVersion: "1.6.0")),
@@ -1951,9 +1943,8 @@ struct SettingsWindowTests {
             await h.settle()
             #expect(h.controller.lastSendOutcome == outcome)
             #expect(h.pendingRetries.isEmpty, "neither outcome is retried")
-            let suite = "com.muratalkan.napcat.tests.settings.session.\(UUID().uuidString)"
-            let lidDefaults = UserDefaults(suiteName: suite)!
-            defer { lidDefaults.removePersistentDomain(forName: suite) }
+            let lidDefaults = ScratchDefaults()
+            defer { lidDefaults.discard() }
             let lid = LidGuardHarness(defaults: lidDefaults, sender: RecordingMessageSender())
             lid.arm()
             lidDefaults.set(true, forKey: DefaultsKey.claudeFinishAlertEnabled)

@@ -79,6 +79,34 @@ struct ScratchDefaultsTests {
         scratch.set("mine", forKey: Self.key)
         #expect(scratch.string(forKey: Self.key) == "mine")
         #expect(scratch.dictionaryRepresentation()[Self.key] as? String == "mine")
+        scratch.removeObject(forKey: Self.key)
+        #expect(ScratchDefaults(over: scratch).object(forKey: Self.key) == nil, "what is registered is its instance's own")
+    }
+
+    /// A launch argument is read first and is nobody's own; and no other
+    /// instance reads it, nor does the process.
+    @Test func aLaunchArgumentIsReadFirstAndIsItsInstancesOwn() {
+        let scratch = ScratchDefaults()
+        defer { scratch.discard() }
+        let (arguments, registered) = (UserDefaults.argumentDomain, UserDefaults.registrationDomain)
+        scratch.set("mine", forKey: Self.key)
+        scratch.setVolatileDomain([Self.key: "argument", "number": 7], forName: arguments)
+        #expect(scratch.string(forKey: Self.key) == "argument")
+        #expect(scratch.integer(forKey: "number") == 7)
+        #expect(scratch.dictionaryRepresentation()[Self.key] as? String == "argument")
+        #expect(own(scratch, scratch) == "mine", "not its own")
+        #expect(scratch.volatileDomain(forName: arguments).keys.sorted() == ["number", Self.key])
+        #expect(ScratchDefaults(over: scratch).string(forKey: Self.key) == "mine", "nor another instance's")
+        #expect(UserDefaults().volatileDomain(forName: arguments)[Self.key] == nil, "nor the process's")
+
+        scratch.setVolatileDomain([:], forName: arguments)
+        #expect(scratch.string(forKey: Self.key) == "mine", "set anew, the arguments before are gone")
+        #expect(scratch.object(forKey: "number") == nil)
+        scratch.register(defaults: ["number": 8])
+        #expect(scratch.volatileDomain(forName: registered)["number"] as? Int == 8, "what is registered is there by name")
+        scratch.setVolatileDomain(["number": 9], forName: registered)
+        #expect(scratch.integer(forKey: "number") == 9)
+        #expect(UserDefaults().volatileDomain(forName: registered)["number"] == nil, "nor is it the process's")
     }
 
     /// Each getter reads what the preferences would give: a number as text
@@ -232,6 +260,7 @@ struct ScratchDefaultsTests {
         "boolForKey:", "URLForKey:", "setInteger:forKey:", "setFloat:forKey:", "setDouble:forKey:", "setBool:forKey:",
         "setURL:forKey:", "registerDefaults:", "addSuiteNamed:", "removeSuiteNamed:", "dictionaryRepresentation",
         "persistentDomainForName:", "setPersistentDomain:forName:", "removePersistentDomainForName:",
+        "volatileDomainForName:", "setVolatileDomain:forName:",
     ]
 
     @Test(arguments: calls) func noCallIsLeftToThePreferences(_ name: String) {
@@ -251,24 +280,30 @@ struct ScratchDefaultsStructureTests {
     static let directory = "Tests/NapCatTests/"
     static let helper = directory + "ScratchDefaults.swift"
 
-    /// The files that still open one by name, to follow. A file that has
-    /// moved leaves this list; none joins it.
-    static let stillToMove: Set<String> = [
-        directory + "CloudKitRecordResultTests.swift",
-        directory + "PersistenceTests.swift",
-        directory + "PhoneTransportStructureTests.swift",
-        directory + "SettingsWindowTests.swift",
-    ]
+    /// Asks the preferences themselves, so it spells the call this many
+    /// times: their search order, a flush that reaches the file, and a
+    /// per-host value, which only they have. Its real suites are named by a
+    /// path in a temporary folder (`realSuite`) and leave no file.
+    static let asksThePreferences: [String: Int] = [directory + "PersistenceTests.swift": 4]
+
+    /// How that file names and opens a real suite.
+    static let realSuite: String = """
+                let folder: URL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("napcat-real-suite-\\(UUID().uuidString)")
+                let suite: String = folder.appendingPathComponent("suite").path
+                let defaults: UserDefaults = UserDefaults(suite
+        """ + "Name: suite)!\n"
 
     /// Opens none: its canaries quote the call as text, this many times.
     static let quotesTheCall: [String: Int] = [directory + "RemoteApprovalsStructureTests.swift": 6]
 
     /// The files that open theirs through the helper.
     static let moved: [String] = [
-        "ChargeLimiterTests", "CompositeMessageSenderTests", "FinishAlertControllerTests", "LidGuardControllerTests",
-        "LidGuardStructureTests", "LidLockControllerTests", "LidLockStructureTests", "MenuPanelPresentationTests",
-        "MenuStateModelTests", "PairingPresentationTests", "PhoneTransportPanelTests", "RemoteStopToggleTests",
-        "ScaffoldTests", "ScreenLockControllerTests", "UnpairRecordTests", "UpdateCheckControllerTests",
+        "ChargeLimiterTests", "CloudKitRecordResultTests", "CompositeMessageSenderTests", "FinishAlertControllerTests",
+        "LidGuardControllerTests", "LidGuardStructureTests", "LidLockControllerTests", "LidLockStructureTests",
+        "MenuPanelPresentationTests", "MenuStateModelTests", "PairingPresentationTests", "PersistenceTests",
+        "PhoneTransportPanelTests", "PhoneTransportStructureTests", "RemoteStopToggleTests", "ScaffoldTests",
+        "ScreenLockControllerTests", "SettingsWindowTests", "UnpairRecordTests", "UpdateCheckControllerTests",
     ].map { directory + $0 + ".swift" }
 
     /// Opening a domain by name, or writing one by name without opening it
@@ -305,16 +340,24 @@ struct ScratchDefaultsStructureTests {
         return count
     }
 
+    /// How often each listed file spells the call; any other spells it never.
+    static let listed: [String: Int] = quotesTheCall.merging(asksThePreferences) { $1 }
+
     /// The files that open one by name and are not on a list, and those that
-    /// quote the call more or less often than listed.
+    /// spell the call more or less often than listed.
     static func openers(_ sources: Sources) -> [String] {
-        let exempt: Set<String> = stillToMove.union([helper])
-        return sources.filter { !exempt.contains($0.key) && callsByName($0.value) != quotesTheCall[$0.key] ?? 0 }.keys.sorted()
+        sources.filter { $0.key != helper && callsByName($0.value) != listed[$0.key] ?? 0 }.keys.sorted()
     }
 
-    /// The files on the list of those to follow that open none any more.
-    static func staleEntries(_ sources: Sources) -> [String] {
-        stillToMove.filter { !opensByName(sources[$0] ?? "") }.sorted()
+    /// The files that ask the preferences themselves and do not open a real
+    /// suite as `realSuite` does, or open one under a name of its own.
+    static func suitesWithAFile(_ sources: Sources) -> [String] {
+        asksThePreferences.keys.filter { path in
+            let text: String = sources[path] ?? ""
+            let opened: Int = text.components(separatedBy: "suite" + "Name:").count - 1
+            let underThePath: Int = text.components(separatedBy: "UserDefaults(suite" + "Name: suite)!").count - 1
+            return !text.contains(realSuite) || opened != underThePath
+        }.sorted()
     }
 
     @Test func aTestFileOpensItsDefaultsThroughTheHelper() throws {
@@ -324,11 +367,11 @@ struct ScratchDefaultsStructureTests {
         for path in Self.moved {
             #expect(sources[path]?.contains("ScratchDefaults()") == true, "vacuity: \(path)")
         }
-        for path in Self.quotesTheCall.keys { #expect(sources[path] != nil, "vacuity: \(path)") }
+        for path in Self.listed.keys { #expect(sources[path] != nil, "vacuity: \(path)") }
         let openers: [String] = Self.openers(sources)
-        #expect(openers.isEmpty, "open a defaults domain by name, use ScratchDefaults (or quote the call more or less often than listed): \(openers)")
-        let stale: [String] = Self.staleEntries(sources)
-        #expect(stale.isEmpty, "open none by name any more, take them off the list: \(stale)")
+        #expect(openers.isEmpty, "open a defaults domain by name, use ScratchDefaults (or spell the call more or less often than listed): \(openers)")
+        let withAFile: [String] = Self.suitesWithAFile(sources)
+        #expect(withAFile.isEmpty, "open a real suite not named by a path in a temporary folder: \(withAFile)")
     }
 
     /// The helper hands nothing on to the real suite it opens: opening it is
@@ -359,8 +402,9 @@ struct ScratchDefaultsStructureTests {
     }
 
     /// Canary: each way of opening one by name, added to each moved file, to
-    /// one that quotes the call and to a new one, is caught, and so is a
-    /// stale entry of the list.
+    /// one that quotes the call and to a new one, is caught, and so are a
+    /// listed file that spells the call less often than listed and a real
+    /// suite under a plain name.
     @Test func theLockCatchesADomainOpenedByName() throws {
         let sources = try Self.testSources()
         let label = "suite" + "Name"
@@ -380,8 +424,18 @@ struct ScratchDefaultsStructureTests {
                 #expect(Self.openers(changed).first == path, "canary '\(plant)' in \(path) must be caught")
             }
         }
-        var allMoved = sources
-        for path in Self.stillToMove { allMoved[path] = "let defaults = ScratchDefaults()" }
-        #expect(Self.staleEntries(allMoved) == Self.stillToMove.sorted(), "a stale entry must be caught")
+        for path in Self.listed.keys {
+            #expect(Self.openers([path: "let defaults = ScratchDefaults()"]) == [path], "a stale entry must be caught: \(path)")
+        }
+        for path in Self.asksThePreferences.keys {
+            let text: String = try #require(sources[path])
+            try #require(Self.suitesWithAFile([path: text]).isEmpty, "canary baseline must be clean")
+            let plain: String = text.replacingOccurrences(of: "folder.appendingPathComponent(\"suite\").path",
+                                                          with: "\"com.example.tests.suite\"")
+            #expect(Self.suitesWithAFile([path: plain]) == [path], "a plain name must be caught: \(path)")
+            let another: String = text.replacingOccurrences(of: "UserDefaults(\(label): suite)!\n                #expect",
+                                                            with: "UserDefaults(\(label): \"com.example.tests\")!\n                #expect")
+            #expect(Self.suitesWithAFile([path: another]) == [path], "so must another name opened: \(path)")
+        }
     }
 }

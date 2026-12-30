@@ -1787,9 +1787,8 @@ struct PhoneTransportStructureTests {
     /// building it touched nothing (the toggle is off by default, so a send
     /// goes to the wrapped sender).
     @Test func theCompositeIsAbsentInDebugSimulatorMode() {
-        let suite = "com.muratalkan.napcat.tests.phone.structure.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         #expect(CompositeMessageSender.makeIfEnabled(
             wrapping: LidGuardController.makeSharedSender(debugBattery: true), defaults: defaults) == nil)
         #expect(CompositeMessageSender.makeIfEnabled(wrapping: nil, defaults: defaults) == nil)
