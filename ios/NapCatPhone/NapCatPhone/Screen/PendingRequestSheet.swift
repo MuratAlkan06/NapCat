@@ -13,33 +13,21 @@ struct SheetClock: Sendable {
     }
 }
 
-/// The request screen over the inbox, as a sheet with Close. It redraws at
-/// each minute its expiry line changes and at the instant the window closes,
-/// so the answers leave the screen when they stop counting (the inbox checks
-/// the window again before anything is written, whatever the screen shows).
-/// Nothing animates the change. The clock stops once the state is final or
-/// the sheet closes. It hands the screen how many other prompts wait, and
-/// what its answers take a touch on (#422): the touches' clock and whether
-/// the app is active. The title in its bar is drawn from the status the
-/// screen is drawn from (`PromptTitle`).
+/// A prompt's sheet: the page of one prompt. The page takes the prompt's ID as
+/// its identity, so another prompt's page begins with its own moment, clock,
+/// gates, scroll and measures, and one prompt's page stays through every read
+/// and every answer.
 struct PendingRequestSheet: View {
     let inbox: RequestInbox
     let id: PromptID
     let clock: SheetClock
     let touchClock: TouchClock
 
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.theme) private var theme
-    @Environment(\.scenePhase) private var scenePhase
-    /// The moment the screen is drawn for, kept current by `follow`.
-    @State private var now: Date
-
     init(inbox: RequestInbox, id: PromptID, clock: SheetClock = .system, touchClock: TouchClock = .system) {
         self.inbox = inbox
         self.id = id
         self.clock = clock
         self.touchClock = touchClock
-        _now = State(initialValue: clock.now())
     }
 
     /// Now, then each whole minute before `until` from now on (now itself
@@ -75,7 +63,8 @@ struct PendingRequestSheet: View {
 
     /// Keeps the screen's moment current while the sheet is open: redraws at
     /// once, then past each moment in `schedule` until the state is final,
-    /// then returns. Cancelled (the sheet closed), it returns at once.
+    /// then returns. Cancelled (the sheet closed, or its page gave way to
+    /// another prompt's), it returns at once.
     static func follow(clock: SheetClock, closes: (Date) -> Date?, redraw: (Date) -> Void) async {
         var moment = clock.now()
         redraw(moment)
@@ -92,6 +81,41 @@ struct PendingRequestSheet: View {
     static func refresh(_ inbox: RequestInbox) {
         inbox.refreshBiometry()
         inbox.refreshKeyHealth()
+    }
+
+    var body: some View {
+        PromptPage(inbox: inbox, id: id, clock: clock, touchClock: touchClock)
+            .id(id)
+    }
+}
+
+/// The request screen over the inbox, as a sheet with Close. It redraws at
+/// each minute its expiry line changes and at the instant the window closes,
+/// so the answers leave the screen when they stop counting (the inbox checks
+/// the window again before anything is written, whatever the screen shows).
+/// Nothing animates the change. The clock stops once the state is final or
+/// the sheet closes. It hands the screen how many other prompts wait, and
+/// what its answers take a touch on (#422): the touches' clock and whether
+/// the app is active. The title in its bar is drawn from the status the
+/// screen is drawn from (`PromptTitle`).
+private struct PromptPage: View {
+    let inbox: RequestInbox
+    let id: PromptID
+    let clock: SheetClock
+    let touchClock: TouchClock
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.theme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
+    /// The moment the screen is drawn for, kept current by `follow`.
+    @State private var now: Date
+
+    init(inbox: RequestInbox, id: PromptID, clock: SheetClock, touchClock: TouchClock) {
+        self.inbox = inbox
+        self.id = id
+        self.clock = clock
+        self.touchClock = touchClock
+        _now = State(initialValue: clock.now())
     }
 
     var body: some View {
@@ -121,11 +145,11 @@ struct PendingRequestSheet: View {
             }
         }
         .tint(theme.accent)
-        .onAppear { Self.refresh(inbox) }
+        .onAppear { PendingRequestSheet.refresh(inbox) }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Self.refresh(inbox) }
+            if phase == .active { PendingRequestSheet.refresh(inbox) }
         }
-        .task { await Self.follow(clock: clock, closes: { Self.closes(inbox, id, at: $0) }, redraw: { now = $0 }) }
+        .task { await PendingRequestSheet.follow(clock: clock, closes: { PendingRequestSheet.closes(inbox, id, at: $0) }, redraw: { now = $0 }) }
     }
 }
 
