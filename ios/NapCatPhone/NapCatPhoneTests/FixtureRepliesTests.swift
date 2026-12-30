@@ -37,10 +37,11 @@ import Testing
 
     /// Each refusal the check makes, one state each: nothing is drawn, and
     /// a closed code is logged. AMENDED (#368): an offer the check refuses
-    /// as it arrives is not held, and is counted in one line (`notHeld`); an
-    /// offer that verifies but whose end has passed is held, not drawn.
+    /// as it arrives is not held, and is counted in one line (`notHeld`).
+    /// AMENDED (#452, deliberate): the five the check refuses; an offer whose end
+    /// has passed is drawn as its ended card, below (was: held, not drawn).
     @Test(arguments: [(FixtureReplyState.otherVersion, ReplyLog.Code.notHeld), (.longLife, .notHeld), (.badSignature, .notHeld),
-                      (.badLabel, .notHeld), (.badContext, .notHeld), (.pastExpiry, .offerExpired)])
+                      (.badLabel, .notHeld), (.badContext, .notHeld)])
     func eachRefusalDrawsNothing(_ state: FixtureReplyState, _ code: ReplyLog.Code) async {
         let lines = Lines()
         let (board, clock) = Self.board(state, lines: lines)
@@ -48,6 +49,23 @@ import Testing
         #expect(board.cards(at: clock.now).isEmpty)
         #expect(lines.codes.contains(code), "\(lines.codes)")
         #expect(board.held.isEmpty == (code == .notHeld), "a refused claim is not held")
+    }
+
+    /// An offer that verifies and whose end has passed is held, and drawn as its
+    /// ended card with no status, which says that its time ran out here; nothing
+    /// was typed, so nothing is said of a draft. The code logged is the one for
+    /// an offer past its end (#452).
+    @Test func anOfferPastItsEndIsDrawnAsItsEndedCard() async throws {
+        let lines = Lines()
+        let (board, clock) = Self.board(.pastExpiry, lines: lines)
+        await board.refresh()
+        let cards: [ReplyCard] = board.cards(at: clock.now)
+        #expect(cards.count == 1)
+        let card = try #require(cards.first)
+        #expect(card.endedOffer?.label == FixtureReplyDesk.label && card.status == nil && card.write == .none)
+        #expect(card.composer == nil && !card.canSend && !card.draftUnsent)
+        #expect(ReplyScreen.endLines(card) == [ReplyScreen.timeOverLine])
+        #expect(lines.codes == [.offerExpired, .offersHeld] && board.held.count == 1, "\(lines.codes)")
     }
 
     /// The four statuses the Mac signs with no reply digest show at once,

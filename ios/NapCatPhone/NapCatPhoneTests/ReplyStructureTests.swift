@@ -557,6 +557,8 @@ import Testing
     /// under the last card (was: eight).
     /// AMENDED (#446, deliberate): ten lines, with the last minute's under Send
     /// (was: nine).
+    /// AMENDED (#452, deliberate): twelve lines, with an ended card's time that ran
+    /// out here and a draft that was not sent (was: ten).
     static let captionSites: [String: Int] = CloudKitStructureTests.appSites(["Screen/ReplyScreen.swift": [
         "CaptionLine(line: Self.emptyLine)": 1,
         "CaptionLine(line: line)": 1,
@@ -568,6 +570,8 @@ import Testing
         "CaptionLine(line: ReplyScreen.unavailableLine(biometry.kind))": 1,
         "CaptionLine(line: write, confirmation: ReplyScreen.confirmationSymbol(card.write))": 1,
         "CaptionLine(line: ReplyScreen.statusLine(status), confirmation: ReplyScreen.confirmationSymbol(status))": 1,
+        "CaptionLine(line: ReplyScreen.timeOverLine)": 1,
+        "CaptionLine(line: ReplyScreen.draftUnsentLine)": 1,
     ]])
     static let writeDrawn = "if let write = ReplyScreen.drawnWriteLine(card) { "
         + "CaptionLine(line: write, confirmation: ReplyScreen.confirmationSymbol(card.write)) }"
