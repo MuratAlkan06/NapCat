@@ -70,6 +70,8 @@ import Testing
 ///    it is made at one site and read at one, Send's second line. The draft's
 ///    part of the card is pinned whole: Send comes after the preview and the
 ///    verdict of the bytes it sends.
+/// 13. (#449) The app gives no field the focus by code: no app source asks a
+///    view to take it, holds a focus state or binds a field to one.
 ///
 /// AMENDED (#368): the board is built at two sites, the fixture's and the
 /// one live site (lock 6); the CloudKit reply writer and the stop writer
@@ -79,6 +81,10 @@ import Testing
 /// want of a key (lock 7); and the reply sources also name no other store
 /// or coder, no pasteboard, no text selection, no share, no activity, no
 /// search index and no notification content (lock 8).
+///
+/// AMENDED (#449, deliberate): text selection is named by one statement of
+/// the reply sources, the one that turns it off for a field that has left the
+/// page (was: by none; lock 8).
 @MainActor
 @Suite struct ReplyStructureTests {
     typealias Source = CloudKitStructureTests.Source
@@ -675,7 +681,9 @@ import Testing
     /// after the system says it is up, and let go of with it; the space
     /// around it from the theme and Reduce Motion from the environment, read
     /// at every update; the focus asked for first; the page's end over the
-    /// keyboard reckoned in one place; one scroll, the system's own.
+    /// keyboard reckoned in one place; one scroll, the system's own; and at
+    /// the removal the keyboard's row hidden, and a field without the focus no
+    /// longer typed in or selected.
     static let keyboardPins: [(head: String, body: String, what: String)] = [
         ("func makeUIView(context: Context) -> UITextView {",
          "let view = UITextView() Self.configure(view) view.font = UIFont.preferredFont(forTextStyle: .body) "
@@ -695,8 +703,13 @@ import Testing
             + "view.isEditable = editable view.textColor = UIColor(ink)", "the field's update"),
         // AMENDED (#415, deliberate): the removal told to the page too (was:
         // the keyboard let go of alone).
+        // AMENDED (#449, deliberate): then the field's row hidden, whether the
+        // field has the focus or not, and after that a field without the focus
+        // neither editable nor selectable (was: the keyboard let go of, and the
+        // page told).
         ("static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {",
-         "coordinator.stopFollowingKeyboard() coordinator.cover?.ends(view)", "the field's removal"),
+         "coordinator.stopFollowingKeyboard() coordinator.cover?.ends(view) view.inputAccessoryView?.isHidden = true "
+            + "if !view.isFirstResponder { view.isEditable = false view.isSelectable = false }", "the field's removal"),
         // AMENDED (#415, deliberate): the beginning and the end of the editing
         // are told to the page, the beginning by a field that can be typed in
         // alone; and between them what is under the field is followed (was:
@@ -736,11 +749,27 @@ import Testing
         ("nonisolated static func asked(_ target: CGRect, past: CGFloat) -> CGRect {",
          "var asked = target asked.size.height = max(1, target.height + past) return asked", "the page's end over the keyboard, asked of the system"),
     ]
-    /// The keyboard's row is named twice in the app (#415): where it is handed
-    /// to its field, and where the page's one scroll reads its place.
+    /// The keyboard's row is named three times in the app: where it is handed
+    /// to its field, where the page's one scroll reads its place (#415), and
+    /// where it is hidden as its field is removed.
+    /// AMENDED (#449, deliberate): three sites, the third the row hidden at the
+    /// removal (was: two, handed and read).
     static let rowSites: [String: Int] = CloudKitStructureTests.appSites(["Screen/ReplyScreen.swift": [
         "if editable { view.inputAccessoryView = KeyboardDoneBar(for: view, theme: context.environment.theme) }": 1,
         "if let row = view.inputAccessoryView, let screen = row.window?.screen {": 1,
+        rowHidden: 1,
+    ]])
+    /// The one statement that hides a field's row.
+    static let rowHidden = "view.inputAccessoryView?.isHidden = true"
+    /// The app's one naming of UIKit's hidden switch (#449): the row's, set to
+    /// hidden at its field's removal. None in the row's own file.
+    static let hiddenSites: [String: Int] = CloudKitStructureTests.appSites(["Screen/ReplyScreen.swift": [rowHidden: 1]])
+    /// A text view's two switches (#449): editable, set by the field's update
+    /// and at its removal and read as its editing begins; selectable, set at
+    /// the removal alone.
+    static let switchSites: [String: Int] = CloudKitStructureTests.appSites(["Screen/ReplyScreen.swift": [
+        "view.isEditable = editable": 1, "if textView.isEditable { cover?.begins(textView) }": 1,
+        "view.isEditable = false": 1, selectionOff: 1,
     ]])
     /// The app's one follower of the keyboard and its one scroll by code.
     /// AMENDED (#415, deliberate): and the page's one reading of the word that
@@ -809,7 +838,11 @@ import Testing
         failures += CloudKitStructureTests.appSiteFailures(#"\b(?:scrollRectToVisible|setContentOffset|contentOffset|scrollTo)\b"#, in: code(app),
                                                            allowed: scrollSites, rule: "one scroll by code, without animation under Reduce Motion")
         failures += CloudKitStructureTests.appSiteFailures(#"\binputAccessoryView\b"#, in: code(app), allowed: rowSites,
-                                                           rule: "the keyboard's row is handed to its field, and its place is read by the one scroll")
+                                                           rule: "the keyboard's row is handed to its field, its place is read by the one scroll, and it is hidden at its field's removal")
+        failures += CloudKitStructureTests.appSiteFailures(#"\bisHidden\b"#, in: code(app), allowed: hiddenSites,
+                                                           rule: "a field's row is hidden as the field is removed, and nothing shows it again")
+        failures += CloudKitStructureTests.appSiteFailures(#"\bis(?:Editable|Selectable)\b"#, in: code(app), allowed: switchSites,
+                                                           rule: "a field is made editable by its update alone, and neither editable nor selectable at its removal")
         let screen = SettingsReachabilityTests.flat(text(screenFile, in: app))
         for (shape, count) in screenShapes where CloudKitStructureTests.occurrences(of: shape, in: screen) != count {
             failures.append("the reply screen holds '\(shape)' \(count) times")
@@ -842,6 +875,12 @@ import Testing
             return screen(draft, "                heading(\(words), ReplyScreen.ageLine(minted: offer.mintedAt, now: now))\n" + draft)
         }
         let title = "                            .foregroundStyle(theme.ink)\n                            .accessibilityAddTraits(.isHeader)\n"
+        /// The removal's own lines (#449).
+        let hide = "        \(Self.rowHidden)\n"
+        let locked = "        if !view.isFirstResponder {\n            view.isEditable = false\n            \(Self.selectionOff)\n        }\n"
+        func settings(_ line: String) -> [Source] {
+            Self.mutate(app, Self.settingsFile) { $0 + "\nfunc spare(view: UITextView) { \(line) }" }
+        }
         let mutants: [(String, [Source])] = [
             ("the focus not asked for", screen("            guard view.isFirstResponder else { return }\n", "")),
             ("the page moved with animation under Reduce Motion", screen("animated: !reduceMotion && !isFar)", "animated: !isFar)")),
@@ -904,6 +943,32 @@ import Testing
             ("a button that is off with its shadow", button(", castsShadow: isEnabled)", ")")),
         ]
         Self.checkCanaries(mutants, app, Self.layoutFailures)
+        // #449: a field that has left the page.
+        let leaving: [(String, [Source])] = [
+            ("the row left shown at the removal", screen(hide, "")),
+            ("the row hidden only where the field has no focus", screen(hide + "        if !view.isFirstResponder {\n",
+                                                                       "        if !view.isFirstResponder {\n    " + hide)),
+            ("the focus read before the row is hidden", screen(hide + "        if !view.isFirstResponder {\n",
+                                                              "        let hasFocus = view.isFirstResponder\n" + hide + "        if !hasFocus {\n")),
+            ("the switches set for a field with the focus too", screen(locked, "        view.isEditable = false\n        \(Self.selectionOff)\n")),
+            ("a field that has left still editable", screen("            view.isEditable = false\n", "")),
+            ("a field that has left still selectable", screen("            \(Self.selectionOff)\n", "")),
+            ("the row set back to shown through its field", settings("view.inputAccessoryView?.isHidden = false")),
+            ("the row set back to shown in its own file", Self.mutate(app, Self.fieldFile) {
+                $0 + "\nextension KeyboardDoneBar { func spare() { isHidden = false } }" }),
+            ("the row hidden by its opacity", screen(hide, "        view.inputAccessoryView?.alpha = 0\n")),
+            ("the row taken out of its holder", screen(hide, "        view.inputAccessoryView?.removeFromSuperview()\n")),
+            ("the field's row set to nil", screen(hide, "        view.inputAccessoryView = nil\n")),
+            ("the row hidden at a second site", settings(Self.rowHidden)),
+            ("a field made editable at one site more", settings("view.isEditable = true")),
+            ("a field made selectable at one site more", settings("view.isSelectable = true")),
+            ("the removal's lines in the field's update", Self.mutate(app, Self.screenFile) {
+                $0.replacingOccurrences(of: hide + locked, with: "")
+                    .replacingOccurrences(of: "        view.isEditable = editable\n", with: "        view.isEditable = editable\n" + hide + locked) }),
+            ("selection turned off on a condition of the line after it", screen("            \(Self.selectionOff)\n",
+                                                                               "            \(Self.selectionOff)\n                || true\n")),
+        ]
+        Self.checkCanaries(leaving, app, Self.layoutFailures)
         #expect(Self.layoutFailures(Self.mutate(app, Self.screenFile) {
             $0 + "\n/// never a second keyboardWillShowNotification, never setContentOffset\nlet spareKeyboard = 1"
         }).isEmpty)
@@ -1357,6 +1422,9 @@ import Testing
     /// AMENDED (#368): and nothing that keeps or hands on a value: no other
     /// store or coder, no pasteboard, no text selection, no share, no
     /// activity, no search index and no notification content.
+    /// AMENDED (#449, deliberate): text selection is named by one statement,
+    /// the one that turns it off for a field that has left the page
+    /// (`selectionOff`), once and in the screen's file (was: by none).
     static let storeBans: [String] = [
         #"\b(?:Codable|Encodable|Decodable|NSCoding|NSSecureCoding|JSONEncoder|PropertyListEncoder|NSKeyedArchiver)\b"#,
         #"\b(?:UserDefaults|AppStorage|SceneStorage|NSUbiquitousKeyValueStore)\b"#, #"\b(?:FileManager|FileHandle|createFile)\b"#,
@@ -1366,18 +1434,40 @@ import Testing
         #"\b(?:JSONDecoder|PropertyListDecoder|NSKeyedUnarchiver|JSONSerialization|PropertyListSerialization)\b"#,
         #"\b(?:SwiftData|CoreData|ModelContainer|ModelContext|NSPersistentContainer|NSManagedObject\w*|NSCache|URLCache)\b|@Model\b"#,
         #"[Pp]asteboard|\b(?:PasteButton|copyable|onCopyCommand|onCutCommand|onPasteCommand|pasteDestination)\b"#,
-        #"(?i)select(?:ion|able)"#,
+        selectionBan,
         #"\b(?:ShareLink|UIActivityViewController|UIActivityItemSource|Transferable|NSItemProvider|draggable|onDrag|SharePlay)\b"#,
         #"\b(?:NSUserActivity|userActivity|onContinueUserActivity|ActivityKit|ActivityAttributes|ActivityContent|GroupActivit\w*)\b"#,
         #"\b(?:CoreSpotlight|CSSearchable\w*|CSSearchQuery|IndexedEntity|indexAppEntities)\b"#,
         #"\bUN\w*Notification\w*"#,
     ]
 
+    /// Every naming of text selection, in any letter case.
+    static let selectionBan = #"(?i)select(?:ion|able)"#
+    /// The one statement that names it: selection turned off.
+    static let selectionOff = "view.isSelectable = false"
+
+    /// `copy` without each line that is `selectionOff` and nothing else, spaces
+    /// and tabs around it apart, and how many such lines it holds. A line ends
+    /// where the compiler ends one.
+    static func withoutSelectionOff(_ copy: String) -> (rest: String, count: Int) {
+        let isLineEnd: (Character) -> Bool = { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }
+        let blanks = CharacterSet(charactersIn: " \t")
+        let lines: [Substring] = copy.split(omittingEmptySubsequences: false, whereSeparator: isLineEnd)
+        let rest: [Substring] = lines.filter { $0.trimmingCharacters(in: blanks) != selectionOff }
+        return (rest.joined(separator: "\n"), lines.count - rest.count)
+    }
+
     static func storeFailures(_ app: [Source]) -> [String] {
         var failures: [String] = []
         for (path, text) in code(app) where replyFiles.contains(path) {
             for copy in CloudKitStructureTests.constructorScanCopies(text) {
-                for pattern in storeBans where CloudKitStructureTests.hits(pattern, in: copy) {
+                // AMENDED (#449, deliberate): the statement that turns selection
+                // off is excepted from the entry on text selection, in the
+                // screen's file alone and there exactly once in each copy read
+                // (was: every entry over every file as it is).
+                let (rest, count): (String, Int) = path == screenFile ? withoutSelectionOff(copy) : (copy, 1)
+                if count != 1 { failures.append("\(path) turns selection off once, by the one statement — found \(count) times") }
+                for pattern in storeBans where CloudKitStructureTests.hits(pattern, in: pattern == selectionBan ? rest : copy) {
                     failures.append("'\(pattern)' in \(path) — no reply value is coded, stored or kept on a timer")
                 }
             }
@@ -1413,6 +1503,30 @@ import Testing
         ]
         Self.checkCanaries(plants.map { path, plant in ("'\(plant)' in \(path)", Self.mutate(app, path) { $0 + "\n" + plant }) }, app,
                            Self.storeFailures)
+        // #449: the one statement that turns selection off is excepted by its
+        // exact line, once, in the screen's file. Each plant stands on a line of
+        // its own beside it, and is refused by the entry on text selection.
+        let named: [(String, String, String)] = [
+            ("selection turned on", Self.screenFile, "view.isSelectable = true"),
+            ("selection set from a value", Self.screenFile, "view.isSelectable = editable"),
+            ("the statement with more after it", Self.screenFile, "\(Self.selectionOff) || true"),
+            ("the switch read", Self.screenFile, "_ = view.isSelectable"),
+            ("the statement in another reply source", Self.fieldFile, Self.selectionOff),
+            ("the statement's value in backticks", Self.screenFile, "view.isSelectable = `false`"),
+        ]
+        let selecting: [(String, [Source])] = named.map { name, path, line in
+            (name, Self.mutate(app, path) { $0 + "\nfunc spare(view: UITextView, editable: Bool) {\n    \(line)\n}" })
+        }
+        Self.checkCanaries(selecting, app, Self.storeFailures)
+        for (name, mutant) in selecting {
+            #expect(Self.storeFailures(mutant).contains { $0.hasPrefix("'\(Self.selectionBan)'") }, "\(name): refused by the entry on text selection")
+        }
+        Self.checkCanaries([
+            ("the statement a second time", Self.mutate(app, Self.screenFile) {
+                $0 + "\nfunc spare(view: UITextView) {\n    \(Self.selectionOff)\n}" }),
+            ("the statement in one copy alone", Self.mutate(app, Self.screenFile) {
+                $0.replacingOccurrences(of: "            \(Self.selectionOff)\n", with: "            /*\n            \(Self.selectionOff)\n            */\n") }),
+        ], app, Self.storeFailures)
         #expect(!Self.storeFailures(app + [("\(Self.appDir)/Screen/ReplySpare.swift", "enum ReplySpare {}")]).isEmpty, "a reply source left out of the list")
         #expect(Self.storeFailures(Self.mutate(app, Self.composerFile) {
             $0 + "\n/// never UserDefaults, never a file\nlet spareWritten = 1, decodableCount = 2"
@@ -1799,6 +1913,50 @@ import Testing
         ], app, Self.endedCardFailures)
         #expect(Self.endedCardFailures(Self.mutate(app, Self.composerFile) {
             $0 + "\n/// never an Ended with a context here\nlet spareEndedCards = 1"
+        }).isEmpty)
+    }
+
+    // MARK: 13. No field is given the focus by code (#449)
+
+    /// UIKit's word to take the focus, SwiftUI's state that moves it, and the
+    /// modifier that binds a field to that state. None has a site in the app.
+    static let focusWords: [String] = [#"\bbecomeFirstResponder\b"#, #"\bFocusState\b"#, #"\.\s*focused\s*\("#]
+
+    /// Read with the string literals in: at no site at all, a word in a
+    /// literal can only over-match.
+    static func focusFailures(_ app: [Source]) -> [String] {
+        let code: [Source] = app.map { ($0.path, CloudKitStructureTests.codeOnly($0.text)) }
+        var failures: [String] = []
+        for copy in CloudKitStructureTests.constructorScanCopies(code) {
+            for word in focusWords {
+                failures += CloudKitStructureTests.appSiteFailures(word, in: copy, allowed: [:], rule: "the app gives no field the focus by code")
+            }
+        }
+        return CloudKitStructureTests.unique(failures)
+    }
+
+    @Test func noFieldIsGivenTheFocusByCode() throws {
+        let app = try Self.app()
+        #expect(app.contains { $0.path == Self.screenFile }, "vacuity: the app's sources are read")
+        #expect(Self.focusFailures(app).isEmpty, "\(Self.focusFailures(app))")
+        /// Each plant, and the one word that refuses it.
+        let plants: [(name: String, path: String, line: String, word: String)] = [
+            ("a field asked to take the focus", Self.screenFile, "@MainActor func spare(field: UITextView) { field.becomeFirstResponder() }", Self.focusWords[0]),
+            ("the focus asked for by name", Self.fieldFile, "@MainActor let spare = #selector(UIResponder.becomeFirstResponder)", Self.focusWords[0]),
+            ("a focus state", Self.settingsFile, "struct Spare { @FocusState var isTypedIn: Bool }", Self.focusWords[1]),
+            ("a field bound to a focus state", Self.settingsFile, "extension View { func spare(_ on: Spare) -> some View { self.focused(on.state) } }", Self.focusWords[2]),
+            ("the binding in backticks", Self.screenFile, "extension View { func spare(_ on: Spare) -> some View { self.`focused`(on.state) } }", Self.focusWords[2]),
+            ("the binding around a comment", Self.screenFile, "extension View { func spare(_ on: Spare) -> some View { self.focused/* on */(on.state) } }", Self.focusWords[2]),
+        ]
+        #expect(Set(plants.map(\.word)) == Set(Self.focusWords), "vacuity: a plant for each word")
+        let mutants: [(String, [Source])] = plants.map { plant in (plant.name, Self.mutate(app, plant.path) { $0 + "\n" + plant.line }) }
+        Self.checkCanaries(mutants, app, Self.focusFailures)
+        for ((name, mutant), plant) in zip(mutants, plants) {
+            let failures: [String] = Self.focusFailures(mutant)
+            #expect(!failures.isEmpty && failures.allSatisfy { $0.hasPrefix("'\(plant.word)'") }, "\(name): refused by its own word: \(failures)")
+        }
+        #expect(Self.focusFailures(Self.mutate(app, Self.screenFile) {
+            $0 + "\n/// never becomeFirstResponder, never a FocusState, never .focused(\nlet isFocused = 1, focusStateless = 2"
         }).isEmpty)
     }
 }

@@ -2871,6 +2871,8 @@ each reply offer. Both switches are off by default.
   keyboard away and does nothing else. Only Send sends, and the preview
   and that line are drawn above it from the one bytes value. A frozen
   draft has no Done: its field takes no typing and brings no keyboard.
+  A field that has left the page shows no keyboard row, and one that
+  left without the focus can be neither typed in nor selected (#449).
 - **The preview's header, and the last minute (#446).** The
   preview's header is drawn with the preview: for an empty draft neither
   is, and the header's place is kept, so the first character moves
@@ -2898,8 +2900,11 @@ each reply offer. Both switches are off by default.
   link, a localized key, a URL opener, a data detector, a text view,
   text selection or a web view. No reply source names a store or a coder,
   the pasteboard, text selection, a share, an activity, a search index
-  or notification content. The keyboard's row is one of the reply
-  sources, and its one action is pinned whole (#415).
+  or notification content; the one statement that turns selection off
+  for a field that has left the page is the exception, at its one site
+  (#449). The keyboard's row is one of the reply sources, and its one
+  action is pinned whole (#415); it is hidden at one site, as its field
+  is removed (#449).
 
 ## Replies: the Mac's records (#365)
 

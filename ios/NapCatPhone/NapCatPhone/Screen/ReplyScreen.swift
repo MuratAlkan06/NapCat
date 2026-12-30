@@ -513,7 +513,9 @@ private struct ReplyCardView: View {
 ///
 /// While it can be typed in, the keyboard's own row with Done stands over the
 /// keyboard, and the page is told as its editing begins and ends (#415). A
-/// frozen draft's field has no row and tells nothing.
+/// frozen draft's field has no row and tells nothing. Once a field has left
+/// the page its row is hidden, and one that left without the focus can be
+/// neither typed in nor selected (#449).
 struct ReplyTextInput: UIViewRepresentable {
     let text: String
     let editable: Bool
@@ -614,6 +616,11 @@ struct ReplyTextInput: UIViewRepresentable {
     static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {
         coordinator.stopFollowingKeyboard()
         coordinator.cover?.ends(view)
+        view.inputAccessoryView?.isHidden = true
+        if !view.isFirstResponder {
+            view.isEditable = false
+            view.isSelectable = false
+        }
     }
 
     func makeCoordinator() -> Coordinator {
