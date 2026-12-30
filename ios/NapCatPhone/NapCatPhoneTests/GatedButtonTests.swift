@@ -414,6 +414,9 @@ import UIKit
                 $0.replacingOccurrences(of: "        func textViewDidEndEditing(", with: "        func textViewDidChangeSelection(_ textView: UITextView) {}\n\n        func textViewDidEndEditing(") }),
             ("send named beside Done", plant(Self.fieldFile, "@MainActor func spare(send: () -> Void) { send() }")),
             ("a second site that puts the keyboard away", plant(PendingRequestScreenTests.screenFile, "@MainActor func spare(v: UIView) { v.endEditing(true) }")),
+            // #449: a field that leaves keeps the focus it has.
+            ("the focus given up at the field's removal", ReplyStructureTests.mutate(app, Self.replyFile) {
+                $0.replacingOccurrences(of: "        coordinator.cover?.ends(view)\n", with: "        coordinator.cover?.ends(view)\n        view.resignFirstResponder()\n") }),
         ], app, Self.rowFailures)
         #expect(Self.rowFailures(plant(Self.fieldFile, "/// never a UIMenu, never a send\nlet spareSender = 1")).isEmpty)
     }

@@ -254,6 +254,166 @@ extension ReplyShieldTests {
             }
         }
 
+        // MARK: A field that has left
+
+        /// The ways the first of two cards ends, or leaves the page: its field
+        /// goes in each.
+        static let leavings: [(name: String, cards: [ReplyCard])] = {
+            let other: ReplyCard = ReplyShieldTests.card(2)
+            let byTime = ReplyCard(id: "1", slot: ReplyShieldTests.slot(1), kind: .ended(ReplyCard.Ended(ReplyScreenTests.offer)), composer: nil, canSend: false,
+                                   write: .none, status: nil)
+            return [("by time", [byTime, other]), ("by a status", [ReplyShieldTests.ended(1), other]), ("off the page", [other]),
+                    ("another in its place", [ReplyShieldTests.card(3), other])]
+        }()
+
+        /// A field that has left without the focus can be neither typed in nor
+        /// selected (#449). In a window again the system's own interaction, by
+        /// which a touch types and selects, does not stand on it, and no editing
+        /// begins on it where it is asked by code to take the focus. A beginning
+        /// told of it tells the page nothing: no field counts as edited, each
+        /// Send takes after its time, and the word that the keyboard has gone
+        /// counts once the other card's field is typed in no more.
+        @Test(arguments: Way.allCases) func aFieldThatHasLeftTakesNoTyping(_ way: Way) async throws {
+            func isTouched(_ view: UITextView) -> Bool { view.interactions.contains { $0 is UITextInteraction } }
+            for (name, cards) in Self.leavings {
+                try await Self.page(Self.two, way) { page in
+                    let field: UITextView = try #require(page.fields.first)
+                    // The page lets go of who hears the field as it removes it.
+                    let hears: any UITextViewDelegate = try #require(field.delegate)
+                    try #require(field.isEditable && field.isSelectable && !field.isFirstResponder, "vacuity: on the page, without the focus")
+                    try await page.show { $0.cards = cards }
+                    let isGone: Bool = try await Accessible.wait(page.live) { field.window == nil }
+                    try #require(isGone, "\(name): the field has left")
+                    try await Accessible.settle(page.live)
+                    #expect(!field.isEditable && !field.isSelectable, "\(name)")
+
+                    // Beside it in the window: one whose text can be marked.
+                    let marked = UITextView()
+                    marked.isEditable = false
+                    page.live.window.makeKeyAndVisible()
+                    for view in [field, marked] {
+                        view.frame = CGRect(x: 0, y: 0, width: 200, height: 88)
+                        page.live.window.addSubview(view)
+                    }
+                    try await page.live.run()
+                    #expect(!isTouched(field), "\(name): in a window again")
+                    try #require(isTouched(marked), "vacuity: it stands on one whose text can be marked")
+                    try #require(marked.becomeFirstResponder(), "vacuity: asked first, the one beside it takes the focus")
+                    _ = field.becomeFirstResponder()
+                    #expect(!page.cover.isUp && !page.isEdited, "\(name): asked to take the focus")
+                    field.resignFirstResponder()
+                    for view in [field, marked] { view.removeFromSuperview() }
+
+                    page.begins(field)
+                    #expect(!page.cover.isUp && !page.isEdited, "\(name): a beginning told of it")
+                    try await page.turns()
+                    page.uptime.advance(TouchShield.time)
+                    let open: [[UInt8]] = cards.filter { $0.composer != nil }.map(\.slot)
+                    #expect(try page.taken() == open, "\(name): each Send after its time")
+
+                    let other: UITextView = try #require(page.fields.last)
+                    page.begins(other)
+                    page.begins(field)
+                    page.ends(other)
+                    #expect(page.cover.isUp, "\(name): until the word")
+                    page.saysGone()
+                    #expect(!page.cover.isUp, "\(name): the word, with no field edited")
+                    try #require(field.delegate === hears, "vacuity: each beginning was heard")
+                }
+            }
+        }
+
+        /// The row of a field that has left is hidden (#449), whether the field
+        /// had the focus as it left or not, and is hidden still where the row
+        /// stands in a window again.
+        @Test(arguments: [false, true]) func theRowOfAFieldThatHasLeftIsHidden(_ hasFocus: Bool) {
+            let world = ReplyScreenTests.World(tops: [700])
+            let field: ReplyScreenTests.Field = world.fields[0]
+            let row = KeyboardDoneBar(for: field, theme: ThemeID.fallback.theme)
+            field.inputAccessoryView = row
+            field.hasFocus = hasFocus
+            let holder = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 120))
+            holder.addSubview(row)
+            #expect(!row.isHidden && row.window === holder, "vacuity: it stands, and is shown")
+            ReplyTextInput.dismantleUIView(field, coordinator: world.coordinators[0])
+            #expect(row.isHidden && field.inputAccessoryView === row)
+            row.removeFromSuperview()
+            holder.addSubview(row)
+            #expect(row.isHidden && row.window === holder, "in a window again")
+        }
+
+        /// The same as the page removes the field, in each way: its own row alone
+        /// is hidden, the other card's is shown.
+        @Test func thePageHidesTheRowOfTheFieldItRemoves() async throws {
+            for (name, cards) in Self.leavings {
+                try await Self.page(Self.two, .touch) { page in
+                    let (field, other) = (try #require(page.fields.first), try #require(page.fields.last))
+                    let (row, others) = (try #require(field.inputAccessoryView), try #require(other.inputAccessoryView))
+                    try #require(!row.isHidden && !others.isHidden, "vacuity: both are shown")
+                    try await page.show { $0.cards = cards }
+                    let isGone: Bool = try await Accessible.wait(page.live) { field.window == nil }
+                    try #require(isGone && other.window != nil, "\(name): the first field alone has left")
+                    try await Accessible.settle(page.live)
+                    #expect(row.isHidden && !others.isHidden, "\(name)")
+                    page.live.window.addSubview(row)
+                    try await page.live.run()
+                    #expect(row.isHidden, "\(name): in a window again")
+                    row.removeFromSuperview()
+                }
+            }
+        }
+
+        /// A frozen draft's field has no row to hide: it leaves, the page is told
+        /// of no editing, and the other Send takes after its time.
+        @Test(arguments: Way.allCases) func aFrozenDraftsFieldLeavesWithNoRow(_ way: Way) async throws {
+            var draft = ReplyComposer()
+            draft.edit("yes")
+            draft.freeze()
+            let frozen = ReplyCard(id: "1", slot: ReplyShieldTests.slot(1), kind: .open(ReplyScreenTests.offer), composer: draft, canSend: draft.canSend,
+                                   write: .mayHaveLanded, status: nil)
+            try await Self.page([frozen, ReplyShieldTests.card(2)], way) { page in
+                let field: UITextView = try #require(page.fields.first)
+                try #require(!field.isEditable && field.inputAccessoryView == nil, "vacuity: frozen, with no row")
+                try await page.show { $0.cards = [ReplyShieldTests.ended(1), ReplyShieldTests.card(2)] }
+                let isGone: Bool = try await Accessible.wait(page.live) { field.window == nil }
+                try #require(isGone, "the field has left")
+                try await Accessible.settle(page.live)
+                #expect(field.inputAccessoryView == nil && !field.isEditable && !field.isSelectable)
+                #expect(!page.cover.isUp && !page.isEdited)
+                page.uptime.advance(TouchShield.time)
+                #expect(try page.taken() == [ReplyShieldTests.slot(2)])
+            }
+        }
+
+        /// A field that leaves with the focus keeps both switches as they were
+        /// (#449): its editing is the system's to end. Its row is hidden as any
+        /// field's. The page waits for the word that the keyboard has gone, and
+        /// from the word each Send's time starts anew. The focus is a real one.
+        @Test(arguments: Way.allCases) func aFieldThatLeavesWithTheFocusKeepsItsSwitches(_ way: Way) async throws {
+            // Hears of this page's keyboard too, for the pages after it.
+            _ = Keyboard.system
+            try await Self.page(Self.two, way) { page in
+                let field: UITextView = try #require(page.fields.first)
+                let row: UIView = try #require(field.inputAccessoryView)
+                page.live.window.makeKeyAndVisible()
+                try #require(field.becomeFirstResponder() && field.isFirstResponder)
+                #expect(page.cover.isUp && page.isEdited, "its beginning was told")
+                try await page.drawn(on: false)
+                try #require(field.isFirstResponder, "vacuity: it has the focus as its card ends")
+                try await page.show { $0.cards = [ReplyShieldTests.ended(1), ReplyShieldTests.card(2)] }
+                let isGone: Bool = try await Accessible.wait(page.live) { field.window == nil && !page.isEdited }
+                try #require(isGone, "the page has let go of the field")
+                #expect(field.isEditable && field.isSelectable)
+                #expect(row.isHidden)
+                #expect(page.cover.isUp)
+                try page.takesNothing("before the word")
+                page.saysGone()
+                try await page.drawn(on: true)
+                try await Accessible.settle(page.live)
+                try page.startsNow("the word")
+            }
+        }
+
         // MARK: The order of what is told
 
         enum Telling: CaseIterable { case firstBegins, firstEnds, secondBegins, secondEnds, gone, comeUp }
