@@ -104,7 +104,8 @@ struct InterruptedMacEnclave: MacEnclave {
         }
 
         func confirm(_ index: Int) { answer(index, [.saved(0), .batchSucceeded]) }
-        func fail(_ index: Int) { answer(index, [.batchFailed(ModifyOperationScript.ck(.networkFailure))]) }
+        /// AMENDED (#454, deliberate): nothing saved is played by a refusal.
+        func fail(_ index: Int) { answer(index, [.batchFailed(ModifyOperationScript.ck(.quotaExceeded))]) }
         func answerTaken(_ index: Int) {
             answer(index, [.saveFailed(0, ModifyOperationScript.ck(.serverRecordChanged)), .batchFailed(ModifyOperationScript.ck(.partialFailure))])
         }

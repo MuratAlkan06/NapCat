@@ -117,8 +117,10 @@ import Testing
             expected: .failed),
         Row(name: "refused (zoneNotFound) + batch success", steps: [.saveFailed(0, ck(.zoneNotFound)), .batchSucceeded],
             expected: .failed),
+        // AMENDED (#454, deliberate): a rejected request is not on the list of
+        // refusals, so it may have been saved.
         Row(name: "refused (unknown record type) + batch success", steps: [.saveFailed(0, ck(.serverRejectedRequest)), .batchSucceeded],
-            expected: .failed),
+            expected: .unconfirmed),
         // #442: only a code that says so means nothing was saved, and a saved
         // record is never said to be unsaved.
         Row(name: "refused (internalError) + batch success", steps: [.saveFailed(0, ck(.internalError)), .batchSucceeded],
@@ -128,7 +130,12 @@ import Testing
         Row(name: "saved + batch failure (quotaExceeded)", steps: [.saved(0), .batchFailed(ck(.quotaExceeded))],
             expected: .unconfirmed),
         Row(name: "batch success with no per-record result", steps: [.batchSucceeded], expected: .unconfirmed),
-        Row(name: "batch failure (networkUnavailable)", steps: [.batchFailed(ck(.networkUnavailable))], expected: .failed),
+        // AMENDED (#454, deliberate): a network code alone does not say that
+        // nothing was saved; over a transport error that says that no
+        // connection was made, it does.
+        Row(name: "batch failure (networkUnavailable)", steps: [.batchFailed(ck(.networkUnavailable))], expected: .unconfirmed),
+        Row(name: "batch failure (networkUnavailable over notConnectedToInternet)",
+            steps: [.batchFailed(ck(.networkUnavailable, ModifyOperationScript.url(.notConnectedToInternet)))], expected: .failed),
         Row(name: "batch failure (notAuthenticated)", steps: [.batchFailed(ck(.notAuthenticated))], expected: .failed),
         Row(name: "batch failure (networkFailure over a timeout)",
             steps: [.batchFailed(ck(.networkFailure, ModifyOperationScript.url(.timedOut)))], expected: .unconfirmed),

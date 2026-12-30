@@ -285,6 +285,8 @@ import Testing
     /// result first; a reply saved already under the name is `taken`.
     @Test func eachAnswerToAReplysSaveMeansOneOutcome() async throws {
         let ck = { (code: CKError.Code) in ModifyOperationScript.ck(code) }
+        let timedOut = ModifyOperationScript.ck(.networkFailure, underlying: ModifyOperationScript.url(.timedOut))
+        let noConnection = ModifyOperationScript.ck(.networkUnavailable, underlying: ModifyOperationScript.url(.notConnectedToInternet))
         let rows: [(String, ModifyOperationScript, ReplyWriteOutcome)] = [
             ("saved", ModifyOperationScript([.saved(0), .batchSucceeded]), .saved),
             ("the name taken", ModifyOperationScript([.saveFailed(0, ck(.serverRecordChanged)), .batchFailed(ck(.partialFailure))]), .taken),
@@ -299,7 +301,11 @@ import Testing
             ("a timeout", ModifyOperationScript([.batchFailed(ModifyOperationScript.ck(.networkFailure,
                                                                                       underlying: ModifyOperationScript.url(.timedOut)))]),
              .unconfirmed),
-            ("nothing saved", ModifyOperationScript([.batchFailed(ck(.networkUnavailable))]), .failed),
+            // AMENDED (#454, deliberate): a network code alone does not say
+            // that nothing was saved.
+            ("a network code alone", ModifyOperationScript([.batchFailed(ck(.networkUnavailable))]), .unconfirmed),
+            ("no connection was made", ModifyOperationScript([.batchFailed(noConnection)]), .failed),
+            ("refused, and the batch timed out", ModifyOperationScript([.saveFailed(0, ck(.quotaExceeded)), .batchFailed(timedOut)]), .unconfirmed),
             ("refused by the live database", ModifyOperationScript([.batchFailed(ck(.invalidArguments))]), .failed),
         ]
         for (name, script, outcome) in rows {
@@ -319,6 +325,8 @@ import Testing
         #expect(record.recordID.recordName == ReplyWire.remoteStopName && record.recordID.zoneID == Self.zone)
         #expect(record.allKeys().isEmpty && record.encryptedValues.allKeys().isEmpty)
         let ck = { (code: CKError.Code) in ModifyOperationScript.ck(code) }
+        let timedOut = ModifyOperationScript.ck(.networkFailure, underlying: ModifyOperationScript.url(.timedOut))
+        let noConnection = ModifyOperationScript.ck(.networkUnavailable, underlying: ModifyOperationScript.url(.notConnectedToInternet))
         let rows: [(String, ModifyOperationScript, StopOutcome)] = [
             ("saved", ModifyOperationScript([.saved(0), .batchSucceeded]), .stopped),
             ("there already", ModifyOperationScript([.saveFailed(0, ck(.serverRecordChanged)), .batchFailed(ck(.partialFailure))]), .stopped),
@@ -329,6 +337,9 @@ import Testing
                 .networkFailure, underlying: ModifyOperationScript.url(.timedOut))), .batchSucceeded]), .unconfirmed),
             ("saved, and the batch failed", ModifyOperationScript([.saved(0), .batchFailed(ck(.quotaExceeded))]), .unconfirmed),
             ("no answer for the record", ModifyOperationScript([.batchSucceeded]), .unconfirmed),
+            // #454: as the reply's.
+            ("refused, and the batch timed out", ModifyOperationScript([.saveFailed(0, ck(.quotaExceeded)), .batchFailed(timedOut)]), .unconfirmed),
+            ("no connection was made", ModifyOperationScript([.batchFailed(noConnection)]), .failed),
         ]
         for (name, script, outcome) in rows {
             let database = ScriptedApprovalDatabase(script)

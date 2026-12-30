@@ -231,19 +231,40 @@ struct ApprovalRecordWriterTests {
         // The live #139 shape: a refused record inside a successful batch.
         OutcomeRow(name: "refused (quotaExceeded) + batch success",
                    steps: [.saveFailed(0, ck(.quotaExceeded, nil)), .batchSucceeded], expected: .refused("quotaExceeded (25)")),
+        // AMENDED (#454, deliberate): a record's own failure says that nothing
+        // was saved only by a refusal, with no transport error under it.
         OutcomeRow(name: "refused (internalError, unlisted) + batch success",
-                   steps: [.saveFailed(0, ck(.internalError, nil)), .batchSucceeded], expected: .refused("internalError (1)")),
+                   steps: [.saveFailed(0, ck(.internalError, nil)), .batchSucceeded], expected: .unconfirmed),
         OutcomeRow(name: "refused (an unknown code) + batch success",
                    steps: [.saveFailed(0, NSError(domain: CKErrorDomain, code: 9_999)), .batchSucceeded],
-                   expected: .refused("code 9999")),
+                   expected: .unconfirmed),
         OutcomeRow(name: "refused over a timed-out connection + batch success",
                    steps: [.saveFailed(0, ck(.networkFailure, CloudKitMessageSenderTests.url(.timedOut))), .batchSucceeded],
-                   expected: .refused("networkFailure (4)")),
+                   expected: .unconfirmed),
+        // #454: and only where the batch does not leave it open. A record
+        // there already under the name is not confirmed as this Mac's.
+        OutcomeRow(name: "refused (quotaExceeded) + batch failure (networkFailure over a timeout)",
+                   steps: [.saveFailed(0, ck(.quotaExceeded, nil)),
+                           .batchFailed(ck(.networkFailure, CloudKitMessageSenderTests.url(.timedOut)))], expected: .unconfirmed),
+        OutcomeRow(name: "refused (quotaExceeded) + batch failure (notAuthenticated)",
+                   steps: [.saveFailed(0, ck(.quotaExceeded, nil)), .batchFailed(ck(.notAuthenticated, nil))],
+                   expected: .refused("quotaExceeded (25)")),
+        OutcomeRow(name: "refused (serverRecordChanged) + batch success",
+                   steps: [.saveFailed(0, ck(.serverRecordChanged, nil)), .batchSucceeded], expected: .unconfirmed),
         OutcomeRow(name: "batch success with no per-record result", steps: [.batchSucceeded], expected: .unconfirmed),
         OutcomeRow(name: "batch failure (serverResponseLost)", steps: [.batchFailed(ck(.serverResponseLost, nil))],
                    expected: .unconfirmed),
+        // AMENDED (#454, deliberate): on the Mac a network answer never reads
+        // as not saved.
         OutcomeRow(name: "batch failure (networkUnavailable)", steps: [.batchFailed(ck(.networkUnavailable, nil))],
-                   expected: .refused("networkUnavailable (3)")),
+                   expected: .unconfirmed),
+        OutcomeRow(name: "batch failure (networkUnavailable over notConnectedToInternet)",
+                   steps: [.batchFailed(ck(.networkUnavailable, CloudKitMessageSenderTests.url(.notConnectedToInternet)))],
+                   expected: .unconfirmed),
+        OutcomeRow(name: "batch failure (serviceUnavailable)", steps: [.batchFailed(ck(.serviceUnavailable, nil))],
+                   expected: .unconfirmed),
+        OutcomeRow(name: "batch failure (zoneNotFound)", steps: [.batchFailed(ck(.zoneNotFound, nil))],
+                   expected: .refused("zoneNotFound (26)")),
         OutcomeRow(name: "batch failure (quotaExceeded)", steps: [.batchFailed(ck(.quotaExceeded, nil))],
                    expected: .refused("quotaExceeded (25)")),
         OutcomeRow(name: "batch failure (networkFailure over a timeout)",
@@ -255,6 +276,9 @@ struct ApprovalRecordWriterTests {
         OutcomeRow(name: "batch failure (invalidArguments)", steps: [.batchFailed(ck(.invalidArguments, nil))],
                    expected: .refused("invalidArguments (12)")),
         OutcomeRow(name: "saved + batch failure (internalError)", steps: [.saved(0), .batchFailed(ck(.internalError, nil))],
+                   expected: .unconfirmed),
+        // #454: a saved record is never said to be unsaved, whatever the batch.
+        OutcomeRow(name: "saved + batch failure (quotaExceeded)", steps: [.saved(0), .batchFailed(ck(.quotaExceeded, nil))],
                    expected: .unconfirmed),
         OutcomeRow(name: "batch failure from another domain", steps: [.batchFailed(NSError(domain: "x", code: 1))],
                    expected: .unconfirmed),
@@ -337,9 +361,13 @@ struct ApprovalRecordWriterTests {
                    steps: [.deleted(0), .deleted(1), .batchFailed(ck(.internalError, nil))], expected: .confirmed),
         OutcomeRow(name: "the prompt's deletion refused + batch failure (internalError)",
                    steps: [.deleteFailed(0, ck(.quotaExceeded, nil)), .deleted(1), .batchFailed(ck(.internalError, nil))],
-                   expected: .refused("quotaExceeded (25)")),
+                   // AMENDED (#454, deliberate): the batch leaves it open.
+                   expected: .unconfirmed),
         OutcomeRow(name: "one record unreported + batch failure (serverResponseLost)",
                    steps: [.deleted(0), .batchFailed(ck(.serverResponseLost, nil))], expected: .unconfirmed),
+        // #454: some records reported, not all: open whatever the batch said.
+        OutcomeRow(name: "one record unreported + batch failure (quotaExceeded)",
+                   steps: [.deleted(0), .batchFailed(ck(.quotaExceeded, nil))], expected: .unconfirmed),
     ]
 
     @Test(arguments: retractRows)

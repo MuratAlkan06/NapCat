@@ -629,8 +629,9 @@ this section points at them.
   strictly and logs them in the `approvals` category. Every reading is a
   claim, never a verdict: in S3 none carried a signature, and since
   S-PAIR-C2 one counts only when the verifier finds the paired key's
-  signature over exactly that decision (below). Each record's own
-  result decides an operation's outcome (issue #139). The file may name
+  signature over exactly that decision (below). An operation's outcome is
+  read from each record's own result and the batch's together (issue
+  #139; "What a save's answer means" below). The file may name
   CloudKit's record vocabulary only (a deliberate lint amendment); it holds
   no container or database. Its database seam's one app conformer is the
   live database in the container's file, since #299 (see "The Mac's record
@@ -676,6 +677,22 @@ this section points at them.
   an unsigned claim, which the verifier refuses; the phone asks for the
   prompt's six fields only, so it never reads a seventh, and refuses a
   prompt missing any of them.
+- **What a save's answer means (#454).** iCloud answers a save twice: once
+  for the record and once for the batch it was sent in. The iPhone (an
+  answer, a pairing response, a reply, the stop) and the Mac (a prompt, a
+  reply's offer and its status) read the two answers by one rule. A save
+  reads as saved only where both say so. It reads as not saved only where
+  iCloud refused it or, on the iPhone, where the error says that no
+  connection was made, and only where neither the record's own result nor
+  the batch's says otherwise. On the Mac a network answer never reads as
+  not saved. It reads as taken where the record's own result says that a
+  record is there already under the name, whatever the batch says, or where
+  the record has no result and the batch says so; not where a transport
+  error stands under that answer. For a prompt, taken reads as not
+  confirmed. Anything else reads as possibly saved, and so does an error
+  that cannot be read whole. A record whose own result said saved is never
+  said to be unsaved. One table of answers holds both devices to this rule,
+  and on each a test holds the reading to one place (`SaveReadingTests`).
 - **Locks.** `ApprovalRecordPathStructureTests` (Mac) and
   `RecordPathStructureTests` (phone), each with planted canaries: the record
   path names nothing of the verdict API (on the Mac, but the intake's
@@ -2927,9 +2944,10 @@ Nothing is armed.
 - **Saves.** Each save is create-only: one record, none deleted, never
   an overwrite; a record already there under its name reads as taken.
   Since #371, a record whose own result said saved, under a batch that
-  failed, reads as not confirmed. The file builds no container, names no
-  database and runs nothing: its operations go to a seam of its own,
-  which the live reply database alone adopts (since #388).
+  failed, reads as not confirmed. Since #454 a save is read by the one
+  rule under "What a save's answer means". The file builds no container,
+  names no database and runs nothing: its operations go to a seam of its
+  own, which the live reply database alone adopts (since #388).
 - **The reply.** A reply record is read strictly into the verifier's
   evidence: a `Reply` under a reply's name in the approvals zone, the slot
   from the name alone; the exact field set, each field stored as the wire

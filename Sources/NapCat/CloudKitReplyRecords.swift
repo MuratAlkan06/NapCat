@@ -536,42 +536,16 @@ enum CloudKitReplyRecords {
         return operation
     }
 
-    /// What a save came to, the record's own result first:
-    /// - the record's own failure → `taken` for `serverRecordChanged` (a
-    ///   record is there under its name), else `failed`;
-    /// - the batch succeeded → `saved`, or `unconfirmed` with no result of
-    ///   the record's own;
-    /// - the batch failed after the record's own result said saved →
-    ///   `unconfirmed` (#371: the two disagree, so it may or may not have
-    ///   been saved);
-    /// - the batch failed, no result of the record's own → `taken` for
-    ///   `serverRecordChanged`; `unconfirmed` for a timeout-class transport
-    ///   error underneath; `failed` for a code in the alert lane's
-    ///   definitive table or `invalidArguments`; anything else
-    ///   `unconfirmed`.
+    /// What a save came to: the one reading of its two answers, the record's
+    /// own and the batch's (`CloudKitMessageSender.saveReading`), as this
+    /// lane names it. This file reads no save's error itself (lint-locked).
     static func saveOutcome(record: Result<Void, any Error>?, batch: Result<Void, any Error>) -> ReplyRecordSave {
-        if case .failure(let error)? = record { return isTaken(error) ? .taken : .failed }
-        switch batch {
-        case .success:
-            return record == nil ? .unconfirmed : .saved
-        case .failure(let error):
-            guard record == nil else { return .unconfirmed }
-            let nsError = CloudKitMessageSender.recordLevelError(error as NSError)
-            if isTaken(nsError) { return .taken }
-            if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError, underlying.domain == NSURLErrorDomain,
-               LidGuardPolicy.unconfirmedTransportErrorCodes.contains(underlying.code) {
-                return .unconfirmed
-            }
-            guard nsError.domain == CKErrorDomain, let code = CKError.Code(rawValue: nsError.code),
-                  code == .invalidArguments || CloudKitMessageSender.definitiveFailureText(code) != nil else { return .unconfirmed }
-            return .failed
+        switch CloudKitMessageSender.saveReading(record: record, batch: batch) {
+        case .saved: return .saved
+        case .taken: return .taken
+        case .nothingSaved: return .failed
+        case .open: return .unconfirmed
         }
-    }
-
-    /// A record is there already under the name: `serverRecordChanged`.
-    static func isTaken(_ error: any Error) -> Bool {
-        let nsError = error as NSError
-        return nsError.domain == CKErrorDomain && nsError.code == CKError.Code.serverRecordChanged.rawValue
     }
 }
 

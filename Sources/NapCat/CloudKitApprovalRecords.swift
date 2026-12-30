@@ -111,13 +111,12 @@ enum ApprovalRecordOutcome: Equatable, Sendable {
     /// batch agreed; or (#312) a deletion that is not atomic, every record
     /// of which reported itself deleted or already gone.
     case confirmed
-    /// A record's own failure, whatever its code, or a definitive batch
-    /// refusal: nothing was committed. Carries the closed diagnostic code
-    /// (`quotaExceeded (25)`), never the error's own text.
+    /// iCloud refused it, and neither a record's own result nor the batch's
+    /// says otherwise: nothing was committed. Carries the closed diagnostic
+    /// code (`quotaExceeded (25)`), never the error's own text.
     case refused(String)
-    /// It may or may not have landed: a batch timeout or lost response, a
-    /// batch success with no per-record result, or a batch error the
-    /// definitive table does not list.
+    /// It may or may not have landed: anything the two answers do not
+    /// settle.
     case unconfirmed
     /// The prompt was not fit to write; nothing was submitted.
     case rejected
@@ -300,13 +299,16 @@ final class ApprovalRecordWriter: Sendable {
     /// user-initiated priority.
     ///
     /// What `completion` receives (`RecordResults.outcome`):
-    /// - a record's own failure → `refused(<its code>)`, whatever the batch
-    ///   said — except a delete of a record already gone, which is done;
     /// - (#312) not atomic, and every record reported done → `confirmed`,
+    ///   whatever the batch said; a delete of a record already gone is done;
+    /// - some records reported, not all, and none failed → `unconfirmed`,
     ///   whatever the batch said;
-    /// - every record reported done and the batch succeeded → `confirmed`;
-    /// - the batch succeeded with a record unreported → `unconfirmed`;
-    /// - the batch failed and no record failed → `batchOutcome`.
+    /// - else the one reading of the two answers
+    ///   (`CloudKitMessageSender.saveReading`), the records' own being the
+    ///   first failure, saved with every record reported done, or none with
+    ///   none reported: saved → `confirmed`; nothing saved → `refused(<the
+    ///   code of the error that says so>)`; a record there already under the
+    ///   name, or anything left open → `unconfirmed`.
     static func makeOperation(saving records: [CKRecord], deleting doomed: [CKRecord.ID],
                               atomic: Bool = true, completion: @escaping @Sendable (ApprovalRecordOutcome) -> Void)
         -> CKModifyRecordsOperation {
@@ -330,26 +332,6 @@ final class ApprovalRecordWriter: Sendable {
     static func isGone(_ error: any Error) -> Bool {
         let nsError = error as NSError
         return nsError.domain == CKErrorDomain && nsError.code == CKError.Code.unknownItem.rawValue
-    }
-
-    /// A BATCH failure with no record failure, as the alert lane judges one
-    /// (issue #139): a timeout-class transport error underneath →
-    /// `unconfirmed`; a code in the alert lane's definitive table →
-    /// `refused`; `invalidArguments` → `refused` (#299: a request refused
-    /// before it ran, the live database's own check's refusal among them);
-    /// anything else → `unconfirmed`. The alert lane's table is unchanged.
-    static func batchOutcome(_ error: any Error) -> ApprovalRecordOutcome {
-        let nsError = CloudKitMessageSender.recordLevelError(error as NSError)
-        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError,
-           underlying.domain == NSURLErrorDomain,
-           LidGuardPolicy.unconfirmedTransportErrorCodes.contains(underlying.code) {
-            return .unconfirmed
-        }
-        guard nsError.domain == CKErrorDomain, let code = CKError.Code(rawValue: nsError.code),
-              code == .invalidArguments || CloudKitMessageSender.definitiveFailureText(code) != nil else {
-            return .unconfirmed
-        }
-        return .refused(CloudKitMessageSender.diagnosticCode(nsError))
     }
 
     // MARK: - The decision fetch (#308)
@@ -1078,11 +1060,14 @@ private final class RecordResults: @unchecked Sendable {
     func outcome(batch: Result<Void, any Error>) -> ApprovalRecordOutcome {
         lock.lock()
         defer { lock.unlock() }
-        if let refusal { return .refused(CloudKitMessageSender.diagnosticCode(refusal)) }
-        if eachOnItsOwn, reported >= expected { return .confirmed }
-        switch batch {
-        case .success: return reported >= expected ? .confirmed : .unconfirmed
-        case .failure(let error): return ApprovalRecordWriter.batchOutcome(error)
+        let allReported = reported >= expected
+        if refusal == nil, eachOnItsOwn, allReported { return .confirmed }
+        guard refusal != nil || allReported || reported == 0 else { return .unconfirmed }
+        let record: Result<Void, any Error>? = if let refusal { .failure(refusal) } else if allReported { .success(()) } else { nil }
+        switch CloudKitMessageSender.saveReading(record: record, batch: batch) {
+        case .saved: return .confirmed
+        case .nothingSaved(let error): return .refused(CloudKitMessageSender.diagnosticCode(error))
+        case .taken, .open: return .unconfirmed
         }
     }
 }

@@ -403,6 +403,93 @@ final class CloudKitMessageSender: MessageSender, @unchecked Sendable {
         return detail
     }
 
+    // MARK: - The save of one new record, read from its two answers
+
+    /// What an approval's or a reply's record save came to, read from
+    /// CloudKit's two answers: the record's own result and the batch's (issue
+    /// #139). The alert lane does not use it: its table is `classifySave`.
+    /// Nothing was saved only where one of the two says so
+    /// (`saveErrorReading`, `batchErrorReading`) and the other says nothing
+    /// else:
+    /// - the record saved → `saved` where the batch succeeded, else `open`: a
+    ///   saved record is never said to be unsaved;
+    /// - no result of its own → `open` where the batch succeeded, else as the
+    ///   batch's error reads;
+    /// - its own error reads `taken` → that, whatever the batch says;
+    /// - its own error reads `nothingSaved` → that, where the batch succeeded
+    ///   or its error reads `nothingSaved` too, else `open`;
+    /// - its own error reads `open` → that, whatever the batch says.
+    /// The iPhone reads its saves by the same table, but there a network
+    /// answer that says that no connection was made reads as not saved
+    /// (`SaveReadingTests` holds the two).
+    static func saveReading(record: Result<Void, any Error>?, batch: Result<Void, any Error>) -> RecordSaveReading {
+        switch (record, batch) {
+        case (.success?, .success): return .saved
+        case (.success?, .failure), (nil, .success): return .open
+        case (nil, .failure(let failure)): return batchErrorReading(failure as NSError)
+        case (.failure(let refusal)?, _):
+            let own = saveErrorReading(refusal as NSError)
+            guard case .nothingSaved = own, case .failure(let failure) = batch else { return own }
+            guard case .nothingSaved = batchErrorReading(failure as NSError) else { return .open }
+            return own
+        }
+    }
+
+    /// One error's reading, by the first line that holds. A transport error
+    /// is one of the URL loading system's domain, at any level under it:
+    /// - not CloudKit's own, or one that cannot be read whole (`chain`) →
+    ///   `open`;
+    /// - over a transport error → `open`, whatever code carries it;
+    /// - `serverRecordChanged`, a record is there under the name → `taken`;
+    /// - a network code (`networkCodes`) → `open`: a network answer never
+    ///   reads as not saved;
+    /// - a refusal (`refusalCodes`) → `nothingSaved`;
+    /// - anything else → `open`.
+    static func saveErrorReading(_ error: NSError) -> RecordSaveReading {
+        guard error.domain == CKErrorDomain, let code = CKError.Code(rawValue: error.code),
+              let under = chain(under: error), !under.contains(where: { $0.domain == NSURLErrorDomain }) else { return .open }
+        if code == .serverRecordChanged { return .taken }
+        guard !networkCodes.contains(code), refusalCodes.contains(code) else { return .open }
+        return .nothingSaved(error)
+    }
+
+    /// The batch's error: a partial failure of exactly one item, with nothing
+    /// under the partial failure itself, reads as that item's error; any
+    /// other error reads as it stands.
+    static func batchErrorReading(_ error: NSError) -> RecordSaveReading {
+        saveErrorReading(chain(under: error)?.isEmpty == true ? recordLevelError(error) : error)
+    }
+
+    /// The errors under `error`, each the underlying error of the one above
+    /// it; nil where they cannot be read whole: more than `chainDepth` of
+    /// them, an underlying entry that is not an error, or, on `error` or on
+    /// any of them, anything but an empty list as several underlying errors.
+    static func chain(under error: NSError) -> [NSError]? {
+        var chain: [NSError] = []
+        var node = error
+        while true {
+            if let several = node.userInfo[NSMultipleUnderlyingErrorsKey], (several as? [Any])?.isEmpty != true { return nil }
+            guard let entry = node.userInfo[NSUnderlyingErrorKey] else { return chain }
+            guard chain.count < chainDepth, let next = entry as? NSError else { return nil }
+            chain.append(next)
+            node = next
+        }
+    }
+
+    /// How many levels under an error are read.
+    static let chainDepth = 8
+
+    /// The refusals: iCloud, or the account, said no, so nothing was saved.
+    /// `invalidArguments` is also a live database's own refusal of an
+    /// operation it does not run, which never reached CloudKit.
+    static let refusalCodes: Set<CKError.Code> = [
+        .badContainer, .requestRateLimited, .missingEntitlement, .notAuthenticated, .permissionFailure,
+        .invalidArguments, .quotaExceeded, .zoneNotFound, .userDeletedZone, .accountTemporarilyUnavailable,
+    ]
+
+    /// The network codes.
+    static let networkCodes: Set<CKError.Code> = [.networkUnavailable, .networkFailure]
+
     // MARK: - Diagnostics (closed vocabulary)
 
     /// The ONLY thing a per-record failure may log (issue #139): the CloudKit
@@ -519,6 +606,19 @@ struct CloudKitRecordRefusal: Error {
 /// A batch success with no per-record result at all (issue #139): nothing
 /// confirms the record landed — a definitive `sendFailed`.
 struct CloudKitSaveUnconfirmed: Error {}
+
+/// What the save of one new approval or reply record came to
+/// (`CloudKitMessageSender.saveReading`).
+enum RecordSaveReading {
+    /// The record is saved.
+    case saved
+    /// A record is there already under its name.
+    case taken
+    /// Nothing was saved, by this error.
+    case nothingSaved(NSError)
+    /// It may or may not have been saved.
+    case open
+}
 
 // MARK: - The payload and the CloudKit seam
 
