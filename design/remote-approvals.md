@@ -1851,6 +1851,13 @@ buttons, and its inbox refuses an answer before it asks for a match.
   being saved goes on to its end. After such a close the app comes
   back on the main screen, with what it says of an answer
   (#437), or on what a tapped push opens.
+- **A prompt's page belongs to its prompt (#451).** The page
+  takes the prompt's ID as its identity. The moment it is drawn
+  for, the clock that keeps it, the time its answers wait, how far
+  the page and the command are scrolled, and what was measured are
+  that prompt's alone; another prompt's page begins with its own.
+  While one prompt is open its page stays as it is through every
+  read, every minute and every answer.
 - **What the main screen says of an answer (#437).** Under a
   prompt that waits stands what its sheet says of this iPhone's
   answer: the note (Unverified, Unsigned, Unsent, Unconfirmed) or the
