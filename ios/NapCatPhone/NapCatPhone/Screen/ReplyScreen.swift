@@ -151,6 +151,12 @@ struct ReplyScreen: View {
                                                   severity: .warning)
     /// Under Send in the last minute before its offer's end.
     nonisolated static let lastMinuteLine = PhoneLine(text: "Ending — under a minute left to send", severity: .warning)
+    /// On a card whose offer is past its end by this iPhone's clock, while no
+    /// status says what became of it (#452).
+    nonisolated static let timeOverLine = PhoneLine(text: "Time ran out on this iPhone", severity: .info)
+    /// On a card that can take no reply any more, where a draft was left unsent
+    /// (`ReplyCard.draftUnsent`, #452).
+    nonisolated static let draftUnsentLine = PhoneLine(text: "Your draft was not sent and is not kept", severity: .warning)
 
     /// How long ago an open offer was minted, from its signed `minted`.
     nonisolated static func ageLine(minted: Date, now: Date) -> String {
@@ -276,27 +282,44 @@ struct ReplyScreen: View {
         }
     }
 
-    /// What VoiceOver hears as the cards change: each outcome that is new to
-    /// its card, or that a card comes onto the screen with (the board drops
-    /// its cards while the app is away), its severity first ("Error: Not
+    /// Whether a card says that its offer's time ran out here (#452): an ended
+    /// one with no status, whose word would say more.
+    nonisolated static func isOutOfTime(_ card: ReplyCard) -> Bool {
+        guard case .ended = card.kind else { return false }
+        return card.status == nil
+    }
+
+    /// What a card says of its end, in the order drawn: its outcome, that its
+    /// time ran out here, and that its draft was not sent (#452).
+    nonisolated static func endLines(_ card: ReplyCard) -> [PhoneLine] {
+        let time: PhoneLine? = isOutOfTime(card) ? timeOverLine : nil
+        let draft: PhoneLine? = card.draftUnsent ? draftUnsentLine : nil
+        return [outcome(card), time, draft].compactMap { $0 }
+    }
+
+    /// Those of a card's lines that it did not have among the `old` cards.
+    nonisolated static func newLines(_ card: ReplyCard, since old: [ReplyCard]) -> [PhoneLine] {
+        let before: [PhoneLine] = old.first { $0.id == card.id }.map(endLines) ?? []
+        return endLines(card).filter { !before.contains($0) }
+    }
+
+    /// What VoiceOver hears as the cards change: each line of a card's end that
+    /// is new to its card, or that a card comes onto the screen with (the board
+    /// drops its cards while the app is away), its severity first ("Error: Not
     /// delivered"); nil when there is none. The lines' fixed words alone:
     /// nothing of an offer or a draft.
     nonisolated static func announcement(from old: [ReplyCard], to new: [ReplyCard]) -> String? {
-        let lines = new.compactMap { card -> String? in
-            guard let line = outcome(card), line != old.first(where: { $0.id == card.id }).flatMap(outcome) else { return nil }
-            return line.spoken
-        }
+        let lines: [String] = new.flatMap { newLines($0, since: old) }.map(\.spoken)
         return lines.isEmpty ? nil : lines.joined(separator: ". ")
     }
 
     /// The one haptic of what is announced (`announcement`), the loudest where
-    /// several outcomes come together: a success for Sent and Delivered alone,
+    /// several lines come together: a success for Sent and Delivered alone,
     /// the line's own severity for every other, and none for a note.
     nonisolated static func feel(from old: [ReplyCard], to new: [ReplyCard]) -> OutcomeFeel? {
-        new.compactMap { card -> OutcomeFeel? in
-            guard announcement(from: old, to: [card]) != nil, let line = outcome(card) else { return nil }
+        new.flatMap { card -> [OutcomeFeel] in
             let isGood: Bool = if let status = card.status { confirmationSymbol(status) != nil } else { confirmationSymbol(card.write) != nil }
-            return OutcomeFeel(line, isConfirmation: isGood)
+            return newLines(card, since: old).compactMap { OutcomeFeel($0, isConfirmation: isGood) }
         }.max()
     }
 
@@ -391,6 +414,12 @@ private struct ReplyCardView: View {
                 }
                 if let status = card.status {
                     CaptionLine(line: ReplyScreen.statusLine(status), confirmation: ReplyScreen.confirmationSymbol(status))
+                }
+                if ReplyScreen.isOutOfTime(card) {
+                    CaptionLine(line: ReplyScreen.timeOverLine)
+                }
+                if card.draftUnsent {
+                    CaptionLine(line: ReplyScreen.draftUnsentLine)
                 }
             }
             .outcomeLines()

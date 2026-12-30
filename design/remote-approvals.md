@@ -2736,20 +2736,29 @@ switch, and the admit list takes in a reply's create-only save; see
   lines, each of U+000A to U+000D, U+0085, U+2028 and U+2029 ending a
   line, so CR LF is two; #369); and this phone's clock before the
   offer's end. The first failure shows nothing, offers no composer and
-  logs one closed code; past the offer's end a verified status still
-  shows its card (see "An ended offer"). A context the rule accepts is
-  drawn exactly as received.
+  logs one closed code; past the offer's end its card stays as an ended
+  one (see "An ended offer"). A context the rule accepts is drawn
+  exactly as received.
   The offer's age is read from its signed mint time. Label, context,
   preview and status words are drawn as plain text (`Text(verbatim:)`,
   or the request screen's whitespace marks): nothing is read as markup,
   a link or a data pattern.
 - **An ended offer.** From its end on the phone's clock an offer has no
-  message, no draft and no Send. Its card stays only while a verified
-  status says what became of it, and then shows that status's word with
-  the offer's label and the time it was offered, both from the verified
-  offer held in memory. Ten minutes past its end, on the phone's clock,
-  the card is no longer drawn. Without a verified status nothing of it
-  is drawn.
+  message, no draft and no Send. Its card stays as an ended one: the
+  offer's label and the time it was offered, both from the verified
+  offer held in memory, and what became of it. That is a verified
+  status's word, or, while there is none, the line of this iPhone's
+  own last send, where one was made, and under it a note that the
+  offer's time ran out on this iPhone (#452). Ten minutes past its
+  end, on the phone's clock, the card is no longer drawn.
+- **A draft that was not sent (#452).** A card that can take no reply
+  any more, by a verified status or by its offer's end, says that the
+  draft was not sent and is not kept, where a draft was typed, no send
+  is under way, this iPhone holds no reply sent for the offer and no
+  verified status names one. Such a card draws no draft, a draft is
+  carried to no other offer, and none is stored. The line is a warning.
+  VoiceOver hears it and the note above as they come, with the
+  warning's haptic.
 - **When it checks.** As claims arrive, each time the app becomes active,
   and right before a signature; each run replaces what was held.
   Verified values are dropped when the app enters the background, and
@@ -2778,10 +2787,11 @@ switch, and the admit list takes in a reply's create-only save; see
   words, one element for VoiceOver, the severity first. Plain: what is
   under way, sent or delivered, and a draft that is empty or ready. A
   note: a context cut or not shown, and an offer answered at the Mac,
-  expired, withdrawn or ended. A warning: a draft the rule refuses, no
-  biometric match possible, a match not given, a reply iCloud or the
-  Mac did not confirm, and the last minute in which a reply can be
-  sent. An error: a reply not signed, not saved, not
+  expired, withdrawn or ended, or whose time ran out on this iPhone
+  (#452). A warning: a draft the rule refuses, no biometric match
+  possible, a match not given, a reply iCloud or the Mac did not
+  confirm, the last minute in which a reply can be sent, and a draft
+  that was not sent (#452). An error: a reply not signed, not saved, not
   delivered or refused. Sent and Delivered are confirmations, drawn as the
   request screen's Sent: its glyph in the accent, the words in the ink.
   While a draft is frozen its own warning says that iCloud did not confirm

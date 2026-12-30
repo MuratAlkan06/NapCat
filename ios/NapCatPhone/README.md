@@ -182,8 +182,9 @@ nothing else, over a fixture board: one offer signed by a software Mac key
 made at launch, a software key in memory, a fixture writer and the real
 Face ID; nothing leaves the phone. `shown`, `cut` and `suppressed` show an
 offer that takes a reply; `otherVersion`, `longLife`, `badSignature`,
-`badLabel`, `badContext` and `pastExpiry` an offer the phone does not draw
-(the screen stays empty); `answeredAtMac`, `expired`, `refused` and
+`badLabel` and `badContext` an offer the phone does not draw (the screen
+stays empty); `pastExpiry` an offer whose time has run out, as its ended
+card; `answeredAtMac`, `expired`, `refused` and
 `withdrawn` an offer with that status; `delivered`, `unconfirmed` and
 `notDelivered` an offer whose status, naming the reply sent, arrives on a
 pull once a reply is sent; `saveUnconfirmed` an offer whose saves iCloud
@@ -283,10 +284,11 @@ with one title style, and their section names are the main screen's.
   that have one.
 - An outcome VoiceOver is told also plays one haptic: a success for Sent,
   Paired, Delivered and a stop that was saved; a warning for a line drawn as
-  one, such as an answer iCloud did not confirm; an error for one drawn as an
-  error, such as a reply that was not sent. A note (Expired, Withdrawn,
-  Cancelled, Answered at the Mac, Ended) plays none. A sheet that opens on
-  something finished plays none, and neither does a row or a press.
+  one, such as an answer iCloud did not confirm or a draft that was not
+  sent; an error for one drawn as an error, such as a reply that was not
+  signed or not saved. A note (Expired, Withdrawn, Cancelled, Answered at
+  the Mac, Ended, an offer's time that ran out) plays none. A sheet that
+  opens on something finished plays none, and neither does a row or a press.
 - The main screen shows one sheet at a time. A tapped notification opens
   its prompt, or the replies, only while no sheet is open, and otherwise
   leaves the open one as it is. An open prompt, and the replies, say how
@@ -487,6 +489,12 @@ reply board:
    signed by the paired key, and saved once, create-only. Once the app has
    entered the background, a match that arrives sends nothing, and the
    draft stays. A status the Mac signs says what became of the offer.
+6. Keeps the card of an offer that has ended for ten minutes, without its
+   message, its draft or Send. Until a status arrives the card says that
+   the offer's time ran out on this iPhone. Where a draft was typed, no
+   send is under way, this iPhone holds no reply sent for the offer and no
+   status names one, a card that can take no reply any more says that the
+   draft was not sent and is not kept.
 
 The offer push says "A session is waiting for your reply." under the title
 "NapCat", with the default sound: nothing of the offer, and no action.
