@@ -1204,21 +1204,9 @@ final class RemovalRecord {
     }
 }
 
-/// Defaults over a real suite that record the names of the keys removed
+/// A test's own `ScratchDefaults` that record the names of the keys removed
 /// through them. `refuseRemovals(true)` makes each removal record its name
 /// and remove nothing: a delete that does not take.
-final class RemovalRecordingDefaults: UserDefaults {
-    private let record = RemovalRecord()
-
-    func removals(of key: String) -> Int { record.count(of: key) }
-    func refuseRemovals(_ on: Bool) { record.refuse(on) }
-
-    override func removeObject(forKey defaultName: String) {
-        if record.takes(defaultName) { super.removeObject(forKey: defaultName) }
-    }
-}
-
-/// The same over a test's own `ScratchDefaults`.
 final class RemovalRecordingScratchDefaults: ScratchDefaults {
     private let record = RemovalRecord()
 

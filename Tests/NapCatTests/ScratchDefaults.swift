@@ -7,10 +7,16 @@ import AppKit
 /// no preferences daemon between a write and the read that follows it. A
 /// value set is the value read, however busy the machine is.
 ///
-/// They answer as a real suite does. A value is the domain's own
+/// They answer as a real suite does (`PersistenceTests` asks both the same).
+/// A launch argument is read first, then the domain's own value
 /// (`persistentDomain(forName: suite)`), then the suites added to the search
-/// list are searched, then what was registered. Another instance over the
-/// same domain, as a relaunch opens it, is `ScratchDefaults(over:)`.
+/// list, then what was registered. Another instance over the same domain, as
+/// a relaunch opens it, is `ScratchDefaults(over:)`.
+///
+/// One difference, on purpose: launch arguments and registered values are the
+/// whole process's in the preferences, and a search list is shared by every
+/// instance over its suite. Here all three are the instance's own, so no test
+/// reaches another's, and a relaunch starts without them.
 ///
 /// `synchronize()` is the real one, over a real domain of this name that is
 /// never written. Whatever a test asks of the preferences system itself needs
@@ -26,6 +32,7 @@ class ScratchDefaults: UserDefaults {
 
     private let own: Domain
     private let lock = NSLock()
+    private var arguments: [String: Any] = [:]
     private var searched: [Domain] = []
     private var registered: [String: Any] = [:]
 
@@ -39,8 +46,8 @@ class ScratchDefaults: UserDefaults {
     }
 
     /// Another instance over `scratch`'s domain, as a relaunch opens it: the
-    /// domain's values are there, the search list and what was registered
-    /// are its own.
+    /// domain's values are there; the launch arguments, the search list and
+    /// what was registered are its own.
     init(over scratch: ScratchDefaults) {
         suite = scratch.suite
         own = scratch.own
@@ -56,7 +63,10 @@ class ScratchDefaults: UserDefaults {
     // MARK: - Reading
 
     override func object(forKey defaultName: String) -> Any? {
-        let (suites, fallback): ([Domain], Any?) = lock.withLock { (searched, registered[defaultName]) }
+        let (argument, suites, fallback): (Any?, [Domain], Any?) = lock.withLock {
+            (arguments[defaultName], searched, registered[defaultName])
+        }
+        if let argument { return argument }
         for domain in [own] + suites {
             if let value = domain.all[defaultName] { return value }
         }
@@ -64,10 +74,13 @@ class ScratchDefaults: UserDefaults {
     }
 
     override func dictionaryRepresentation() -> [String: Any] {
-        let (suites, fallback): ([Domain], [String: Any]) = lock.withLock { (searched, registered) }
-        return ([own] + suites).reversed().reduce(fallback) { found, domain in
+        let (first, suites, fallback): ([String: Any], [Domain], [String: Any]) = lock.withLock {
+            (arguments, searched, registered)
+        }
+        let stored: [String: Any] = ([own] + suites).reversed().reduce(fallback) { found, domain in
             found.merging(domain.all) { $1 }
         }
+        return stored.merging(first) { $1 }
     }
 
     /// Text is on as "1", "yes" or "true", in any case, and off as any other.
@@ -142,6 +155,29 @@ class ScratchDefaults: UserDefaults {
     override func register(defaults registrationDictionary: [String: Any]) {
         let values: [String: Any] = registrationDictionary.mapValues(Self.propertyList)
         lock.withLock { registered.merge(values) { $1 } }
+    }
+
+    // MARK: - Volatile domains: the launch arguments and what was registered
+
+    override func volatileDomain(forName domainName: String) -> [String: Any] {
+        lock.withLock {
+            switch domainName {
+            case Self.argumentDomain: return arguments
+            case Self.registrationDomain: return registered
+            default: return [:]
+            }
+        }
+    }
+
+    override func setVolatileDomain(_ domain: [String: Any], forName domainName: String) {
+        let values: [String: Any] = domain.mapValues(Self.propertyList)
+        lock.withLock {
+            switch domainName {
+            case Self.argumentDomain: arguments = values
+            case Self.registrationDomain: registered = values
+            default: preconditionFailure("no volatile domain of ScratchDefaults: \(domainName)")
+            }
+        }
     }
 
     // MARK: - Domains by name: those of this process's `ScratchDefaults`

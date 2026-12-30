@@ -119,9 +119,8 @@ struct CloudKitRecordResultTests {
 
     /// An isolated defaults suite with the phone toggle ON (removed on exit).
     static func withPhoneEnabled(_ body: (UserDefaults) -> Void) {
-        let suite = "com.muratalkan.napcat.tests.recordresult.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         defaults.set(true, forKey: DefaultsKey.phoneTransportEnabled)
         body(defaults)
     }

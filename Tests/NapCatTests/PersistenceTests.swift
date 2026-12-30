@@ -193,13 +193,12 @@ struct PersistenceTests {
     /// Issue #242: a stored 0 is "Immediately" — read as 0, never as the
     /// unset default — and it outlives the controller and the defaults
     /// object that read it: a controller built later (as at the next launch)
-    /// over a fresh `UserDefaults` of the same domain reads 0 again. Stored
+    /// over fresh defaults of the same domain reads 0 again. Stored
     /// 60 reads as 60 the same way, and reading never rewrites either value.
     @Test func aStoredZeroIsImmediatelyAndSurvivesARebuild() {
         withLidGuardHarness { lid in
-            let suite = "com.muratalkan.napcat.tests.persistence.floor.\(UUID().uuidString)"
-            let first = UserDefaults(suiteName: suite)!
-            defer { first.removePersistentDomain(forName: suite) }
+            let first = ScratchDefaults()
+            defer { first.discard() }
             @MainActor func build(_ defaults: UserDefaults) -> FinishAlertController? {
                 FinishAlertController.makeIfEnabled(
                     debugBattery: false, lidGuard: lid.controller, sender: RecordingMessageSender(),
@@ -214,7 +213,7 @@ struct PersistenceTests {
             for stored in [0, 60] {
                 first.set(stored, forKey: DefaultsKey.finishAlertMinimumRunSeconds)
                 #expect(unset.minimumRunSeconds == stored, "read live: stored \(stored)")
-                let relaunched = build(UserDefaults(suiteName: suite)!)
+                let relaunched = build(ScratchDefaults(over: first))
                 #expect(relaunched?.minimumRunSeconds == stored, "a later controller reads \(stored) too")
                 #expect(first.object(forKey: DefaultsKey.finishAlertMinimumRunSeconds) as? Int == stored,
                         "reading never rewrites the stored \(stored)")
@@ -260,9 +259,9 @@ struct PersistenceTests {
     /// else (here, a registered default) is never read as one, and only text
     /// is.
     @Test func theLeftoverPairingNameIsReadFromTheAppsOwnDomainOnly() {
-        let suite = "com.muratalkan.napcat.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        let suite: String = defaults.suite
+        defer { defaults.discard() }
         let key = DefaultsKey.pairingRecordToDelete
         let name = String(repeating: "ab", count: 32)
         defaults.register(defaults: [key: name])
@@ -290,14 +289,14 @@ struct PersistenceTests {
     /// it used before (`RetiredDefaultsKey`), in the app's own domain or a
     /// launch argument, never turns it on and never turns it off; and
     /// anything under the switch's key but a Bool `true` (or a 1, which
-    /// bridges to it) reads off. The argument and registration domains are
-    /// the whole process's: only these three keys are added to them, and
-    /// removed again.
+    /// bridges to it) reads off. The search list is `ScratchDefaults`'s,
+    /// arguments and registered defaults included, in the preferences' own
+    /// order (`theSearchListIsReadInOneOrderByBoth`).
     @Test func theRemoteApprovalsToggleReadsOnOnlyFromTheAppsOwnDomain() {
-        let suite: String = "com.muratalkan.napcat.tests.\(UUID().uuidString)"
-        let other: String = "com.muratalkan.napcat.tests.other.\(UUID().uuidString)"
-        let defaults: UserDefaults = UserDefaults(suiteName: suite)!
-        let outside: UserDefaults = UserDefaults(suiteName: other)!
+        let defaults = ScratchDefaults()
+        let outside = ScratchDefaults()
+        let suite: String = defaults.suite
+        let other: String = outside.suite
         let key: String = DefaultsKey.remoteApprovalsAnswersEnabled
         let retired: [String] = [RetiredDefaultsKey.remoteApprovalsEnabled, RetiredDefaultsKey.remoteApprovalsSendingEnabled]
         let arguments: String = UserDefaults.argumentDomain
@@ -317,8 +316,8 @@ struct PersistenceTests {
                 put(nil, in: registration, as: old)
             }
             defaults.removeSuite(named: other)
-            outside.removePersistentDomain(forName: other)
-            defaults.removePersistentDomain(forName: suite)
+            outside.discard()
+            defaults.discard()
         }
         #expect(!reads(), "unset")
 
@@ -417,8 +416,8 @@ struct PersistenceTests {
     /// reach each other.
     @Test func theRepliesSwitchReadsOnOnlyFromTheAppsOwnDomain() {
         withSuite { defaults, suite in
-            let other: String = "com.muratalkan.napcat.tests.other.\(UUID().uuidString)"
-            let outside: UserDefaults = UserDefaults(suiteName: other)!
+            let outside = ScratchDefaults()
+            let other: String = outside.suite
             let key: String = DefaultsKey.remoteApprovalsRepliesEnabled
             let arguments: String = UserDefaults.argumentDomain
             let registration: String = UserDefaults.registrationDomain
@@ -433,7 +432,7 @@ struct PersistenceTests {
                 place(nil, in: arguments)
                 place(nil, in: registration)
                 defaults.removeSuite(named: other)
-                outside.removePersistentDomain(forName: other)
+                outside.discard()
             }
             #expect(!on() && off(), "unset")
 
@@ -491,8 +490,8 @@ struct PersistenceTests {
     /// names no line and stays where it is.
     @Test func theKeptRepliesLineIsReadFromTheAppsOwnDomainOnly() {
         withSuite { defaults, suite in
-            let other: String = "com.muratalkan.napcat.tests.other.\(UUID().uuidString)"
-            let outside: UserDefaults = UserDefaults(suiteName: other)!
+            let outside = ScratchDefaults()
+            let other: String = outside.suite
             let key: String = DefaultsKey.remoteApprovalsRepliesOffNote
             let arguments: String = UserDefaults.argumentDomain
             let registration: String = UserDefaults.registrationDomain
@@ -507,7 +506,7 @@ struct PersistenceTests {
                 place(nil, in: arguments)
                 place(nil, in: registration)
                 defaults.removeSuite(named: other)
-                outside.removePersistentDomain(forName: other)
+                outside.discard()
             }
             #expect(kept().isGone && kept().note == nil, "unset")
             for note in RepliesNote.allCases {
@@ -547,12 +546,11 @@ struct PersistenceTests {
     /// elsewhere in the search list — a launch argument, a registered
     /// default, another persistent domain (standing in for the global one,
     /// which no test writes) — is never read; and with no domain name
-    /// nothing is. The argument and registration domains are the whole
-    /// process's: only this key is added to them, and removed again.
+    /// nothing is.
     @Test func thePromptLifetimeIsReadFromTheAppsOwnDomainOnly() {
         withSuite { defaults, suite in
-            let other: String = "com.muratalkan.napcat.tests.other.\(UUID().uuidString)"
-            let outside: UserDefaults = UserDefaults(suiteName: other)!
+            let outside = ScratchDefaults()
+            let other: String = outside.suite
             let key: String = DefaultsKey.remoteApprovalsPromptLifetimeSeconds
             let arguments: String = UserDefaults.argumentDomain
             let registration: String = UserDefaults.registrationDomain
@@ -566,7 +564,7 @@ struct PersistenceTests {
                 place(nil, in: arguments)
                 place(nil, in: registration)
                 defaults.removeSuite(named: other)
-                outside.removePersistentDomain(forName: other)
+                outside.discard()
             }
             #expect(key == "remoteApprovalsPromptLifetimeSeconds")
             #expect(reads() == 1_800, "unset")
@@ -603,12 +601,11 @@ struct PersistenceTests {
     /// there comes back as stored; the same value only in the argument
     /// domain, only as a registered default, or only in another persistent
     /// domain on the search list reads as nothing; and with no domain name
-    /// nothing is read. The argument and registration domains are the whole
-    /// process's: only this key is added to them, and removed again.
+    /// nothing is read.
     @Test func theRememberedPromptsAreReadFromTheAppsOwnDomainOnly() {
         withSuite { defaults, suite in
-            let other: String = "com.muratalkan.napcat.tests.other.\(UUID().uuidString)"
-            let outside: UserDefaults = UserDefaults(suiteName: other)!
+            let outside = ScratchDefaults()
+            let other: String = outside.suite
             let key: String = DefaultsKey.remoteApprovalsRememberedPrompts
             let arguments: String = UserDefaults.argumentDomain
             let registration: String = UserDefaults.registrationDomain
@@ -626,7 +623,7 @@ struct PersistenceTests {
                 place(nil, in: arguments)
                 place(nil, in: registration)
                 defaults.removeSuite(named: other)
-                outside.removePersistentDomain(forName: other)
+                outside.discard()
             }
             #expect(key == "remoteApprovalsRememberedPrompts")
             #expect(RemoteApprovalsController.storedRememberedPrompts(defaults, domain: suite) == nil, "unset")
@@ -663,8 +660,8 @@ struct PersistenceTests {
     /// read.
     @Test func theRememberedReplyNamesAreReadFromTheAppsOwnDomainOnly() {
         withSuite { defaults, suite in
-            let other: String = "com.muratalkan.napcat.tests.other.\(UUID().uuidString)"
-            let outside: UserDefaults = UserDefaults(suiteName: other)!
+            let outside = ScratchDefaults()
+            let other: String = outside.suite
             let key: String = DefaultsKey.remoteApprovalsRememberedReplies
             let arguments: String = UserDefaults.argumentDomain
             let registration: String = UserDefaults.registrationDomain
@@ -682,7 +679,7 @@ struct PersistenceTests {
                 place(nil, in: arguments)
                 place(nil, in: registration)
                 defaults.removeSuite(named: other)
-                outside.removePersistentDomain(forName: other)
+                outside.discard()
             }
             #expect(key == "remoteApprovalsRememberedReplies")
             #expect(RepliesController.storedRecordNames(defaults, domain: suite) == nil, "unset")
@@ -768,7 +765,7 @@ struct PersistenceTests {
         }
     }
 
-    /// Fresh isolated defaults per test; the suite file is removed again.
+    /// Fresh isolated defaults per test, kept in the test process.
     private func withDefaults(_ body: (UserDefaults) -> Void) {
         withSuite { defaults, _ in body(defaults) }
     }
@@ -776,10 +773,84 @@ struct PersistenceTests {
     /// `withDefaults`, also handing over the suite's name: the app's own
     /// domain, for the topic's move (#285).
     private func withSuite(_ body: (UserDefaults, String) -> Void) {
-        let suite = "com.muratalkan.napcat.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-        body(defaults, suite)
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
+        body(defaults, defaults.suite)
+    }
+
+    /// `body` over a real suite, for what a test asks of the preferences
+    /// themselves; any other test uses `ScratchDefaults`. Its name is a path
+    /// in a temporary folder of its own, so its file lies there and never in
+    /// ~/Library/Preferences, and goes with the folder.
+    private func withRealSuite(_ body: (UserDefaults, String) throws -> Void) rethrows {
+        let folder: URL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("napcat-real-suite-\(UUID().uuidString)")
+        let suite: String = folder.appendingPathComponent("suite").path
+        let defaults: UserDefaults = UserDefaults(suiteName: suite)!
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        try body(defaults, suite)
+    }
+
+    /// The order the rows above rest on, asked of the preferences themselves
+    /// and of `ScratchDefaults` alike: a launch argument is read first, then
+    /// the suite's own value, then another suite's on the search list, then a
+    /// registered one; and the suite's own domain holds its own value alone.
+    /// The preferences keep one set of arguments and of registered values for
+    /// the whole process: only this test's key is added to them, and removed
+    /// again.
+    @Test func theSearchListIsReadInOneOrderByBoth() {
+        let key: String = "searchOrder.\(UUID().uuidString)"
+        func ask(_ defaults: UserDefaults, _ suite: String, _ outside: UserDefaults, _ other: String, _ whose: String) {
+            func place(_ value: String?, in domain: String) {
+                var contents: [String: Any] = defaults.volatileDomain(forName: domain)
+                contents[key] = value
+                defaults.setVolatileDomain(contents, forName: domain)
+            }
+            func searched() -> String? { defaults.object(forKey: key) as? String }
+            func listed() -> String? { defaults.dictionaryRepresentation()[key] as? String }
+            func own() -> String? { defaults.persistentDomain(forName: suite)?[key] as? String }
+            defer {
+                place(nil, in: UserDefaults.argumentDomain)
+                place(nil, in: UserDefaults.registrationDomain)
+                defaults.removeSuite(named: other)
+            }
+            #expect(searched() == nil && listed() == nil, "\(whose): unset")
+            place("registered", in: UserDefaults.registrationDomain)
+            #expect(searched() == "registered" && listed() == "registered", "\(whose): a registered value")
+            outside.set("another's", forKey: key)
+            defaults.addSuite(named: other)
+            #expect(searched() == "another's" && listed() == "another's", "\(whose): another suite's comes before it")
+            #expect(own() == nil, "\(whose): neither is the suite's own")
+            defaults.set("own", forKey: key)
+            #expect(searched() == "own" && listed() == "own", "\(whose): the suite's own comes before both")
+            place("argument", in: UserDefaults.argumentDomain)
+            #expect(searched() == "argument" && listed() == "argument", "\(whose): a launch argument comes first")
+            #expect(own() == "own", "\(whose): and is not the suite's own")
+            place(nil, in: UserDefaults.argumentDomain)
+            #expect(searched() == "own", "\(whose): the argument gone")
+        }
+        withRealSuite { defaults, suite in
+            withRealSuite { outside, other in ask(defaults, suite, outside, other, "the preferences") }
+        }
+        withSuite { defaults, suite in
+            withSuite { outside, other in ask(defaults, suite, outside, other, "ScratchDefaults") }
+        }
+    }
+
+    /// The flush the app calls (`synchronize()`), over a write the
+    /// preferences have just been given: it answers true, and the suite's
+    /// file holds the value, in the suite's own folder.
+    @Test func aFlushOfAFreshWriteAnswersTrueAndTheFileHoldsIt() throws {
+        try withRealSuite { defaults, suite in
+            defaults.set("kept", forKey: "flushed")
+            #expect(defaults.synchronize(), "the flush answers true")
+            let file: Data = try Data(contentsOf: URL(fileURLWithPath: suite + ".plist"))
+            let values = try PropertyListSerialization.propertyList(from: file, format: nil) as? [String: String]
+            #expect(values == ["flushed": "kept"])
+        }
     }
 
     /// Adapter disconnected → setLimit/setEnabled evaluations emit no writes;
@@ -856,10 +927,8 @@ struct PersistenceTests {
     }
 
     @Test func lidGuardSettingsRoundTripAcrossInstances() {
-        let suite = "com.muratalkan.napcat.tests.lidguard.roundtrip"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults()
+        defer { defaults.discard() }
         // One "keychain" across both instances, as on a real relaunch.
         let keychain = FakeTopicStore()
 
@@ -1074,9 +1143,11 @@ struct PersistenceTests {
     /// test's own suite) is in the search list but not the app's own
     /// persistent domain: no launch moves it, the item is untouched, and the
     /// topic is the item's, as with no old key. The per-host value is
-    /// removed again afterwards.
+    /// removed again afterwards. Only the preferences have per-host values,
+    /// so the suite is a real one; under a path for a name they keep such a
+    /// value in this process alone, and no file of it.
     @Test func aPerHostCopyIsNeverMoved() {
-        withSuite { _, suite in
+        withRealSuite { _, suite in
             let key: CFString = RetiredDefaultsKey.lidGuardNtfyTopic as CFString
             let host: CFString = suite as CFString
             CFPreferencesSetValue(key, "alerts-planted-5r8t1y" as CFString, host,
@@ -1329,15 +1400,15 @@ struct PersistenceTests {
     /// that it is gone. A removal that does not take answers false. The
     /// value is never read.
     @Test func retiringThePlaintextTopicRemovesOnlyASetKeyAndSaysWhetherItIsGone() {
-        let suite: String = "com.muratalkan.napcat.tests.\(UUID().uuidString)"
-        let other: String = "com.muratalkan.napcat.tests.other.\(UUID().uuidString)"
-        let defaults: RemovalRecordingDefaults = RemovalRecordingDefaults(suiteName: suite)!
-        let outside: UserDefaults = UserDefaults(suiteName: other)!
+        let defaults = RemovalRecordingScratchDefaults()
+        let outside = ScratchDefaults()
+        let suite: String = defaults.suite
+        let other: String = outside.suite
         let key: String = RetiredDefaultsKey.lidGuardNtfyTopic
         defer {
             defaults.removeSuite(named: other)
-            outside.removePersistentDomain(forName: other)
-            defaults.removePersistentDomain(forName: suite)
+            outside.discard()
+            defaults.discard()
         }
         #expect(TopicKeychainMigration.retireLegacyKey(defaults: defaults, domain: suite))
         #expect(defaults.removals(of: key) == 0, "no key: no removal is tried")
