@@ -577,17 +577,19 @@ import Testing
         if SettingsReachabilityTests.flat(answerable) != answerableBody {
             failures.append("isAnswerable must ask the status, with the unconfirmed answer folded in, whether that answer is on offer")
         }
-        let confirmBody = "let asked = entries[id]?.request entries[id]?.answer = .confirming(verdict) "
+        // AMENDED (#445, deliberate): the count of the app's backgrounds is read
+        // before the match is asked for and handed on (was: no count).
+        let confirmBody = "let asked = entries[id]?.request let count = backgrounds entries[id]?.answer = .confirming(verdict) "
             + "guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason(for: verdict)) else { "
-            + "entries[id]?.answer = .notConfirmed return } await send(verdict, for: id, asked: asked, match: match)"
+            + "entries[id]?.answer = .notConfirmed return } await send(verdict, for: id, asked: asked, count: count, match: match)"
         if SettingsReachabilityTests.flat(confirm) != confirmBody {
-            failures.append("confirmAndSend must read the request on screen, ask for the match, return without one, "
-                            + "and only then send with both")
+            failures.append("confirmAndSend must read the request on screen and the count of backgrounds, ask for the match, "
+                            + "return without one, and only then send with all three")
         }
         let sendFlat = SettingsReachabilityTests.flat(send)
         if !sendFlat.hasPrefix("defer { match.invalidate() } tick() " + sendRecheck) {
-            failures.append("send must end the match on every path and re-check first that the request is still pending, "
-                            + "is the one asked about and still waits for this answer's match")
+            failures.append("send must end the match on every path and re-check first that the count of backgrounds has not moved, "
+                            + "that the request is still pending, is the one asked about and still waits for this answer's match")
         }
         for (token, count) in [("confirmAndSend(.allow", 1), ("confirmAndSend(.deny", 1), ("match.invalidate()", 1)]
         where CloudKitStructureTests.occurrences(of: token, in: code) != count {
@@ -614,9 +616,12 @@ import Testing
 
     /// `send`'s head and its re-check (#327: the request asked about and the
     /// answer waiting for this match, beside the window), flat.
-    static let sendHead: String = "private func send(_ verdict: ApprovalWire.Verdict, for id: PromptID, asked: PendingRequest?, "
+    // AMENDED (#445, deliberate): `send` takes the count of backgrounds read
+    // before the match was asked for, and its comparison stands first in the
+    // guard (was: no count).
+    static let sendHead: String = "private func send(_ verdict: ApprovalWire.Verdict, for id: PromptID, asked: PendingRequest?, count: Int, "
         + "match: any BiometricMatch) async {"
-    static let sendRecheck: String = "guard phase(of: id)?.isPending == true, let entry = entries[id], entry.request == asked, "
+    static let sendRecheck: String = "guard backgrounds == count, phase(of: id)?.isPending == true, let entry = entries[id], entry.request == asked, "
         + "entry.answer == .confirming(verdict) else {"
     static let signingLine: String = "let signing = DecisionSigner.sign(verdict, for: entry.request, at: clock(), with: keyring, match: match)"
 
@@ -636,10 +641,14 @@ import Testing
     /// cleared) and `decision` (bound from the signer, written, nothing
     /// else: no decision is kept for a resend).
     /// AMENDED (the #154 security spot-check): and `signing`, the signer's
-    /// outcome holding that decision (bound once, unwrapped once, read once
-    /// for the unsigned note): kept anywhere, it names no `decision`.
+    /// outcome holding that decision (bound once, unwrapped once): kept
+    /// anywhere, it names no `decision`.
+    // AMENDED (#445, deliberate): the call and the head of `send` with the count
+    // (was: without), and the signer's outcome bound and unwrapped alone, since
+    // every one that signed nothing ends unsigned (was: read a third time, for
+    // `.none`).
     static let inboxNameSites: [(String, [String: Int])] = [
-        ("send", ["await send(verdict, for: id, asked: asked, match: match)": 1, sendHead: 1]),
+        ("send", ["await send(verdict, for: id, asked: asked, count: count, match: match)": 1, sendHead: 1]),
         ("write", ["let outcome = await writer.write(decision)": 1]),
         ("confirm", ["guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason(for: verdict)) else {": 1]),
         ("mayHaveLanded", ["var mayHaveLanded: ApprovalWire.Verdict?": 1,
@@ -648,8 +657,7 @@ import Testing
                            "if outcome == .unconfirmed { entries[id]?.mayHaveLanded = verdict }": 1]),
         ("decision", ["guard case .signed(let decision) = signing else {": 1, "let outcome = await writer.write(decision)": 1]),
         ("signing", [signingLine: 1,
-                     "guard case .signed(let decision) = signing else {": 1,
-                     "entries[id]?.answer = signing == .notSigned ? .unsigned : .none": 1]),
+                     "guard case .signed(let decision) = signing else {": 1]),
     ]
 
     /// Every `confirmed` in the app (#168, (b)): the result's case, the
@@ -785,7 +793,7 @@ import Testing
                 of: "    func deny(_ id: PromptID) async {\n        guard isAnswerable(id, with: .deny) else { return }\n",
                 with: "    func deny(_ id: PromptID) async {\n")),
             ("send skips the re-check", inbox.replacingOccurrences(
-                of: "        tick()\n        guard phase(of: id)?.isPending == true, let entry = entries[id], entry.request == asked,\n"
+                of: "        tick()\n        guard backgrounds == count, phase(of: id)?.isPending == true, let entry = entries[id], entry.request == asked,\n"
                     + "              entry.answer == .confirming(verdict) else {\n",
                 with: "        guard let entry = entries[id] else {\n")),
             // #327: the request asked about, read before the match, and the
@@ -796,10 +804,21 @@ import Testing
                 of: "entry.request == asked,\n              entry.answer == .confirming(verdict) else {",
                 with: "entry.request == asked else {")),
             ("the request on screen read after the match", inbox.replacingOccurrences(
-                of: "        let asked = entries[id]?.request\n        entries[id]?.answer = .confirming(verdict)\n",
-                with: "        entries[id]?.answer = .confirming(verdict)\n").replacingOccurrences(
-                of: "        await send(verdict, for: id, asked: asked, match: match)\n",
-                with: "        let asked = entries[id]?.request\n        await send(verdict, for: id, asked: asked, match: match)\n")),
+                of: "        let asked = entries[id]?.request\n        let count = backgrounds\n", with: "        let count = backgrounds\n").replacingOccurrences(
+                of: "        await send(verdict, for: id, asked: asked, count: count, match: match)\n",
+                with: "        let asked = entries[id]?.request\n        await send(verdict, for: id, asked: asked, count: count, match: match)\n")),
+            // #445: the count of backgrounds, read before the match and compared
+            // first, and an answer that signed nothing.
+            ("the count read after the match", inbox.replacingOccurrences(
+                of: "        let count = backgrounds\n", with: "").replacingOccurrences(
+                of: "        await send(verdict, for: id, asked: asked, count: count, match: match)\n",
+                with: "        let count = backgrounds\n        await send(verdict, for: id, asked: asked, count: count, match: match)\n")),
+            ("the count not compared", inbox.replacingOccurrences(of: "guard backgrounds == count, phase", with: "guard phase")),
+            ("the count compared by the caller", inbox.replacingOccurrences(
+                of: "        await send(verdict, for: id, asked: asked,",
+                with: "        guard backgrounds == count else { return }\n        await send(verdict, for: id, asked: asked,")),
+            ("an unpaired signing that says nothing", inbox.replacingOccurrences(
+                of: "entries[id]?.answer = .unsigned\n", with: "entries[id]?.answer = signing == .notSigned ? .unsigned : .none\n")),
             ("the match outlives its answer", inbox.replacingOccurrences(of: "        defer { match.invalidate() }\n", with: "")),
             ("a second write site", inbox + "\nextension RequestInbox { func f() async { _ = await writer.write(d) } }"),
             // #154: the answerable check names its answer and asks the status

@@ -226,12 +226,15 @@ enum ReplyLog {
         case offerExpired = "reply.offer.expired"
         case statusRefused = "reply.status.refused"
         case readFailed = "reply.read.failed"
+        case readNotTaken = "reply.read.notTaken"
         case notHeld = "reply.claim.notHeld"
         case pruned = "reply.held.pruned"
         case dropped = "reply.verified.dropped"
         case notConfirmed = "reply.send.notConfirmed"
+        case spent = "reply.send.spentAfterBackground"
         case stale = "reply.send.stale"
         case unsigned = "reply.send.unsigned"
+        case signed = "reply.send.signed"
         case saved = "reply.send.saved"
         case taken = "reply.send.taken"
         case failed = "reply.send.failed"
@@ -281,6 +284,10 @@ enum ReplyLog {
 ///   runs at a time and one more may wait, never more. Verified values are
 ///   dropped when the app enters the background; none is stored, coded or
 ///   kept across a relaunch. No timer, no retry. No view runs a check.
+/// - The board counts the app's backgrounds (#445). A read that began before
+///   the count moved and ends after it is not taken, a failed one included;
+///   and a biometric match that arrives after it moved signs nothing: no
+///   claim is checked, no key is read, and the draft stays.
 /// - What is held is bounded (#368): a claim that does not verify as it
 ///   arrives is counted, in one log line, and not held, so it never blocks a
 ///   later record of its name; a held claim is never replaced. At most
@@ -372,6 +379,8 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
     /// Whether this launch may have left an offer subscription on the
     /// server: set as the switch takes effect, cleared once it is removed.
     @ObservationIgnored private var mayHoldSubscription = false
+    /// How often the app has entered the background (`enteredBackground`).
+    @ObservationIgnored private var backgrounds = 0
     @ObservationIgnored private var refreshing = false
     @ObservationIgnored private var refreshAgain = false
 
@@ -441,9 +450,17 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
     }
 
     /// One read, received; dropped if the switch stopped taking effect while
-    /// it was out (the next round empties the board).
+    /// it was out (the next round empties the board). First of all, a read
+    /// that ends once the app has entered the background since it began is
+    /// not taken, whatever it came to (#445): nothing is received or checked,
+    /// and no read follows it by itself.
     private func readAndReceive() async {
+        let count = backgrounds
         let claims = await source.read()
+        guard backgrounds == count else {
+            log(.readNotTaken, 1)
+            return
+        }
         guard readsNow else {
             refreshAgain = true
             return
@@ -519,8 +536,10 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
         if isUp { opened() }
     }
 
-    /// The app entered the background: every verified value is dropped.
+    /// The app entered the background: counted (#445), and every verified
+    /// value is dropped.
     func enteredBackground() {
+        backgrounds += 1
         for slot in held.keys {
             held[slot]?.offer = nil
             held[slot]?.status = nil
@@ -642,25 +661,35 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
     }
 
     /// Send: only while the offer is answerable and the rule accepts the
-    /// draft, and only after a biometric match asked for now.
+    /// draft, and only after a biometric match asked for now. The count of
+    /// the app's backgrounds is read before the match is asked for (`count`).
     func send(_ slot: [UInt8]) async {
         guard let asked = answerable(slot, at: clock()), let draft = held[slot]?.composer, draft.canSend else { return }
+        let count = backgrounds
         held[slot]?.write = .confirming
         guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason) else {
             held[slot]?.write = .notConfirmed
             log(.notConfirmed, 1)
             return
         }
-        await deliver(slot, asked: asked, draft: draft.bytes, match: match)
+        await deliver(slot, asked: asked, draft: draft.bytes, count: count, match: match)
     }
 
     /// Checks again, signs once and writes once, if the offer is still
     /// verified (checked now), still the one asked about, still before its
     /// `expires` with no status, still waiting for this match, and the
     /// draft is still the bytes asked about and accepted. The match ends
-    /// here, whatever happens.
-    private func deliver(_ slot: [UInt8], asked: VerifiedOffer, draft: [UInt8], match: any BiometricMatch) async {
+    /// here, whatever happens. First of all, where the app has entered the
+    /// background since the match was asked for (`count`), the send ends not
+    /// confirmed: nothing is checked and nothing signed, and the draft stays
+    /// (#445).
+    private func deliver(_ slot: [UInt8], asked: VerifiedOffer, draft: [UInt8], count: Int, match: any BiometricMatch) async {
         defer { match.invalidate() }
+        guard backgrounds == count else {
+            held[slot]?.write = .notConfirmed
+            log(.spent, 1)
+            return
+        }
         runChecks(slot)
         guard let entry = held[slot], let offer = entry.offer, offer == asked, clock() < offer.expiresAt, entry.status == nil,
               entry.write == .confirming, entry.composer.bytes == draft, entry.composer.canSend else {
@@ -677,6 +706,7 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
             if signing != .notSigned { await refresh() }
             return
         }
+        log(.signed, 1)
         held[slot]?.write = .sending
         let outcome = await writer.write(reply)
         log(ReplyLog.Code.written(outcome), 1)

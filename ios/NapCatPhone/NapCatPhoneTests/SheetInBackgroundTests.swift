@@ -8,8 +8,9 @@ import UIKit
 /// The main screen's sheet as the app enters the background (#435): the main
 /// screen itself, its scene phase scripted, one after the other with its other
 /// live tests. A prompt's sheet closes, and a push tapped after that opens its
-/// own prompt; Settings stays; and an answer under way goes on to its end as
-/// it does with the sheet left open. Fakes only.
+/// own prompt; Settings stays; a save under way goes on to its end as it does
+/// with the sheet left open, and a match that arrives after it ends Unverified
+/// (#445). Fakes only.
 extension RootSheetTests {
     /// The match and the save of the answers, each waiting until the test says
     /// how it ends, with how often a match was asked for and what was written.
@@ -52,7 +53,7 @@ extension RootSheetTests {
             #expect(try await root.hasRead(reads + 1), "read once as the app is active again")
             root.phase.value = .inactive
             #expect(try await root.shows("1"), "inactive once more")
-            root.phase.value = .background
+            root.entersBackground()
             let isGone: Bool = try await root.shows(nil)
             try #require(isGone, "in the background it is gone")
             #expect(root.source.calls.count == reads + 1, "nothing is read in the background")
@@ -108,7 +109,7 @@ extension RootSheetTests {
             #expect(try await root.shows("Settings"))
             root.phase.value = .inactive
             #expect(try await root.shows("Settings"), "inactive")
-            root.phase.value = .background
+            root.entersBackground()
             let stays: Bool = try await root.shows("Settings")
             try #require(stays, "in the background it stays")
             try await root.tap(root.requests[0])
@@ -148,8 +149,9 @@ extension RootSheetTests {
     /// One Allow to its end. With `leaves` the app enters the background while
     /// it is under way and comes back once it has ended; its sheet closes, the
     /// prompt is listed, and its push, tapped then, opens it again. Without, the
-    /// sheet stays open.
-    func course(_ ending: Ending, leaves: Bool, at now: Date) async throws -> Course {
+    /// sheet stays open. With `isGiven` the match of one that ends not confirmed
+    /// is given all the same.
+    func course(_ ending: Ending, leaves: Bool, at now: Date, isGiven: Bool = false) async throws -> Course {
         let answers = Answers()
         defer { answers.desk.close() }
         let root = try Root(at: now, answers: answers)
@@ -180,7 +182,7 @@ extension RootSheetTests {
         if leaves {
             root.phase.value = .inactive
             #expect(try await root.shows("1"), "\(ending): inactive")
-            root.phase.value = .background
+            root.entersBackground()
             let isGone: Bool = try await root.shows(nil)
             try #require(isGone, "\(ending): in the background it is gone")
         }
@@ -188,7 +190,7 @@ extension RootSheetTests {
 
         switch ending {
         case .notConfirmed:
-            answers.desk.matches(false)
+            answers.desk.matches(isGiven)
             try await root.comes(to: .notConfirmed)
         case .saved:
             answers.desk.saves(.saved)
@@ -237,16 +239,23 @@ extension RootSheetTests {
 
     /// An Allow under way as the app enters the background, and one that iCloud
     /// left unconfirmed before: the sheet closes, whatever the answer's state;
-    /// the answer goes on to its end, with the statuses and the write of one
+    /// a save goes on to its end, with the statuses and the write of one
     /// whose sheet was left open; and the prompt, listed while its record
     /// stands, opens again as it stands.
-    @Test(arguments: Ending.allCases) func anAnswerUnderWayGoesOnToItsEnd(_ ending: Ending) async throws {
+    // AMENDED (#445, deliberate): a match that arrives once the app has entered
+    // the background ends as one that was not given: Unverified, nothing written,
+    // both answers on offer (was: every answer under way went on to its end).
+    @Test(arguments: Ending.allCases) func aSaveUnderWayGoesOnToItsEndAndAMatchAfterTheBackgroundEndsUnverified(_ ending: Ending) async throws {
         try await Accessible.on {
             let now = Date()
             let left: Course = try await course(ending, leaves: true, at: now)
             let open: Course = try await course(ending, leaves: false, at: now)
             #expect(left == open, "\(ending): \(left), and \(open) with the sheet left open")
             #expect(left.written.count == (ending == .notConfirmed ? 0 : 1))
+            if ending == .notConfirmed {
+                let given: Course = try await course(ending, leaves: true, at: now, isGiven: true)
+                #expect(given == open, "a match given after it: \(given), and \(open) with none given")
+            }
             let both: [String] = [AnswerPlacesTests.allowTitle, AnswerPlacesTests.denyTitle]
             let offered: [String]
             switch ending {
@@ -317,7 +326,7 @@ extension RootSheetTests {
         case .theBackground:
             root.phase.value = .inactive
             try await root.live.run()
-            root.phase.value = .background
+            root.entersBackground()
         case .close: try await root.press(PendingRequestScreen.closeTitle)
         }
         let isGone: Bool = try await root.shows(nil)
@@ -418,11 +427,18 @@ extension RootSheetTests.Root {
         return "the inbox was last told '\(told)', the system's sheet is '\(state)', it shows '\(up ?? "nothing")'"
     }
 
+    /// The app enters the background: the inbox is told first (#445), as the app
+    /// delegate tells it, and the scene phase moves after that.
+    func entersBackground() {
+        inbox.enteredBackground()
+        phase.value = .background
+    }
+
     /// The app enters the background, up to the first turn of the main run
     /// loop after the main screen has said that no sheet is up.
     func entersTheBackground() async throws {
         try #require(isSaidToBeUp == true)
-        phase.value = .background
+        entersBackground()
         let limit: ContinuousClock.Instant = .now + .seconds(10)
         while isSaidToBeUp == true, ContinuousClock.now < limit {
             await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } }
