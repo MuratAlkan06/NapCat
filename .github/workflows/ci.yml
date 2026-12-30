@@ -49,9 +49,9 @@ jobs:
     # suites in SUITES below, the second every other suite.
     name: ${{ matrix.name }}
     runs-on: macos-26
-    # At least 30% headroom over the 28 minutes the longer job should take:
-    # as one job it took 47 min 44 s (#434), 7 of them before the first test.
-    timeout-minutes: 40
+    # At least 30% headroom: over 24 runs the two jobs' median was 31 min 14 s
+    # and the slowest took 40 min 21 s (#463), 9 of them before the first test.
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -112,15 +112,17 @@ jobs:
         env:
           UDID: ${{ steps.sim.outputs.udid }}
           FILTER: ${{ matrix.filter }}
-          # The five slowest suites, about half of the test time. This is the
-          # only list: one job runs these, the other skips exactly these, so a
-          # suite not named here, a new one included, runs in the second job.
+          # Six of the slowest suites, about half of the test time: by the six
+          # latest runs either job should take about 34 minutes (#463). This is
+          # the only list: one job runs these, the other skips exactly these, so
+          # a suite not named here, a new one included, runs in the second job.
           SUITES: >-
             AlertRowTests
             LongNameTests
             RecordPathStructureTests
             RootSheetTests
             CloudKitStructureTests
+            ReplyStructureTests
         run: |
           set -euo pipefail
           log=$RUNNER_TEMP/ios-tests.log
