@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import NapCatWire
 @testable import NapCatPhone
 import SwiftUI
 import Testing
@@ -322,6 +323,92 @@ import UIKit
         #expect(told == 0, "a height that changed under the same draft: told \(told) times")
     }
 
+    /// What the system only estimates of `view`'s text, in words; nil where it
+    /// has laid out all of it and the field scrolls over the text's own height,
+    /// which is rounded up to a whole point.
+    static func estimate(_ view: UITextView) throws -> String? {
+        let layout: NSTextLayoutManager = try #require(view.textLayoutManager, "the text engine is the system's own")
+        var (paragraphs, laid) = (0, 0)
+        layout.enumerateTextLayoutFragments(from: nil, options: []) { paragraph in
+            paragraphs += 1
+            if [.calculatedUsageBounds, .layoutAvailable].contains(paragraph.state) { laid += 1 }
+            return true
+        }
+        let height: CGFloat = view.contentSize.height
+        layout.ensureLayout(for: layout.documentRange)
+        let own: CGFloat = layout.usageBoundsForTextContainer.height + view.textContainerInset.top + view.textContainerInset.bottom
+        try #require(paragraphs > 1 && own > view.bounds.height, "vacuity: a text longer than its field")
+        guard laid < paragraphs || abs(height - own) >= 1 else { return nil }
+        let scrolls = "\(height) points to scroll over, the text has \(own)"
+        return "iOS \(UIDevice.current.systemVersion) estimates it: \(laid) of \(paragraphs) paragraphs laid out, \(scrolls)"
+    }
+
+    /// Paragraphs of 260 characters, up to the limit of a reply.
+    static let paragraphs: String = {
+        let words = "Run the whole suite again on the smaller phone, and tell me which of the rows fail, and why. "
+        let paragraph: String = String(String(repeating: words, count: 3).prefix(259)) + "\n"
+        return String(String(repeating: paragraph, count: 8).prefix(ReplyTextPolicy.maxScalarCount))
+    }()
+
+    /// The system lays a long text out whole in the field, as it is put in and
+    /// after a line more, at the default size and at the largest, so the height
+    /// the field scrolls over is no estimate. A system that goes on estimating
+    /// is named in what this row says.
+    @Test(arguments: [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge]) func aLongTextIsLaidOutWhole(_ size: UIContentSizeCategory) throws {
+        let scripts: [String] = ["ok", "\u{1F680}\u{1F680}", "\u{65E5}\u{672C}\u{8A9E}", "\u{645}\u{631}\u{62D}\u{628}\u{627}", "\u{E01}\u{E47}\u{E17}\u{E35}\u{E48}", ""]
+        let texts: [(String, String)] = [("short lines", (1...200).map { "line \($0)" }.joined(separator: "\n")), ("long paragraphs", Self.paragraphs),
+                                         ("mixed scripts", (0..<40).map { scripts[$0 % scripts.count] }.joined(separator: "\n"))]
+        for (name, text) in texts {
+            let view = UITextView(frame: CGRect(x: 0, y: 0, width: 343, height: 88))
+            ReplyTextInput.configure(view)
+            view.font = .preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: size))
+            view.text = text
+            view.layoutIfNeeded()
+            let put: String? = try Self.estimate(view)
+            #expect(put == nil, "\(name), put in: \(put ?? "")")
+            view.selectedTextRange = view.textRange(from: view.endOfDocument, to: view.endOfDocument)
+            view.insertText("\nyes")
+            view.layoutIfNeeded()
+            let typed: String? = try Self.estimate(view)
+            #expect(typed == nil, "\(name), a line more: \(typed ?? "")")
+        }
+    }
+
+    /// What has the text laid out whole takes no room from it. It is under any
+    /// reply within its limits, were each character a line of twice the largest
+    /// size; and each character stands as high as in a field without it, on the
+    /// same line, at its place there to within half a point.
+    @Test func whatHasTheTextLaidOutWholeTakesNoRoom() throws {
+        let frame = CGRect(x: 0, y: 0, width: 300, height: 400)
+        let (whole, plain) = (UITextView(frame: frame), UITextView(frame: frame))
+        for view in [whole, plain] {
+            ReplyTextInput.configure(view)
+            view.font = .preferredFont(forTextStyle: .body)
+        }
+        let largest = UIFont.preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge))
+        let tallest: CGFloat = 2 * largest.lineHeight * CGFloat(ReplyTextPolicy.maxScalarCount)
+        let holes: [CGRect] = whole.textContainer.exclusionPaths.map(\.bounds)
+        #expect(!holes.isEmpty && holes.allSatisfy { !$0.isEmpty && $0.minY > tallest }, "\(holes), \(tallest)")
+        plain.textContainer.exclusionPaths = []
+        let texts: [String] = ["", "yes", ReplyShieldTests.ReplyOverKeyboardTests.wrapped, "one\n\n\ttwo\n",
+                               "\u{1F680} caf\u{E9} \u{65E5}\u{672C}\u{8A9E}", "\u{645}\u{631}\u{62D}\u{628}\u{627}\nyes"]
+        for text in texts {
+            var places: [[CGRect]] = []
+            for view in [whole, plain] {
+                view.text = text
+                view.layoutIfNeeded()
+                places.append((0...text.utf16.count).compactMap { view.position(from: view.beginningOfDocument, offset: $0) }.map(view.caretRect))
+            }
+            #expect(places[0].count == text.utf16.count + 1, "vacuity: \(text.debugDescription): each place is read")
+            let isSame: Bool = zip(places[0], places[1]).allSatisfy { $0.minY == $1.minY && $0.height == $1.height && abs($0.minX - $1.minX) <= 0.5 }
+            #expect(isSame && whole.contentSize == plain.contentSize, "\(text.debugDescription): \(places)")
+        }
+        whole.text = Self.paragraphs
+        whole.layoutIfNeeded()
+        let left: String? = try Self.estimate(whole)
+        #expect(left == nil, "a long text in the same field: \(left ?? "")")
+    }
+
     static func field(in view: UIView) -> UITextView? { (view as? UITextView) ?? view.subviews.lazy.compactMap(field).first }
 }
 
@@ -586,6 +673,191 @@ extension ReplyShieldTests {
                 let preview: CGRect = try #require(Accessible.frame(of: text, in: typing.live.window))
                 #expect(preview.height > 29 * one.height, "\(size): thirty lines, \(preview.height) high, and one is \(one.height)")
             }
+        }
+
+        // MARK: A reply longer than its field
+
+        /// How much of the line being typed the field does not show, over its
+        /// upper edge or under its lower one, by the caret in it.
+        static func hidden(_ field: UITextView) throws -> CGFloat {
+            let caret: CGRect = field.caretRect(for: try #require(field.selectedTextRange).end)
+            return max(0, caret.maxY - field.bounds.maxY, field.bounds.minY - caret.minY)
+        }
+
+        /// Types at a typist's pace, a key every 60 thousandths of a second,
+        /// and reads the field after each: the line being typed is whole in it.
+        /// Where the field is still on its way there, as after a Return, it has
+        /// the time it needs to come to rest. False at the first key after which
+        /// the line stays cut.
+        static func types(_ keys: [Key], _ typing: Typing, _ state: String) async throws -> Bool {
+            let field: UITextView = try #require(typing.field)
+            for (number, key) in keys.enumerated() {
+                key.goes(into: field)
+                try await typing.live.run(for: .milliseconds(60))
+                var place: CGFloat = number == keys.count - 1 ? .nan : field.contentOffset.y
+                let isWhole: Bool = try await Accessible.wait(typing.live) {
+                    let isStill: Bool = field.contentOffset.y == place
+                    place = field.contentOffset.y
+                    return try isStill && hidden(field) == 0
+                }
+                guard isWhole else {
+                    let caret: CGRect = field.caretRect(for: try #require(field.selectedTextRange).end)
+                    let text = "the field has its text \(field.contentSize.height) high, and shows it from \(field.contentOffset.y)"
+                    let line = "\(try hidden(field)) of the line at \(caret) are not in the field, \(field.bounds.height) high"
+                    Issue.record("\(state), key \(number + 1): \(line); \(text)")
+                    return false
+                }
+            }
+            return true
+        }
+
+        enum Key {
+            case character(Character), delete
+            static func all(_ text: String) -> [Key] { text.map { .character($0) } }
+            @MainActor func goes(into field: UITextView) {
+                switch self {
+                case .character(let character): field.insertText(String(character))
+                case .delete: field.deleteBackward()
+                }
+            }
+        }
+
+        /// As many lines, of one letter each.
+        static func letters(_ lines: Int) -> String { Array(repeating: "a", count: lines).joined(separator: "\n") }
+
+        /// A reply longer than its field, which then scrolls its own text, at the
+        /// default size and at the largest: typed line by line, the line being
+        /// typed is whole in the field after each key; and then with a line typed
+        /// in the middle of it.
+        @Test(arguments: [DynamicTypeSize.large, .accessibility5]) func theLineBeingTypedIsWholeInItsField(_ size: DynamicTypeSize) async throws {
+            try await Accessible.on {
+                let typing = try Typing(text: size)
+                defer { typing.close() }
+                try await typing.begins()
+                let field: UITextView = try #require(typing.field)
+                guard try await Self.types(Key.all(Self.letters(34)), typing, "\(size), typed line by line") else { return }
+                #expect(field.contentSize.height > 3 * field.bounds.height, "vacuity: the reply is longer than its field")
+                field.selectedRange = NSRange(location: Self.letters(15).utf16.count, length: 0)
+                guard try await Self.types(Key.all("nd\nmore"), typing, "\(size), in the middle") else { return }
+                #expect(typing.composer?.text == Self.letters(15) + "nd\nmore\n" + Self.letters(19), "vacuity: typed in the middle")
+            }
+        }
+
+        /// Thirty lines put in at once, and a word and a line typed after them;
+        /// then a reply over the limit of lines, deleted back under it until all
+        /// of it fits into the field.
+        @Test(arguments: [DynamicTypeSize.large, .accessibility5]) func aLongReplyPutInAtOnceKeepsItsLineWhole(_ size: DynamicTypeSize) async throws {
+            try await Accessible.on {
+                let typing = try Typing(text: size)
+                defer { typing.close() }
+                try await typing.begins()
+                let field: UITextView = try #require(typing.field)
+                try await typing.types((1...30).map { "line \($0)" }.joined(separator: "\n"))
+                guard try await Self.types(Key.all(" word\nand on"), typing, "\(size), after thirty lines at once") else { return }
+                try await typing.types(Self.letters(44))
+                try #require(typing.composer?.verdict != .ready, "vacuity: over the limit of lines")
+                guard try await Self.types(Array(repeating: .delete, count: 84), typing, "\(size), deleted") else { return }
+                #expect(field.text == Self.letters(2) && typing.composer?.verdict == .ready, "vacuity: back under the limit")
+                #expect(field.contentOffset.y == 0, "all of it is in the field, which shows it from \(field.contentOffset.y)")
+            }
+        }
+
+        /// A reply of long paragraphs, put in at once, has its last line in the
+        /// field before any key; and typed on, up to the limit of characters.
+        @Test(arguments: [DynamicTypeSize.large, .accessibility5]) func aReplyOfLongParagraphsKeepsItsLineWhole(_ size: DynamicTypeSize) async throws {
+            try await Accessible.on {
+                let typing = try Typing(text: size)
+                defer { typing.close() }
+                try await typing.begins()
+                let field: UITextView = try #require(typing.field)
+                let text: String = ReplyFieldTests.paragraphs
+                try await typing.types(String(text.dropLast(60)))
+                let isWhole: Bool = try await Accessible.wait(typing.live) { try Self.hidden(field) == 0 }
+                let hidden: CGFloat = try Self.hidden(field)
+                #expect(isWhole, "\(size), long paragraphs, put in: \(hidden) of the last line and what is over it are not in the field")
+                guard try await Self.types(Key.all(String(text.suffix(60))), typing, "\(size), long paragraphs") else { return }
+                #expect(typing.composer?.text == text && typing.composer?.verdict == .ready, "vacuity: a reply up to its limit")
+            }
+        }
+
+        /// What stands apart or one over the other of the lines the field shows,
+        /// a paragraph each, in words; nil where each begins at the end of the one
+        /// before. Read as the system has them: nothing is laid out for it.
+        static func uneven(_ field: UITextView) throws -> String? {
+            let layout: NSTextLayoutManager = try #require(field.textLayoutManager, "the text engine is the system's own")
+            let shown: CGRect = field.bounds.offsetBy(dx: 0, dy: -field.textContainerInset.top)
+            var (lines, number): ([(number: Int, frame: CGRect)], Int) = ([], 0)
+            layout.enumerateTextLayoutFragments(from: nil, options: []) { line in
+                number += 1
+                let frame: CGRect = line.layoutFragmentFrame
+                if line.state == .layoutAvailable, frame.maxY > shown.minY, frame.minY < shown.maxY { lines.append((number, frame)) }
+                return true
+            }
+            try #require(lines.count > 2, "vacuity: the field shows lines")
+            return zip(lines, lines.dropFirst()).first { abs($1.frame.minY - $0.frame.maxY) > 0.5 }
+                .map { "line \($1.number) begins \($1.frame.minY - $0.frame.maxY) from the end of line \($0.number)" }
+        }
+
+        /// He scrolls up in a reply of thirty lines, taps one of them, types two
+        /// letters and deletes them, at the default size and at the two largest:
+        /// after each key that line stands where it stood, and the lines the field
+        /// shows stand evenly, each at the end of the one before.
+        @Test(arguments: [DynamicTypeSize.large, .accessibility4, .accessibility5]) func theLinesStandStillWhereHeTypes(_ size: DynamicTypeSize) async throws {
+            try await Accessible.on {
+                let typing = try Typing(text: size)
+                defer { typing.close() }
+                try await typing.begins()
+                let field: UITextView = try #require(typing.field)
+                let lines: [String] = (1...30).map { "line \($0)" }
+                for line in [4, 8, 13, 19, 25, 28] {
+                    let text: String = lines.joined(separator: "\n")
+                    try await typing.types(text)
+                    let place: UITextPosition = try #require(field.position(from: field.beginningOfDocument, offset: lines.prefix(line).joined(separator: "\n").utf16.count))
+                    let (middle, end): (CGFloat, CGFloat) = (field.caretRect(for: place).midY - field.bounds.height / 2, field.contentSize.height - field.bounds.height)
+                    field.contentOffset.y = max(0, min(middle, end))
+                    try await typing.live.run()
+                    field.selectedTextRange = field.textRange(from: place, to: place)
+                    try await typing.live.run()
+                    let (caret, offset): (CGRect, CGFloat) = (field.caretRect(for: place), field.contentOffset.y)
+                    try #require(try Self.hidden(field) == 0, "vacuity: line \(line) is in the field")
+                    for (number, key) in [Key.character("n"), .character("d"), .delete, .delete].enumerated() {
+                        key.goes(into: field)
+                        try await typing.live.run(for: .milliseconds(120))
+                        let now: CGRect = field.caretRect(for: try #require(field.selectedTextRange).end)
+                        let moved: CGFloat = (now.minY - field.contentOffset.y) - (caret.minY - offset)
+                        let name = "\(size), line \(line), key \(number + 1)"
+                        #expect(abs(moved) <= 1, "\(name): the line has moved by \(moved): it is at \(now.minY) of the text, which the field shows from \(field.contentOffset.y)")
+                        let uneven: String? = try Self.uneven(field)
+                        #expect(uneven == nil, "\(name): \(uneven ?? "")")
+                    }
+                    #expect(field.text == text && typing.composer?.text == text, "vacuity: typed, and deleted again")
+                }
+            }
+        }
+
+        /// The page may give the field a little more or less room with a key, as
+        /// the line under it is another: the line being typed, the last of a long
+        /// reply, stays in the field all the same.
+        @Test(arguments: [DynamicTypeSize.large, .accessibility5]) func theTypedLineStaysWhereAKeyChangesTheFieldsWidth(_ size: DynamicTypeSize) async throws {
+            func room(_ text: String) -> CGFloat { text.filter { $0 == "\n" }.count + 1 > ReplyTextPolicy.maxLineCount ? 301 : 300 }
+            let model = OutcomeFeelTests.Model(Self.letters(44))
+            let live = try LiveView(OutcomeFeelTests.Host(model: model) { text in
+                ReplyTextInput(text: text, editable: true, ink: ThemeID.fallback.theme.ink, changed: { model.value = $0 }).frame(width: room(text), height: 248)
+            }, size: CGSize(width: 375, height: 667), text: size)
+            defer { live.close() }
+            let field: UITextView = try #require(ReplyFieldTests.field(in: live.view))
+            field.selectedTextRange = field.textRange(from: field.endOfDocument, to: field.endOfDocument)
+            field.scrollRangeToVisible(field.selectedRange)
+            try await live.run()
+            var widths: Set<CGFloat> = []
+            for key in 1...12 {
+                field.deleteBackward()
+                let isPlaced: Bool = try await Accessible.wait(live) { try model.value == field.text && field.frame.width == room(field.text) && Self.hidden(field) < 1 }
+                widths.insert(field.frame.width)
+                let hidden: CGFloat = try Self.hidden(field)
+                #expect(isPlaced, "\(size), key \(key), \(field.frame.width) wide: \(hidden) of the line are not in the field, which shows its text from \(field.contentOffset.y) of \(field.contentSize.height)")
+            }
+            #expect(widths.count == 2, "vacuity: the field has had both widths: \(widths)")
         }
 
         // MARK: A keyboard after the first
