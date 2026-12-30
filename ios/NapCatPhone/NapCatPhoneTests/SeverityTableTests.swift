@@ -154,7 +154,9 @@ import Testing
         rows += ReplyComposer.Verdict.allCases.map { (ReplyScreen.verdictLine($0), verdict($0)) }
         rows += (BiometryKind.allCases.map(Optional.init) + [nil]).map { (ReplyScreen.unavailableLine($0), .blocked) }
         rows += [(ReplyScreen.emptyLine, .plain), (ReplyScreen.cutLine, .over), (ReplyScreen.suppressedLine, .over),
-                 (ReplyScreen.frozenLine, .mayBeOut), (ReplyScreen.lastMinuteLine, .blocked), (ReplyScreen.promptsWaiting(1), .over)]
+                 (ReplyScreen.frozenLine, .mayBeOut), (ReplyScreen.lastMinuteLine, .blocked), (ReplyScreen.promptsWaiting(1), .over),
+                 // #452: the end of a card, by its time and of its draft.
+                 (ReplyScreen.timeOverLine, .over), (ReplyScreen.draftUnsentLine, .blocked)]
         return rows
     }
 

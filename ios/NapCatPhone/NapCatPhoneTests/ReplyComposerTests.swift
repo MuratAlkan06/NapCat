@@ -175,8 +175,10 @@ import Testing
         #expect(board.held[ReplyWorld.otherSlot]?.offer == nil && board.held[ReplyWorld.otherSlot]?.status == nil)
     }
 
-    /// At `expires` on the phone's clock the offer and its draft go; a send
-    /// after it signs and writes nothing.
+    /// At `expires` on the phone's clock the offer's message and its draft go; a
+    /// send after it signs and writes nothing.
+    /// AMENDED (#452, deliberate): the card is the ended one from then on, with
+    /// no draft (was: nothing is drawn from its `expires` on).
     @Test func theDraftGoesAtExpires() async throws {
         let world = try ReplyWorld()
         let gate = ScriptedBiometricGate()
@@ -186,23 +188,30 @@ import Testing
         board.edit(ReplyWorld.slot, text: Self.text)
         let end = Date(timeIntervalSince1970: TimeInterval(ReplyWorld.expires))
         #expect(board.cards(at: end.addingTimeInterval(-1)).first?.composer != nil)
-        #expect(board.cards(at: end).isEmpty, "nothing is drawn from its expires on")
+        let ended: [ReplyCard] = board.cards(at: end)
+        #expect(ended.count == 1 && ended.first?.endedOffer != nil && ended.first?.composer == nil, "no draft is drawn from its expires on")
         world.clock.set(end)
         await board.send(ReplyWorld.slot)
         let written = await writer.written
         #expect(gate.requests.isEmpty && world.keys.enclave.signed.isEmpty && written.isEmpty)
     }
 
-    /// A reply that went out has its own line until the offer's end; from
-    /// then on, with no verified status, nothing is drawn.
-    @Test func aSentReplyWithNoStatusShowsNothingPastTheEnd() async throws {
+    /// A reply that went out keeps its own line past the offer's end, while no
+    /// verified status says more, until the card leaves.
+    /// AMENDED (#452, deliberate): the ended card with the sent write (was: no
+    /// card past the end).
+    @Test func aSentReplyWithNoStatusKeepsItsLinePastTheEnd() async throws {
         let world = try ReplyWorld()
         let board = Self.board(world, source: Source(ReplyClaims(offers: [try world.offer()], statuses: [])))
         await board.refresh()
         board.edit(ReplyWorld.slot, text: Self.text)
         await board.send(ReplyWorld.slot)
         #expect(board.cards(at: Self.end.addingTimeInterval(-1)).first?.write == .sent)
-        #expect(board.cards(at: Self.end).isEmpty)
+        for late: TimeInterval in [0, 599] {
+            let card = try #require(board.cards(at: Self.end.addingTimeInterval(late)).first, "\(late) s past its end")
+            #expect(card.endedOffer != nil && card.write == .sent && card.status == nil, "\(late) s past its end")
+        }
+        #expect(board.cards(at: Self.gone).isEmpty)
     }
 
     /// The age is read from the signed `minted`.
@@ -253,6 +262,65 @@ import Testing
         await board.send(ReplyWorld.slot)
         let written = await writer.written
         #expect(gate.requests.isEmpty && world.keys.enclave.signed.isEmpty && written.isEmpty)
+    }
+
+    /// From its end until ten minutes past it, on the phone's clock, a verified
+    /// offer with no verified status has one card of the ended kind: the
+    /// verified offer's label and mint time, in the name and the slot it had. No
+    /// draft, no Send and no status word; a send asks for no match, and signs and
+    /// writes nothing. Ten minutes past its end there is no card (#452).
+    @Test func anOfferThatEndsWithNoStatusKeepsItsLabelAndItsTime() async throws {
+        let world = try ReplyWorld()
+        let gate = ScriptedBiometricGate()
+        let writer = Writer()
+        let claim = try world.offer()
+        let offer = try world.verified(claim)
+        let board = Self.board(world, gate: gate, source: Source(ReplyClaims(offers: [claim], statuses: [])), writer: writer)
+        await board.refresh()
+        board.edit(ReplyWorld.slot, text: Self.text)
+        let before = try #require(board.cards(at: Self.end.addingTimeInterval(-1)).first)
+        #expect(before.kind == .open(offer) && before.canSend, "vacuity: a draft that could go")
+        for late: TimeInterval in [0, 1, 300, 599] {
+            let now: Date = Self.end.addingTimeInterval(late)
+            world.clock.set(now)
+            let cards = board.cards(at: now)
+            #expect(cards.count == 1, "\(late) s past its end")
+            let card = try #require(cards.first, "\(late) s past its end")
+            let kept = try #require(card.endedOffer, "\(late) s past its end")
+            #expect(kept.label == offer.label && kept.minted == offer.minted && !kept.label.isEmpty)
+            #expect(card.id == before.id && card.slot == offer.slot && card.status == nil)
+            #expect(card.composer == nil && !card.canSend && card.write == .none)
+            await board.send(ReplyWorld.slot)
+        }
+        world.clock.set(Self.gone)
+        await board.send(ReplyWorld.slot)
+        #expect(board.cards(at: Self.gone).isEmpty && board.cards(at: Self.gone.addingTimeInterval(1)).isEmpty)
+        let written = await writer.written
+        #expect(gate.requests.isEmpty && world.keys.enclave.signed.isEmpty && written.isEmpty)
+    }
+
+    /// A card keeps its place as its offer ends with no status: of two and of
+    /// three offers, minted apart and at once, whichever ends, the cards stand in
+    /// the order they had a second before (#452).
+    @Test(arguments: [2, 3]) func aCardKeepsItsPlaceAsItsOfferEnds(_ count: Int) throws {
+        let slots: [[UInt8]] = Array([ReplyWorld.slot, ReplyWorld.otherSlot, Array(0x41...0x50)].prefix(count))
+        for step in [10, 0] {
+            for ending in 0..<count {
+                let world = try ReplyWorld()
+                let board = Self.board(world)
+                let offers: [ReplyOfferClaim] = try slots.enumerated().map { index, slot in
+                    let minted: Int = ReplyWorld.minted + index * step
+                    return try world.offer(slot: slot, minted: minted, expires: minted + (index == ending ? 200 : 600))
+                }
+                board.receive(ReplyClaims(offers: offers, statuses: []))
+                let end = Date(timeIntervalSince1970: TimeInterval(offers[ending].expires))
+                let (before, after) = (board.cards(at: end.addingTimeInterval(-1)), board.cards(at: end))
+                let name = "\(count) offers \(step) s apart, number \(ending) ends"
+                #expect(before.count == count && before.allSatisfy { $0.openOffer != nil }, "\(name)")
+                #expect(after.map(\.id) == before.map(\.id), "\(name)")
+                #expect(after.filter { $0.endedOffer != nil }.map(\.slot) == [slots[ending]], "\(name)")
+            }
+        }
     }
 
     /// A reply that was sent and delivered keeps that word past the offer's
@@ -347,6 +415,8 @@ import Testing
     /// does without a status, which may come after the end.
     /// AMENDED (#446, deliberate): the next moment is the end less a minute until
     /// that has come, and the end from then on (was: the end).
+    /// AMENDED (#452, deliberate): the ended card's ten time lines without a
+    /// status too (was: none without one).
     @Test(arguments: [true, false]) func theClockRunsOnUntilTheCardLeaves(_ hasStatus: Bool) async throws {
         let world = try ReplyWorld()
         let board = Self.board(world)
@@ -375,7 +445,7 @@ import Testing
         let lines: [String] = drawn.filter { $0 > Self.end }.flatMap { moment in
             board.cards(at: moment).compactMap(\.endedOffer).map { ReplyScreen.endedAgeLine(minted: $0.mintedAt, now: moment) }
         }
-        let expected: [String] = hasStatus ? (10...19).map { "Offered \($0) min ago" } : []
+        let expected: [String] = (10...19).map { "Offered \($0) min ago" }
         #expect(lines == expected)
     }
 
@@ -394,6 +464,255 @@ import Testing
             #expect(board.nextClose(after: moment) == next && board.nextClose(after: next.addingTimeInterval(-1)) == next)
         }
         #expect(board.nextClose(after: moments[6]) == nil)
+    }
+
+    // MARK: What became of a reply and of a draft at a card's end (#452)
+
+    /// How far a reply has come, each reached through the board's own `edit` and
+    /// `send`: typed alone; waiting for its match, and for its save; its match
+    /// refused; a key that signs nothing; each of the writer's four outcomes; and
+    /// a second send that fails after one that may have landed.
+    enum Step: CaseIterable {
+        case typed, confirming, sending, refused, unsigned, saved, taken, unconfirmed, failed, failedAfterTaken
+
+        var write: ReplyWrite {
+            switch self {
+            case .typed: .none
+            case .confirming: .confirming
+            case .sending: .sending
+            case .refused: .notConfirmed
+            case .unsigned: .unsigned
+            case .saved: .sent
+            case .taken, .unconfirmed: .mayHaveLanded
+            case .failed, .failedAfterTaken: .unsent
+            }
+        }
+
+        var outcomes: [ReplyWriteOutcome] {
+            switch self {
+            case .taken: [.taken]
+            case .unconfirmed: [.unconfirmed]
+            case .failed: [.failed]
+            case .failedAfterTaken: [.taken, .failed]
+            case .typed, .confirming, .sending, .refused, .unsigned, .saved: [.saved]
+            }
+        }
+
+        /// Whether this phone holds the digest of a reply it sent.
+        var holdsDigest: Bool { [.saved, .taken, .unconfirmed, .failedAfterTaken].contains(self) }
+        /// Whether a send is under way.
+        var isUnderWay: Bool { [.confirming, .sending].contains(self) }
+    }
+
+    /// A board over one verified offer, a draft typed and sent as far as `step`,
+    /// for as long as `work` runs; what still waits is ended after it.
+    static func board(at step: Step, _ work: (ReplyWorld, ReplyBoard) throws -> Void) async throws {
+        let world = try ReplyWorld()
+        let asks = HeldBiometricGate()
+        let saves = HeldCalls<SignedReply, ReplyWriteOutcome>(usually: .saved, isHolding: true)
+        let gate: any BiometricGate = step == .confirming ? asks : ScriptedBiometricGate(confirms: step != .refused)
+        let writer: any ReplyWriter = step == .sending ? saves : Writer(step.outcomes)
+        if step == .unsigned { world.keys.enclave.forced = .notAuthorized }
+        let board = Self.board(world, gate: gate, writer: writer)
+        board.receive(ReplyClaims(offers: [try world.offer()], statuses: []))
+        board.edit(ReplyWorld.slot, text: Self.text)
+        var waiting: Task<Void, Never>?
+        if step.isUnderWay {
+            waiting = Task { await board.send(ReplyWorld.slot) }
+            let waits: Bool = if step == .confirming { await asks.reach(1) } else { await saves.reach(1) }
+            #expect(waits, "\(step)")
+        } else if step != .typed {
+            for _ in step.outcomes { await board.send(ReplyWorld.slot) }
+        }
+        let held: ReplyBoard.Held? = board.held[ReplyWorld.slot]
+        #expect(held?.write == step.write && (held?.sent != nil) == step.holdsDigest, "vacuity: \(step)")
+        #expect(held?.composer.bytes == Array(Self.text.utf8), "vacuity: \(step)")
+        let result = Result { try work(world, board) }
+        asks.confirmFirst()
+        saves.endFirst(with: .saved)
+        await waiting?.value
+        try result.get()
+    }
+
+    /// On a card ended by its time, with no status, this phone's own reply stands
+    /// as it is held: under way, sent, not confirmed by iCloud, not confirmed, not
+    /// signed, not saved. With a verified status it is none.
+    @Test(arguments: Step.allCases) func aCardEndedByItsTimeSaysHowItsReplyStands(_ step: Step) async throws {
+        try await Self.board(at: step) { world, board in
+            for late: TimeInterval in [0, 599] {
+                let card = try #require(board.cards(at: Self.end.addingTimeInterval(late)).first, "\(step)")
+                #expect(card.endedOffer != nil && card.write == step.write && card.status == nil, "\(step)")
+                #expect(card.composer == nil && !card.canSend, "\(step)")
+            }
+            board.receive(ReplyClaims(offers: [], statuses: [try world.status(.withdrawn)]))
+            let card = try #require(board.cards(at: Self.end).first, "\(step)")
+            #expect(card.write == .none && card.status == .withdrawn, "\(step)")
+        }
+    }
+
+    /// What a card's offer has come to, and whether a status names a reply this
+    /// phone holds no digest of.
+    struct End {
+        let name: String
+        let now: Date
+        var status: ReplyWire.StatusCode?
+        var reply: [UInt8] = []
+    }
+
+    static let strange = [UInt8](repeating: 9, count: 32)
+    /// A second before the offer's end, its end, and a second before its card
+    /// leaves; with no status, with each that names no reply and with each that
+    /// names one.
+    static let ends: [End] = {
+        let moments: [(name: String, now: Date)] = [("open", end.addingTimeInterval(-1)), ("its end", end), ("its last second", end.addingTimeInterval(599))]
+        let plain: [ReplyWire.StatusCode] = [.answeredAtMac, .expired, .refused, .withdrawn]
+        let withReply: [ReplyWire.StatusCode] = [.delivered, .unconfirmed, .notDelivered, .answeredAtMac, .expired, .withdrawn]
+        return moments.flatMap { moment -> [End] in
+            let without = End(name: moment.name, now: moment.now)
+            let alone: [End] = plain.map { End(name: "\(moment.name), \($0)", now: moment.now, status: $0) }
+            let naming: [End] = withReply.map { End(name: "\(moment.name), \($0) with a reply", now: moment.now, status: $0, reply: strange) }
+            return [without] + alone + naming
+        }
+    }()
+
+    /// A card says that its draft was left unsent exactly where all of this holds:
+    /// a verified status is held or its offer is past its end; the draft is not
+    /// empty; no digest of a sent reply is held; no send is under way; and no
+    /// status held names a reply. Over how far a reply has come, each end, and the
+    /// draft as typed and emptied after that. A frozen draft can't be emptied.
+    @Test(arguments: Step.allCases) func aDraftCountsAsLeftUnsentOnlyWhereNothingOfItWentOut(_ step: Step) async throws {
+        /// The steps after which nothing of the draft is out or on its way.
+        let isIn: Bool = [Step.typed, .refused, .unsigned, .failed].contains(step)
+        #expect(isIn == (!step.holdsDigest && !step.isUnderWay))
+        for end in Self.ends {
+            for isEmptied in [false, true] {
+                try await Self.board(at: step) { world, board in
+                    let name = "\(step), \(end.name), emptied: \(isEmptied)"
+                    if isEmptied { board.edit(ReplyWorld.slot, text: "") }
+                    let isEmpty: Bool = try #require(board.held[ReplyWorld.slot]).composer.bytes.isEmpty
+                    let isFrozen: Bool = [Step.taken, .unconfirmed, .failedAfterTaken].contains(step)
+                    #expect(isEmpty == (isEmptied && !isFrozen), "vacuity: \(name)")
+                    if let code = end.status { board.receive(ReplyClaims(offers: [], statuses: [try world.status(code, reply: end.reply)])) }
+                    #expect((board.held[ReplyWorld.slot]?.status != nil) == (end.status != nil), "vacuity: \(name)")
+                    let isOver: Bool = end.status != nil || end.now >= Self.end
+                    let expected: Bool = isOver && isIn && !isEmpty && end.reply.isEmpty
+                    let card = try #require(board.cards(at: end.now).first, "\(name)")
+                    #expect(card.draftUnsent == expected, "\(name)")
+                    #expect(!card.draftUnsent || card.composer == nil, "\(name): a card that says so holds no draft")
+                }
+            }
+        }
+    }
+
+    /// A match that arrives once its offer has ended, by its time or by a status,
+    /// signs and writes nothing and is spent, and the log has the code of a send
+    /// that came too late. Its card is its end's, and says that the draft was left
+    /// unsent, but not where the status names a reply; while the match is waited
+    /// for it does not say so.
+    @Test func aMatchThatArrivesAfterTheEndLeavesTheEndsCard() async throws {
+        let ends: [(name: String, code: ReplyWire.StatusCode?, reply: [UInt8], word: ReplyStatusWord?, isLeft: Bool)] = [
+            ("its time", nil, [], nil, true), ("a status", .answeredAtMac, [], .answeredAtMac, true),
+            ("a status that names a reply", .delivered, Self.strange, .ended, false),
+        ]
+        for (name, code, reply, word, isLeft) in ends {
+            let (world, gate, writer, lines) = (try ReplyWorld(), HeldBiometricGate(), Writer(), Lines())
+            let board = Self.board(world, gate: gate, writer: writer, lines: lines)
+            board.receive(ReplyClaims(offers: [try world.offer()], statuses: []))
+            board.edit(ReplyWorld.slot, text: Self.text)
+            let sending = Task { await board.send(ReplyWorld.slot) }
+            try #require(await gate.reach(1), "\(name)")
+            if let code {
+                board.receive(ReplyClaims(offers: [], statuses: [try world.status(code, reply: reply)]))
+            } else {
+                world.clock.set(Self.end)
+            }
+            let waiting = try #require(board.cards(at: world.clock.now).first, "\(name)")
+            #expect(!waiting.draftUnsent && waiting.composer == nil && waiting.status == word, "\(name): the match is waited for")
+            #expect(waiting.write == (code == nil ? .confirming : .none), "\(name)")
+            gate.confirmFirst()
+            await sending.value
+            let written = await writer.written
+            #expect(world.keys.enclave.signed.isEmpty && written.isEmpty, "\(name): nothing signed, nothing written")
+            #expect(gate.matches.map(\.invalidations) == [1], "\(name): the match is spent, once")
+            #expect(lines.all.last?.0 == .stale && lines.all.last?.1 == 1, "\(name)")
+            let card = try #require(board.cards(at: world.clock.now).first, "\(name)")
+            #expect((card.endedOffer != nil) == (code == nil) && card.status == word && card.write == .none, "\(name)")
+            #expect(card.draftUnsent == isLeft && card.composer == nil && !card.canSend, "\(name)")
+        }
+    }
+
+    /// A match spent because the app entered the background leaves the open card,
+    /// its draft and its own line: nothing is said of a draft left unsent.
+    @Test func aMatchSpentByTheBackgroundLeavesTheOpenCardItsDraft() async throws {
+        let (world, gate, lines) = (try ReplyWorld(), HeldBiometricGate(), Lines())
+        let board = Self.board(world, gate: gate, source: Source(ReplyClaims(offers: [try world.offer()], statuses: [])), lines: lines)
+        await board.refresh()
+        board.edit(ReplyWorld.slot, text: Self.text)
+        let sending = Task { await board.send(ReplyWorld.slot) }
+        try #require(await gate.reach(1))
+        board.enteredBackground()
+        gate.confirmFirst()
+        await sending.value
+        #expect(lines.all.last?.0 == .spent && world.keys.enclave.signed.isEmpty)
+        await board.refresh()
+        let card = try #require(board.cards(at: world.clock.now).first)
+        #expect(card.openOffer != nil && card.write == .notConfirmed && !card.draftUnsent)
+        #expect(card.composer?.bytes == Array(Self.text.utf8) && card.canSend)
+    }
+
+    /// Entering the background leaves no card; the next refresh checks the held
+    /// claim again, and the same card is back, its status still none and its
+    /// draft still left unsent, whether that read finds no record of the slot or
+    /// fails; until ten minutes past the offer's end.
+    @Test func aCardEndedByItsTimeComesBackOnceItsClaimIsCheckedAgain() async throws {
+        let world = try ReplyWorld()
+        let claim = try world.offer()
+        let source = Source(ReplyClaims(offers: [claim], statuses: []))
+        let board = Self.board(world, gate: ScriptedBiometricGate(confirms: false), source: source)
+        await board.refresh()
+        board.edit(ReplyWorld.slot, text: Self.text)
+        await board.send(ReplyWorld.slot)
+        let now = Self.end.addingTimeInterval(599)
+        world.clock.set(now)
+        let ended = board.cards(at: now)
+        #expect(ended.count == 1 && ended.first?.endedOffer?.label == claim.label && ended.first?.endedOffer?.minted == claim.minted)
+        #expect(ended.first?.status == nil && ended.first?.write == .notConfirmed && ended.first?.draftUnsent == true)
+        let reads: [(String, ReplyClaims?)] = [("no record", ReplyClaims(offers: [], statuses: [])), ("a failed read", nil)]
+        for (name, read) in reads {
+            source.set(read)
+            await board.refresh()
+            #expect(board.cards(at: now) == ended, "\(name), the app not away")
+            board.enteredBackground()
+            #expect(board.cards(at: now).isEmpty, "\(name): none while away")
+            await board.refresh()
+            #expect(board.cards(at: now) == ended, "\(name): the same card")
+        }
+        #expect(source.reads == 5)
+        board.enteredBackground()
+        world.clock.set(Self.gone)
+        await board.refresh()
+        #expect(board.cards(at: Self.gone).isEmpty && board.cards(at: now).isEmpty && board.held.isEmpty)
+    }
+
+    /// A status that arrives for a card ended by its time gives it that status's
+    /// word, and its write is none, as for any status. What is said of the draft
+    /// stands, but not where the status names a reply this phone did not send.
+    @Test(arguments: [Step.typed, .refused, .unsigned, .failed, .saved]) func aStatusAfterTheTimeRanOutGivesItsWord(_ step: Step) async throws {
+        let statuses: [(code: ReplyWire.StatusCode, reply: [UInt8], word: ReplyStatusWord)] = [
+            (.expired, [], .expired), (.answeredAtMac, [], .answeredAtMac), (.withdrawn, [], .withdrawn), (.refused, [], .refused),
+            (.delivered, Self.strange, .ended), (.expired, Self.strange, .ended),
+        ]
+        for (code, reply, word) in statuses {
+            try await Self.board(at: step) { world, board in
+                world.clock.set(Self.end.addingTimeInterval(60))
+                let before = try #require(board.cards(at: world.clock.now).first, "\(step), \(code)")
+                #expect(before.status == nil && before.write == step.write && before.draftUnsent == (step != .saved), "\(step), \(code)")
+                board.receive(ReplyClaims(offers: [], statuses: [try world.status(code, reply: reply)]))
+                let after = try #require(board.cards(at: world.clock.now).first, "\(step), \(code)")
+                #expect(after.id == before.id && after.kind == before.kind && after.status == word && after.write == .none, "\(step), \(code)")
+                #expect(after.draftUnsent == (before.draftUnsent && reply.isEmpty), "\(step), \(code), \(reply.count)")
+            }
+        }
     }
 
     // MARK: When the checks run

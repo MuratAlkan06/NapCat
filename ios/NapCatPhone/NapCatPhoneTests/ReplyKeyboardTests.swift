@@ -163,8 +163,12 @@ extension ReplyShieldTests {
             let other: ReplyCard = ReplyShieldTests.card(2)
             let byTime = ReplyCard(id: "1", slot: ReplyShieldTests.slot(1), kind: .ended(ReplyCard.Ended(ReplyScreenTests.offer)), composer: nil, canSend: false,
                                    write: .none, status: nil)
+            // #452: and with a draft left unsent, as the board gives it.
+            let draftLeft = ReplyCard(id: "1", slot: ReplyShieldTests.slot(1), kind: .ended(ReplyCard.Ended(ReplyScreenTests.offer)), composer: nil,
+                                      canSend: false, write: .none, status: nil, draftUnsent: true)
             let changes: [(name: String, cards: [ReplyCard])] = [
-                ("by time", [byTime, other]), ("by a status", [ReplyShieldTests.ended(1), other]), ("off the page", [other]),
+                ("by time", [byTime, other]), ("by time, a draft left", [draftLeft, other]), ("by a status", [ReplyShieldTests.ended(1), other]),
+                ("off the page", [other]),
                 ("another in its place", [ReplyShieldTests.card(3), other]),
             ]
             for (name, cards) in changes {
@@ -262,8 +266,11 @@ extension ReplyShieldTests {
             let other: ReplyCard = ReplyShieldTests.card(2)
             let byTime = ReplyCard(id: "1", slot: ReplyShieldTests.slot(1), kind: .ended(ReplyCard.Ended(ReplyScreenTests.offer)), composer: nil, canSend: false,
                                    write: .none, status: nil)
-            return [("by time", [byTime, other]), ("by a status", [ReplyShieldTests.ended(1), other]), ("off the page", [other]),
-                    ("another in its place", [ReplyShieldTests.card(3), other])]
+            // #452: and with a draft left unsent, as the board gives it.
+            let draftLeft = ReplyCard(id: "1", slot: ReplyShieldTests.slot(1), kind: .ended(ReplyCard.Ended(ReplyScreenTests.offer)), composer: nil,
+                                      canSend: false, write: .none, status: nil, draftUnsent: true)
+            return [("by time", [byTime, other]), ("by time, a draft left", [draftLeft, other]), ("by a status", [ReplyShieldTests.ended(1), other]),
+                    ("off the page", [other]), ("another in its place", [ReplyShieldTests.card(3), other])]
         }()
 
         /// A field that has left without the focus can be neither typed in nor

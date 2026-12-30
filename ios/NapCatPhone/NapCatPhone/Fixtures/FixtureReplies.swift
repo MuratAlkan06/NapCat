@@ -23,7 +23,8 @@ enum FixtureReplyState: String, CaseIterable, Sendable {
     case badLabel
     /// An offer whose context the drawn context's rule refuses: not drawn.
     case badContext
-    /// An offer whose end has passed on this phone's clock: not drawn.
+    /// An offer whose end has passed on this phone's clock: drawn as its ended
+    /// card.
     case pastExpiry
     /// An answerable offer; once a reply is sent, its status: delivered.
     case delivered
