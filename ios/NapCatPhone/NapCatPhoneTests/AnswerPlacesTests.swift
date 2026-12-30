@@ -482,9 +482,10 @@ import UIKit
         try await Accessible.on {
             let world = RequestAnsweringTests.World()
             let uptime = TestUptime()
+            let clock = SheetClock(now: { [clock = world.clock] in clock.now }, sleep: { _ in throw CancellationError() })
             let phase = OutcomeFeelTests.Model(ScenePhase.active)
             let live = try LiveView(OutcomeFeelTests.Host(model: phase) { phase in
-                PendingRequestSheet(inbox: world.inbox, id: world.request.id, touchClock: uptime.clock).environment(\.scenePhase, phase)
+                PendingRequestSheet(inbox: world.inbox, id: world.request.id, clock: clock, touchClock: uptime.clock).environment(\.scenePhase, phase)
             }, size: CGSize(width: 375, height: 667))
             defer { live.close() }
             _ = try await Accessible.wait(live) { !Accessible.buttons(live.window, Self.denyTitle).isEmpty }
