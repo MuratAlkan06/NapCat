@@ -213,6 +213,7 @@ final class WatchingDecisionWriter: DecisionWriter {
     /// The key stopped signing after a good match, and the enrollment had
     /// changed: the phone unpairs itself, writes nothing, says why, and
     /// asks for nothing more.
+    // AMENDED (#445, deliberate): the answer ends unsigned (was: no note).
     @Test func aDeadKeyAfterAChangedEnrollmentUnpairsThePhone() async throws {
         let world = World()
         world.keys.enclave.killed = [try #require(world.keys.committedBlock())]
@@ -222,7 +223,7 @@ final class WatchingDecisionWriter: DecisionWriter {
         #expect(await world.writer.written.isEmpty)
         #expect(world.inbox.keyHealth == .unpaired(.enrollmentChanged))
         #expect(world.keys.committed() == nil)
-        #expect(world.inbox.status(of: world.request.id) == .pending(until: world.request.expiresAt, note: nil))
+        #expect(world.inbox.status(of: world.request.id) == .pending(until: world.request.expiresAt, note: .unsigned))
         await world.inbox.deny(world.request.id)
         #expect(world.gate.requests.count == 1, "nothing left to sign with: no second prompt")
     }
@@ -413,8 +414,10 @@ final class WatchingDecisionWriter: DecisionWriter {
 
     /// The request under the ID was replaced by another copy while the
     /// biometric prompt was up: the match is spent unused, nothing is
-    /// signed and nothing is written, and the copy waits with no answer.
+    /// signed and nothing is written, and the copy still waits for one.
     /// Its own answer asks for a match of its own and is signed over it.
+    // AMENDED (#445, deliberate): a confirmed match that is not taken ends not
+    // confirmed, here and in the two rows below (was: no note).
     @Test(arguments: ApprovalWire.Verdict.allCases)
     func aRequestReplacedDuringTheMatchSendsNothing(_ verdict: ApprovalWire.Verdict) async throws {
         let world = World()
@@ -426,7 +429,7 @@ final class WatchingDecisionWriter: DecisionWriter {
         #expect(world.gate.matches.count == 1 && world.gate.matches.allSatisfy { !$0.isValid })
         #expect(world.keys.enclave.signed.isEmpty)
         #expect(await world.writer.written.isEmpty)
-        #expect(world.inbox.status(of: copy.id) == .pending(until: copy.expiresAt, note: nil))
+        #expect(world.inbox.status(of: copy.id) == .pending(until: copy.expiresAt, note: .notConfirmed))
         world.gate.during = nil
         await world.answer(verdict)
         #expect(world.gate.requests.count == 2)
@@ -449,7 +452,7 @@ final class WatchingDecisionWriter: DecisionWriter {
         #expect(world.gate.matches.count == 1 && world.gate.matches.allSatisfy { !$0.isValid })
         #expect(world.keys.enclave.signed.isEmpty)
         #expect(await world.writer.written.isEmpty)
-        #expect(world.inbox.status(of: world.request.id) == .pending(until: world.request.expiresAt, note: nil))
+        #expect(world.inbox.status(of: world.request.id) == .pending(until: world.request.expiresAt, note: .notConfirmed))
     }
 
     /// A tap on the replaced request never signs the copy, even while an
@@ -489,7 +492,7 @@ final class WatchingDecisionWriter: DecisionWriter {
         #expect(keys.enclave.signed.isEmpty)
         #expect(await writer.written.isEmpty)
         #expect(gate.matches.count == 2 && gate.matches.allSatisfy { !$0.isValid })
-        #expect(inbox.status(of: copy.id) == .pending(until: copy.expiresAt, note: nil))
+        #expect(inbox.status(of: copy.id) == .pending(until: copy.expiresAt, note: .notConfirmed))
         let third = Task { await answer() }
         try #require(await gate.reach(1), "a new answer to the copy asks for its match")
         gate.confirmFirst()

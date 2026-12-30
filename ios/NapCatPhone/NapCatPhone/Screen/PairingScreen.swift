@@ -254,7 +254,8 @@ struct PairingScreen: View {
                     .outcomeLines()
                 if case .waiting = phase {
                     // As large as the line over it: while the codes are
-                    // compared no other text stands out more.
+                    // compared no line under the code stands out more. The
+                    // code itself is larger.
                     Text(Self.compareHint)
                         .font(theme.bodyFont)
                         .foregroundStyle(theme.ink)

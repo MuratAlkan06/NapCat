@@ -85,6 +85,9 @@ import UIKit
         #expect(ReplyScreen.unavailableLine(.faceID).text == "Unavailable — sending needs Face ID")
         #expect(ReplyScreen.unavailableLine(.touchID).text == "Unavailable — sending needs Touch ID")
         #expect(ReplyScreen.unavailableLine(nil).text == "Unavailable — this iPhone can't confirm a reply with biometrics")
+        // #446: words no other line of the screen has.
+        #expect(ReplyScreen.lastMinuteLine.text == "Ending — under a minute left to send")
+        #expect(!(lines + verdicts).contains(ReplyScreen.lastMinuteLine.text))
     }
 
     /// Every status line's severity (#381), over every case of each set, in
@@ -101,8 +104,9 @@ import UIKit
         #expect(verdicts == [.nominal, .nominal, .warning, .warning, .warning, .warning])
         let kinds: [BiometryKind?] = [nil] + BiometryKind.allCases
         #expect(kinds.allSatisfy { ReplyScreen.unavailableLine($0).severity == .warning })
-        let fixed: [PhoneLine] = [ReplyScreen.emptyLine, ReplyScreen.cutLine, ReplyScreen.suppressedLine, ReplyScreen.frozenLine]
-        #expect(fixed.map(\.severity) == [.nominal, .info, .info, .warning])
+        // #446: and the last minute's, a warning.
+        let fixed: [PhoneLine] = [ReplyScreen.emptyLine, ReplyScreen.cutLine, ReplyScreen.suppressedLine, ReplyScreen.frozenLine, ReplyScreen.lastMinuteLine]
+        #expect(fixed.map(\.severity) == [.nominal, .info, .info, .warning, .warning])
     }
 
     /// A good outcome is drawn as one: Sent and Delivered alone carry the
@@ -141,6 +145,9 @@ import UIKit
         }
         return offer
     }()
+
+    /// A moment inside that offer, minutes before its end.
+    static let inside: Date = offer.mintedAt.addingTimeInterval(60)
 
     /// An open card.
     static func card(_ id: String = "a", write: ReplyWrite = .none, status: ReplyStatusWord? = nil, composer: ReplyComposer? = nil) -> ReplyCard {
@@ -604,8 +611,10 @@ import UIKit
 
     /// The field as the screen lays it out at `size`: its height, and the
     /// space it keeps.
+    /// AMENDED (#446, deliberate): drawn at a fixed moment inside its offer (was:
+    /// the real clock's).
     static func laidOut(at size: DynamicTypeSize) throws -> (height: CGFloat, margin: CGFloat) {
-        let screen = ReplyScreen(cards: [card(composer: ReplyComposer())], now: .now, biometry: .available(.faceID), waiting: 0,
+        let screen = ReplyScreen(cards: [card(composer: ReplyComposer())], now: inside, biometry: .available(.faceID), waiting: 0,
                                  terms: Accessible.terms, edit: { _, _ in }, send: { _ in })
         let host = UIHostingController(rootView: screen.environment(\.dynamicTypeSize, size))
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))

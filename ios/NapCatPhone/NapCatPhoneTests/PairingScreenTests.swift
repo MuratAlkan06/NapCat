@@ -190,8 +190,9 @@ import UIKit
         }
     }
 
-    /// On a phone whose biometric match can't happen, the start names the
-    /// cause and where to set it up, offers no scan (so no ceremony ends in
+    /// On a phone whose biometric match can't happen, the start says that
+    /// pairing needs it and where in Settings to check it, whatever the cause
+    /// (a lockout too), offers no scan (so no ceremony ends in
     /// "Unverified" with only Scan Again), and outranks the camera: whatever
     /// the camera says, nothing could be confirmed. Only the biometric this
     /// phone has is named.

@@ -1848,7 +1848,7 @@ buttons, and its inbox refuses an answer before it asks for a match.
   replies stay open, and while the app is only inactive the prompt's
   sheet stays too. The close reads nothing. The prompt stays under
   Waiting while it waits and opens again as it stands: an answer
-  under way goes on to its end. After such a close the app comes
+  being saved goes on to its end. After such a close the app comes
   back on the main screen, with what it says of an answer
   (#437), or on what a tapped push opens.
 - **What the main screen says of an answer (#437).** Under a
@@ -1866,6 +1866,20 @@ buttons, and its inbox refuses an answer before it asks for a match.
   hears the severity first. The lines are read from the inbox's
   entries: nothing new is stored, and the main screen gets no new
   control.
+- **An answer's match once the app has entered the background (#445).**
+  Once the app has entered the background, a Face ID or Touch ID match
+  that arrives for an answer signs nothing: the match is spent, the
+  answer ends Unverified, and the prompt stays under Waiting while it
+  waits. A reply's match likewise: nothing is checked or signed, and
+  the draft stays. The inbox and the replies each count the app's
+  backgrounds; the count is read before a match is asked for and again
+  when it is confirmed, and a count that has moved ends the answer
+  there. A read of the replies that began before the count moved and
+  ends after it is not taken. The app hears the system's word of the
+  background in one place, which tells the inbox, and the inbox the
+  replies, within that call. A confirmed match whose prompt has changed
+  or no longer waits ends Unverified too, and a signing that finds this
+  iPhone no longer paired ends Unsigned.
 - **The answers keep their place (#422).** From the first moment
   answers are on offer until the sheet closes, nothing above Allow and
   Deny comes, goes or changes height: the notes, the state line and the
@@ -2758,8 +2772,9 @@ switch, and the admit list takes in a reply's create-only save; see
   under way, sent or delivered, and a draft that is empty or ready. A
   note: a context cut or not shown, and an offer answered at the Mac,
   expired, withdrawn or ended. A warning: a draft the rule refuses, no
-  biometric match possible, a match not given, and a reply iCloud or the
-  Mac did not confirm. An error: a reply not signed, not saved, not
+  biometric match possible, a match not given, a reply iCloud or the
+  Mac did not confirm, and the last minute in which a reply can be
+  sent. An error: a reply not signed, not saved, not
   delivered or refused. Sent and Delivered are confirmations, drawn as the
   request screen's Sent: its glyph in the accent, the words in the ink.
   While a draft is frozen its own warning says that iCloud did not confirm
@@ -2767,7 +2782,8 @@ switch, and the admit list takes in a reply's create-only save; see
   outcome that arrives while the screen is open, in the line's fixed words
   alone, and reads the reply field by its header's words, and the message
   and the preview as their plain text, without the marks. An empty message
-  or preview is not read.
+  or preview is not read, and neither is the preview's header while the
+  draft is empty.
 - **Fail closed.** A record, offer, status or draft outside these rules
   is refused and shows nothing.
 - **Wire.** `ReplyTextPolicy` gains the drawn context's three caps and
@@ -2855,6 +2871,14 @@ each reply offer. Both switches are off by default.
   keyboard away and does nothing else. Only Send sends, and the preview
   and that line are drawn above it from the one bytes value. A frozen
   draft has no Done: its field takes no typing and brings no keyboard.
+- **The preview's header, and the last minute (#446).** The
+  preview's header is drawn with the preview: for an empty draft neither
+  is, and the header's place is kept, so the first character moves
+  nothing by it. Send is on only while both are drawn. Send carries the
+  biometric's glyph beside its words; VoiceOver reads the words alone.
+  In the last minute before an offer's end on the phone's clock, a
+  warning under Send says that under a minute is left to send. Nothing
+  counts down, and the line is drawn only where Send is.
 - **Plain text.** An offer's context and a draft's preview are drawn as
   plain text. Each run of the drawing carries the drawing's language, a
   whitespace mark also its color, and nothing else: no link, no

@@ -153,8 +153,8 @@ import UIKit
         /// `now` is the clock's one moment. `answers` hold each match and each
         /// save until the test lets it go; without them both come at once.
         /// With `isTakenBack` the third read, and each after it, no longer
-        /// offers the first request.
-        init(at now: Date = Date(), answers: Answers? = nil, isTakenBack: Bool = false) throws {
+        /// offers the first request. `replies` is the inbox's board, if any.
+        init(at now: Date = Date(), answers: Answers? = nil, isTakenBack: Bool = false, replies: ReplyBoard? = nil) throws {
             let clock = TestClock(now)
             self.clock = clock
             requests = [1, 2].map { F.request($0, createdAt: clock.now, preview: #"{"command":"make \#($0)"}"#) }
@@ -162,7 +162,7 @@ import UIKit
             self.source = source
             let inbox: RequestInbox = answers.map {
                 RequestInbox(writer: $0, biometrics: $0, keyring: RequestFixtures.pairedKeyring(), prompts: source, clock: { clock.now })
-            } ?? PromptSyncTests.inbox(clock, source)
+            } ?? PromptSyncTests.inbox(clock, source, replies: replies)
             self.inbox = inbox
             let defaults = try #require(UserDefaults(suiteName: name))
             defaults.set(true, forKey: ApprovalsSwitch.storageKey)

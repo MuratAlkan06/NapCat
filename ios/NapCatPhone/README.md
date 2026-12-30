@@ -295,7 +295,7 @@ with one title style, and their section names are the main screen's.
   example to the Home screen, to another app or when the iPhone locks.
   Settings, pairing and the replies stay open, and so does a prompt's
   sheet while the app is only inactive. The prompt stays under Waiting
-  while it waits and opens again as it stands: an answer under way goes
+  while it waits and opens again as it stands: an answer being saved goes
   on to its end, and the main screen keeps what it says of an answer.
 - On a prompt the notes and the state stand below Allow and Deny, so both
   keep their place while the sheet is open, at every text size. An answer
@@ -314,6 +314,9 @@ with one title style, and their section names are the main screen's.
   the preview of exactly what is sent and the line that says whether it can
   be, where the three fit. Done over the keyboard puts the keyboard away and
   does nothing else; only Send sends.
+- A reply's preview has its header only while there is a draft, and Send is
+  on only while both are drawn. In the last minute in which a reply can be
+  sent, a warning under Send says so.
 
 ## Live alerts (device builds)
 
@@ -431,8 +434,10 @@ the iPhone is paired:
 4. Sends an answer only after Face ID or Touch ID asked for that one
    answer, only while the prompt is in its window and not withdrawn, and
    signed by the paired key. It is saved once, create-only, as the
-   prompt's one decision record. The dialog on the Mac stays open, and you
-   can answer it in the terminal instead.
+   prompt's one decision record. Once the app has entered the background,
+   a match that arrives sends nothing, and the answer ends Unverified. The
+   dialog on the Mac stays open, and you can answer it in the terminal
+   instead.
 
 The prompt push says "A permission prompt is waiting." under
 the title "NapCat", with the default sound: nothing of the prompt but its
@@ -479,8 +484,9 @@ reply board:
    Claude's last message, drawn as plain text, exactly as it arrived
    (nothing in it is a link or can be opened), with a field for one reply.
 5. Sends a reply only after Face ID or Touch ID asked for that one reply,
-   signed by the paired key, and saved once, create-only. A status the Mac
-   signs says what became of the offer.
+   signed by the paired key, and saved once, create-only. Once the app has
+   entered the background, a match that arrives sends nothing, and the
+   draft stays. A status the Mac signs says what became of the offer.
 
 The offer push says "A session is waiting for your reply." under the title
 "NapCat", with the default sound: nothing of the offer, and no action.

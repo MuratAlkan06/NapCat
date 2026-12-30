@@ -3,9 +3,10 @@ import SwiftUI
 import UIKit
 
 /// The reply screen's root (#362), the whole screen of a `-NapCatReply`
-/// launch: the fixture board's offers, redrawn at each minute, as an offer
-/// ends and as its card leaves. The live board opens in `ReplySheet` instead
-/// (#368). Design: design/remote-approvals.md, "Replies on the iPhone".
+/// launch: the fixture board's offers, redrawn at each minute, as an offer's
+/// last minute begins (#446), as it ends and as its card leaves. The live
+/// board opens in `ReplySheet` instead (#368). Design:
+/// design/remote-approvals.md, "Replies on the iPhone".
 ///
 /// The board reads its claims as the screen first appears, on a pull and
 /// each time the app becomes active, and checks every one then; it drops
@@ -63,10 +64,11 @@ struct ReplyRoot: View {
 }
 
 /// The live board's sheet (#368), over the main screen: the board's offers,
-/// redrawn at each minute, as an offer ends and as its card leaves, with
-/// Done. The main screen reads the board (`ReceiverRoot`: at launch, on every
-/// return to the foreground, on a pull, as the Replies switch changes, as
-/// Settings or the launch's pairing sheet closes, and as the pairing changes)
+/// redrawn at each minute, as an offer's last minute begins (#446), as it ends
+/// and as its card leaves, with Done. The main screen reads the board
+/// (`ReceiverRoot`: at launch, on every return to the foreground, on a pull,
+/// as the Replies switch changes, as Settings or the launch's pairing sheet
+/// closes, and as the pairing changes)
 /// and drops what it verified as the app enters the background; a pull here
 /// reads it too. It runs no check itself, as `ReplyRoot`. It says how many
 /// prompts wait on the main screen (#422), by their number alone.
@@ -123,9 +125,10 @@ struct ReplySheet: View {
 /// The reply screen (#362): each offer's label, its age (from its signed
 /// `minted`) and its context, drawn with its whitespace marked (the request
 /// screen's `InputDrawing`); while it can take a reply, the draft's field,
-/// its preview (the same bytes, marked), the rule's verdict in fixed words
-/// and Send; then where the reply stands, and what became of the offer. An
-/// offer that has ended keeps its label, when it was offered and what became
+/// its preview (the same bytes, marked) with the preview's header, the rule's
+/// verdict in fixed words and Send, with a warning under it in the last minute
+/// before the offer's end (#446); then where the reply stands, and what became
+/// of the offer. An offer that has ended keeps its label, when it was offered and what became
 /// of it: no message, no draft and no Send. A card no reply can go out for
 /// any more lies flat in the secondary ink (`mutesCard`). Each status line
 /// carries its severity (#381) and is drawn as the app's caption
@@ -146,6 +149,8 @@ struct ReplyScreen: View {
     nonisolated static let previewHeader = "Preview — exactly what is sent"
     nonisolated static let frozenLine = PhoneLine(text: "iCloud did not confirm it — only this same reply can be sent again",
                                                   severity: .warning)
+    /// Under Send in the last minute before its offer's end.
+    nonisolated static let lastMinuteLine = PhoneLine(text: "Ending — under a minute left to send", severity: .warning)
 
     /// How long ago an open offer was minted, from its signed `minted`.
     nonisolated static func ageLine(minted: Date, now: Date) -> String {
@@ -414,6 +419,12 @@ private struct ReplyCardView: View {
     /// draft (#422). Where this phone cannot send, the line that says so stands
     /// in Send's place in no less than Send's least height: the touch target
     /// and the space over and under it of `RequestButtonFace`.
+    ///
+    /// Send carries the biometric's glyph beside its words (#446), laid out by
+    /// the button's face; VoiceOver reads the words alone. Under Send, and only
+    /// where Send is drawn, a warning in the last minute before the offer's end,
+    /// by the open prompt's own rounding: this card is open only until that end,
+    /// which ends the line too. Nothing counts down.
     @ViewBuilder private func draft(_ composer: ReplyComposer) -> some View {
         header(ReplyScreen.draftHeader)
         VStack(alignment: .leading, spacing: theme.innerGap * 2) { written(composer) }
@@ -427,11 +438,19 @@ private struct ReplyCardView: View {
         }
         if case .available(let kind) = biometry {
             GatedButton(target: card.slot, bytes: composer.bytes, terms: terms, action: { send(card.slot) }) {
-                Text(verbatim: ReplyScreen.sendTitle(kind, again: composer.isFrozen))
+                Label {
+                    Text(verbatim: ReplyScreen.sendTitle(kind, again: composer.isFrozen))
+                } icon: {
+                    Image(systemName: kind.symbol)
+                }
             }
             .buttonStyle(RequestButtonStyle(emphasis: .accent))
             .disabled(!card.canSend)
             .disabled(keyboardCover?.isUp != false)
+            if case .open(let offer) = card.kind, RequestStatus.minutesLeft(until: offer.expiresAt, now: now) < 1 {
+                CaptionLine(line: ReplyScreen.lastMinuteLine)
+                    .outcomeLines()
+            }
         } else {
             CaptionLine(line: ReplyScreen.unavailableLine(biometry.kind))
                 .frame(minHeight: theme.minTouchTarget)
@@ -440,13 +459,17 @@ private struct ReplyCardView: View {
     }
 
     /// The field, the preview and the verdict: what stays together over the
-    /// keyboard (`DraftPart`).
+    /// keyboard (`DraftPart`). The preview's header is drawn and read with the
+    /// preview (#446). For an empty draft neither is, and the header's place is
+    /// kept, so the first character moves nothing by it.
     @ViewBuilder private func written(_ composer: ReplyComposer) -> some View {
         ReplyTextInput(text: composer.text, editable: !composer.isFrozen, ink: theme.ink, changed: { edit(card.slot, $0) })
             .accessibilityLabel(Text(verbatim: ReplyScreen.draftHeader))
             .frame(minHeight: max(theme.minTouchTarget * 2, fieldHeight))
             .background { ThemedSurface(fill: theme.surface, cornerRadius: theme.cornerRadius, castsShadow: false) }
         header(ReplyScreen.previewHeader)
+            .opacity(composer.text.isEmpty ? 0 : 1)
+            .accessibilityHidden(composer.text.isEmpty)
         if !composer.text.isEmpty {
             marked(composer.text)
         }

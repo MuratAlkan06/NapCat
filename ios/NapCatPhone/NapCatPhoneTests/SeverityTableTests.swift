@@ -18,7 +18,7 @@ import Testing
         /// that asks for nothing.
         case over
         /// Blocked before an attempt, or an input the rule refuses; the last
-        /// minute of a prompt.
+        /// minute of a prompt or of a reply offer; notifications that are off.
         case blocked
         /// The match was not given: nothing was attempted.
         case notGiven
@@ -154,7 +154,7 @@ import Testing
         rows += ReplyComposer.Verdict.allCases.map { (ReplyScreen.verdictLine($0), verdict($0)) }
         rows += (BiometryKind.allCases.map(Optional.init) + [nil]).map { (ReplyScreen.unavailableLine($0), .blocked) }
         rows += [(ReplyScreen.emptyLine, .plain), (ReplyScreen.cutLine, .over), (ReplyScreen.suppressedLine, .over),
-                 (ReplyScreen.frozenLine, .mayBeOut), (ReplyScreen.promptsWaiting(1), .over)]
+                 (ReplyScreen.frozenLine, .mayBeOut), (ReplyScreen.lastMinuteLine, .blocked), (ReplyScreen.promptsWaiting(1), .over)]
         return rows
     }
 
@@ -177,10 +177,20 @@ import Testing
         }
     }
 
+    static func notifications(_ permission: NotificationPermission) -> Class {
+        switch permission {
+        case .checking, .on: .plain
+        case .off: .blocked
+        }
+    }
+
     static func settings() -> [Row] {
         let phases: [RemoteStop.Phase] = [.idle, .stopping, .stopped, .failed, .unconfirmed]
-        return phases.map { (SettingsScreen.stopLine($0), stop($0)) }
-            + SettingsScreenTests.healths.map { (SettingsScreen.pairingStatus($0, .faceID), health($0)) }
+        let permissions: [NotificationPermission] = [.checking, .on, .off]
+        var rows: [Row] = phases.map { (SettingsScreen.stopLine($0), stop($0)) }
+        rows += SettingsScreenTests.healths.map { (SettingsScreen.pairingStatus($0, .faceID), health($0)) }
+        rows += permissions.map { ($0.line, notifications($0)) }
+        return rows
     }
 
     // MARK: The table
