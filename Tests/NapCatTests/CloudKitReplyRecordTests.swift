@@ -487,6 +487,8 @@ final class ReplySaveLog: @unchecked Sendable {
     @Test func eachAnswerToASaveMeansOneOutcome() throws {
         let ck = { (code: CKError.Code) in ModifyOperationScript.ck(code) }
         let timedOut = ModifyOperationScript.ck(.networkFailure, underlying: NSError(domain: NSURLErrorDomain, code: URLError.timedOut.rawValue))
+        let noConnection = ModifyOperationScript.ck(.networkUnavailable, underlying: CloudKitMessageSenderTests.url(.notConnectedToInternet))
+        let takenOverATimeout = ModifyOperationScript.ck(.serverRecordChanged, underlying: CloudKitMessageSenderTests.url(.timedOut))
         let rows: [(String, [ModifyOperationScript.Step], ReplyRecordSave)] = [
             ("saved", [.saved(0), .batchSucceeded], .saved),
             ("the name taken", [.saveFailed(0, ck(.serverRecordChanged)), .batchFailed(ck(.partialFailure))], .taken),
@@ -499,11 +501,23 @@ final class ReplySaveLog: @unchecked Sendable {
             ("refused", [.saveFailed(0, ck(.quotaExceeded)), .batchSucceeded], .failed),
             ("no answer for the record", [.batchSucceeded], .unconfirmed),
             ("a timeout", [.batchFailed(timedOut)], .unconfirmed),
-            ("nothing saved", [.batchFailed(ck(.networkUnavailable))], .failed),
+            // AMENDED (#454, deliberate): on the Mac a network answer never
+            // reads as not saved.
+            ("a network code alone", [.batchFailed(ck(.networkUnavailable))], .unconfirmed),
+            ("no connection was made", [.batchFailed(noConnection)], .unconfirmed),
+            // #454: a refusal says that nothing was saved only with no
+            // transport error under it and a batch that does not leave it
+            // open; a name taken stays taken whatever the batch says.
+            ("refused with another code", [.saveFailed(0, ck(.internalError)), .batchSucceeded], .unconfirmed),
+            ("refused over a timeout", [.saveFailed(0, timedOut), .batchSucceeded], .unconfirmed),
+            ("refused, and the batch timed out", [.saveFailed(0, ck(.quotaExceeded)), .batchFailed(timedOut)], .unconfirmed),
+            ("the name taken, and the batch timed out", [.saveFailed(0, ck(.serverRecordChanged)), .batchFailed(timedOut)], .taken),
+            ("the name taken over a timeout, batch only", [.batchFailed(takenOverATimeout)], .unconfirmed),
             ("refused by a database's own check", [.batchFailed(ck(.invalidArguments))], .failed),
             ("an error off the table", [.batchFailed(ck(.internalError))], .unconfirmed),
             ("the batch answered twice", [.saved(0), .batchSucceeded, .batchSucceeded], .saved),
-            ("saved, then a batch with nothing saved", [.saved(0), .batchFailed(ck(.networkUnavailable))], .unconfirmed),
+            // AMENDED (#454, deliberate): the batch is a refusal.
+            ("saved, then a batch with nothing saved", [.saved(0), .batchFailed(ck(.quotaExceeded))], .unconfirmed),
             ("saved, then a batch refused by a check", [.saved(0), .batchFailed(ck(.invalidArguments))], .unconfirmed),
             ("saved, then the batch's name taken", [.saved(0), .batchFailed(ck(.serverRecordChanged))], .unconfirmed),
         ]
