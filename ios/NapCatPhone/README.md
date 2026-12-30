@@ -314,6 +314,9 @@ with one title style, and their section names are the main screen's.
   the preview of exactly what is sent and the line that says whether it can
   be, where the three fit. Done over the keyboard puts the keyboard away and
   does nothing else; only Send sends.
+- A reply's preview has its header only while there is a draft, and Send is
+  on only while both are drawn. In the last minute in which a reply can be
+  sent, a warning under Send says so.
 
 ## Live alerts (device builds)
 

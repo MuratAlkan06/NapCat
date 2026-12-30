@@ -2758,8 +2758,9 @@ switch, and the admit list takes in a reply's create-only save; see
   under way, sent or delivered, and a draft that is empty or ready. A
   note: a context cut or not shown, and an offer answered at the Mac,
   expired, withdrawn or ended. A warning: a draft the rule refuses, no
-  biometric match possible, a match not given, and a reply iCloud or the
-  Mac did not confirm. An error: a reply not signed, not saved, not
+  biometric match possible, a match not given, a reply iCloud or the
+  Mac did not confirm, and the last minute in which a reply can be
+  sent. An error: a reply not signed, not saved, not
   delivered or refused. Sent and Delivered are confirmations, drawn as the
   request screen's Sent: its glyph in the accent, the words in the ink.
   While a draft is frozen its own warning says that iCloud did not confirm
@@ -2767,7 +2768,8 @@ switch, and the admit list takes in a reply's create-only save; see
   outcome that arrives while the screen is open, in the line's fixed words
   alone, and reads the reply field by its header's words, and the message
   and the preview as their plain text, without the marks. An empty message
-  or preview is not read.
+  or preview is not read, and neither is the preview's header while the
+  draft is empty.
 - **Fail closed.** A record, offer, status or draft outside these rules
   is refused and shows nothing.
 - **Wire.** `ReplyTextPolicy` gains the drawn context's three caps and
@@ -2855,6 +2857,14 @@ each reply offer. Both switches are off by default.
   keyboard away and does nothing else. Only Send sends, and the preview
   and that line are drawn above it from the one bytes value. A frozen
   draft has no Done: its field takes no typing and brings no keyboard.
+- **The preview's header, and the last minute (#446).** The
+  preview's header is drawn with the preview: for an empty draft neither
+  is, and the header's place is kept, so the first character moves
+  nothing by it. Send is on only while both are drawn. Send carries the
+  biometric's glyph beside its words; VoiceOver reads the words alone.
+  In the last minute before an offer's end on the phone's clock, a
+  warning under Send says that under a minute is left to send. Nothing
+  counts down, and the line is drawn only where Send is.
 - **Plain text.** An offer's context and a draft's preview are drawn as
   plain text. Each run of the drawing carries the drawing's language, a
   whitespace mark also its color, and nothing else: no link, no

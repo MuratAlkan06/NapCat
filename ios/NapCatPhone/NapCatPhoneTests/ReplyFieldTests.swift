@@ -237,11 +237,13 @@ import UIKit
 
     /// What the coordinator is told of reaches from the field over the preview
     /// to the verdict, and grows with the preview.
+    /// AMENDED (#446, deliberate): drawn at a fixed moment inside its offer (was:
+    /// the real clock's).
     @Test func thePartIsAsTallAsWhatIsUnderTheField() async throws {
         var heights: [CGFloat] = []
         let between: CGFloat = ThemeID.fallback.theme.innerGap * 2
         for text in ["", "one", "one\ntwo\nthree"] {
-            let live = try LiveView(ReplyScreen(cards: [ReplyShieldTests.card(1, text)], now: .now, biometry: .available(.faceID), waiting: 0, terms: Accessible.terms,
+            let live = try LiveView(ReplyScreen(cards: [ReplyShieldTests.card(1, text)], now: ReplyScreenTests.inside, biometry: .available(.faceID), waiting: 0, terms: Accessible.terms,
                                                 edit: { _, _ in }, send: { _ in }), size: CGSize(width: 375, height: 667))
             defer { live.close() }
             let field: UITextView? = { @MainActor (view: UIView) in Self.field(in: view) }(live.view)
@@ -258,10 +260,12 @@ import UIKit
     /// Where a card cannot send, the line that says so stands in Send's place
     /// in no less room than Send has there: in each of its forms the page is no
     /// lower than with Send, with all that is over it as tall.
+    /// AMENDED (#446, deliberate): drawn at a fixed moment inside its offer (was:
+    /// the real clock's).
     @Test(arguments: [DynamicTypeSize.large, .xLarge]) func theLineInSendsPlaceTakesSendsRoom(_ size: DynamicTypeSize) async throws {
         func laidOut(_ biometry: BiometricAvailability) async throws -> (page: CGFloat, part: CGFloat) {
-            let live = try LiveView(ReplyScreen(cards: [ReplyShieldTests.card(1)], now: .now, biometry: biometry, waiting: 0, terms: Accessible.terms,
-                                                edit: { _, _ in }, send: { _ in }), size: CGSize(width: 375, height: 667), text: size)
+            let live = try LiveView(ReplyScreen(cards: [ReplyShieldTests.card(1)], now: ReplyScreenTests.inside, biometry: biometry, waiting: 0,
+                                                terms: Accessible.terms, edit: { _, _ in }, send: { _ in }), size: CGSize(width: 375, height: 667), text: size)
             defer { live.close() }
             let field: UITextView? = Self.field(in: live.view)
             let coordinator = try #require(field?.delegate as? ReplyTextInput.Coordinator)
@@ -282,10 +286,13 @@ import UIKit
     /// that changes both is told once; another as long, which leaves the height,
     /// is not; and then not the height alone, as the page becomes narrower under
     /// the same reply.
+    /// AMENDED (#446, deliberate): drawn at a fixed moment inside its offer (was:
+    /// the real clock's).
     @Test func aHeightIsToldWhereTheDraftChangedIt() async throws {
         let model = OutcomeFeelTests.Model(ReplyShieldTests.card(1))
         let live = try LiveView(OutcomeFeelTests.Host(model: model) { card in
-            ReplyScreen(cards: [card], now: .now, biometry: .available(.faceID), waiting: 0, terms: Accessible.terms, edit: { _, _ in }, send: { _ in })
+            ReplyScreen(cards: [card], now: ReplyScreenTests.inside, biometry: .available(.faceID), waiting: 0, terms: Accessible.terms, edit: { _, _ in },
+                        send: { _ in })
         }, size: CGSize(width: 375, height: 667))
         defer { live.close() }
         let field: UITextView = try #require(Self.field(in: live.view))
