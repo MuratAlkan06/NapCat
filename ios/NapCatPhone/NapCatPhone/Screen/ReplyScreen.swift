@@ -523,8 +523,13 @@ struct ReplyTextInput: UIViewRepresentable {
     let changed: (String) -> Void
 
     /// The field's input traits, each off; one element for VoiceOver, read
-    /// only too (a frozen draft), so its name is read with its text; and as
-    /// much room beside the text as a card has.
+    /// only too (a frozen draft), so its name is read with its text; as much
+    /// room beside the text as a card has; and the text laid out whole, so
+    /// that the height the field scrolls over is the text's own, down to the
+    /// line being typed, and no estimate (#439). The system documents that it
+    /// fills a container from the top where that is no plain rectangle, so this
+    /// one has a hole: a point wide and high, far under any reply within its
+    /// limits. An empty path is not enough: iOS 27.3 takes it for none.
     static func configure(_ view: UITextView) {
         view.autocorrectionType = .no
         view.autocapitalizationType = .none
@@ -537,6 +542,7 @@ struct ReplyTextInput: UIViewRepresentable {
         view.isAccessibilityElement = true
         let theme = ThemeID.fallback.theme
         view.textContainer.lineFragmentPadding = 0
+        view.textContainer.exclusionPaths = [UIBezierPath(rect: CGRect(x: 0, y: 1_000_000, width: 1, height: 1))]
         view.textContainerInset = UIEdgeInsets(top: theme.innerGap, left: theme.rowPadding, bottom: theme.innerGap, right: theme.rowPadding)
     }
 
@@ -602,6 +608,10 @@ struct ReplyTextInput: UIViewRepresentable {
         return view
     }
 
+    /// The ink is written on the whole text, so the system drops the layout of
+    /// all of it, at every update and so after every key. Left to itself it
+    /// then places the lines shown by an estimate of the height of those above
+    /// them; so the whole text is laid out here, before it is drawn (#439).
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.changed = changed
         context.coordinator.margin = context.environment.theme.rowGap
@@ -611,6 +621,7 @@ struct ReplyTextInput: UIViewRepresentable {
         if view.text != text { view.text = text }
         view.isEditable = editable
         view.textColor = UIColor(ink)
+        if let layout = view.textLayoutManager { layout.ensureLayout(for: layout.documentRange) }
     }
 
     static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {
