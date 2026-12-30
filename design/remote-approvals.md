@@ -1848,7 +1848,7 @@ buttons, and its inbox refuses an answer before it asks for a match.
   replies stay open, and while the app is only inactive the prompt's
   sheet stays too. The close reads nothing. The prompt stays under
   Waiting while it waits and opens again as it stands: an answer
-  under way goes on to its end. After such a close the app comes
+  being saved goes on to its end. After such a close the app comes
   back on the main screen, with what it says of an answer
   (#437), or on what a tapped push opens.
 - **What the main screen says of an answer (#437).** Under a
@@ -1866,6 +1866,20 @@ buttons, and its inbox refuses an answer before it asks for a match.
   hears the severity first. The lines are read from the inbox's
   entries: nothing new is stored, and the main screen gets no new
   control.
+- **An answer's match once the app has entered the background (#445).**
+  Once the app has entered the background, a Face ID or Touch ID match
+  that arrives for an answer signs nothing: the match is spent, the
+  answer ends Unverified, and the prompt stays under Waiting while it
+  waits. A reply's match likewise: nothing is checked or signed, and
+  the draft stays. The inbox and the replies each count the app's
+  backgrounds; the count is read before a match is asked for and again
+  when it is confirmed, and a count that has moved ends the answer
+  there. A read of the replies that began before the count moved and
+  ends after it is not taken. The app hears the system's word of the
+  background in one place, which tells the inbox, and the inbox the
+  replies, within that call. A confirmed match whose prompt has changed
+  or no longer waits ends Unverified too, and a signing that finds this
+  iPhone no longer paired ends Unsigned.
 - **The answers keep their place (#422).** From the first moment
   answers are on offer until the sheet closes, nothing above Allow and
   Deny comes, goes or changes height: the notes, the state line and the

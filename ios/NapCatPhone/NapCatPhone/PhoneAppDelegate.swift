@@ -24,6 +24,9 @@ import UserNotifications
 /// The notification center's conformance is `@preconcurrency` because its
 /// types are not marked Sendable; the system hands them over on the main
 /// thread, and they stay on the main actor.
+///
+/// It also hears the system's word that the app has entered the background,
+/// here alone, and tells the inbox within that call (#445).
 final class PhoneAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUserNotificationCenterDelegate {
     private static let logger = Logger(subsystem: "com.muratalkan.napcat.phone", category: "push")
 
@@ -39,11 +42,20 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency U
                   inbox: RequestInbox.make(options: LaunchOptions.fromLaunchArguments(), now: Date()))
     }
 
-    /// A delegate over a given feed and inbox (tests hand in fixtures).
-    init(feed: AlertFeed, inbox: RequestInbox) {
+    /// A delegate over a given feed and inbox (tests hand in fixtures), which
+    /// hears the background on `center`: the default one, where the system
+    /// posts it (a test hands in one of its own).
+    ///
+    /// The hearing (#445) is registered here, once for each delegate and with
+    /// no condition, before the first scene connects, and never removed. With
+    /// no queue its block runs inside the post, so the inbox has counted the
+    /// background before the system's call returns. Off the main thread the
+    /// block stops the app.
+    init(feed: AlertFeed, inbox: RequestInbox, center: NotificationCenter = .default) {
         self.feed = feed
         self.inbox = inbox
         super.init()
+        _ = center.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: nil) { _ in MainActor.assumeIsolated { inbox.enteredBackground() } }
     }
 
     func application(

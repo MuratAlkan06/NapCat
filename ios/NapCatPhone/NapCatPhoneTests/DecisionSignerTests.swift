@@ -276,7 +276,9 @@ enum MacCheck {
             failures.append("'\(token)' in the signer — the digest is over the fields as received, never a drawn form")
         }
         let inbox = SettingsReachabilityTests.flat(app.first { $0.path == inboxFile }?.text ?? "")
-        let order = ["guard phase(of: id)?.isPending == true, let entry = entries[id], entry.request == asked, "
+        // AMENDED (#445, deliberate): the re-check begins with the count of the
+        // app's backgrounds (was: with the window).
+        let order = ["guard backgrounds == count, phase(of: id)?.isPending == true, let entry = entries[id], entry.request == asked, "
                         + "entry.answer == .confirming(verdict) else {",
                      inboxSigning, "guard case .signed(let decision) = signing else {", "let outcome = await writer.write(decision)"]
         var cursor = inbox.startIndex

@@ -47,6 +47,18 @@ import UserNotifications
         "private func receiveOffer(opens: Bool) async { guard let board = inbox.replies else { return } if opens { board.open() } "
             + "await board.refresh() }",
     ]
+    /// The app delegate's hearing of the background (#445): one statement on
+    /// one line, with no queue; off the main thread its block stops the app.
+    static let hearingLine: String = "_ = center.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: nil) "
+        + "{ _ in MainActor.assumeIsolated { inbox.enteredBackground() } }"
+    /// The function that registers it, whole: once for each delegate, with
+    /// nothing around it; on the default center unless one is handed in. And
+    /// the launch's own, whole, which hands in none.
+    static let hearingHead: String = "init(feed: AlertFeed, inbox: RequestInbox, center: NotificationCenter = .default) {"
+    static let hearingBody: String = "self.feed = feed self.inbox = inbox super.init() " + hearingLine
+    static let launchHead: String = "override convenience init() {"
+    static let launchBody: String = "self.init(feed: AlertFeed.make(options: LaunchOptions.fromLaunchArguments(), now: Date()), "
+        + "inbox: RequestInbox.make(options: LaunchOptions.fromLaunchArguments(), now: Date()))"
     /// The root opens what a tapped push asked for, once the inbox holds it.
     /// AMENDED (#422, deliberate): it is an event of the root's one function,
     /// which opens it from nothing alone (was: the prompt set as the sheet's).
@@ -183,5 +195,50 @@ import UserNotifications
         #expect(Self.promptPushFailures(mutate(inbox) {
             $0 + "\nlet syncPromptsCount = 1, opened2 = 2, isOpen = true, sleepy = \"Timer\"\n/// never syncPrompts on a Timer\n"
         }).isEmpty)
+    }
+
+    // MARK: The background (#445)
+
+    @MainActor static func hearingFailures(_ app: [Source]) -> [String] {
+        var failures: [String] = ReplyStructureTests.pinned(hearingHead, hearingBody, in: delegateFile, app,
+                                                            what: "the background heard once for each delegate, with no condition")
+        failures += ReplyStructureTests.pinned(launchHead, launchBody, in: delegateFile, app, what: "the launch's delegate, on the default center")
+        let code: String = ReplyStructureTests.text(delegateFile, in: app)
+        for head in [hearingHead, launchHead] where CloudKitStructureTests.occurrences(of: head, in: code) != 1 {
+            failures.append("the delegate declares '\(head)' once")
+        }
+        if CloudKitStructureTests.hits(#"#\s*(?:if|else|elseif)\b"#, in: code) { failures.append("nothing in the delegate stands under a compile-time condition") }
+        failures += ReplyStructureTests.sites(#"\bPhoneAppDelegate\b"#, [
+            "PhoneAppDelegate.swift": [NotificationTapTests.conformance: 1],
+            "NapCatPhoneApp.swift": ["@UIApplicationDelegateAdaptor(PhoneAppDelegate.self) private var appDelegate": 1],
+        ], app, rule: "the system makes the app's one delegate")
+        return CloudKitStructureTests.unique(failures)
+    }
+
+    /// The launch's delegate hears the background on the default center, once
+    /// and on every launch: the function that registers the hearing is the
+    /// pinned one, whole, and so is the launch's own initializer.
+    @MainActor @Test func theLaunchsDelegateHearsTheBackgroundOnTheDefaultCenter() throws {
+        let app: [Source] = try CloudKitStructureTests.swiftFiles(under: CloudKitStructureTests.appDir)
+        #expect(Self.hearingFailures(app).isEmpty, "\(Self.hearingFailures(app))")
+        let line: String = "        " + Self.hearingLine + "\n"
+        func change(_ old: String, _ new: String) -> [Source] {
+            ReplyStructureTests.mutate(app, Self.delegateFile) { $0.replacingOccurrences(of: old, with: new) }
+        }
+        ReplyStructureTests.checkCanaries([
+            ("the background not heard", change(line, "")),
+            ("the background heard for a live feed alone", change(line, "        if feed.isLive {\n    " + line + "        }\n")),
+            ("the background heard in one build alone", change(line, "        #if DEBUG\n" + line + "        #endif\n")),
+            ("the background heard twice", change(line, line + line)),
+            ("the whole function under a compile-time condition", ReplyStructureTests.mutate(app, Self.delegateFile) {
+                $0.replacingOccurrences(of: "    " + Self.hearingHead + "\n", with: "    #if DEBUG\n    " + Self.hearingHead + "\n")
+                    .replacingOccurrences(of: line + "    }\n", with: line + "    }\n    #endif\n") }),
+            ("another center by default", change("center: NotificationCenter = .default", "center: NotificationCenter = NotificationCenter()")),
+            ("the launch's delegate on a center of its own",
+             change("inbox: RequestInbox.make(options: LaunchOptions.fromLaunchArguments(), now: Date()))",
+                    "inbox: RequestInbox.make(options: LaunchOptions.fromLaunchArguments(), now: Date()), center: NotificationCenter())")),
+            ("a second delegate", ReplyStructureTests.mutate(app, Self.rootFile) {
+                $0 + "\n@MainActor func spare(f: AlertFeed, i: RequestInbox) -> AnyObject { PhoneAppDelegate(feed: f, inbox: i) }" }),
+        ], app, Self.hearingFailures)
     }
 }

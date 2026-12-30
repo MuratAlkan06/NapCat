@@ -1,6 +1,7 @@
 import Foundation
 import NapCatWire
 import Observation
+import os
 
 /// Where a forwarded permission prompt stands on this phone.
 enum RequestPhase: Equatable, Sendable {
@@ -39,6 +40,27 @@ enum RequestAnswer: Equatable, Sendable {
     case unconfirmed(ApprovalWire.Verdict)
 }
 
+/// The inbox's log (#445): one fixed line, a closed code and a count, nothing
+/// else. No prompt's ID, command, label, verdict or signature reaches it.
+enum InboxLog {
+    enum Code: String, CaseIterable, Sendable {
+        /// The app has entered the background.
+        case background = "inbox.background.heard"
+        /// A biometric match that was confirmed once the app had entered the
+        /// background: spent, nothing signed.
+        case spent = "inbox.answer.spentAfterBackground"
+        /// An answer was signed; its save comes next.
+        case signed = "inbox.answer.signed"
+    }
+
+    private static let logger = Logger(subsystem: "com.muratalkan.napcat.phone", category: "inbox")
+
+    /// The one line.
+    static func record(_ code: Code, _ count: Int) {
+        logger.notice("\(code.rawValue, privacy: .public) \(count, privacy: .public)")
+    }
+}
+
 /// The permission prompts the Mac forwarded to this phone, each with its
 /// window and this phone's answer.
 ///
@@ -72,6 +94,11 @@ enum RequestAnswer: Equatable, Sendable {
 /// `DecisionSigner`) between the window's re-check and the write: an
 /// unpaired phone offers no answer, and a phone whose key stopped signing
 /// after its biometrics changed unpairs itself and says so.
+///
+/// Once the app has entered the background a match that arrives signs
+/// nothing (#445): the inbox counts the app's backgrounds, reads the count
+/// before a match is asked for and again when it is confirmed, and a count
+/// that has moved spends the match. The answer ends not confirmed.
 @MainActor
 @Observable
 final class RequestInbox {
@@ -135,6 +162,9 @@ final class RequestInbox {
     @ObservationIgnored private let biometrics: any BiometricGate
     @ObservationIgnored private let keyring: PhoneKeyring
     @ObservationIgnored private let clock: () -> Date
+    @ObservationIgnored private let log: (InboxLog.Code, Int) -> Void
+    /// How often the app has entered the background (`enteredBackground`).
+    @ObservationIgnored private var backgrounds = 0
     /// The live pairing over this inbox's own key (F4, slice S-PAIR-C1.6):
     /// Settings' Pair with Mac opens its ceremonies, and the key one commits
     /// is the key this inbox signs with. nil for a fixture inbox, whose key
@@ -172,10 +202,11 @@ final class RequestInbox {
     /// The request the main screen opens next, once (`opened()` clears it).
     private(set) var opening: PromptID?
 
-    /// `clock` is this phone's wall clock (a test seam, like the others).
+    /// `clock` is this phone's wall clock (a test seam, like the others), and
+    /// `log` where the log line goes, as the reply board has it.
     init(writer: any DecisionWriter, biometrics: any BiometricGate, keyring: PhoneKeyring, pairing: LivePairing? = nil,
          replies: ReplyBoard? = nil, stop: RemoteStop? = nil, prompts: (any PromptSource)? = nil,
-         clock: @escaping () -> Date = Date.init) {
+         clock: @escaping () -> Date = Date.init, log: @escaping (InboxLog.Code, Int) -> Void = InboxLog.record) {
         self.writer = writer
         self.biometrics = biometrics
         self.keyring = keyring
@@ -184,6 +215,7 @@ final class RequestInbox {
         self.replies = replies
         self.stop = stop
         self.clock = clock
+        self.log = log
         self.biometry = biometrics.availability()
         self.keyHealth = keyring.health()
     }
@@ -418,6 +450,15 @@ final class RequestInbox {
         if current != keyHealth { keyHealth = current }
     }
 
+    /// The app has entered the background, as the app delegate hears it from
+    /// the system (#445): counted here, and the reply board told, within that
+    /// call.
+    func enteredBackground() {
+        backgrounds += 1
+        log(.background, 1)
+        replies?.enteredBackground()
+    }
+
     // MARK: Answering
 
     /// Allow: only while Allow is on offer, and only after a biometric
@@ -439,15 +480,17 @@ final class RequestInbox {
     /// window is checked again after the match, since the prompt may have
     /// expired or been withdrawn meanwhile. The request on screen is read
     /// before the match is asked for (`asked`): the answer is signed for
-    /// that request only.
+    /// that request only. So is the count of the app's backgrounds (`count`):
+    /// a match that arrives once it has moved signs nothing.
     private func confirmAndSend(_ verdict: ApprovalWire.Verdict, for id: PromptID) async {
         let asked = entries[id]?.request
+        let count = backgrounds
         entries[id]?.answer = .confirming(verdict)
         guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason(for: verdict)) else {
             entries[id]?.answer = .notConfirmed
             return
         }
-        await send(verdict, for: id, asked: asked, match: match)
+        await send(verdict, for: id, asked: asked, count: count, match: match)
     }
 
     /// Pending, no answer under way or done, `verdict` on offer (once iCloud
@@ -467,25 +510,29 @@ final class RequestInbox {
         return status.answers.contains(verdict)
     }
 
-    /// Signs and writes the decision, if the request is still pending right
-    /// now, is still the request that was on screen when the match was
-    /// asked for (`asked`), and is still waiting for this answer's match.
-    /// The match ends here, whatever happens: the signature spends it, and
-    /// it is never kept for another answer.
-    private func send(_ verdict: ApprovalWire.Verdict, for id: PromptID, asked: PendingRequest?, match: any BiometricMatch) async {
+    /// Signs and writes the decision, if the app has not entered the
+    /// background since the match was asked for (`count`), and the request is
+    /// still pending right now, is still the request that was on screen then
+    /// (`asked`), and is still waiting for this answer's match; otherwise the
+    /// answer ends not confirmed. The match ends here, whatever happens: the
+    /// signature spends it, and it is never kept for another answer. A phone
+    /// that did not sign it, no longer paired or not, leaves it unsigned.
+    private func send(_ verdict: ApprovalWire.Verdict, for id: PromptID, asked: PendingRequest?, count: Int, match: any BiometricMatch) async {
         defer { match.invalidate() }
         tick()
-        guard phase(of: id)?.isPending == true, let entry = entries[id], entry.request == asked,
+        guard backgrounds == count, phase(of: id)?.isPending == true, let entry = entries[id], entry.request == asked,
               entry.answer == .confirming(verdict) else {
-            entries[id]?.answer = .none
+            if backgrounds != count { log(.spent, 1) }
+            entries[id]?.answer = .notConfirmed
             return
         }
         let signing = DecisionSigner.sign(verdict, for: entry.request, at: clock(), with: keyring, match: match)
         guard case .signed(let decision) = signing else {
-            entries[id]?.answer = signing == .notSigned ? .unsigned : .none
+            entries[id]?.answer = .unsigned
             refreshKeyHealth()
             return
         }
+        log(.signed, 1)
         entries[id]?.answer = .sending(verdict)
         let outcome = await writer.write(decision)
         entries[id]?.answer = switch outcome {

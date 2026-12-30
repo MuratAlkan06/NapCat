@@ -378,13 +378,16 @@ import Testing
     ])
     /// #362: the reply board's delivery, the one function its match
     /// reaches after the confirmation.
-    static let replyDeliver = "private func deliver(_ slot: [UInt8], asked: VerifiedOffer, draft: [UInt8], match: any BiometricMatch) async {"
+    // AMENDED (#445, deliberate): `deliver` and the inbox's `send` also take the
+    // count of the app's backgrounds, here and on each call's line below (was:
+    // without).
+    static let replyDeliver = "private func deliver(_ slot: [UInt8], asked: VerifiedOffer, draft: [UInt8], count: Int, match: any BiometricMatch) async {"
     static let replySigning = "let signing = ReplySigner.sign(draft, for: offer, at: clock(), with: keyring, match: match)"
     static let enclaveSeamSign = "func sign(_ message: [UInt8], with keyData: Data, match: any BiometricMatch) -> SigningOutcome"
     static let keyringSign = "func sign(_ message: [UInt8], match: any BiometricMatch) -> Signing {"
     static let keyringSignProvisional = "func signProvisional(_ message: [UInt8], match: any BiometricMatch) -> SigningOutcome {"
     /// AMENDED (#327): `send` also takes the request asked about.
-    static let inboxSend = "private func send(_ verdict: ApprovalWire.Verdict, for id: PromptID, asked: PendingRequest?, "
+    static let inboxSend = "private func send(_ verdict: ApprovalWire.Verdict, for id: PromptID, asked: PendingRequest?, count: Int, "
         + "match: any BiometricMatch) async {"
     /// AMENDED (#327): the signature is over the re-checked entry's request.
     static let inboxSigning = "let signing = DecisionSigner.sign(verdict, for: entry.request, at: clock(), with: keyring, match: match)"
@@ -408,7 +411,7 @@ import Testing
         "Model/DecisionSigner.swift": ["match: any BiometricMatch) -> Outcome {": 1, "match.invalidate()": 1,
                                        "switch keyring.sign(message, match: match) {": 2],
         "Model/RequestInbox.swift": ["guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason(for: verdict)) else {": 1,
-                                     "await send(verdict, for: id, asked: asked, match: match)": 2, inboxSend: 1,
+                                     "await send(verdict, for: id, asked: asked, count: count, match: match)": 2, inboxSend: 1,
                                      "defer { match.invalidate() }": 1, inboxSigning: 2],
         "Model/PairingCeremony.swift": ["guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason) else {": 1,
                                         "match.invalidate()": 2, ceremonyResponse: 1,
@@ -417,7 +420,7 @@ import Testing
         "Model/ReplySigner.swift": ["match: any BiometricMatch) -> Outcome {": 1, "match.invalidate()": 1,
                                     "switch keyring.sign(message, match: match) {": 2],
         "Model/ReplyComposer.swift": ["guard case .confirmed(let match) = await biometrics.confirm(reason: Self.reason) else {": 1,
-                                      "await deliver(slot, asked: asked, draft: draft.bytes, match: match)": 2, replyDeliver: 1,
+                                      "await deliver(slot, asked: asked, draft: draft.bytes, count: count, match: match)": 2, replyDeliver: 1,
                                       "defer { match.invalidate() }": 1, replySigning: 2],
         "Model/RequestStatus.swift": ["let match = biometric?.name ?? \"the biometric match\"": 2,
                                       "return PhoneLine(text: \"Confirming — \\(Self.name(verdict)), waiting for \\(match)\", severity: .nominal)": 1],
@@ -547,8 +550,8 @@ import Testing
             // #362: the reply board keeps its match, hands it to a second
             // holder, or the reply signer stores it.
             ("the reply board keeps its match", Self.mutate(app, "\(Self.appDir)/Model/ReplyComposer.swift") {
-                $0.replacingOccurrences(of: "        defer { match.invalidate() }\n        runChecks(slot)\n",
-                                        with: "        defer { match.invalidate() }\n        Stash.any = match\n        runChecks(slot)\n") }),
+                $0.replacingOccurrences(of: "        defer { match.invalidate() }\n",
+                                        with: "        defer { match.invalidate() }\n        Stash.any = match\n") }),
             ("the reply board hands its match to a new holder", Self.mutate(app, "\(Self.appDir)/Model/ReplyComposer.swift") {
                 $0 + "\nextension ReplyBoard { func spare(_ m: any BiometricMatch) {} }" }),
             ("the reply signer keeps the match", Self.mutate(app, "\(Self.appDir)/Model/ReplySigner.swift") {
