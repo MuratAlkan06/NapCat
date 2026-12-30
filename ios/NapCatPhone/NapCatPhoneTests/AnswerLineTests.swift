@@ -24,6 +24,16 @@ import UIKit
     nonisolated static let unverified = PhoneLine(text: "Unverified — your answer wasn't confirmed, so nothing was sent", severity: .warning)
     nonisolated static let unsigned = PhoneLine(text: "Unsigned — this iPhone couldn't sign your answer, so nothing was sent; try again",
                                                 severity: .error)
+    /// AMENDED (#453, deliberate): what Unsigned says to do follows where the
+    /// pairing stands (was: the sentence above for every state).
+    nonisolated static let unsignedBy: [(key: PhoneKeyring.Health, line: PhoneLine)] = [
+        (.paired, unsigned), (.enrollmentChanged, unsigned), (.unpaired(.neverPaired), unsignedPairAgain),
+        (.unpaired(.enrollmentChanged), unsignedPairAgain), (.unpaired(.pairAgain), unsignedPairAgain), (.unpaired(.unreadable), unsignedOnTheMac),
+    ]
+    nonisolated static let unsignedPairAgain =
+        PhoneLine(text: "Unsigned — this iPhone couldn't sign your answer, so nothing was sent; pair again with your Mac", severity: .error)
+    nonisolated static let unsignedOnTheMac =
+        PhoneLine(text: "Unsigned — this iPhone couldn't sign your answer, so nothing was sent; answer on your Mac", severity: .error)
     nonisolated static let unsent = PhoneLine(text: "Unsent — couldn't save your answer to iCloud; try again", severity: .error)
     nonisolated static let maybeAllow = PhoneLine(text: "Unconfirmed — Allow may already have reached your Mac; only Allow can be sent again",
                                                   severity: .warning)
@@ -73,11 +83,11 @@ import UIKit
     ]
 
     nonisolated static func line(_ phase: RequestPhase, _ answer: RequestAnswer, _ landed: ApprovalWire.Verdict?,
-                                 _ kind: BiometryKind? = .faceID) -> PhoneLine? {
-        AnswerLine.line(phase: phase, answer: answer, mayHaveLanded: landed, at: now, biometric: kind)
+                                 _ kind: BiometryKind? = .faceID, key: PhoneKeyring.Health = .paired) -> PhoneLine? {
+        AnswerLine.line(phase: phase, answer: answer, mayHaveLanded: landed, at: now, biometric: kind, key: key)
     }
 
-    /// Every combination there is, with its line.
+    /// Every combination there is on a paired iPhone, with its line.
     nonisolated static let all: [(phase: RequestPhase, answer: RequestAnswer, landed: ApprovalWire.Verdict?, line: PhoneLine?)] =
         ([pending] + ends.map(\.phase)).flatMap { phase in
             table.flatMap { row in landings.map { (phase, row.answer, $0, line(phase, row.answer, $0)) } }
@@ -92,7 +102,22 @@ import UIKit
         AnswerLine(request: request, line: line(pending, answer, nil)!, hasEnded: false)
     }
 
+    /// AMENDED (#453, deliberate): and for each state of the pairing Unsigned's
+    /// own words, every other line as on a paired iPhone (was: a paired one
+    /// alone).
     @Test func everyAnswerAgainstEveryPhaseGivesItsLine() {
+        #expect(Set(Self.unsignedBy.map { "\($0.key)" }) == Set(SettingsScreenTests.healths.map { "\($0)" }), "every state of the pairing")
+        for (key, unsigned) in Self.unsignedBy {
+            for row in Self.table {
+                for (at, landed) in Self.landings.enumerated() {
+                    let waits: PhoneLine? = row.waits[at] == Self.unsigned ? unsigned : row.waits[at]
+                    #expect(Self.line(Self.pending, row.answer, landed, key: key) == waits, "\(key), \(row.answer), \(String(describing: landed))")
+                    for (phase, _) in Self.ends {
+                        #expect(Self.line(phase, row.answer, landed, key: key) == Self.line(phase, row.answer, landed), "\(key), \(phase), \(row.answer)")
+                    }
+                }
+            }
+        }
         for row in Self.table {
             for (at, landed) in Self.landings.enumerated() {
                 let waits: PhoneLine? = Self.line(Self.pending, row.answer, landed)
@@ -161,16 +186,21 @@ import UIKit
 
     /// What a prompt's sheet says of the answer: the note, or else the state
     /// line, unless the prompt only waits.
-    nonisolated static func sheetSays(_ status: RequestStatus, at now: Date, _ kind: BiometryKind?) -> PhoneLine? {
+    /// AMENDED (#453, deliberate): the note for where the pairing stands (was:
+    /// one note for every state).
+    nonisolated static func sheetSays(_ status: RequestStatus, at now: Date, _ kind: BiometryKind?, _ key: PhoneKeyring.Health) -> PhoneLine? {
         if case .pending(_, nil) = status { return nil }
-        return status.note ?? status.line(at: now, biometric: kind)
+        return status.note(key: key) ?? status.line(at: now, biometric: kind)
     }
 
     @Test func aWaitingPromptsLineIsItsSheetsOwn() {
         for (phase, answer, landed, _) in Self.all where phase.isPending {
             let status = RequestStatus(phase: phase, answer: answer, mayHaveLanded: landed)
             for kind in Self.kinds {
-                #expect(Self.line(phase, answer, landed, kind) == Self.sheetSays(status, at: Self.now, kind), "\(answer) \(String(describing: landed))")
+                for key in SettingsScreenTests.healths {
+                    let says: PhoneLine? = Self.sheetSays(status, at: Self.now, kind, key)
+                    #expect(Self.line(phase, answer, landed, kind, key: key) == says, "\(answer) \(String(describing: landed)) \(key)")
+                }
             }
         }
         #expect(Self.line(Self.pending, .none, nil) == nil, "a prompt that only waits")
@@ -225,7 +255,9 @@ import UIKit
         var said: [String] = []
         func look(_ world: World) {
             let (now, id): (Date, PromptID) = (world.clock.now, world.request.id)
-            let want: PhoneLine? = world.inbox.status(of: id, at: now).flatMap { Self.sheetSays($0, at: now, world.inbox.biometry.kind) }
+            let want: PhoneLine? = world.inbox.status(of: id, at: now).flatMap {
+                Self.sheetSays($0, at: now, world.inbox.biometry.kind, world.inbox.keyHealth)
+            }
             #expect(world.lines == (want.map { [AnswerLine(request: world.request, line: $0, hasEnded: false)] } ?? []))
             said.append(world.lines.first?.line.text ?? "")
         }

@@ -55,6 +55,12 @@ struct NapCatPhoneApp: App {
 /// make a stored on take effect, read at once); the inbox reads the prompts
 /// then (`RequestInbox.syncPrompts`), never on a timer.
 ///
+/// This iPhone's pairing (#453): the main screen is handed what there is to
+/// say of it, from the key state the inbox holds, and that state is read again
+/// each time the main screen comes into view: no sheet up and the app active.
+/// So it is read as any sheet closes while the app is active and as the app
+/// becomes active with none up, never in the background.
+///
 /// Replies (F4.1, #368): the owner's Replies switch is kept in the app's own
 /// defaults, read here alone, set in Settings, and handed to the live reply
 /// board at launch, on every return to the foreground, on a pull, whenever
@@ -105,6 +111,7 @@ struct ReceiverRoot: View {
                            requests: inbox.pendingRequests, open: { hear(.chosen(.prompt($0.id))) },
                            answerLines: inbox.answerLines(at: .now),
                            replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { hear(.chosen(.replies)) },
+                           pairingLine: PairingLine.line(for: inbox.keyHealth, inbox.biometry.kind),
                            openSettings: { hear(.chosen(.settings)) })
                 .refreshable {
                     await feed.pullToRefresh()
@@ -159,6 +166,9 @@ struct ReceiverRoot: View {
         .onChange(of: sheet != nil, initial: true) { _, isUp in
             inbox.sheetIs(up: isUp)
             inbox.replies?.sheetIs(up: isUp)
+        }
+        .onChange(of: sheet == nil && scenePhase == .active) { _, isInView in
+            if isInView { inbox.refreshKeyHealth() }
         }
         .onChange(of: inbox.keyHealth) { _, _ in
             Task { await inbox.replies?.refresh() }

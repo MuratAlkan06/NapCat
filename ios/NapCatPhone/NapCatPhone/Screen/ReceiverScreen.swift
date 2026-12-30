@@ -10,8 +10,11 @@ import SwiftUI
 /// answer left Unverified, Unsigned, Unsent or Unconfirmed (#437: a flat
 /// card each, a warning or an error that is only read), the replies (F4.1,
 /// #368: only while the reply board has something to show; one card, which
-/// opens them), the no-push card (only while push is not confirmed; the header says so
-/// above), and the alerts. The cat sits on the first of these (#409).
+/// opens them), what there is to say of this iPhone's pairing (#453: a flat
+/// card under the prompts and the replies, so neither moves as it comes or
+/// goes; it is only read), the no-push card (only while push is not confirmed;
+/// the header says so above), and the alerts. The cat sits on the first of
+/// these (#409).
 /// The alerts stand in one block a day, each under its day's name
 /// (`AlertDays`). The hard shadow is only under what can be tapped: the
 /// prompts, and the replies' card.
@@ -73,7 +76,7 @@ struct ReceiverScreen: View {
 
     /// What can stand on the screen, top to bottom.
     enum Block: Sendable {
-        case permission, waiting, ended, replies, noPush, days
+        case permission, waiting, ended, replies, pairingLine, noPush, days
     }
 
     /// Where the cat sits: on the first block there is. An empty list has
@@ -84,15 +87,18 @@ struct ReceiverScreen: View {
         if !requests.isEmpty { return .waiting }
         if !ended.isEmpty { return .ended }
         if replies > 0 { return .replies }
+        if pairingLine != nil { return .pairingLine }
         return connection.showsNoPushRow ? .noPush : .days
     }
 
     /// Whether all is well: he may groom. In any other state, before the
-    /// first check is done, while a prompt waits, and while one that has ended
-    /// has a line, he sits and looks at you.
+    /// first check is done, while a prompt waits, while one that has ended has
+    /// a line, and while the pairing's line is more than a note (#453), he sits
+    /// and looks at you.
     var allIsWell: Bool {
         let checked = list == .rows || list == .empty(.noAlerts)
-        return checked && connection == .connected && requests.isEmpty && ended.isEmpty
+        let isPairingWell = [nil, .info].contains(pairingLine?.severity)
+        return checked && connection == .connected && requests.isEmpty && ended.isEmpty && isPairingWell
     }
 
     let alerts: [PhoneAlert]
@@ -109,6 +115,9 @@ struct ReceiverScreen: View {
     var replies: Int = 0
     /// Opens the replies.
     var openReplies: () -> Void = {}
+    /// What there is to say of this iPhone's pairing (`PairingLine`, #453);
+    /// nil while it is paired.
+    var pairingLine: PhoneLine?
     /// Opens Settings.
     var openSettings: () -> Void = {}
 
@@ -237,6 +246,11 @@ struct ReceiverScreen: View {
                             .accessibilityLabel(Self.repliesLine(replies))
                             .accessibilityHint(Self.repliesHint)
                             .accessibilityAddTraits(.isButton)
+                        }
+                    }
+                    if let pairingLine {
+                        section(.pairingLine) {
+                            CaptionLine(line: pairingLine).outcomeLines().themedCard(castsShadow: false)
                         }
                     }
                     if connection.showsNoPushRow {
@@ -401,7 +415,7 @@ private struct ToolTile: View {
 /// said of an answer to it.
 private func previewLines(_ phase: RequestPhase, _ answer: RequestAnswer, minutes: Double) -> [AnswerLine] {
     let request = FixtureRequests.request(createdAt: .now.addingTimeInterval(-minutes * 60))
-    let line = AnswerLine.line(phase: phase, answer: answer, mayHaveLanded: nil, at: .now, biometric: .faceID)
+    let line = AnswerLine.line(phase: phase, answer: answer, mayHaveLanded: nil, at: .now, biometric: .faceID, key: .paired)
     return line.map { [AnswerLine(request: request, line: $0, hasEnded: !phase.isPending)] } ?? []
 }
 
@@ -416,6 +430,20 @@ private func previewLines(_ phase: RequestPhase, _ answer: RequestAnswer, minute
 #Preview("A prompt ended, its answer unconfirmed") {
     ReceiverScreen(alerts: FixtureSet.populated.alerts(now: .now), connection: .connected, fetch: .fetched,
                    answerLines: previewLines(.expired, .unconfirmed(.allow), minutes: 12))
+}
+
+/// An iPhone that was never paired (#453): a note, over the alerts.
+#Preview("Not paired") {
+    ReceiverScreen(alerts: FixtureSet.populated.alerts(now: .now), connection: .connected, fetch: .fetched,
+                   pairingLine: PairingLine.line(for: .unpaired(.neverPaired), .faceID))
+}
+
+/// Biometrics that changed since the pairing (#453): a warning, under the
+/// prompt that waits.
+#Preview("A prompt waiting, the pairing changed") {
+    ReceiverScreen(alerts: FixtureSet.populated.alerts(now: .now), connection: .connected, fetch: .fetched,
+                   requests: [FixtureRequests.request(createdAt: .now.addingTimeInterval(-120))],
+                   pairingLine: PairingLine.line(for: .enrollmentChanged, .faceID))
 }
 
 /// A live launch's first frame (no fixture launch can show it).

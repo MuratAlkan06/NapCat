@@ -140,7 +140,7 @@ private struct PromptPage: View {
                     Button(PendingRequestScreen.closeTitle) { dismiss() }
                 }
                 ToolbarItem(placement: .principal) {
-                    PromptTitle(line: status.flatMap { PendingRequestScreen.titleLine($0, at: now, biometric: inbox.biometry.kind) })
+                    PromptTitle(line: status.flatMap { PendingRequestScreen.titleLine($0, at: now, key: inbox.keyHealth, biometric: inbox.biometry.kind) })
                 }
             }
         }
@@ -172,7 +172,7 @@ struct PromptTitle: View {
         RequestStatus.pending(until: .distantFuture, note: .notConfirmed), .pending(until: .distantFuture, note: .unsigned),
         .pending(until: .distantFuture, note: .unsent), .pending(until: .distantFuture, note: .unconfirmed(.allow)),
         .confirming(.allow), .sending(.allow),
-    ].map { PendingRequestScreen.titleLine($0, at: .distantPast) }
+    ].map { PendingRequestScreen.titleLine($0, at: .distantPast, key: .paired) }
 
     /// The line's first word: what stands before its dash.
     static func word(of line: PhoneLine) -> String {

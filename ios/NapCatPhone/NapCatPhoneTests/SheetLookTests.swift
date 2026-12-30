@@ -227,7 +227,7 @@ import UIKit
                                          .confirming(.allow), .sending(.deny), .sent(.allow), .sent(.deny), .answered, .expired, .withdrawn]
         let notes: [RequestNote] = [.notConfirmed, .unsigned, .unsent, .unconfirmed(.allow), .unconfirmed(.deny)]
         var all: [(PhoneLine, String?)] = statuses.map { ($0.line(at: now), PendingRequestScreen.confirmationSymbol($0)) }
-        all += notes.compactMap { RequestStatus.pending(until: now, note: $0).note }.map { ($0, nil) }
+        all += notes.compactMap { RequestStatus.pending(until: now, note: $0).note(key: .paired) }.map { ($0, nil) }
         all += PairingCeremony.Failure.allCases.map { (PairingScreen.failureLine($0), nil) }
         all += ReplyWrite.allCases.compactMap { write in ReplyScreen.writeLine(write).map { ($0, ReplyScreen.confirmationSymbol(write)) } }
         all += ReplyStatusWord.allCases.map { (ReplyScreen.statusLine($0), ReplyScreen.confirmationSymbol($0)) }

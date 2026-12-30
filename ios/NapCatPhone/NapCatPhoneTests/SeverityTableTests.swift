@@ -8,7 +8,8 @@ import Testing
 /// reads "Warning" on one screen and "Error" on another. Every case of the
 /// prompt's, the pairing's and the reply's screens and of Settings is named
 /// with its class: a new case fails to compile here until it has one. The main
-/// screen's lines are in `AnswerLineTests`' table.
+/// screen's lines of an answer are in `AnswerLineTests`' table, and its lines of
+/// the pairing here, beside Settings' (#453).
 @MainActor @Suite struct SeverityTableTests {
     /// What this iPhone knows.
     enum Class: CaseIterable {
@@ -71,7 +72,9 @@ import Testing
         let soon: RequestStatus = .pending(until: now.addingTimeInterval(30), note: nil)
         var rows: [Row] = (OutcomeFeelTests.statuses() + [soon]).map { ($0.line(at: now), state($0)) }
         let notes: [RequestNote] = [.notConfirmed, .unsigned, .unsent, .unconfirmed(.allow), .unconfirmed(.deny)]
-        rows += notes.map { (RequestStatus.pending(until: now, note: $0).note, note($0)) }
+        // AMENDED (#453, deliberate): each note for every state of the pairing,
+        // so each of Unsigned's three sentences (was: one note for each).
+        for health in SettingsScreenTests.healths { rows += notes.map { (RequestStatus.pending(until: now, note: $0).note(key: health), note($0)) } }
         for kind in BiometryKind.allCases.map(Optional.init) + [nil] {
             rows.append((PendingRequestScreen.answersUnavailable(kind), .blocked))
             for reason in [PhoneKeyring.UnpairedReason.neverPaired, .enrollmentChanged, .unreadable, .pairAgain] {
@@ -195,6 +198,13 @@ import Testing
         return rows
     }
 
+    // MARK: The main screen
+
+    /// What it says of the pairing (#453): Settings' own classes.
+    static func mainScreen() -> [Row] {
+        AnswerLineTests.kinds.flatMap { kind in SettingsScreenTests.healths.map { (PairingLine.line(for: $0, kind), health($0)) } }
+    }
+
     // MARK: The table
 
     /// Each line has its class's severity, on every screen; each class is met;
@@ -202,7 +212,7 @@ import Testing
     /// here, begins with "Error" for VoiceOver.
     @Test func eachLineHasItsClassesSeverity() throws {
         let screens: [(name: String, rows: [Row])] = [("a prompt", try Self.prompt()), ("a pairing", Self.pairing()), ("a reply", Self.reply()),
-                                                      ("Settings", Self.settings())]
+                                                      ("Settings", Self.settings()), ("the main screen", Self.mainScreen())]
         var met: Set<Class> = []
         for (name, rows) in screens {
             for (line, is_) in rows {
@@ -220,7 +230,7 @@ import Testing
     /// an ended prompt whose answer was not sent, on the main screen alone
     /// (`AnswerLineTests.anEndedPromptsLineHasItsNotesSeverity`).
     @Test func theSameWordsHaveOneSeverity() throws {
-        let lines: [PhoneLine] = (try Self.prompt() + Self.pairing() + Self.reply() + Self.settings()).compactMap(\.line)
+        let lines: [PhoneLine] = (try Self.prompt() + Self.pairing() + Self.reply() + Self.settings() + Self.mainScreen()).compactMap(\.line)
         let severities: [String: Set<PhoneSeverity>] = Dictionary(grouping: lines, by: \.text).mapValues { Set($0.map(\.severity)) }
         #expect(severities.count > 60, "\(severities.count)")
         for (text, found) in severities { #expect(found.count == 1, "\(text): \(found)") }

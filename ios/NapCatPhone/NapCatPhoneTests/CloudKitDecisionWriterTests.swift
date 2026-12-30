@@ -362,7 +362,7 @@ final class ScriptedApprovalDatabase: CloudKitApprovalDatabase, @unchecked Senda
         #expect(world.database.submitted.count == 1)
         let status: RequestStatus = try #require(world.inbox.status(of: world.request.id))
         #expect(status == .pending(until: world.request.expiresAt, note: .unsent))
-        #expect(status.note?.text.hasPrefix("Unsent — ") == true)
+        #expect(status.note(key: world.inbox.keyHealth)?.text.hasPrefix("Unsent — ") == true)
         #expect(status.answers == ApprovalWire.Verdict.allCases)
     }
 

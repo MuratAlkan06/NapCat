@@ -30,9 +30,12 @@ import UIKit
     /// function (was: a flag of its own set by each).
     /// AMENDED (#437, deliberate): and what the screen says of each answer,
     /// read for now (was: the prompts and the way to open one).
+    /// AMENDED (#453, deliberate): and what it says of the pairing, from the key
+    /// state the inbox holds (was: nothing of it).
     static let stack = "NavigationStack { ReceiverScreen(alerts: feed.alerts, connection: feed.connection, fetch: feed.fetch, "
         + "requests: inbox.pendingRequests, open: { hear(.chosen(.prompt($0.id))) }, answerLines: inbox.answerLines(at: .now), "
         + "replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { hear(.chosen(.replies)) }, "
+        + "pairingLine: PairingLine.line(for: inbox.keyHealth, inbox.biometry.kind), "
         + "openSettings: { hear(.chosen(.settings)) })"
     static let noBar = ".toolbar(.hidden, for: .navigationBar) }"
     /// The gear's way through the screen: its header is there whatever the

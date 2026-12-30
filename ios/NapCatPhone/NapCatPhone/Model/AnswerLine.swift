@@ -18,13 +18,14 @@ struct AnswerLine: Identifiable, Equatable, Sendable {
     var id: PromptID { request.id }
 
     /// The line for where a prompt stands and what became of the answer to
-    /// it; nil when there is nothing to say.
+    /// it, on an iPhone whose pairing stands as `key` says; nil when there is
+    /// nothing to say.
     static func line(phase: RequestPhase, answer: RequestAnswer, mayHaveLanded: ApprovalWire.Verdict?, at now: Date,
-                     biometric: BiometryKind?) -> PhoneLine? {
+                     biometric: BiometryKind?, key: PhoneKeyring.Health) -> PhoneLine? {
         switch phase {
         case .pending:
             let status = RequestStatus(phase: phase, answer: answer, mayHaveLanded: mayHaveLanded)
-            if case .pending = status { return status.note }
+            if case .pending = status { return status.note(key: key) }
             return status.line(at: now, biometric: biometric)
         case .expired: return ended("Expired", answer: answer, mayHaveLanded: mayHaveLanded)
         case .withdrawn: return ended("Withdrawn", answer: answer, mayHaveLanded: mayHaveLanded)
@@ -60,7 +61,7 @@ extension RequestInbox {
         requests.compactMap { request in
             guard let entry = entries[request.id], let phase = phase(of: request.id, at: now),
                   let line = AnswerLine.line(phase: phase, answer: entry.answer, mayHaveLanded: entry.mayHaveLanded, at: now,
-                                             biometric: biometry.kind) else { return nil }
+                                             biometric: biometry.kind, key: keyHealth) else { return nil }
             return AnswerLine(request: request, line: line, hasEnded: !phase.isPending)
         }
     }

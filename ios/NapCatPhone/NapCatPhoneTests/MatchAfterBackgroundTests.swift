@@ -286,7 +286,7 @@ final class CountedKeyStore: SigningKeyStore, @unchecked Sendable {
         world.theMatchIsSpentUnused("\(verdict)")
         #expect(world.answer == .notConfirmed)
         #expect(world.status == .pending(until: world.request.expiresAt, note: .notConfirmed))
-        #expect(world.status?.note == AnswerLineTests.unverified && world.line == AnswerLineTests.unverified)
+        #expect(world.status?.note(key: world.inbox.keyHealth) == AnswerLineTests.unverified && world.line == AnswerLineTests.unverified)
         #expect(world.inbox.pendingRequests == [world.request] && world.status?.answers == Verdict.allCases)
         try await world.isSignedAndSaved(verdict)
     }
@@ -579,7 +579,7 @@ final class CountedKeyStore: SigningKeyStore, @unchecked Sendable {
                 #expect(world.line == PhoneLine(text: "Expired — \(name) may have reached your Mac", severity: .warning))
             } else {
                 #expect(world.status == .pending(until: world.request.expiresAt, note: .unconfirmed(verdict)) && world.status?.answers == [verdict])
-                #expect(world.line == world.status?.note && world.line?.text.hasPrefix("Unconfirmed — \(name) ") == true)
+                #expect(world.line == world.status?.note(key: world.inbox.keyHealth) && world.line?.text.hasPrefix("Unconfirmed — \(name) ") == true)
             }
             #expect(world.log.all.contains("\(InboxLog.Code.spent.rawValue) 1") != ends)
         }
@@ -602,7 +602,10 @@ final class CountedKeyStore: SigningKeyStore, @unchecked Sendable {
         #expect(world.inbox.keyHealth == .paired)
         world.gate.confirmFirst()
         await task.value
-        #expect(world.answer == .unsigned && world.status?.note == AnswerLineTests.unsigned && world.line == AnswerLineTests.unsigned)
+        // AMENDED (#453, deliberate): the note says to pair again, since each of
+        // the two leaves the phone unpaired (was: to try again).
+        let note: PhoneLine? = world.status?.note(key: world.inbox.keyHealth)
+        #expect(world.answer == .unsigned && note == AnswerLineTests.unsignedPairAgain && world.line == AnswerLineTests.unsignedPairAgain)
         #expect(world.inbox.keyHealth == .unpaired(unpairsItself ? .enrollmentChanged : .neverPaired), "read again")
         #expect(world.saves.handed.isEmpty && world.gate.matches.last?.isValid == false)
         #expect(world.log.all.isEmpty, "nothing was signed: \(world.log.all)")

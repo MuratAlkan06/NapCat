@@ -225,7 +225,7 @@ extension RootSheetTests {
         note()
 
         let last: RequestStatus = try #require(root.inbox.status(of: id))
-        let expected: String = PendingRequestScreen.titleLine(last, at: now, biometric: .faceID)?.spoken ?? PendingRequestScreen.title
+        let expected: String = PendingRequestScreen.titleLine(last, at: now, key: root.inbox.keyHealth, biometric: .faceID)?.spoken ?? PendingRequestScreen.title
         let said: Bool = try await Accessible.wait(root.live) { Accessible.headings(root.live.window).contains { $0.accessibilityLabel == expected } }
         #expect(said, "\(ending): the sheet's title reads '\(expected)'")
         found.title = expected
@@ -367,7 +367,7 @@ extension RootSheetTests {
         let severityWord: String = line.severity == .error ? "Error: " : "Warning: "
         let warned: [NSObject] = listed.filter { ($0.accessibilityLabel ?? "").hasPrefix(severityWord) }
         #expect(warned.count == (waits ? 1 : 0), "\(what): its own row alone: \(words)")
-        if waits { #expect(root.inbox.status(of: id)?.note == line, "\(what): what its sheet says") }
+        if waits { #expect(root.inbox.status(of: id)?.note(key: root.inbox.keyHealth) == line, "\(what): what its sheet says") }
 
         // The line's glyph is drawn, under the prompt's card while it waits.
         let glyph: [CGFloat] = try await root.glyph(line.severity)
