@@ -59,24 +59,31 @@ import UIKit
     // MARK: Where the cat sits, and when he may groom (#409)
 
     @MainActor static func screen(_ connection: ConnectionState, _ fetch: FetchStatus = .fetched, listed: Bool = true,
-                                  waiting: Bool = false, ended: Bool = false, replies: Int = 0) -> ReceiverScreen {
+                                  waiting: Bool = false, ended: Bool = false, replies: Int = 0, pairing: PhoneLine? = nil) -> ReceiverScreen {
         ReceiverScreen(alerts: listed ? [ListStateTests.row] : [], connection: connection, fetch: fetch,
                        requests: waiting ? [Self.waiting("Bash", project: "napcat", minutesAgo: 2)] : [],
-                       answerLines: ended ? [AnswerLineTests.ended(Self.waiting("Write", project: "napcat", minutesAgo: 12))] : [], replies: replies)
+                       answerLines: ended ? [AnswerLineTests.ended(Self.waiting("Write", project: "napcat", minutesAgo: 12))] : [], replies: replies,
+                       pairingLine: pairing)
     }
 
     /// On the first block there is, in the order they stand in; on none
     /// while the list is empty, whose own cat sits on the floor.
+    /// AMENDED (#453, deliberate): the pairing's line is one block more, under
+    /// the replies and over the no-push card (was: the replies, then that card).
     @Test @MainActor func theCatSitsOnTheFirstBlock() {
+        let lines: [PhoneLine?] = [nil, PairingLineTests.note, PairingLineTests.warning]
         for connection in ConnectionState.allCases {
             let last: ReceiverScreen.Block = connection == .pushNotSetUp ? .noPush : .days
             for (waiting, ended) in [(false, false), (true, false), (false, true), (true, true)] {
-                for replies in [0, 2] {
-                    let below: ReceiverScreen.Block = ended ? .ended : replies > 0 ? .replies : last
+                for (replies, line) in [0, 2].flatMap({ count in lines.map { (count, $0) } }) {
+                    let under: ReceiverScreen.Block = line == nil ? last : .pairingLine
+                    let below: ReceiverScreen.Block = ended ? .ended : replies > 0 ? .replies : under
                     let want: ReceiverScreen.Block = connection == .notificationsOff ? .permission : waiting ? .waiting : below
-                    let what = "\(connection) \(waiting) \(ended) \(replies)"
-                    #expect(Self.screen(connection, waiting: waiting, ended: ended, replies: replies).seat == want, "\(what)")
-                    #expect(Self.screen(connection, listed: false, waiting: waiting, ended: ended, replies: replies).seat == nil, "\(what)")
+                    let what = "\(connection) \(waiting) \(ended) \(replies) \(line?.text ?? "paired")"
+                    let (screen, empty) = (Self.screen(connection, waiting: waiting, ended: ended, replies: replies, pairing: line),
+                                           Self.screen(connection, listed: false, waiting: waiting, ended: ended, replies: replies, pairing: line))
+                    #expect(screen.seat == want, "\(what)")
+                    #expect(empty.seat == nil, "\(what)")
                 }
             }
         }
@@ -85,12 +92,18 @@ import UIKit
     /// He grooms only while all is well: connected, no failed query, no
     /// prompt waiting, and no line of one that has ended (#437). While checking
     /// and in every state of trouble he sits.
+    /// AMENDED (#453, deliberate): beside a warning about the pairing he sits
+    /// too, and a note about it leaves him as he is (was: neither was there).
     @Test @MainActor func theCatGroomsOnlyWhileAllIsWell() {
         for listed in [false, true] {
             #expect(Self.screen(.connected, listed: listed).allIsWell)
             #expect(Self.screen(.connected, listed: listed, replies: 2).allIsWell)
             #expect(!Self.screen(.connected, listed: listed, waiting: true).allIsWell, "a prompt waits")
             #expect(!Self.screen(.connected, listed: listed, ended: true).allIsWell, "a prompt's answer did not go out")
+            for (key, line) in PairingLineTests.table(.faceID) {
+                #expect(Self.screen(.connected, listed: listed, pairing: line).allIsWell == (line?.severity != .warning), "\(key)")
+                #expect(!Self.screen(.connected, listed: listed, waiting: true, pairing: line).allIsWell, "\(key), and a prompt waits")
+            }
             #expect(!Self.screen(.connected, .failed, listed: listed).allIsWell, "the query failed")
             for connection in ConnectionState.allCases where connection != .connected {
                 for fetch in FetchStatus.allCases { #expect(!Self.screen(connection, fetch, listed: listed).allIsWell, "\(connection) \(fetch)") }
@@ -120,9 +133,12 @@ import UIKit
         // the cat on the first of them alone.
         // AMENDED (#437, deliberate): one shelf more, over the ended prompts'
         // lines, between the waiting ones' and the replies' (was: five).
+        // AMENDED (#453, deliberate): one shelf more, over the pairing's line,
+        // between the replies' and the no-push card's (was: six).
         let shelves: [String] = ["if connection.showsPermissionRow { section(.permission) { PermissionRow()",
                                  "if !requests.isEmpty { section(.waiting, Self.waitingHeader)", "if !ended.isEmpty { section(.ended) {",
                                  "if replies > 0 { section(.replies, Self.repliesHeader)",
+                                 "if let pairingLine { section(.pairingLine) { CaptionLine(line: pairingLine)",
                                  "if connection.showsNoPushRow { section(.noPush) { NoPushRow()",
                                  "case .rows, .staleRows: AlertDays(alerts: alerts) { day, isFirst in shelf(day, holdsCat: isFirst && seat == .days) }"]
         for shelf in shelves { #expect(CloudKitStructureTests.occurrences(of: shelf, in: screen) == 1, "\(shelf)") }
@@ -295,9 +311,12 @@ import UIKit
     /// root's one function (was: a flag of its own set by each).
     /// AMENDED (#437, deliberate): the screen is handed what it says of each
     /// answer, read for now (was: the prompts and the way to open one).
+    /// AMENDED (#453, deliberate): and what it says of the pairing, from the key
+    /// state the inbox holds (was: nothing of it).
     static let pull = "ReceiverScreen(alerts: feed.alerts, connection: feed.connection, fetch: feed.fetch, "
         + "requests: inbox.pendingRequests, open: { hear(.chosen(.prompt($0.id))) }, answerLines: inbox.answerLines(at: .now), "
         + "replies: inbox.replies?.cards(at: .now).count ?? 0, openReplies: { hear(.chosen(.replies)) }, "
+        + "pairingLine: PairingLine.line(for: inbox.keyHealth, inbox.biometry.kind), "
         + "openSettings: { hear(.chosen(.settings)) }) .refreshable { await feed.pullToRefresh() await inbox.syncPrompts(switchedOn: approvals) "
         + "await inbox.replies?.sync(switchedOn: repliesOn) }"
 
@@ -403,9 +422,12 @@ import UIKit
         // read lie flat.
         // AMENDED (#437, deliberate): five cards, three of them flat: an ended
         // prompt's line has one, only read (was: four, two of them flat).
-        for (card, count) in [(".themedCard(", 5), (".themedCard(castsShadow: false)", 3), (".themedCard(fill: theme.accent)", 1), (".themedCard()", 1)]
+        // AMENDED (#453, deliberate): six cards, four of them flat: the
+        // pairing's line has one, only read (was: five, three of them flat).
+        for (card, count) in [(".themedCard(", 6), (".themedCard(castsShadow: false)", 4), (".themedCard(fill: theme.accent)", 1), (".themedCard()", 1)]
             where CloudKitStructureTests.occurrences(of: card, in: code) != count {
-            failures.append("five cards: the permission row, an ended prompt and the no-push row, flat, a waiting prompt and the replies (each inside its button)")
+            failures.append("six cards: the permission row, an ended prompt, the pairing's line and the no-push row, flat, a waiting prompt and the replies "
+                            + "(each inside its button)")
         }
         return failures
     }

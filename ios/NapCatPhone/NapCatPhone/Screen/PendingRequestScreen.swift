@@ -198,8 +198,8 @@ struct PendingRequestScreen: View {
     /// request carries one, the state line while an answer is under way; nil
     /// otherwise, when the title is the sheet's own. The title says its first
     /// word, and VoiceOver reads all of it (`PromptTitle`).
-    nonisolated static func titleLine(_ status: RequestStatus, at now: Date, biometric: BiometryKind? = nil) -> PhoneLine? {
-        if let note = status.note { return note }
+    nonisolated static func titleLine(_ status: RequestStatus, at now: Date, key: PhoneKeyring.Health, biometric: BiometryKind? = nil) -> PhoneLine? {
+        if let note = status.note(key: key) { return note }
         switch status {
         case .confirming, .sending: return status.line(at: now, biometric: biometric)
         case .pending, .sent, .answered, .expired, .withdrawn: return nil
@@ -211,18 +211,18 @@ struct PendingRequestScreen: View {
     /// request carries one it did not carry just before, so the owner learns
     /// why the answer did not go out, or that it may have and only that one
     /// can be sent again (#154, #422); nothing otherwise.
-    nonisolated static func announcement(from old: RequestStatus, to new: RequestStatus, at now: Date) -> String? {
+    nonisolated static func announcement(from old: RequestStatus, to new: RequestStatus, at now: Date, key: PhoneKeyring.Health) -> String? {
         guard old != new else { return nil }
         if case .sent = new { return new.line(at: now).spoken }
-        guard let note = new.note, note != old.note else { return nil }
+        guard let note = new.note(key: key), note != old.note(key: key) else { return nil }
         return note.spoken
     }
 
     /// The haptic of what is announced (`announcement`), and of nothing else:
     /// a success for Sent alone, and for a note its own severity's.
-    nonisolated static func feel(from old: RequestStatus, to new: RequestStatus, at now: Date) -> OutcomeFeel? {
-        guard announcement(from: old, to: new, at: now) != nil else { return nil }
-        return OutcomeFeel(new.note ?? new.line(at: now), isConfirmation: confirmationSymbol(new) != nil)
+    nonisolated static func feel(from old: RequestStatus, to new: RequestStatus, at now: Date, key: PhoneKeyring.Health) -> OutcomeFeel? {
+        guard announcement(from: old, to: new, at: now, key: key) != nil else { return nil }
+        return OutcomeFeel(new.note(key: key) ?? new.line(at: now), isConfirmation: confirmationSymbol(new) != nil)
     }
 
     /// Which answers the screen offers: both, or after iCloud left an
@@ -380,7 +380,7 @@ struct PendingRequestScreen: View {
                 promptCard
                 answers
                 VStack(alignment: .leading, spacing: theme.rowGap) {
-                    if let note = status.note {
+                    if let note = status.note(key: key) {
                         CaptionLine(line: note)
                             .accessibilitySortPriority(Self.readingPriority(note))
                     }
@@ -425,12 +425,12 @@ struct PendingRequestScreen: View {
         .background(theme.ground.ignoresSafeArea())
         .tint(theme.accent)
         .onChange(of: status) { old, new in
-            guard let text = Self.announcement(from: old, to: new, at: now) else { return }
+            guard let text = Self.announcement(from: old, to: new, at: now, key: key) else { return }
             var spoken = AttributedString(text)
             spoken.accessibilitySpeechAnnouncementPriority = .high
             AccessibilityNotification.Announcement(spoken).post()
         }
-        .outcomeFeel(of: status) { Self.feel(from: $0, to: $1, at: now) }
+        .outcomeFeel(of: status) { Self.feel(from: $0, to: $1, at: now, key: key) }
     }
 
     /// The tool, the project and the command, the whole command drawn with

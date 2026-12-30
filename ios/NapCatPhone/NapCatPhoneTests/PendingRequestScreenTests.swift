@@ -36,6 +36,9 @@ import UIKit
         return .pending(until: until.addingTimeInterval(-60), note: note)
     }
 
+    /// Every note, for each state of the pairing (#453).
+    static let everyNote: [PhoneLine] = everyStatus.flatMap { status in SettingsScreenTests.healths.compactMap { status.note(key: $0) } }
+
     // MARK: The words
 
     /// Every line the screen can show is in the caption register: one state
@@ -48,7 +51,7 @@ import UIKit
         + BiometryKind.allCases.map(PendingRequestScreen.enrollmentChanged)
 
     @Test func everyLineIsInTheCaptionRegister() {
-        var lines = Self.everyStatus.map { $0.line(at: Self.now) } + Self.everyStatus.compactMap(\.note)
+        var lines = Self.everyStatus.map { $0.line(at: Self.now) } + Self.everyNote
         lines += Self.everyUnavailableLine + Self.everyPairingLine
         lines += Self.everyStatus.flatMap { status in BiometryKind.allCases.map { status.line(at: Self.now, biometric: $0) } }
         lines.append(RequestStatus.pending(until: Self.now.addingTimeInterval(30), note: nil).line(at: Self.now))
@@ -92,13 +95,23 @@ import UIKit
                 == "Unavailable — answering needs Face ID; answer on your Mac")
         #expect(PendingRequestScreen.answersUnavailable(nil).text
                 == "Unavailable — this iPhone can't confirm answers with biometrics; answer on your Mac")
-        #expect(RequestStatus.pending(until: Self.now, note: .notConfirmed).note?.text
+        #expect(RequestStatus.pending(until: Self.now, note: .notConfirmed).note(key: .paired)?.text
                 == "Unverified — your answer wasn't confirmed, so nothing was sent")
-        #expect(RequestStatus.pending(until: Self.now, note: .unsigned).note?.text
-                == "Unsigned — this iPhone couldn't sign your answer, so nothing was sent; try again")
-        #expect(RequestStatus.pending(until: Self.now, note: .unconfirmed(.allow)).note?.text
+        // AMENDED (#453, deliberate): what to do next follows where the pairing
+        // stands (was: "try again" for every state).
+        let unsigned: RequestStatus = .pending(until: Self.now, note: .unsigned)
+        for key in [PhoneKeyring.Health.paired, .enrollmentChanged] {
+            #expect(unsigned.note(key: key)?.text == "Unsigned — this iPhone couldn't sign your answer, so nothing was sent; try again")
+        }
+        for reason in [PhoneKeyring.UnpairedReason.neverPaired, .enrollmentChanged, .pairAgain] {
+            #expect(unsigned.note(key: .unpaired(reason))?.text
+                    == "Unsigned — this iPhone couldn't sign your answer, so nothing was sent; pair again with your Mac")
+        }
+        #expect(unsigned.note(key: .unpaired(.unreadable))?.text
+                == "Unsigned — this iPhone couldn't sign your answer, so nothing was sent; answer on your Mac")
+        #expect(RequestStatus.pending(until: Self.now, note: .unconfirmed(.allow)).note(key: .paired)?.text
                 == "Unconfirmed — Allow may already have reached your Mac; only Allow can be sent again")
-        #expect(RequestStatus.pending(until: Self.now, note: .unconfirmed(.deny)).note?.text
+        #expect(RequestStatus.pending(until: Self.now, note: .unconfirmed(.deny)).note(key: .paired)?.text
                 == "Unconfirmed — Deny may already have reached your Mac; only Deny can be sent again")
         // AMENDED (#442, deliberate): what to do with this prompt, then how to
         // answer here (was: the same two facts the other way round).
@@ -180,7 +193,7 @@ import UIKit
     /// Never "Allowed" or "Approved": a saved answer is sent, and only the
     /// Mac can say what it did with it.
     @Test func noLineClaimsTheMacActed() {
-        let lines = Self.everyStatus.map { $0.line(at: Self.now).text } + Self.everyStatus.compactMap(\.note?.text)
+        let lines = Self.everyStatus.map { $0.line(at: Self.now).text } + Self.everyNote.map(\.text)
         for line in lines {
             for claim in ["Allowed", "Approved", "Denied", "Resolved", "Done"] {
                 #expect(!line.contains(claim), "'\(line)' claims the Mac acted")
@@ -190,7 +203,7 @@ import UIKit
 
     /// Every state reads differently in words alone.
     @Test func everyStateReadsDifferentlyWithoutColor() {
-        let words = Self.everyStatus.map { [$0.note?.text ?? "", $0.line(at: Self.now).text].joined(separator: "|") }
+        let words = Self.everyStatus.map { [$0.note(key: .paired)?.text ?? "", $0.line(at: Self.now).text].joined(separator: "|") }
         #expect(Set(words).count == Self.everyStatus.count)
     }
 
@@ -205,10 +218,10 @@ import UIKit
     /// AMENDED (#442, deliberate): an answer this iPhone could not sign or
     /// save is an error (was: a warning).
     @Test func severitiesMatchWhatHappened() {
-        #expect(RequestStatus.pending(until: Self.now, note: .unsigned).note?.severity == .error)
-        #expect(RequestStatus.pending(until: Self.now, note: .unsent).note?.severity == .error)
-        #expect(RequestStatus.pending(until: Self.now, note: .notConfirmed).note?.severity == .warning)
-        #expect(RequestStatus.pending(until: Self.now, note: .unconfirmed(.allow)).note?.severity == .warning)
+        #expect(RequestStatus.pending(until: Self.now, note: .unsigned).note(key: .paired)?.severity == .error)
+        #expect(RequestStatus.pending(until: Self.now, note: .unsent).note(key: .paired)?.severity == .error)
+        #expect(RequestStatus.pending(until: Self.now, note: .notConfirmed).note(key: .paired)?.severity == .warning)
+        #expect(RequestStatus.pending(until: Self.now, note: .unconfirmed(.allow)).note(key: .paired)?.severity == .warning)
         #expect(RequestStatus.expired.line(at: Self.now).severity == .info)
         #expect(RequestStatus.withdrawn.line(at: Self.now).severity == .info)
         #expect(RequestStatus.sent(.allow).line(at: Self.now).severity == .nominal)
@@ -401,7 +414,7 @@ import UIKit
         for (resend, twin) in zip(Self.everyResend, twins) {
             #expect(resend != twin && resend.afterUnconfirmed && !twin.afterUnconfirmed, "\(resend)")
             #expect(resend.line(at: Self.now, biometric: .faceID) == twin.line(at: Self.now, biometric: .faceID))
-            #expect(resend.note == nil && resend.answers.isEmpty && resend.resend == nil, "\(resend)")
+            #expect(resend.note(key: .paired) == nil && resend.answers.isEmpty && resend.resend == nil, "\(resend)")
             #expect(PendingRequestScreen.offer(for: resend, biometry: .available(.faceID), key: .paired) == .none)
             #expect(!PendingRequestScreen.mutesCard(resend) && PendingRequestScreen.showsFootnote(resend), "\(resend)")
             #expect(PendingRequestScreen.footnoteText(twin) == PendingRequestScreen.footnote, "\(twin)")
@@ -446,8 +459,8 @@ import UIKit
         let ifOpen: String = PendingRequestScreen.unconfirmedFootnote
         let footnotes: [String] = seen.map(PendingRequestScreen.footnoteText)
         #expect(footnotes == [usual, usual, usual, ifOpen, ifOpen, ifOpen, ifOpen])
-        let spoken: [String?] = zip(seen, seen.dropFirst()).map { PendingRequestScreen.announcement(from: $0, to: $1, at: clock.now) }
-        let note: String? = unconfirmed.note?.spoken
+        let spoken: [String?] = zip(seen, seen.dropFirst()).map { PendingRequestScreen.announcement(from: $0, to: $1, at: clock.now, key: inbox.keyHealth) }
+        let note: String? = unconfirmed.note(key: inbox.keyHealth)?.spoken
         // AMENDED (#422, deliberate): told again as the resend comes back to it
         // (was: once, as it first appeared).
         #expect(spoken == [nil, nil, note, nil, nil, note])
@@ -472,10 +485,12 @@ import UIKit
         let noted: RequestStatus = .pending(until: until, note: note)
         #expect(seen == [.pending(until: until, note: nil), .confirming(verdict), noted, .confirming(verdict), noted])
         let changes: [(RequestStatus, RequestStatus)] = Array(zip(seen, seen.dropFirst()))
-        let spoken: [String?] = changes.map { PendingRequestScreen.announcement(from: $0, to: $1, at: world.clock.now) }
-        #expect(noted.note != nil && spoken == [nil, noted.note?.spoken, nil, noted.note?.spoken])
-        let felt: [OutcomeFeel?] = changes.map { PendingRequestScreen.feel(from: $0, to: $1, at: world.clock.now) }
-        let own: OutcomeFeel? = noted.note.flatMap { OutcomeFeel($0, isConfirmation: false) }
+        let key: PhoneKeyring.Health = world.inbox.keyHealth
+        let says: PhoneLine? = noted.note(key: key)
+        let spoken: [String?] = changes.map { PendingRequestScreen.announcement(from: $0, to: $1, at: world.clock.now, key: key) }
+        #expect(says != nil && spoken == [nil, says?.spoken, nil, says?.spoken])
+        let felt: [OutcomeFeel?] = changes.map { PendingRequestScreen.feel(from: $0, to: $1, at: world.clock.now, key: key) }
+        let own: OutcomeFeel? = says.flatMap { OutcomeFeel($0, isConfirmation: false) }
         #expect(own != nil && felt == [nil, own, nil, own])
     }
 
@@ -539,20 +554,20 @@ import UIKit
     /// unconfirmed note alone, as it first appeared, #154); a resend under way
     /// is a state like any other here.
     @Test func theSentStateIsAnnouncedOnceAndANoteAsItComes() {
-        #expect(PendingRequestScreen.announcement(from: .sending(.allow), to: .sent(.allow), at: Self.now)
+        #expect(PendingRequestScreen.announcement(from: .sending(.allow), to: .sent(.allow), at: Self.now, key: .paired)
                 == "Sent — Allow is saved; your Mac hasn't confirmed it")
-        #expect(PendingRequestScreen.announcement(from: .sending(.deny), to: .sent(.deny), at: Self.now)
+        #expect(PendingRequestScreen.announcement(from: .sending(.deny), to: .sent(.deny), at: Self.now, key: .paired)
                 == "Sent — Deny is saved; your Mac hasn't confirmed it")
         // The same notes with another end: a note that stands is not told again.
         let states: [RequestStatus] = Self.everyStatus + Self.everyResend + Self.everyNoteToAnotherEnd
         var told: [String: Int] = [:]
         for old in states {
             for new in states {
-                let spoken = PendingRequestScreen.announcement(from: old, to: new, at: Self.now)
+                let spoken = PendingRequestScreen.announcement(from: old, to: new, at: Self.now, key: .paired)
                 if case .sent = new, old != new {
                     #expect(spoken?.hasPrefix("Sent — ") == true, "\(old) → \(new)")
                     #expect(spoken == new.line(at: Self.now).spoken, "\(old) → \(new)")
-                } else if let note = new.note, note != old.note {
+                } else if let note = new.note(key: .paired), note != old.note(key: .paired) {
                     #expect(spoken == note.spoken, "\(old) → \(new)")
                 } else {
                     #expect(spoken == nil, "\(old) → \(new) is announced")
@@ -582,20 +597,20 @@ import UIKit
         let firsts: [RequestStatus] = [.sending(verdict), .confirming(verdict), .pending(until: until, note: nil),
                                        .pending(until: until, note: .unsent)]
         for first in firsts {
-            #expect(PendingRequestScreen.announcement(from: first, to: unconfirmed, at: Self.now) == words, "\(first)")
+            #expect(PendingRequestScreen.announcement(from: first, to: unconfirmed, at: Self.now, key: .paired) == words, "\(first)")
         }
         let backs: [RequestStatus] = [.sending(verdict, afterUnconfirmed: true), .confirming(verdict, afterUnconfirmed: true)]
         for back in backs {
-            #expect(PendingRequestScreen.announcement(from: back, to: unconfirmed, at: Self.now) == words, "\(back)")
+            #expect(PendingRequestScreen.announcement(from: back, to: unconfirmed, at: Self.now, key: .paired) == words, "\(back)")
         }
         let later: RequestStatus = .pending(until: until.addingTimeInterval(-60), note: .unconfirmed(verdict))
         for standing in [unconfirmed, later] {
-            #expect(PendingRequestScreen.announcement(from: standing, to: unconfirmed, at: Self.now) == nil, "\(standing)")
+            #expect(PendingRequestScreen.announcement(from: standing, to: unconfirmed, at: Self.now, key: .paired) == nil, "\(standing)")
         }
         let nexts: [RequestStatus] = [.confirming(verdict, afterUnconfirmed: true), .sending(verdict, afterUnconfirmed: true),
                                       .answered, .expired, .withdrawn]
         for next in nexts {
-            #expect(PendingRequestScreen.announcement(from: unconfirmed, to: next, at: Self.now) == nil, "\(next)")
+            #expect(PendingRequestScreen.announcement(from: unconfirmed, to: next, at: Self.now, key: .paired) == nil, "\(next)")
         }
     }
 
@@ -1165,7 +1180,10 @@ import UIKit
         "VStack(alignment: .leading, spacing: theme.rowGap) { promptCard answers VStack(alignment: .leading, spacing: theme.rowGap) { "
             // AMENDED (#442, deliberate): each line with its reading priority
             // (was: the lines alone).
-            + "if let note = status.note { CaptionLine(line: note) .accessibilitySortPriority(Self.readingPriority(note)) } "
+            // AMENDED (#453, deliberate): the note for where the pairing stands,
+            // here, in the announcement below and in the canary that moves it
+            // (was: one note for every state).
+            + "if let note = status.note(key: key) { CaptionLine(line: note) .accessibilitySortPriority(Self.readingPriority(note)) } "
             + "stateLine .accessibilitySortPriority(Self.readingPriority(status.line(at: now, biometric: biometry.kind))) "
             + "if let caption = offer.caption { CaptionLine(line: caption) .outcomeLines(offer.answers == nil) "
             + ".accessibilitySortPriority(Self.readingPriority(caption)) } "
@@ -1212,7 +1230,7 @@ import UIKit
         ".foregroundStyle(muted ? theme.inkSecondary : theme.accent)",
         "let line = status.line(at: now, biometric: biometry.kind) if let symbol = Self.confirmationSymbol(status) {",
         "} else { CaptionLine(line: line) }",
-        ".onChange(of: status) { old, new in guard let text = Self.announcement(from: old, to: new, at: now) else { return } "
+        ".onChange(of: status) { old, new in guard let text = Self.announcement(from: old, to: new, at: now, key: key) else { return } "
             + "var spoken = AttributedString(text) spoken.accessibilitySpeechAnnouncementPriority = .high "
             + "AccessibilityNotification.Announcement(spoken).post() }",
         // AMENDED (#442, deliberate): each answer with its own glyph (was: the
@@ -1301,10 +1319,10 @@ import UIKit
                 .replacingOccurrences(of: "                promptCard\n                answers\n",
                                       with: "                promptCard\n                stateLine\n                answers\n"), style),
             ("the note before the answers", screen.replacingOccurrences(
-                of: "                    if let note = status.note {\n                        CaptionLine(line: note)\n" + Self.noteRead
+                of: "                    if let note = status.note(key: key) {\n                        CaptionLine(line: note)\n" + Self.noteRead
                     + "                    }\n", with: "")
                 .replacingOccurrences(of: "                promptCard\n                answers\n",
-                                      with: "                promptCard\n                if let note = status.note { CaptionLine(line: note) }\n                answers\n"),
+                                      with: "                promptCard\n                if let note = status.note(key: key) { CaptionLine(line: note) }\n                answers\n"),
              style),
             ("the kept room on the page's stack", screen.replacingOccurrences(of: Self.roomFrame, with: "")
                 .replacingOccurrences(of: "            .padding(.horizontal, theme.margin)\n",

@@ -125,14 +125,15 @@ enum RequestStatus: Equatable, Sendable {
     /// Why the last answer did not go out, or that one may have, over the
     /// state line; nil when there is nothing to say. An answer this iPhone
     /// could not sign or save is an error: nothing went out. One that was not
-    /// confirmed, and one that may have gone out, is a warning.
-    var note: PhoneLine? {
+    /// confirmed, and one that may have gone out, is a warning. What to do about
+    /// one it could not sign follows where its pairing stands (`key`, #453).
+    func note(key: PhoneKeyring.Health) -> PhoneLine? {
         guard case .pending(_, let note?) = self else { return nil }
         switch note {
         case .notConfirmed:
             return PhoneLine(text: "Unverified — your answer wasn't confirmed, so nothing was sent", severity: .warning)
         case .unsigned:
-            return PhoneLine(text: "Unsigned — this iPhone couldn't sign your answer, so nothing was sent; try again",
+            return PhoneLine(text: "Unsigned — this iPhone couldn't sign your answer, so nothing was sent; \(Self.nextStep(with: key))",
                              severity: .error)
         case .unsent:
             return PhoneLine(text: "Unsent — couldn't save your answer to iCloud; try again", severity: .error)
@@ -140,6 +141,18 @@ enum RequestStatus: Equatable, Sendable {
             let name: String = Self.name(verdict)
             return PhoneLine(text: "Unconfirmed — \(name) may already have reached your Mac; only \(name) can be sent again",
                              severity: .warning)
+        }
+    }
+
+    /// What to do about an answer this iPhone could not sign: try again only
+    /// while it keeps a paired key; pair again where only a new pairing helps;
+    /// and where the key could not be read, answer on the Mac, as the prompt's
+    /// own line says there.
+    private static func nextStep(with key: PhoneKeyring.Health) -> String {
+        switch key {
+        case .paired, .enrollmentChanged: return "try again"
+        case .unpaired(.neverPaired), .unpaired(.enrollmentChanged), .unpaired(.pairAgain): return "pair again with your Mac"
+        case .unpaired(.unreadable): return "answer on your Mac"
         }
     }
 

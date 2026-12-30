@@ -36,10 +36,10 @@ import UIKit
         let statuses: [RequestStatus] = Self.statuses() + PendingRequestScreenTests.everyNoteToAnotherEnd
         for old in statuses {
             for new in statuses {
-                let feel = PendingRequestScreen.feel(from: old, to: new, at: Self.now)
-                #expect((feel == nil) == (PendingRequestScreen.announcement(from: old, to: new, at: Self.now) == nil), "\(old) \(new)")
+                let feel = PendingRequestScreen.feel(from: old, to: new, at: Self.now, key: .paired)
+                #expect((feel == nil) == (PendingRequestScreen.announcement(from: old, to: new, at: Self.now, key: .paired) == nil), "\(old) \(new)")
                 if case .sent = new, old != new { #expect(feel == .success) } else { #expect(feel != .success, "\(old) \(new)") }
-                if let note = new.note, feel != nil { #expect(feel == OutcomeFeel(note, isConfirmation: false), "\(old) \(new)") }
+                if let note = new.note(key: .paired), feel != nil { #expect(feel == OutcomeFeel(note, isConfirmation: false), "\(old) \(new)") }
                 if let feel { felt[feel, default: 0] += 1 }
             }
         }
@@ -244,7 +244,9 @@ import UIKit
                                                               rule: "one place plays a haptic")
         failures += CloudKitStructureTests.appSiteFailures(#"\boutcomeFeel\b"#, in: code, allowed: CloudKitStructureTests.appSites([
             "Screen/OutcomeFeel.swift": ["func outcomeFeel<Value: Equatable>(of value: Value, _ feel: @escaping (_ old: Value, _ new: Value) -> OutcomeFeel?) -> some View {": 1],
-            "Screen/PendingRequestScreen.swift": [".outcomeFeel(of: status) { Self.feel(from: $0, to: $1, at: now) }": 1],
+            // AMENDED (#453, deliberate): told where the pairing stands, as the
+            // announcement is (was: the two states and the time).
+            "Screen/PendingRequestScreen.swift": [".outcomeFeel(of: status) { Self.feel(from: $0, to: $1, at: now, key: key) }": 1],
             "Screen/PairingScreen.swift": [".outcomeFeel(of: phase) { Self.feel(from: $0, to: $1, camera: camera, biometry: biometry) }": 1],
             "Screen/ReplyScreen.swift": [".outcomeFeel(of: cards) { Self.feel(from: $0, to: $1) }": 1],
             "Settings/SettingsScreen.swift": [".outcomeFeel(of: stop?.phase) { Self.stopFeel(from: $0, to: $1) }": 1],

@@ -220,7 +220,10 @@ enum MacCheck {
         "Live/SecureEnclaveSigner.swift": ["func sign(_ message: [UInt8], with keyData: Data, match: any BiometricMatch) -> SigningOutcome {": 1],
         "Fixtures/SoftwareEnclave.swift": ["func sign(_ message: [UInt8], with keyData: Data, match: any BiometricMatch) -> SigningOutcome {": 1],
         "Model/RequestInbox.swift": [inboxSigning: 1],
-        "Model/RequestStatus.swift": ["return PhoneLine(text: \"Unsigned — this iPhone couldn't sign your answer, so nothing was sent; try again\",": 1],
+        // AMENDED (#453, deliberate): the sentence ends in what to do next, by
+        // where the pairing stands (was: "try again" for every state).
+        "Model/RequestStatus.swift": ["return PhoneLine(text: \"Unsigned — this iPhone couldn't sign your answer, so nothing was sent; "
+                                      + "\\(Self.nextStep(with: key))\",": 1],
         "Screen/PairingScreen.swift": ["case .notSigned: \"Unsigned — this iPhone couldn't sign with its new key, so nothing was saved\"": 1],
         // AMENDED (#362): the reply signer, the one other signer of the
         // committed key (a reply is signed by the paired key, after one

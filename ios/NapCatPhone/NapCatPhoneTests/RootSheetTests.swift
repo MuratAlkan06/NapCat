@@ -245,12 +245,15 @@ import UIKit
     static let nextBody = "switch event { case .launched(let first): first case .chosen(let chosen): chosen case .tapped(let asked): shown ?? asked "
         + "case .read(let prompt): shown ?? .prompt(prompt) case .closed: nil case .left: if case .prompt = shown { nil } else { shown } }"
     /// Each line of the root that names its value.
+    /// AMENDED (#453, deliberate): one line more, which says that the main
+    /// screen is in view: no sheet up and the app active (was: five).
     static let valueSites: [String: [String: Int]] = ["NapCatPhoneApp.swift": [
         "@State private var sheet: RootSheet?": 1,
         "sheet = RootSheet.next(sheet, after: event)": 2,
         SettingsReachabilityTests.sheetLine: 1,
         PushWiringTests.closeHead: 1,
         ".onChange(of: sheet != nil, initial: true) { _, isUp in": 1,
+        ".onChange(of: sheet == nil && scenePhase == .active) { _, isInView in": 1,
     ]]
     /// Each way in, and the close.
     /// AMENDED (#435, deliberate): eight lines, with the app entering the

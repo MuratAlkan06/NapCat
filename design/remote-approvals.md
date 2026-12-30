@@ -1866,6 +1866,19 @@ buttons, and its inbox refuses an answer before it asks for a match.
   hears the severity first. The lines are read from the inbox's
   entries: nothing new is stored, and the main screen gets no new
   control.
+- **What the main screen says of the pairing (#453).** For each
+  state of this iPhone's pairing that Settings' status does not call
+  "Paired", the main screen has a line with an icon and words. The
+  line has the severity that status has: a note where the status is
+  "Not paired", a warning in every other case. The line says the next
+  step, and VoiceOver hears the severity first. It stands under the
+  prompts and the replies, so neither moves as it comes or goes. It
+  is read from the key state the inbox holds, and that state is read
+  again each time the main screen comes into view (no sheet up, the
+  app active). It asks for no match, nothing new is stored, and it is
+  no control. Where only a new pairing helps, the Unsigned note says
+  to pair again; where the key could not be read, it says to answer
+  on the Mac.
 - **An answer's match once the app has entered the background (#445).**
   Once the app has entered the background, a Face ID or Touch ID match
   that arrives for an answer signs nothing: the match is spent, the

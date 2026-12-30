@@ -126,6 +126,14 @@ an error where this iPhone could not sign or save it. The line stays
 while the app holds the prompt. VoiceOver hears the severity before the
 row.
 
+For each state of the **pairing** that Settings' **Status** does not
+call **Paired**, a line under the prompts and the replies says so, with
+that status's severity: a note where the status is **Not paired**, a
+warning in every other case. It has an icon and says what to do next.
+Where only pairing again helps, **Unsigned** says so too; where the key
+could not be read, it says to answer on your Mac. **Pair with Mac** is in
+Settings.
+
 The **cat** is the one in the Mac's menu bar, solid, in one tint. On an
 empty list he sits large on a floor line, with the message under him. On a
 list he sits, 58 pt tall, on the top edge of the first card or block,
@@ -163,6 +171,8 @@ Face ID or Touch ID (slice S-PAIR-B: every answer is signed); with none
 enrolled neither is offered. `unpaired` shows a pending prompt on a phone
 with no paired key (no answer is offered), and `changed` one whose
 biometrics changed since it paired. It leaves the alert list's source alone.
+In a launch without it, the main screen's pairing line is about this
+device's own key.
 
 `-NapCatPairing` opens the launch on the pairing screen (slice S-PAIR-B)
 over a fixture ceremony: a software key in memory, a fixture writer and a

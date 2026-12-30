@@ -30,7 +30,7 @@ import UIKit
     @Test func theTitleSaysTheFirstWordOfItsLine() {
         var words: Set<String> = []
         for status in Self.statuses {
-            let line: PhoneLine? = PendingRequestScreen.titleLine(status, at: Self.now, biometric: .faceID)
+            let line: PhoneLine? = PendingRequestScreen.titleLine(status, at: Self.now, key: .paired, biometric: .faceID)
             let expected: String?
             switch status {
             case .pending(_, nil), .sent, .answered, .expired, .withdrawn: expected = nil
@@ -43,8 +43,8 @@ import UIKit
             }
             #expect(line.map(PromptTitle.word) == expected, "\(status)")
             guard let line, let expected else { continue }
-            #expect(line == status.note ?? status.line(at: Self.now, biometric: .faceID), "\(status): the line itself")
-            #expect(line.severity == status.note?.severity ?? .nominal, "\(status)")
+            #expect(line == status.note(key: .paired) ?? status.line(at: Self.now, biometric: .faceID), "\(status): the line itself")
+            #expect(line.severity == status.note(key: .paired)?.severity ?? .nominal, "\(status)")
             #expect(line.text.hasPrefix(expected + " — ") && ListStateTests.captionRegisterFailures(line.text).isEmpty, "one word: \(line.text)")
             words.insert(expected)
         }
@@ -165,6 +165,8 @@ import UIKit
         var sheet: UIViewController? { live.window.rootViewController?.presentedViewController }
 
         var status: RequestStatus? { inbox.status(of: id) }
+        /// The note the request carries, as its sheet says it.
+        var note: PhoneLine? { status?.note(key: inbox.keyHealth) }
 
         /// What can come next.
         enum Step { case answered, refused, matched, unsigned, unsaved, unconfirmed, saved }
@@ -191,7 +193,7 @@ import UIKit
         }
 
         /// The line the title stands for now.
-        var line: PhoneLine? { status.flatMap { PendingRequestScreen.titleLine($0, at: clock.now, biometric: .faceID) } }
+        var line: PhoneLine? { status.flatMap { PendingRequestScreen.titleLine($0, at: clock.now, key: inbox.keyHealth, biometric: .faceID) } }
     }
 
     /// One sheet through every note and both states under way.
@@ -219,7 +221,7 @@ import UIKit
                 stage.played.feels = []
                 try await stage.take(step)
                 let line: PhoneLine = try #require(stage.line)
-                #expect(PromptTitle.word(of: line) == word && line == stage.status?.note ?? line, "\(step)")
+                #expect(PromptTitle.word(of: line) == word && line == stage.note ?? line, "\(step)")
                 let isRead: Bool = try await reads(line.spoken)
                 try #require(isRead, "\(word): \(Accessible.headings(stage.live.window).map(\.accessibilityLabel))")
                 let first: [String: String] = ["Unverified": "Warning: ", "Unconfirmed": "Warning: ", "Unsigned": "Error: ", "Unsent": "Error: "]
@@ -319,7 +321,7 @@ import UIKit
                         try await stage.live.run()
                         try Self.check(try Self.look(stage.live), first, scale, "\(name) \(step)")
                     }
-                    let note: PhoneLine = try #require(stage.status?.note)
+                    let note: PhoneLine = try #require(stage.note)
                     #expect(PromptTitle.word(of: note) == longest)
                     if Self.alone(SheetTitle(title: Self.title), drawn).width > Self.word(note, drawn).width + 10 { narrower += 1 }
                 }
@@ -384,7 +386,7 @@ import UIKit
             }
             let whole = try alone(try #require(stage.line))
             #expect(abs(shown.columns - whole.columns) <= whole.columns / 30 && abs(shown.rows - whole.rows) <= 2, "\(shown), and \(whole) alone")
-            let shorter = try alone(RequestStatus.pending(until: Self.now, note: .unsent).note)
+            let shorter = try alone(RequestStatus.pending(until: Self.now, note: .unsent).note(key: .paired))
             #expect(shorter.columns < whole.columns * 9 / 10, "vacuity: \(shorter) with a shorter word")
         }
     }
@@ -401,9 +403,12 @@ import UIKit
         + ".symbolVariant(theme.symbolVariant) .fontWeight(theme.symbolWeight) .foregroundStyle(theme.tint(for: line.severity)) } "
         + "Text(verbatim: Self.word(of: line)) .foregroundStyle(theme.ink) } .font(theme.sheetTitleFont) .imageScale(.large) } "
         + "else { SheetTitle(title: PendingRequestScreen.title) }"
+    /// AMENDED (#453, deliberate): the title is told where the pairing stands,
+    /// as the note under the answers is (was: the state, the time and the
+    /// biometric).
     static let barShape = "ToolbarItem(placement: .cancellationAction) { Button(PendingRequestScreen.closeTitle) { dismiss() } } "
         + "ToolbarItem(placement: .principal) { PromptTitle(line: status.flatMap { "
-        + "PendingRequestScreen.titleLine($0, at: now, biometric: inbox.biometry.kind) }) } } }"
+        + "PendingRequestScreen.titleLine($0, at: now, key: inbox.keyHealth, biometric: inbox.biometry.kind) }) } } }"
     /// What the file does: it holds one control, Close.
     static let controls = #"\b(?:Button|Menu|Link|NavigationLink|Toggle|Picker|ShareLink|GatedButton|[gG]esture|on\w*Gesture\w*|accessibilityAction\w*|contextMenu|UIControl)\b"#
 
@@ -416,7 +421,8 @@ import UIKit
         if !title.contains("var body: some View { \(titleBody) }") { failures.append("the title's body — exactly as pinned") }
         failures += ReplyStructureTests.pinned("@ViewBuilder private func face(_ line: PhoneLine?) -> some View {", faceBody, in: sheetFile, app, what: "the title's face")
         failures += ReplyStructureTests.sites(#"\bPromptTitle\b"#, ["Screen/PendingRequestSheet.swift": [
-            "PromptTitle(line: status.flatMap { PendingRequestScreen.titleLine($0, at: now, biometric: inbox.biometry.kind) })": 1, "struct PromptTitle: View {": 1,
+            "PromptTitle(line: status.flatMap { PendingRequestScreen.titleLine($0, at: now, key: inbox.keyHealth, biometric: inbox.biometry.kind) })": 1,
+            "struct PromptTitle: View {": 1,
         ]], app, rule: "one sheet's bar has it")
         failures += ReplyStructureTests.sites(controls, ["Screen/PendingRequestSheet.swift": ["Button(PendingRequestScreen.closeTitle) { dismiss() }": 1]],
                                               app.filter { $0.path == sheetFile }, rule: "the sheet's file holds one control, Close")
