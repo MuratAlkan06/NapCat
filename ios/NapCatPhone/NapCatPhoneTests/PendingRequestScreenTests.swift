@@ -845,7 +845,10 @@ import UIKit
     static func clockFailures(sheet: String) -> [String] {
         let code = SettingsReachabilityTests.flat(sheet)
         var failures: [String] = []
-        for shape in [".task { await Self.follow(clock: clock, closes: { Self.closes(inbox, id, at: $0) }, redraw: { now = $0 }) }",
+        // AMENDED (#451, deliberate): the task of the page inside the sheet, which
+        // names the sheet's functions by its type (was: the sheet's own task, by
+        // `Self`).
+        for shape in [".task { await PendingRequestSheet.follow(clock: clock, closes: { PendingRequestSheet.closes(inbox, id, at: $0) }, redraw: { now = $0 }) }",
                       "inbox.status(of: id, at: now)", "status: status, now: now,", "@State private var now: Date",
                       "_now = State(initialValue: clock.now())"]
         where !code.contains(shape) {
@@ -861,7 +864,9 @@ import UIKit
         let sheet = try Self.code(Self.sheetFile)
         #expect(Self.clockFailures(sheet: sheet).isEmpty, "\(Self.clockFailures(sheet: sheet))")
         let mutants: [(String, String)] = [
-            ("no clock", sheet.replacingOccurrences(of: "        .task { await Self.follow(", with: "        .onAppear { _ = (")),
+            // AMENDED (#451, deliberate): `PendingRequestSheet.follow` (was:
+            // `Self.follow`).
+            ("no clock", sheet.replacingOccurrences(of: "        .task { await PendingRequestSheet.follow(", with: "        .onAppear { _ = (")),
             ("its own moment", sheet.replacingOccurrences(of: "inbox.status(of: id, at: now)", with: "inbox.status(of: id, at: Date())")),
             ("a timeline again", sheet.replacingOccurrences(of: "            ZStack {", with: "            TimelineView(.everyMinute) { _ in")),
         ]

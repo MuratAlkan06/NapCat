@@ -193,11 +193,16 @@ struct ReplyCard: Equatable, Identifiable, CustomStringConvertible, CustomDebugS
     /// the draft.
     let canSend: Bool
     /// Where this phone's reply stands; `.none` once a verified status
-    /// says what became of the offer (the status word alone is shown).
+    /// says what became of the offer (that status's word stands in its place).
     let write: ReplyWrite
-    /// What became of the offer, from a verified status: always there on a
-    /// card of an ended offer.
+    /// What became of the offer, from a verified status and from nothing else;
+    /// nil while none is held, on a card of an ended offer too (#452).
     let status: ReplyStatusWord?
+    /// Whether a draft was left unsent (#452): the card can take no reply any
+    /// more, a draft was typed, no send is under way, and neither this phone nor
+    /// a verified status knows of a reply sent for the offer. Set where the
+    /// board builds the card (`ReplyBoard.leftUnsent`) and nowhere else.
+    private(set) var draftUnsent = false
 
     /// When the offer was minted: what the cards are ordered by.
     var minted: Int {
@@ -302,9 +307,11 @@ enum ReplyLog {
 /// - An offer's message is drawn, and the offer answered, only while this
 ///   phone's clock is before its `expires`, and it is answered only until a
 ///   verified status for it arrives. From its `expires` on, until
-///   `keptPastExpiry` later, a verified status shows its word with the
-///   offer's label and mint time; without one nothing of the offer is
-///   drawn. A status for a slot with no verified offer shows nothing.
+///   `keptPastExpiry` later, its card stays as an ended one (#452): the
+///   offer's label and mint time, with a verified status's word, or, while
+///   there is none, with how this phone's own reply stands. A card that can
+///   take no reply any more says whether a draft was left unsent. A status
+///   for a slot with no verified offer shows nothing.
 /// - One send: one biometric match, asked for once; then the check again,
 ///   the window, the offer asked about, the draft unchanged and accepted;
 ///   one signature (`ReplySigner`); one create-only write. The match is
@@ -617,23 +624,34 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
     }
 
     /// A card for each slot with a verified offer, newest first: the offer
-    /// itself before its `expires`; from then on, only with a verified status
-    /// and until `leaves`, what an ended card keeps of it. A slot with a
-    /// verified status shows its word alone: no draft, and no line of this
+    /// itself before its `expires`; from then on, with a verified status or
+    /// without one and until `leaves`, what an ended card keeps of it (#452). A
+    /// slot with a verified status shows its word: no draft, and no line of this
     /// phone's own write (a status naming another reply reads as ended, never
-    /// as sent).
+    /// as sent). Each card says whether its draft was left unsent.
     func cards(at now: Date) -> [ReplyCard] {
         held.values.compactMap { entry -> ReplyCard? in
             guard let offer = entry.offer, now < Self.leaves(offer), let id = ReplyWire.name(of: .offer(slot: offer.slot)) else { return nil }
             let isOpen: Bool = now < offer.expiresAt
             let status: ReplyStatusWord? = entry.status.map { ReplyStatusWord.word(for: $0, sent: entry.sent) }
-            guard isOpen || status != nil else { return nil }
             let answerable: Bool = answerable(offer.slot, at: now) != nil
             return ReplyCard(id: id, slot: offer.slot, kind: isOpen ? .open(offer) : .ended(ReplyCard.Ended(offer)),
                              composer: answerable ? entry.composer : nil, canSend: answerable && entry.composer.canSend,
-                             write: status == nil ? entry.write : .none, status: status)
+                             write: status == nil ? entry.write : .none, status: status,
+                             draftUnsent: Self.leftUnsent(entry, isOpen: isOpen))
         }
         .sorted { ($0.minted, $0.id) > ($1.minted, $1.id) }
+    }
+
+    /// Whether `entry`'s draft was left unsent (#452). All five hold: a verified
+    /// status is held or the offer is past its end, so no reply can go out any
+    /// more; a draft was typed; no digest of a sent reply is held; no send is
+    /// under way; and no verified status held names a reply. What was sent is
+    /// read from the digest, never from the write.
+    private static func leftUnsent(_ entry: Held, isOpen: Bool) -> Bool {
+        let isOver: Bool = !isOpen || entry.status != nil
+        guard isOver, !entry.composer.bytes.isEmpty, entry.sent == nil else { return false }
+        return ![.confirming, .sending].contains(entry.write) && entry.status?.reply.isEmpty != false
     }
 
     /// The moment from which no card of `offer`'s slot is drawn:

@@ -231,7 +231,7 @@ import UIKit
         all += PairingCeremony.Failure.allCases.map { (PairingScreen.failureLine($0), nil) }
         all += ReplyWrite.allCases.compactMap { write in ReplyScreen.writeLine(write).map { ($0, ReplyScreen.confirmationSymbol(write)) } }
         all += ReplyStatusWord.allCases.map { (ReplyScreen.statusLine($0), ReplyScreen.confirmationSymbol($0)) }
-        all += [(ReplyScreen.frozenLine, nil), (ReplyScreen.lastMinuteLine, nil)]
+        all += [(ReplyScreen.frozenLine, nil), (ReplyScreen.lastMinuteLine, nil), (ReplyScreen.timeOverLine, nil), (ReplyScreen.draftUnsentLine, nil)]
         return all
     }
 
@@ -259,7 +259,8 @@ import UIKit
     @Test(arguments: DynamicTypeSize.allCases) func theStatesWordsAreWhole(_ size: DynamicTypeSize) throws {
         for (line, good) in Self.outcomes() {
             // #446: the last minute's line stands in a card too.
-            let isInCard: Bool = ReplyWrite.allCases.compactMap(ReplyScreen.writeLine).contains(line) || line == ReplyScreen.lastMinuteLine
+            let isInCard: Bool = ReplyWrite.allCases.compactMap(ReplyScreen.writeLine).contains(line)
+                || [ReplyScreen.lastMinuteLine, ReplyScreen.timeOverLine, ReplyScreen.draftUnsentLine].contains(line)
             for width in AlertRowTests.widths + (isInCard ? [311] : []) {
                 let view = CaptionLine(line: line, confirmation: good).outcomeLines()
                 let text = try #require(TextProbe.read(view, width: width, size: size).last)

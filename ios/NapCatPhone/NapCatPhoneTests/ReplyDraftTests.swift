@@ -410,6 +410,8 @@ import UIKit
     /// On the board's own sheet: a second before the offer's end the line is
     /// drawn; at the end it is not, because no card is open then, with a status
     /// and without one.
+    /// AMENDED (#452, deliberate): one card at the end, not open, without a status
+    /// too (was: no card without one).
     @Test(arguments: [false, true]) func theOffersEndEndsTheLine(_ hasStatus: Bool) async throws {
         try await Accessible.on {
             let world = try ReplyWorld()
@@ -433,8 +435,39 @@ import UIKit
             date.set(Self.end)
             if hasStatus { board.receive(ReplyClaims(offers: [], statuses: [try world.status(.expired)])) }
             let cards: [ReplyCard] = board.cards(at: date.now)
-            #expect(cards.count == (hasStatus ? 1 : 0) && cards.allSatisfy { $0.openOffer == nil }, "no card is open at the end")
+            #expect(cards.count == 1 && cards.allSatisfy { $0.openOffer == nil }, "no card is open at the end")
             #expect(try await says(false), "at the end: \(Accessible.words(live.window))")
+        }
+    }
+
+    /// On the board's own sheet, a draft typed through the board: as the clock
+    /// passes the offer's end its card stays, and reads its label, when it was
+    /// offered, that its time ran out on this iPhone and that the draft was not
+    /// sent. Its field has left the page, and with it Send and the last minute's
+    /// line (#452).
+    @Test func theOffersEndIsSaidWhereItsDraftWas() async throws {
+        try await Accessible.on {
+            let world = try ReplyWorld()
+            let board = ReplyBoardTests.board(world)
+            board.receive(ReplyClaims(offers: [try world.offer()], statuses: []))
+            board.edit(ReplyWorld.slot, text: ReplyBoardTests.text)
+            let date: TestClock = world.clock
+            date.set(Self.end.addingTimeInterval(-30))
+            let clock = SheetClock(now: { date.now }) { moment in while date.now < moment { try await Task.sleep(for: .milliseconds(5)) } }
+            let live = try LiveView(ReplySheet(board: board, waiting: 0, clock: clock, touchClock: TestUptime().clock).environment(\.scenePhase, .active),
+                                    size: ReplyShieldTests.page)
+            defer { live.close() }
+            /// What is read of the page, without the bar's title and Done.
+            @MainActor func words() -> [String] { Accessible.words(live.window).filter { ![ReplyScreen.title, ReplySheet.done].contains($0) } }
+            @MainActor func field() -> UITextView? { ReplyFieldTests.field(in: live.window) }
+            let isUp: Bool = try await Accessible.wait(live) { !Accessible.buttons(live.window, "Send").isEmpty && field() != nil }
+            try #require(isUp && words().contains(ReplyBoardTests.text) && words().contains(Self.last), "vacuity: \(words())")
+            let typedIn: UITextView = try #require(field())
+            date.set(Self.end)
+            let expected: [String] = ["notes", "Offered 10 min ago", ReplyScreenTests.time, ReplyScreenTests.draft]
+            let isSaid: Bool = try await Accessible.wait(live) { words() == expected }
+            #expect(isSaid, "\(words())")
+            #expect(Accessible.buttons(live.window, "Send").isEmpty && field() == nil && typedIn.window == nil)
         }
     }
 }
