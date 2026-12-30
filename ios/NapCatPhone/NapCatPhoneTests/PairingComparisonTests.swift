@@ -185,6 +185,49 @@ import UIKit
         }
     }
 
+    /// The code changes under a Codes Match that has stood long, which stays
+    /// where it was: its time starts anew, so a touch then is refused until the
+    /// whole of it has run. A deadline that moves under the same code starts
+    /// nothing anew.
+    @Test func aChangedCodeStartsTheTimeAnew() async throws {
+        try await Accessible.on {
+            let (uptime, until) = (TestUptime(), OutcomeFeelTests.now.addingTimeInterval(200))
+            let one: KeyFingerprint = PairingScreenTests.fingerprint
+            let other = try #require(KeyFingerprint(phoneKey: PairingCeremonyTests.otherMacKey, mac: PairingCeremonyTests.mac))
+            try #require(one != other && one.grouped.count == other.grouped.count, "vacuity: another code, as long")
+            let model = OutcomeFeelTests.Model(PairingCeremony.Phase.waiting(one, until: until))
+            var confirmed = 0
+            let live = try LiveView(OutcomeFeelTests.Host(model: model) { phase in
+                PairingScreen(phase: phase, camera: .ready, biometry: OutcomeFeelTests.faceID, liveCamera: false, scanned: { _ in }, scanFailed: {},
+                              askCamera: {}, now: OutcomeFeelTests.now, terms: uptime.terms(), confirm: { confirmed += 1 }, cancel: {}, again: {})
+            }, size: CGSize(width: 375, height: 1400))
+            defer { live.close() }
+            let isUp: Bool = try await Accessible.wait(live) { Accessible.buttons(live.window, PairingScreen.matchTitle).count == 1 }
+            try #require(isUp, "\(Accessible.words(live.window))")
+            try await Accessible.settle(live)
+            @MainActor func activate() throws { _ = try #require(Accessible.buttons(live.window, PairingScreen.matchTitle).first).accessibilityActivate() }
+            uptime.advance(10)
+            try activate()
+            #expect(confirmed == 1, "vacuity: it stood")
+            let place: CGRect? = Accessible.frames(live.window)[PairingScreen.matchTitle]
+            model.value = .waiting(other, until: until)
+            try await live.run()
+            #expect(place != nil && Accessible.frames(live.window)[PairingScreen.matchTitle] == place, "the same place")
+            try activate()
+            #expect(confirmed == 1, "another code, at once")
+            uptime.advance(TouchShield.time - TouchShieldTests.instant)
+            try activate()
+            #expect(confirmed == 1, "not yet full")
+            uptime.advance(TouchShieldTests.instant)
+            try activate()
+            #expect(confirmed == 2, "full")
+            model.value = .waiting(other, until: until.addingTimeInterval(5))
+            try await live.run()
+            try activate()
+            #expect(confirmed == 3, "the same code, another deadline")
+        }
+    }
+
     /// While the app is not active Codes Match takes nothing, and its time
     /// starts anew as the app is active again; Codes Don't Match still ends the
     /// ceremony.

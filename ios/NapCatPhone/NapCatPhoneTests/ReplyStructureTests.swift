@@ -549,6 +549,8 @@ import Testing
     /// Every status line the screen draws, each at its one site.
     /// AMENDED (#422, deliberate): nine lines, with how many prompts wait
     /// under the last card (was: eight).
+    /// AMENDED (#446, deliberate): ten lines, with the last minute's under Send
+    /// (was: nine).
     static let captionSites: [String: Int] = CloudKitStructureTests.appSites(["Screen/ReplyScreen.swift": [
         "CaptionLine(line: Self.emptyLine)": 1,
         "CaptionLine(line: line)": 1,
@@ -556,6 +558,7 @@ import Testing
         "CaptionLine(line: ReplyScreen.cutLine)": 1,
         "CaptionLine(line: ReplyScreen.verdictLine(composer.verdict))": 1,
         "CaptionLine(line: ReplyScreen.frozenLine)": 1,
+        "CaptionLine(line: ReplyScreen.lastMinuteLine)": 1,
         "CaptionLine(line: ReplyScreen.unavailableLine(biometry.kind))": 1,
         "CaptionLine(line: write, confirmation: ReplyScreen.confirmationSymbol(card.write))": 1,
         "CaptionLine(line: ReplyScreen.statusLine(status), confirmation: ReplyScreen.confirmationSymbol(status))": 1,
@@ -755,9 +758,10 @@ import Testing
 
     /// The screen's title, in both roots under an inline bar, each offer's
     /// label and each section's header are headings; the field's least
-    /// height follows the text; an empty draft leaves no row under its
-    /// header. Each as often as it stands. AMENDED (#413): the title in the
-    /// sheets' one title font, a section's header in the main screen's.
+    /// height follows the text; an empty draft leaves no row under the
+    /// preview's header, whose place is kept and which is neither drawn nor
+    /// read then (#446). Each as often as it stands. AMENDED (#413): the title
+    /// in the sheets' one title font, a section's header in the main screen's.
     static let screenShapes: [(shape: String, count: Int)] = [
         (".navigationBarTitleDisplayMode(.inline) .toolbar { ToolbarItem(placement: .principal) { Text(verbatim: ReplyScreen.title) "
             + ".font(theme.sheetTitleFont) .foregroundStyle(theme.ink) .accessibilityAddTraits(.isHeader) }", 2),
@@ -781,7 +785,10 @@ import Testing
         ("heading(", 3),
         ("@ScaledMetric(relativeTo: .body) private var fieldHeight: CGFloat = 88", 1),
         (".frame(minHeight: max(theme.minTouchTarget * 2, fieldHeight))", 1),
-        ("header(ReplyScreen.previewHeader) if !composer.text.isEmpty { marked(composer.text) }", 1),
+        // AMENDED (#446, deliberate): the preview's header is drawn and read
+        // under the preview's own condition, and its place is kept (was: drawn
+        // and read for every draft).
+        (previewDrawn, 1),
         // #416: the one clock, in both roots, and the cards drawn for its
         // moment.
         (".task(id: board.expiries) { await PendingRequestSheet.follow(clock: clock, closes: { board.nextClose(after: $0) }, "
@@ -929,21 +936,36 @@ import Testing
     /// AMENDED (#415, deliberate): the line in Send's place in Send's least
     /// height (was: at its own height), and the height measured with the draft
     /// it is of (was: the height alone).
+    /// AMENDED (#446, deliberate): the preview's header is drawn and read with
+    /// the preview (was: for every draft); Send's label is its words with the
+    /// biometric's glyph (was: its words alone); and after the two lines that say
+    /// when Send is on offer, in Send's own branch, the last minute's line (was:
+    /// nothing).
     static let draftHead = "@ViewBuilder private func draft(_ composer: ReplyComposer) -> some View {"
     static let draftBody = "header(ReplyScreen.draftHeader) VStack(alignment: .leading, spacing: theme.innerGap * 2) { written(composer) } "
         + ".environment(\\.draftPart, part) .onGeometryChange(for: DraftPart.Measure.self) { [text = composer.text] three in "
         + "DraftPart.Measure(height: three.size.height, draft: text) } action: { part.measure = $0 } "
         + "if composer.isFrozen { CaptionLine(line: ReplyScreen.frozenLine) .outcomeLines() } " + sendDrawn
     static let writtenHead = "@ViewBuilder private func written(_ composer: ReplyComposer) -> some View {"
+    /// The preview's header and the preview, under one condition: the header's
+    /// place is kept where neither is drawn.
+    static let previewDrawn = "header(ReplyScreen.previewHeader) .opacity(composer.text.isEmpty ? 0 : 1) "
+        + ".accessibilityHidden(composer.text.isEmpty) if !composer.text.isEmpty { marked(composer.text) }"
     static let writtenBody = fieldNamed
         + " .frame(minHeight: max(theme.minTouchTarget * 2, fieldHeight)) "
         + ".background { ThemedSurface(fill: theme.surface, cornerRadius: theme.cornerRadius, castsShadow: false) } "
-        + "header(ReplyScreen.previewHeader) if !composer.text.isEmpty { marked(composer.text) } "
+        + previewDrawn + " "
         + "CaptionLine(line: ReplyScreen.verdictLine(composer.verdict))"
+    /// Under Send: only on an open card, from its own offer's end, by the open
+    /// prompt's minutes.
+    static let lastMinuteDrawn = "if case .open(let offer) = card.kind, "
+        + "RequestStatus.minutesLeft(until: offer.expiresAt, now: now) < 1 { "
+        + "CaptionLine(line: ReplyScreen.lastMinuteLine) .outcomeLines() }"
     static let sendDrawn = "if case .available(let kind) = biometry { "
         + "GatedButton(target: card.slot, bytes: composer.bytes, terms: terms, action: { send(card.slot) }) { "
-        + "Text(verbatim: ReplyScreen.sendTitle(kind, again: composer.isFrozen)) } .buttonStyle(RequestButtonStyle(emphasis: .accent)) "
-        + ".disabled(!card.canSend) " + sendWaits + " } else { "
+        + "Label { Text(verbatim: ReplyScreen.sendTitle(kind, again: composer.isFrozen)) } icon: { Image(systemName: kind.symbol) } } "
+        + ".buttonStyle(RequestButtonStyle(emphasis: .accent)) "
+        + ".disabled(!card.canSend) " + sendWaits + " " + lastMinuteDrawn + " } else { "
         + "CaptionLine(line: ReplyScreen.unavailableLine(biometry.kind)) .frame(minHeight: theme.minTouchTarget) .padding(.vertical, theme.innerGap) }"
 
     static func coverFailures(_ app: [Source]) -> [String] {
@@ -975,6 +997,17 @@ import Testing
         /// stands in.
         let room = "                .frame(minHeight: theme.minTouchTarget)\n                .padding(.vertical, theme.innerGap)\n"
         let end = room + "        }\n"
+        /// The last minute's line as it stands under Send, and the header with
+        /// what decides whether it is drawn and read.
+        let last = "            if case .open(let offer) = card.kind, RequestStatus.minutesLeft(until: offer.expiresAt, now: now) < 1 {\n"
+            + "                CaptionLine(line: ReplyScreen.lastMinuteLine)\n                    .outcomeLines()\n            }\n"
+        let send = "            GatedButton(target: card.slot, "
+        let header = "        header(ReplyScreen.previewHeader)\n"
+        let (drawn, heard) = ("            .opacity(composer.text.isEmpty ? 0 : 1)\n", "            .accessibilityHidden(composer.text.isEmpty)\n")
+        let preview = "        if !composer.text.isEmpty {\n"
+        func moved(_ text: String, before place: String) -> [Source] {
+            Self.mutate(app, Self.screenFile) { $0.replacingOccurrences(of: text, with: "").replacingOccurrences(of: place, with: text + place) }
+        }
         Self.checkCanaries([
             ("Send on offer whatever the keyboard", screen(line, "")),
             ("nothing known counts as gone", screen("keyboardCover?.isUp != false", "keyboardCover?.isUp == true")),
@@ -990,6 +1023,14 @@ import Testing
             ("a line limit on the preview", screen("            marked(composer.text)\n", "            marked(composer.text).lineLimit(3)\n")),
             ("the line in Send's place at its own height", screen(room, "")),
             ("the height measured without its draft", screen("draft: text)", "draft: \"\")")),
+            // #446: six new.
+            ("the preview's header drawn for an empty draft", screen(drawn, "")),
+            ("the preview's header read for an empty draft", screen(heard, "")),
+            ("the header's place given up for an empty draft", screen(header + drawn + heard + preview, preview + "    " + header)),
+            ("the last-minute line over Send", moved(last, before: send)),
+            ("the last-minute line where Send is not drawn", Self.mutate(app, Self.screenFile) {
+                $0.replacingOccurrences(of: last, with: "").replacingOccurrences(of: end, with: end + last) }),
+            ("the last-minute line by another time", screen("until: offer.expiresAt, now: now) < 1 {", "until: offer.expiresAt, now: .now) < 1 {")),
         ], app, Self.coverFailures)
         #expect(Self.coverFailures(Self.mutate(app, Self.screenFile) { $0 + "\n/// the keyboardCover, never read here\nlet coverless = 1" }).isEmpty)
     }

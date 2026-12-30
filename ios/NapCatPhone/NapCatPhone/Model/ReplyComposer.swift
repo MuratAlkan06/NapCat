@@ -350,6 +350,8 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
     /// How long an entry is kept past its offer's `expires`, on this phone's
     /// clock: ten minutes (#368).
     nonisolated static let keptPastExpiry: TimeInterval = 600
+    /// The last minute in which a reply to an offer can be sent (#446).
+    nonisolated static let lastMinute: TimeInterval = 60
 
     private(set) var held: [[UInt8]: Held] = [:]
     /// Whether a send can be confirmed here, as last read.
@@ -640,11 +642,12 @@ final class ReplyBoard: CustomStringConvertible, CustomDebugStringConvertible, C
         offer.expiresAt.addingTimeInterval(keptPastExpiry)
     }
 
-    /// The next moment after `now` at which a verified offer ends or its
-    /// card leaves, with a status or without one: a status may come after
-    /// the end. nil when none will.
+    /// The next moment after `now` at which a verified offer's last minute
+    /// begins (#446), the offer ends or its card leaves, with a status or
+    /// without one: a status may come after the end. nil when none will.
     func nextClose(after now: Date) -> Date? {
-        held.values.compactMap(\.offer).flatMap { [$0.expiresAt, Self.leaves($0)] }.filter { $0 > now }.min()
+        held.values.compactMap(\.offer).flatMap { [$0.expiresAt.addingTimeInterval(-Self.lastMinute), $0.expiresAt, Self.leaves($0)] }
+            .filter { $0 > now }.min()
     }
 
     /// When each verified offer ends, in order: the screen's clock follows

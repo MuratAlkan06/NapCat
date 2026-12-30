@@ -39,6 +39,8 @@ import UIKit
         ]
         // AMENDED (#442, deliberate): each answer with its own glyph (was: the
         // biometric's).
+        // AMENDED (#446, deliberate): and Send with the biometric's, as the reply
+        // screen draws it (was: its words alone).
         for kind in [BiometryKind.faceID, .touchID] {
             all += [label(PendingRequestScreen.allowTitle(kind), PendingRequestScreen.symbol(.allow), .accent),
                     label(PendingRequestScreen.denyTitle(kind), PendingRequestScreen.symbol(.deny), .ink)]
@@ -47,7 +49,9 @@ import UIKit
             }
             for again in [false, true] {
                 let words = ReplyScreen.sendTitle(kind, again: again)
-                all.append((words, true, AnyView(Button(action: {}) { Text(verbatim: words) }.buttonStyle(RequestButtonStyle(emphasis: .accent)))))
+                all.append((words, true, AnyView(Button(action: {}) {
+                    Label { Text(verbatim: words) } icon: { Image(systemName: kind.symbol) }
+                }.buttonStyle(RequestButtonStyle(emphasis: .accent)))))
             }
         }
         return all
@@ -56,6 +60,10 @@ import UIKit
     /// No word of a button is broken, at any of the twelve text sizes, on
     /// either iPhone; every line of it is centered, over or beside its glyph,
     /// within the button's padding; and none of it is cut.
+    /// AMENDED (#446, deliberate): in the button's middle where the glyph has a
+    /// line of its own, a card's button too, which has a glyph now; beside a glyph
+    /// the two are in the middle together, as the next test has it (was: a card's
+    /// button's words in the middle at every size).
     @Test(arguments: DynamicTypeSize.allCases) func theButtonsWordsAreWholeAndCentered(_ size: DynamicTypeSize) throws {
         #expect(DynamicTypeSize.allCases.count == 12 && Self.buttons().count == 17)
         for (words, inCard, face) in Self.buttons() {
@@ -67,7 +75,7 @@ import UIKit
                 let middles: [CGFloat] = text.middles(in: words)
                 #expect(middles.allSatisfy { abs($0 - (middles.first ?? 0)) <= 2 }, "\(width) \(words): \(middles)")
                 #expect(text.frame.minX >= Self.theme.rowPadding - 1 && text.frame.maxX <= width - Self.theme.rowPadding + 1, "\(width) \(words): \(text.frame)")
-                if inCard || size.isAccessibilitySize {
+                if size.isAccessibilitySize {
                     #expect(middles.allSatisfy { abs($0 - width / 2) <= 2 }, "\(width) \(words): \(middles) of \(width)")
                 }
             }
@@ -223,7 +231,7 @@ import UIKit
         all += PairingCeremony.Failure.allCases.map { (PairingScreen.failureLine($0), nil) }
         all += ReplyWrite.allCases.compactMap { write in ReplyScreen.writeLine(write).map { ($0, ReplyScreen.confirmationSymbol(write)) } }
         all += ReplyStatusWord.allCases.map { (ReplyScreen.statusLine($0), ReplyScreen.confirmationSymbol($0)) }
-        all.append((ReplyScreen.frozenLine, nil))
+        all += [(ReplyScreen.frozenLine, nil), (ReplyScreen.lastMinuteLine, nil)]
         return all
     }
 
@@ -250,7 +258,9 @@ import UIKit
     /// either sheet's width or in a reply's card.
     @Test(arguments: DynamicTypeSize.allCases) func theStatesWordsAreWhole(_ size: DynamicTypeSize) throws {
         for (line, good) in Self.outcomes() {
-            for width in AlertRowTests.widths + (ReplyWrite.allCases.compactMap(ReplyScreen.writeLine).contains(line) ? [311] : []) {
+            // #446: the last minute's line stands in a card too.
+            let isInCard: Bool = ReplyWrite.allCases.compactMap(ReplyScreen.writeLine).contains(line) || line == ReplyScreen.lastMinuteLine
+            for width in AlertRowTests.widths + (isInCard ? [311] : []) {
                 let view = CaptionLine(line: line, confirmation: good).outcomeLines()
                 let text = try #require(TextProbe.read(view, width: width, size: size).last)
                 #expect(text.broken(in: line.text).isEmpty, "\(width) \(line.text): \(text.broken(in: line.text))")

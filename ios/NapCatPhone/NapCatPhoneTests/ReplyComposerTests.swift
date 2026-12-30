@@ -345,11 +345,15 @@ import Testing
     /// The screens' clock runs from before the offer's end to its end, and
     /// on, each minute, to the moment its card leaves; then it stops. So it
     /// does without a status, which may come after the end.
+    /// AMENDED (#446, deliberate): the next moment is the end less a minute until
+    /// that has come, and the end from then on (was: the end).
     @Test(arguments: [true, false]) func theClockRunsOnUntilTheCardLeaves(_ hasStatus: Bool) async throws {
         let world = try ReplyWorld()
         let board = Self.board(world)
         board.receive(ReplyClaims(offers: [try world.offer()], statuses: hasStatus ? [try world.status(.expired)] : []))
-        for early: TimeInterval in [-600, -1] { #expect(board.nextClose(after: Self.end.addingTimeInterval(early)) == Self.end) }
+        let last: Date = Self.end.addingTimeInterval(-60)
+        for early: TimeInterval in [-600, -61] { #expect(board.nextClose(after: Self.end.addingTimeInterval(early)) == last) }
+        for early: TimeInterval in [-60, -1] { #expect(board.nextClose(after: Self.end.addingTimeInterval(early)) == Self.end) }
         for late: TimeInterval in [0, 1, 599] { #expect(board.nextClose(after: Self.end.addingTimeInterval(late)) == Self.gone) }
         for over: TimeInterval in [0, 1] { #expect(board.nextClose(after: Self.gone.addingTimeInterval(over)) == nil) }
 
@@ -376,18 +380,20 @@ import Testing
     }
 
     /// With two offers the clock's next moment is the earliest of their
-    /// four, a status or not.
+    /// six, a status or not.
+    /// AMENDED (#446, deliberate): six, with each offer's end less a minute (was:
+    /// four).
     @Test func theNextMomentIsTheEarliestOfEveryOffers() throws {
         let world = try ReplyWorld()
         let board = Self.board(world)
         board.receive(ReplyClaims(offers: [try world.offer(expires: ReplyWorld.minted + 300), try world.offer(slot: ReplyWorld.otherSlot)],
                                   statuses: [try world.status(.withdrawn)]))
         #expect(board.held.count == 2)
-        let moments: [Date] = [0, 300, 600, 900, 1_200].map { Date(timeIntervalSince1970: TimeInterval(ReplyWorld.minted + $0)) }
+        let moments: [Date] = [0, 240, 300, 540, 600, 900, 1_200].map { Date(timeIntervalSince1970: TimeInterval(ReplyWorld.minted + $0)) }
         for (moment, next) in zip(moments, moments.dropFirst()) {
             #expect(board.nextClose(after: moment) == next && board.nextClose(after: next.addingTimeInterval(-1)) == next)
         }
-        #expect(board.nextClose(after: moments[4]) == nil)
+        #expect(board.nextClose(after: moments[6]) == nil)
     }
 
     // MARK: When the checks run
